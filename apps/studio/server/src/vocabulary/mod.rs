@@ -4,9 +4,12 @@
 //! the Studio and agent surfaces that read them.
 pub mod dreaming;
 pub mod evidence;
+pub mod feed;
 pub mod inventory;
+pub mod record;
 pub mod seed;
 pub mod settings;
+pub mod status;
 pub mod terminology;
 pub mod terms;
 #[cfg(test)]
@@ -25,17 +28,21 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::collections::HashMap;
 use uuid::Uuid;
 
 /// How often Studio checks project repositories for a new commit to scan.
 const WATCH_SECONDS: u64 = 300;
 
-/// Background loop: when a project's code moves, scan the new commit. Each scan is
-/// keyed by commit, so concurrent replicas at worst repeat an idempotent scan.
+/// Background loop: when a project's code moves, scan the new commit, and read what is new
+/// in each project's shared record. Each scan is keyed by commit and each record item by its
+/// source and digest, so concurrent replicas at worst repeat idempotent work.
 pub async fn watch(state: AppState) {
     loop {
+        // Boxed: the sweep loads the knowledge graph, a large future for a worker's stack.
+        if let Err(error) = Box::pin(record::sweep_all(&state)).await {
+            tracing::warn!(%error, "Vocabulary record sweep pending");
+        }
         match inventory::watched_projects(&state).await {
             Ok(projects) => {
                 for (org, project) in projects {
@@ -308,8 +315,6 @@ async fn changes(
         .and_then(|l| l.parse().ok())
         .unwrap_or(50)
         .clamp(1, 200);
-    let rows = sqlx::query("SELECT c.id,c.run_id,c.term_id,c.operation,c.origin,c.summary,cardinality(c.evidence_refs) AS evidence,c.revision,c.created_at,c.undone_at,u.name AS actor,v.name AS undone_by FROM vocabulary_changes c JOIN users u ON u.id=c.actor_id LEFT JOIN users v ON v.id=c.undone_by WHERE c.project_id=$1 ORDER BY c.created_at DESC LIMIT $2")
-        .bind(project).bind(limit).fetch_all(&state.pool).await?;
     let can_edit = state
         .authz
         .check(
@@ -322,20 +327,7 @@ async fn changes(
         .is_ok();
     Ok(Json(json!({
         "canEdit": can_edit,
-        "changes": rows.iter().map(|r| json!({
-            "id": r.get::<Uuid,_>("id"),
-            "runId": r.get::<Option<Uuid>,_>("run_id"),
-            "termId": r.get::<Uuid,_>("term_id"),
-            "operation": r.get::<String,_>("operation"),
-            "origin": r.get::<String,_>("origin"),
-            "summary": r.get::<Value,_>("summary"),
-            "evidenceCount": r.get::<Option<i32>,_>("evidence").unwrap_or(0),
-            "revision": r.get::<Uuid,_>("revision"),
-            "at": r.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),
-            "by": r.get::<String,_>("actor"),
-            "undoneAt": r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("undone_at"),
-            "undoneBy": r.get::<Option<String>,_>("undone_by"),
-        })).collect::<Vec<_>>(),
+        "changes": feed::read(&state, project, limit).await?,
     })))
 }
 
@@ -413,7 +405,13 @@ pub async fn execute(
         "vocabulary.status" => {
             let project = ctx.project_id.ok_or(AppError::Forbidden)?;
             project_org(state, ctx.actor_id, project, "read").await?;
-            dreaming::status(state, project).await
+            let graph = match crate::knowledge_files::head(state, project).await? {
+                Some(_) => {
+                    Some(crate::knowledge_files::current_graph(state, ctx.actor_id, project).await?)
+                }
+                None => None,
+            };
+            status::read(state, project, graph.as_deref()).await
         }
         "vocabulary.correct" => correct_from_conversation(state, ctx, args).await,
         _ => Err(AppError::Invalid("Unknown vocabulary capability.".into())),
@@ -446,7 +444,11 @@ async fn correct_from_conversation(
     .await?;
     tx.commit().await?;
     let Some((operation, text)) = message else {
-        return Err(AppError::Forbidden);
+        // No message the person typed themselves (an ask their agent relayed is evidence
+        // only): queue it for learning, which never writes an instruction or a relation.
+        settings::due_now(state, org, project, "code").await?;
+        return Ok(json!({"applied":false,"queued":true,
+            "detail":"This conversation has no message the person typed themselves, so the correction was not applied as theirs. Their words are evidence; the next vocabulary run learns names from them. An instruction or relation needs the person's own message in Studio or a chat app, or Correct on the term."}));
     };
     let trusted = crate::evidence_support::trusted_text(&text);
     let graph = crate::knowledge_files::system_graph(state, project).await?;
@@ -504,10 +506,14 @@ async fn correct_from_conversation(
             &draft.definition,
             &format!("{trusted}\n{}", draft.names().join(" ")),
         ) >= crate::evidence_support::SUPPORTED;
-    if !(named && defined) {
+    // An instruction or a relation is the person's only when their latest message states
+    // it too: the instruction in their words, and the other term of each new relation by name.
+    let instructed = attested_instruction(&draft, previous.as_ref(), &trusted);
+    let related = attested_relations(state, &graph, &draft, previous.as_ref(), &trusted).await?;
+    if !(named && defined && instructed && related) {
         settings::due_now(state, org, project, "code").await?;
         return Ok(json!({"applied":false,"queued":true,
-            "detail":"The person's latest message does not state every name and the definition in this correction, so it was not applied as theirs. Their message is evidence; the next vocabulary run learns from it. Use their words, or ask them to confirm."}));
+            "detail":"The person's latest message does not state every name, the definition, the instruction and each related term in this correction, so it was not applied as theirs. Their message is evidence; the next vocabulary run learns from it. Use their words, or ask them to confirm."}));
     }
     // A brand-new term named only in a person's own private session waits for shared
     // corroboration, as learning does (ADR 0012): a private nickname never becomes team
@@ -536,6 +542,60 @@ async fn correct_from_conversation(
     .await?;
     result["applied"] = json!(true);
     Ok(result)
+}
+
+/// A new or changed instruction must be supported by the person's own latest message.
+fn attested_instruction(
+    draft: &terms::Draft,
+    previous: Option<&crate::knowledge_files::okf::TermSpec>,
+    trusted: &str,
+) -> bool {
+    let Some(instruction) = draft
+        .instruction
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+    else {
+        return true;
+    };
+    previous.and_then(|p| p.instruction.as_deref()) == Some(instruction)
+        || crate::evidence_support::support(instruction, trusted)
+            >= crate::evidence_support::SUPPORTED
+}
+
+/// Each relation the correction adds must name, in the person's latest message, a term it
+/// points at by one of that term's names.
+async fn attested_relations(
+    state: &AppState,
+    graph: &crate::knowledge_files::graph::Graph,
+    draft: &terms::Draft,
+    previous: Option<&crate::knowledge_files::okf::TermSpec>,
+    trusted: &str,
+) -> AppResult<bool> {
+    for relation in draft.relations.as_deref().unwrap_or_default() {
+        if previous.is_some_and(|p| p.relations.contains(relation)) {
+            continue;
+        }
+        let names: Vec<String> = match relation.project {
+            None => graph
+                .vocabulary()
+                .entries
+                .get(&relation.term)
+                .map(|e| e.spec.names().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            Some(other) => crate::knowledge_files::system_graph(state, other)
+                .await?
+                .vocabulary()
+                .entries
+                .get(&relation.term)
+                .map(|e| e.spec.names().map(str::to_owned).collect())
+                .unwrap_or_default(),
+        };
+        if !names.iter().any(|n| verify::phrase_in(trusted, n)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a conversation is someone's own private Chief session rather than shared work.
@@ -571,4 +631,32 @@ async fn corroborated(
     Ok(shared
         .iter()
         .any(|text| names.iter().any(|n| verify::phrase_in(text, n))))
+}
+
+#[cfg(test)]
+mod instruction_tests {
+    use super::*;
+
+    #[test]
+    fn chief_records_an_instruction_only_when_the_persons_message_states_it() {
+        let draft = |instruction: Option<&str>| terms::Draft {
+            preferred: "Delivery sandbox".into(),
+            instruction: instruction.map(str::to_owned),
+            ..terms::Draft::default()
+        };
+        let said = "When you write about a Delivery sandbox, always name the thread it serves.";
+        assert!(attested_instruction(&draft(None), None, said));
+        assert!(attested_instruction(
+            &draft(Some("Always name the thread a delivery sandbox serves.")),
+            None,
+            said
+        ));
+        assert!(!attested_instruction(
+            &draft(Some(
+                "Never mention the size or the runtime of a sandbox in release notes."
+            )),
+            None,
+            said
+        ));
+    }
 }

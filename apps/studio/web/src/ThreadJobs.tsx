@@ -3,6 +3,7 @@ import { LifecyclePanel } from "./LifecyclePanel";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
+import { EmptyList } from "./components/EmptyList";
 import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
@@ -102,14 +103,16 @@ export function ContextPanel({ thread, command, showHeading = true }: Props & { 
           required
         />
       )}
-      <DividedList as="div" className="wp-link-list">
-        {links.map((link: { id: string; label: string; url: string }) => (
-          <ListRow key={link.id} href={link.url} singleLine
-            icon={<PlatformIcon url={link.url} />}
-            title={link.label}
-          />
-        ))}
-      </DividedList>
+      {links.length > 0 ? (
+        <DividedList as="div" className="wp-link-list">
+          {links.map((link: { id: string; label: string; url: string }) => (
+            <ListRow key={link.id} href={link.url} singleLine
+              icon={<PlatformIcon url={link.url} />}
+              title={link.label}
+            />
+          ))}
+        </DividedList>
+      ) : !adding && <EmptyList message="No links yet." />}
     </section>
   );
 }
@@ -138,18 +141,22 @@ export function ThreadArtifacts({
     ...jobArtifacts,
     ...thread.records.artifacts.filter((a: {id:string}) => !jobArtifacts.some((b: {id:string}) => a.id === b.id)),
   ];
-  const selected = !browsing && documents.find(document => document.id === selectedRecordId);
+  const selected = !browsing && documents.find(document => document.id === selectedRecordId || document.documentId === selectedRecordId);
   const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
   // A run of revisions opens under its latest revision's id, as its timeline line does.
   const selectedRevision = revisionId ? revisionRuns(thread.conversation).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
-  if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace overflow-hidden">
-    <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision} onClose={onCloseDocument}
-      onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
-  </section>;
-  const documentId = selected ? selected.documentId || selected.id : !browsing && selectedRecordId?.startsWith("guidance:") ? selectedRecordId.slice("guidance:".length) : undefined;
+  if (selectedRevision && thread.projectId) return <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision}
+    onClose={onCloseDocument} onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />;
+  const documentId = selected
+    ? selected.documentId || selected.id
+    : !browsing && selectedRecordId?.startsWith("guidance:")
+      ? selectedRecordId.slice("guidance:".length)
+      : !browsing && selectedRecordId && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(selectedRecordId)
+        ? selectedRecordId
+        : undefined;
   return documentId && thread.projectId ? <ThreadKnowledgeDocument key={documentId}
-    projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId}
+    projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId} currentThreadId={thread.id}
     onClose={onCloseDocument} onOpen={id => onOpenRecord(documents.find(record => (record.documentId || record.id) === id)?.id ?? `guidance:${id}`)} />
     : <section className="work-panel-ui artifact-workspace">{list}</section>;
 }

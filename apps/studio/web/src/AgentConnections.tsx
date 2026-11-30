@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { MoreHorizontal, Pencil, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { CopyValue } from './components/CopyValue';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
@@ -17,11 +18,12 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { AgentUpdates } from './AgentUpdates';
 import { SlackDirectMessages } from './SlackDirectMessages';
-import { NOTIFICATION_COPY, NotificationLevel, type NotificationProfile } from './NotificationLevel';
+import { shownAgentConnections } from './agent-connection-list.mjs';
+import { levelMeaning, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess, saveNotificationProfile, setAgentConnectionProjects,
-  type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
+  type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider, type UpdatesState,
 } from './agent-connections';
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
@@ -67,12 +69,20 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [refusal, setRefusal] = useState('');
   // A rejected form submission stays beside the operation that submitted it.
   const [formError, setFormError] = useState('');
+  const [profileUncertain, setProfileUncertain] = useState<{ scope: { orgId: string }; target: string; message: string } | null>(null);
   const listLoaded = useRef(false);
   const errorId = useId();
   const formFeedback = formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>;
   const [label, setLabel] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
   const mounted = useRef(false);
+  const currentScope = useRef({ orgId });
+  if (currentScope.current.orgId !== orgId) currentScope.current = { orgId };
+  const scope = currentScope.current;
+  const [updatesChange, setUpdatesChange] = useState<{ orgId: string; scope: typeof scope; state?: UpdatesState }>();
+  const updatesChanged = useCallback((state?: UpdatesState) => {
+    if (mounted.current && currentScope.current === scope) setUpdatesChange({ orgId, scope, state });
+  }, [orgId, scope]);
   // Saved webhooks, loaded when the pointer or focus reaches a Webhook button, so a click opens at once.
   const webhooks = useRef(new Map<string, Promise<AgentWebhookData | null>>());
   const mutating = useRef(false);
@@ -84,6 +94,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
 
   useEffect(() => {
     mounted.current = true;
+    sendOnboardingEvent('agent_connections_opened', { orgId });
     const controller = new AbortController();
     const load = singleFlight(async () => {
       try {
@@ -97,11 +108,16 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
   }, []);
 
-  async function act(operation: () => Promise<void>, toastId?: string) {
+  async function act(operation: () => Promise<void>, toastId?: string, onUncertain?: (message: string) => void) {
     if (mutating.current) return;
     mutating.current = true; ++loadGeneration.current;
-    setBusy(true); setFormError('');
-    try { await runAction(operation, { toastId, onFormError: message => { if (mounted.current) setFormError(message); } }); }
+    setBusy(true); setFormError(''); setProfileUncertain(null);
+    try { await runAction(operation, {
+      toastId,
+      describe: failure => mounted.current && currentScope.current === scope ? userMessage(failure) : null,
+      onFormError: message => { if (mounted.current && currentScope.current === scope) setFormError(message); },
+      onUncertain: onUncertain ? message => { if (mounted.current && currentScope.current === scope) onUncertain(message); } : undefined,
+    }); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
   async function refresh(signal?: AbortSignal) {
@@ -122,7 +138,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   // A read the person started: Try again, or the reload after their own change. After a change the list is on screen and
   // already shows what the server confirmed, so a failure only warns that the rest may be out of date.
-  async function reload() {
+  async function reload(refreshUpdates = true) {
+    if (refreshUpdates) updatesChanged();
     try { await refresh(); } catch (failure) { listFailed(failure, true); }
   }
   function listFailed(failure: unknown, started: boolean) {
@@ -168,16 +185,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   function rowActions(connection: AgentConnection) {
     const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant="secondary" size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
     const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
-    const profile = connection.profile ?? 'balanced';
+    const profile = connection.profile ?? 'all';
     return <>
-      <span title={NOTIFICATION_COPY[profile]}>
-        <NotificationLevel id={`connection-notifications-${connection.id}`} value={profile} disabled={busy || connection.status === 'revoked'}
+      <NotificationLevel id={`connection-notifications-${connection.id}`} levels={data?.levels} value={profile} disabled={busy || connection.status === 'revoked'}
           onChange={(next: NotificationProfile) => void act(async () => {
-            await saveNotificationProfile(orgId, connection.id, next);
-            if (mounted.current) show({ ...connection, profile: next });
-            await reload();
-          })} />
-      </span>
+            const state = await saveNotificationProfile(orgId, connection.id, next);
+            if (mounted.current && currentScope.current === scope) show({ ...connection, profile: next });
+            updatesChanged(state);
+            await reload(false);
+          }, 'agents:notification-profile', message => setProfileUncertain({ scope, target: connection.id, message }))} />
       {editable && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
       {editable && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
       <DropdownMenu>
@@ -195,7 +211,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const close = () => { webhooks.current.delete(connection.id); setOpen(null); };
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); close(); } };
     if (mode === 'webhook') return <section aria-label="Webhook" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-      <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} />
+      <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} onChanged={updatesChanged} />
     </section>;
     if (mode === 'projects') {
       const others = projects.filter(item => item.id !== connection.projectId);
@@ -239,7 +255,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     </button>;
   }
   const tokenBlock = access && <fieldset aria-label="New access token" className="m-0 grid min-w-0 grid-cols-1 gap-3 border-0 p-0">
-    <SettingsRow label="Token" control={<CopyValue key={access.token} value={access.token} label="Token" secret disabled={busy} toastId="agents:copy-token" />} />
+    <SettingsRow label="Token" control={<CopyValue key={access.token} value={access.token} label="Token" secret disabled={busy} toastId="agents:copy-token" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} />
     <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
     <div className="grid gap-2">
       <p>In your agent, add a remote MCP server. Use these values:</p>
@@ -252,16 +268,17 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
   </fieldset>;
 
-  const visible = data?.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked') ?? [];
+  const visible = shownAgentConnections(data?.connections, orgId);
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
+    {profileUncertain?.scope === scope && <p key={profileUncertain.target} role="alert" className="text-sm text-destructive">{profileUncertain.message}</p>}
     {!data && (refusal || loadError) && <p role="alert" className="text-sm text-destructive">{refusal || loadError}</p>}
     {!data && !refusal && !loadError && <LoadingPulse label="Loading connections…" />}
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(reload)}>Try again</Button>}
     {!data && tokenBlock}
     {data && <>
       {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
-        <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" />} /></DividedList>
+        <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} /></DividedList>
         {adding && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
           {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
@@ -278,9 +295,9 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
-      {!adding && data.mcpUrl && <AgentUpdates orgId={orgId} />}
-      {!adding && data.mcpUrl && <SlackDirectMessages orgId={orgId} />}
-      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
+      {!adding && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
+      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} projectName={data.connections.find(item => item.orgId === orgId && item.clientId === 'slack' && item.status !== 'revoked')?.projectName} onChanged={updatesChanged} />}
+      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;
 }

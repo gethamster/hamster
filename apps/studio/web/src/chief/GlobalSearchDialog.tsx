@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
 import { knowledgeHash, knowledgeTypeLabel } from "../knowledge.mjs";
+import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
 import { groupResults, matches, relativeTime, starterLabel } from "../chief-search.mjs";
@@ -30,7 +31,7 @@ function ResultIcon({ result, className }: { result: Result; className?: string 
     const Icon = by === "studio" ? UserRound : by === "own_agent" ? Bot : by === "teammate_agent" ? Users : Zap;
     return <Icon aria-hidden className={className} />;
   }
-  const Icon = result.kind === "thread" ? MessagesSquare : result.kind === "knowledge" ? FileText : GitPullRequest;
+  const Icon = result.kind === "thread" ? MessagesSquare : result.kind === "knowledge" ? knowledgeIcon(result.item.type) : GitPullRequest;
   return <Icon aria-hidden className={className} />;
 }
 
@@ -99,13 +100,14 @@ function Preview({ result, orgId, onAnswered }: { result?: Result; orgId: string
       {result.item.firstAsk && <p className={cn("m-0 rounded-lg bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere", waiting && "line-clamp-4 text-muted-foreground")}>{result.item.firstAsk}</p>}
       {result.item.endedQuestions > 0 && <p className="m-0 text-sm text-muted-foreground">A question here ended before it was answered. Open the conversation to see why, reply or dismiss it.</p>}
       {result.item.produced.map(output => <p key={`${output.kind}-${output.id}`} className="m-0 flex items-center gap-2 text-sm text-muted-foreground">
-        {output.kind === "thread" ? <MessagesSquare aria-hidden className="size-4" /> : <FileText aria-hidden className="size-4" />}{output.title}
+        {output.kind === "thread" ? <MessagesSquare aria-hidden className="size-4 shrink-0" /> : <FileText aria-hidden className="size-4 shrink-0" />}
+        <span className="min-w-0 wrap-anywhere">{output.title}</span>
       </p>)}
     </>
-    : result.kind === "thread" ? result.item.brief && <p className="m-0 text-sm text-muted-foreground">{result.item.brief}</p>
-    : result.kind === "knowledge" ? result.item.snippet && <p className="m-0 text-sm text-muted-foreground">{result.item.snippet}</p>
-    : result.item.description && <p className="m-0 text-sm text-muted-foreground">{result.item.description}</p>;
-  return <div className="flex min-w-0 flex-col gap-4 p-5">
+    : result.kind === "thread" ? result.item.brief && <p className="m-0 text-sm text-muted-foreground wrap-anywhere">{result.item.brief}</p>
+    : result.kind === "knowledge" ? result.item.snippet && <p className="m-0 text-sm text-muted-foreground wrap-anywhere">{result.item.snippet}</p>
+    : result.item.description && <p className="m-0 text-sm text-muted-foreground wrap-anywhere">{result.item.description}</p>;
+  return <div className="flex min-w-0 flex-col gap-4 self-start p-5">
     <div className="flex flex-col gap-1">
       <h3 className="m-0 text-base font-semibold wrap-anywhere">{result.kind === "conversation" ? result.item.title : result.title}</h3>
       <p className="m-0 flex items-center gap-1.5 text-xs text-muted-foreground"><ResultIcon result={result} className="size-3.5" />{meta(result)}</p>
@@ -167,7 +169,7 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
       <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div ref={list} id="global-search-list" role="listbox" aria-label="Results" className="min-h-0 overflow-y-auto px-2 pb-2 sm:border-r sm:border-border">
           {conversations.error && <p role="alert" className="px-3 pt-3 text-sm">{conversations.error}</p>}
-          {groups.length === 0 && <p className="px-3 py-6 text-center text-sm text-muted-foreground">{query ? `Nothing matches "${query}".` : "Nothing to show yet."}</p>}
+          {groups.length === 0 && <p className="px-3 py-6 text-center text-sm text-muted-foreground wrap-anywhere">{query ? `Nothing matches "${query}".` : "Nothing to show yet."}</p>}
           {groups.map(group => <div key={group.kind} role="group" aria-label={group.label}>
             <p className="m-0 px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group.label}</p>
             {group.items.map(result => {

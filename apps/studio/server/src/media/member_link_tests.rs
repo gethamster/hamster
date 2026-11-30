@@ -183,3 +183,93 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_member_links_keep_readable_items_in_order_and_share_one_bound()
+-> anyhow::Result<()> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-media-link-test-secret-0123456789",
+            )
+        };
+    }
+    studio_db::test_util::isolated("media_link_order", |pool| async move {
+        let (owner, reader) = (Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Uploader'),($2,'Reviewer')")
+            .bind(owner).bind(reader).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(reader).execute(&mut *tx).await?;
+        tx.commit().await?;
+        // The connection covers one project; the member can read both.
+        let (covered, uncovered) = (Uuid::new_v4(), Uuid::new_v4());
+        for (project, slug) in [(covered, "covered"), (uncovered, "uncovered")] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)")
+                .bind(project).bind(org).bind(slug).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            grant(&pool, org, project, reader, &["read"]).await;
+        }
+        let open = thread(&pool, org, covered, owner).await;
+        let closed = thread(&pool, org, covered, owner).await;
+        let elsewhere = thread(&pool, org, uncovered, owner).await;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(Uuid::new_v4()).bind(org).bind(closed).bind(reader).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org).execute(&pool).await?;
+        let as_reader = connection(&pool, org, covered, reader).await;
+        let mut ids = Vec::new();
+        for (n, (project, target)) in [(covered, open), (uncovered, elsewhere), (covered, open), (covered, closed), (uncovered, elsewhere), (covered, open)]
+            .into_iter()
+            .enumerate()
+        {
+            let bytes = png(16 + n as u32, 16);
+            let item = create(&state, new(org, project, owner, &bytes, "image/png", vec![on(target)])).await?;
+            ids.push(finish(&state, item.id, owner, bytes).await?.id);
+        }
+
+        // Only the items the member may read in a project the connection covers, in order.
+        let issued: Vec<Uuid> = issue_member_links(&state, as_reader, &ids).await?.iter().map(|link| link.media_id).collect();
+        assert_eq!(issued, [ids[0], ids[2], ids[5]]);
+
+        // Two reads at once share one bound: together they never hold more connections.
+        let mut many = Vec::new();
+        for n in 0..12 {
+            let bytes = png(32 + n, 16);
+            let item = create(&state, new(org, covered, owner, &bytes, "image/png", vec![on(open)])).await?;
+            many.push(finish(&state, item.id, owner, bytes).await?.id);
+        }
+        // Connections at work, as the server sees them, from a connection outside the pool.
+        let mut watcher = <sqlx::PgConnection as sqlx::Connection>::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut busiest = 0;
+        let watch = async {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let busy: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND backend_type='client backend' AND state IN ('active','idle in transaction')")
+                    .fetch_one(&mut watcher).await.unwrap();
+                busiest = busiest.max(busy);
+            }
+        };
+        let reads = async {
+            let reads = tokio::try_join!(
+                issue_member_links(&state, as_reader, &many),
+                issue_member_links(&state, as_reader, &many),
+            );
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            reads
+        };
+        let ((), reads) = tokio::join!(watch, reads);
+        let (first, second) = reads?;
+        assert_eq!((first.len(), second.len()), (12, 12));
+        assert!(busiest as usize <= crate::media::member_link::ISSUING_AT_ONCE, "two reads held {busiest} connections at once");
+        anyhow::Ok(())
+    })
+    .await
+}

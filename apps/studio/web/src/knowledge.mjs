@@ -95,9 +95,25 @@ export function knowledgeTypeLabel(type) {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
-/** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
-export function kindAndStanding(type, standing) {
-  return `${knowledgeTypeLabel(type)} · ${standingLabel(standing)}`;
+/** "you and Ben Okafor": the people a proposal waits on, the viewer as "you" and first; null for nobody. */
+export function waitingOnNames(members, viewerId) {
+  const names = (members ?? []).map(member => viewerId && member?.memberId === viewerId ? "you" : member?.name).filter(Boolean)
+    .sort((a, b) => Number(b === "you") - Number(a === "you"));
+  if (!names.length) return null;
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/** The threads a document came from, for its "From thread" line: each `{threadId, title, href,
+ * note}`, in the order the server lists them (proposed, revised, brought). `note` says how a
+ * thread contributed when it did not propose it ("revised", "brought in"). */
+export function documentThreads(threads) {
+  const notes = { revised: "revised", brought: "brought in" };
+  return (threads ?? []).filter(thread => thread?.threadId).map(thread => ({
+    threadId: thread.threadId,
+    title: thread.title || "Untitled thread",
+    href: `#thread=${encodeURIComponent(thread.threadId)}`,
+    note: notes[thread.role] ?? null,
+  }));
 }
 
 /** What Share says on a document: a proposal asks the person to review or decide it; anything

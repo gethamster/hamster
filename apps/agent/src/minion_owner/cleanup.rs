@@ -94,10 +94,12 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
         .context("allocation suffix exhausted")?
         .max(minimum);
     let next = format!("{base}-{number}");
-    ensure!(
-        super::placement::valid_name(&next),
-        "allocation name exceeds provider bounds"
-    );
+    if !super::placement::valid_name(&next) {
+        return Err(super::backoff::Exhausted(format!(
+            "allocation name exceeds provider bounds: {name} has no next name"
+        ))
+        .into());
+    }
     Ok(next)
 }
 

@@ -8,6 +8,7 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsNote, SettingsActions, SettingsRow, SettingsStatus } from './components/SettingsSection';
@@ -386,11 +387,13 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   function connectInstallations() {
     if (pending.current) return;
+    sendOnboardingEvent('github_setup_started', { orgId, projectId });
     const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <Button size="sm" variant="outline" role="link" nativeButton={false} disabled={busy}
+      onClick={() => sendOnboardingEvent('github_setup_started', { orgId, projectId })}
       render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>{projectId ? 'Install on GitHub' : 'Install GitHub app'}</Button>}
     {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={connectInstallations}>{projectId ? 'Connect installations' : 'Connect installed app'}</Button>}
     {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}

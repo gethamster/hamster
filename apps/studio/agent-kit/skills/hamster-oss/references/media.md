@@ -89,23 +89,124 @@ example Claude in Chrome), in a new tab.
 - The same rules apply: no secrets, tokens or other people's private messages in a
   screenshot. Crop to the relevant message.
 
+### Lightweight HTML surface mockups
+
+When showing before/after evidence for a surface change — such as a Slack card or thread
+layout, an MCP client card, or a static/copy UI change — where booting the full app or
+capturing a live external surface is not necessary, you can render a **basic self-contained
+HTML mockup** that faithfully represents the surface (for example, side-by-side before vs.
+after, or separate before/after views) and capture it to a **PNG** via headless Chrome or
+Playwright.
+
+- **Upload the PNG, not the HTML:** Hamster media accepts PNG, JPEG, WebP, and GIF, not raw
+  `.html` files. Capture the rendered mockup to PNG and upload it through `create media` as
+  usual. Keep temporary `.html` files out of git (for example in a temp directory or under
+  `.hamster-oss/`).
+- **Great for visual illustration:** use this to show before/after layout, copy, or
+  message-format changes (like Slack thread replies, parent cards, MCP client cards, or
+  static UI copy) without booting the full stack.
+- **Does not replace a live check:** a rendered HTML mockup complements — and never
+  replaces — a real live check when the change crosses a runtime boundary (database, auth,
+  live Slack API wire behavior, interactive wired UI), or when the developer specifically
+  asks for proof from a real external client (for example a live Slack workspace or an
+  external MCP client). Note in the caption or change description when an image is a
+  rendered mockup rather than a live capture.
+- **Never screenshot test runner output** (such as `cargo test` PNGs).
+
 ## Evidence on the change, at close-out
 
-After raising the change (step 4 of the skill), attach the chosen items to it. This
-reuses the uploaded items and uploads nothing again:
+Match the validation and evidence to what changed:
+
+### 1. Any visible UI change (including copy and labels)
+
+- Always attach a **before/after screenshot pair** (`&side=before` / `&side=after`, one
+  `&pair=<pair>`) and the **final state**, so wrapping, truncation and surrounding context
+  are visible. Take the before shot from the base branch if you did not keep one.
+- **Copy or static visual only:** a lightweight render is enough (frontend dev server,
+  component harness/Storybook, mocked state, an already-running slot, or a basic
+  self-contained HTML surface mockup captured to PNG — see
+  [Lightweight HTML surface mockups](#lightweight-html-surface-mockups)) — no need to boot
+  the full backend stack.
+- **Wired or interactive UI:** validate against the running stack.
+
+Attach screenshots already on the thread to the raised change without uploading again:
 
 `create media/<mediaId>/attachments?key=evidence-<mediaId>&target=change:<changeId>`
 
-- `<changeId>` is the change's id as the raise result or `read changes` gives it, for
-  example `submission:<id>`. The attachment records the change's head.
-- Attach the **final state**. For a UI change, also attach a **before/after pair**: the
-  same view before the change and after it, with `&side=before` / `&side=after` and one
-  `&pair=<pair>`. Take the before shot from the base branch if you did not keep one.
-- No uploads this session (`media: no`, or nothing was shared yet): create the items
-  now with `target=change:<changeId>`, which also puts them on the thread.
-- Mark the work file's close-out item "Evidence attached to the change" done. For a
-  change with nothing to show (no UI and no visible behavior), mark it done as
-  "Evidence attached to the change (nothing to show)".
+`<changeId>` is the change's id as the raise result or `read changes` gives it, for
+example `submission:<id>`. The attachment records the change's head. With no uploads this
+session (`media: no`, or nothing was shared yet), create the items directly with
+`target=change:<changeId>`, which also puts them on the thread.
+
+### 2. Backend and non-UI changes
+
+- **Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
+  prompts):** targeted unit/integration tests are enough. Put the exact command and pass
+  summary (plus a small before→after snippet if an output or contract changed) in the
+  change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
+  No terminal screenshots.
+- **Crosses a runtime boundary** (HTTP/MCP routes, auth/permissions, logging/stdout format,
+  DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync): **live-validate before
+  raising** — boot the compiled binary or local stack (e.g. scratch Postgres, Docker,
+  `cargo dev`, or a check fixture), exercise the real changed path (real HTTP/MCP/DB/proxy
+  calls), and capture the **real observed output** — a downstream surface screenshot if
+  visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
+  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload
+  on the thread/change (in the change description, a change comment
+  `create changes/<changeId>/comments?key=<key>`, or a [Result note](notes.md#result) on
+  the thread for heavy runs).
+  - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
+    already running", or "unit tests already cover this" are never valid reasons to skip
+    the live check.
+  - **Legitimately blocked:** only an external dependency that genuinely cannot be reached
+    or simulated locally (e.g. live GKE Cloud Logging ingestion, production Stripe/Zitadel
+    cluster secrets, external third-party SaaS callbacks). Even then, live-check the local
+    half first (compiled binary stdout, local DB tests, container/proxy config check) and
+    note only the truly unreachable external boundary under `Not checked here:`.
+  - Where a message-format or card-layout change is easier to read visually (such as Slack
+    cards/threads or MCP client cards), you can also attach a
+    [lightweight HTML surface mockup](#lightweight-html-surface-mockups) captured to PNG to
+    illustrate the before/after layout alongside — never in place of — the live check.
+
+### 3. Skill, agent-instruction, and onboarding-prompt changes
+
+Any change to a skill (`SKILL.md`, `references/*.md`), agent prompt, or agent-facing
+MCP/onboarding guide (`start.md`, `connect.signIn`, ontology/tool guidance) **must undergo
+a before-and-after multi-agent behavioral eval** as its verification:
+
+- **Unit or string tests are not enough:** they only prove the prompt text changed, not
+  that agents behave better.
+- **Run before vs. after across multiple real agents/models:** run the target scenario
+  against the base (**before**) instructions and the branch (**after**) instructions across
+  at least two real agents/models (for example Gemini, Claude, Codex) to confirm the
+  intended behavioral improvement and check for regressions.
+- **Attach the eval evidence before raising:** put the before/after behavioral eval summary
+  and key transcripts/excerpts on the thread (as a comment, or a
+  [Result note](notes.md#result) for full transcripts) and in the change description (or a
+  change comment). Even when a wording edit shows no observable behavioral difference,
+  record what the eval showed rather than treating it as "nothing to show".
+- **When multiple agents are blocked:** if the environment blocks running multiple agents,
+  state explicitly which agents ran, which were blocked, and why in the change description
+  ("Not checked here: …") or a change comment.
+
+### Guardrails
+
+- **Never screenshot test runner output** (for example `cargo test` PNGs) — keep test
+  results as text.
+- **Mockups illustrate; live checks prove runtime behavior:** a basic self-contained HTML
+  surface mockup captured to PNG is great for before/after layout, copy, or message-format
+  changes without booting the full stack, but it never replaces live validation across a
+  runtime boundary or an explicitly requested capture from a real external client.
+- **Never use "blocked" as an escape hatch:** an unstarted local service (Postgres,
+  Docker, local dev stack) or passing unit tests is **not** a blocker. Only when an
+  external dependency genuinely cannot be reached or simulated locally (e.g. live GKE Cloud
+  Logging, production cluster secrets, external third-party SaaS callbacks) — and **after**
+  live-checking the local half — state explicitly *what external boundary was not
+  live-checked and why* under `Not checked here:` instead of substituting unit-test
+  screenshots.
+
+Mark the work file's close-out item "Evidence attached to the change" done once the
+required screenshots or text evidence are on the change.
 
 Raising the branch again at a new head keeps the evidence; reviewers see it labelled
 with the head it was taken at. Attach a new final state when the UI changed since.

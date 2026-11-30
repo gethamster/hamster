@@ -129,6 +129,10 @@ fn copying(h: &mut Harness) -> String {
         requests: vec![],
         workspace_image_revision: Some("image-2".into()),
         create: None,
+        size: None,
+        step_up: false,
+        admission_started: None,
+        refused_targets: Vec::new(),
     });
     h.owner.store.put(&other, record).unwrap();
     other

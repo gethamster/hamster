@@ -66,11 +66,24 @@ pub(crate) async fn entries(
     project: Uuid,
     scope: &Scope,
 ) -> AppResult<(Vec<Entry>, usize)> {
+    // A placement for some targets reads only the items attached to one of them, each
+    // with all its attachments: checking access on every target in the project took a
+    // delivery sandbox's boot several seconds even when its thread had no media.
+    let (kinds, ids): (Vec<String>, Vec<String>) = match scope {
+        Scope::Project => (Vec::new(), Vec::new()),
+        Scope::Targets(targets) => targets
+            .iter()
+            .map(|target| (target.kind().to_owned(), target.id()))
+            .unzip(),
+    };
     let rows = sqlx::query(
-        "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL ORDER BY a.attached_at,a.id",
+        "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND (NOT $3 OR a.media_id IN (SELECT t.media_id FROM media_attachments t JOIN unnest($4::text[],$5::text[]) AS s(kind,id) ON t.target_kind=s.kind AND t.target_id=s.id WHERE t.removed_at IS NULL)) ORDER BY a.attached_at,a.id",
     )
     .bind(org)
     .bind(project)
+    .bind(matches!(scope, Scope::Targets(_)))
+    .bind(&kinds)
+    .bind(&ids)
     .fetch_all(&state.pool)
     .await?;
     let mut allowed: BTreeMap<String, bool> = BTreeMap::new();

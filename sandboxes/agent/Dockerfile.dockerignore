@@ -1,6 +1,7 @@
 *
 !packages/identity
 !apps/agent
+!apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md
 **/.git
 **/target
 **/.adam

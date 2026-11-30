@@ -27,17 +27,62 @@
     {
       "id": "check-for-overlapping-work",
       "label": "Check overlap",
-      "title": "Before coding, the agent checks for overlapping work",
+      "title": "Before coding, the agent checks for overlapping work by meaning",
       "who": "Priya",
       "screens": [
         {
-          "missing": "The agent reads threads by words, open changes and open proposals for the same idea, and stops if someone is actively on it."
+          "missing": "The overlap search names every thread on the same idea, judged by meaning: open threads (also those built only in a local session), the decisions on them and the local sessions joined to them, each with its owner and state."
         }
       ],
       "given": "Priya asks her coding agent to start a larger feature on a branch",
-      "when": "the agent runs the overlap check",
-      "then": "it lists matching threads by words, open changes in only the open states, and open proposals, and tells Priya whether anyone is on the idea",
-      "falsifier": "The check needs every thread or change read and filtered by the agent, or misses an open change for the idea"
+      "when": "the agent runs the overlap check with the idea's title and what it changes",
+      "then": "it lists each thread on the same idea with its owner, state, sessions and why, even when the titles share few words, and stops until Priya says to go ahead together or drop it",
+      "falsifier": "A thread on the same idea in other words is missed, a thread built only in a local session or its decision is invisible, or the check needs every word of the title to match"
+    },
+    {
+      "id": "chief-names-the-thread-to-join",
+      "label": "Chief pauses",
+      "title": "Chief opens no duplicate: it names the thread to join",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When Chief's overlap check finds the idea on an open thread, it opens nothing and answers with that thread, its owner and its state; it opens a new thread only when Priya says the work is separate."
+        }
+      ],
+      "given": "A teammate's thread on the same idea is open, built in their local session, with a decision on it",
+      "when": "Priya asks Chief to open a thread for her idea in other words",
+      "then": "Chief opens nothing and names the teammate's thread, owner and state, offering to join it; when Priya says the work is separate, it opens her thread",
+      "falsifier": "Chief opens a second thread for the same idea without a word about the first"
+    },
+    {
+      "id": "both-owners-hear-of-an-overlap",
+      "label": "Both hear",
+      "title": "When two threads overlap, both owners hear of it on their threads",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The first time two threads are found to overlap, each thread shows one line naming the other, addressed to both owners and the sessions on them."
+        }
+      ],
+      "given": "Two threads on the same idea, each with a local session",
+      "when": "a thread opens or a session joins and the check finds the other thread",
+      "then": "each thread shows one line \"This thread overlaps …\" and both owners hear of it within minutes; joining again adds nothing",
+      "falsifier": "Only one owner hears, the overlap shows only after a merge, or it repeats on every join"
+    },
+    {
+      "id": "edits-wait-for-a-join",
+      "label": "Join before code",
+      "title": "The coding agent cannot edit code before it joins a thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "In Claude Code, Codex, Cursor and Antigravity the kit's pre-edit hook refuses a code edit until the work file says joined: yes or scale: small, saying how to get there."
+        }
+      ],
+      "given": "Priya's checkout belongs to the team's project and her session has not joined a thread",
+      "when": "her coding agent tries to edit a file",
+      "then": "the edit is refused with the reason: run the overlap check and join the idea's thread, or mark the work small; after either, the edit goes through, and the hook never runs inside delivery",
+      "falsifier": "Code is edited before a join in any supported client, the refusal does not say how to proceed, or a small fix is blocked"
     },
     {
       "id": "find-and-join-the-ideas-thread",
@@ -93,6 +138,21 @@
       "when": "her agent finds it by words and, with her yes, joins it naming the repository and branch",
       "then": "the thread lists Priya as a participant working from a local session on that branch, with no new authority and no delivery started",
       "falsifier": "The thread is not found by its words, joining starts delivery or grants authority, or the thread does not show her local session"
+    },
+    {
+      "id": "a-join-shows-at-once",
+      "label": "Join shows",
+      "title": "A session's join shows on the thread at once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The thread timeline shows \"Priya joined from a local session on …\" at the time she joined, and followers hear of it then, not with her first action."
+        }
+      ],
+      "given": "Priya's session joins the idea's thread",
+      "when": "a teammate reads the thread",
+      "then": "the join is its own line at the time she joined, and the thread's followers hear of it at once",
+      "falsifier": "The join only shows later, merged into her first comment or change"
     },
     {
       "id": "ask-chief-for-a-thread-without-delivery",
@@ -414,6 +474,85 @@
       "falsifier": "Either change shows the thread's name as its title, the two read the same, or a description is missing where it was given"
     },
     {
+      "id": "changes-at-one-commit-keep-their-own-names",
+      "label": "Shared commit names",
+      "title": "Two changes at the same commit each show their own title, description and who merged it",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:941bac2f-e37b-89b5-9f8e-317a9d504f1b",
+                "provider": "our_git",
+                "title": "Count items in a saved cart",
+                "threadTitle": "Saved cart count",
+                "description": "Count items in a saved cart.\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-count",
+                "baseBranch": "main",
+                "headSha": "35c83cb62df1",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "merged",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:8d131f3d-2f6d-8fc3-b04c-0e559557101f",
+                "provider": "our_git",
+                "title": "Count items in a saved cart (again)",
+                "threadTitle": "Saved cart count",
+                "description": "Count items in a saved cart (again).\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-count-again",
+                "baseBranch": "main",
+                "headSha": "35c83cb62df1",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "merged",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:cae1df87-8850-88c6-b796-60d3633ad857",
+                "provider": "our_git",
+                "title": "Change the saved cart wording",
+                "threadTitle": "Saved cart count",
+                "description": "Change the saved cart wording.\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-wording",
+                "baseBranch": "main",
+                "headSha": "0039d99ce732",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "rejected",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya raised the same commit on the Saved carts thread twice, as two changes with their own titles; Lena approved the second, and the first was recorded merged by itself because its work was then on main",
+      "when": "Lena opens the thread and her bot reads it",
+      "then": "each change shows its own title and description on the thread page's side panel and timeline and over MCP; only the change Lena approved names her as its merger, and the one that merged by itself names nobody",
+      "falsifier": "Both changes show the same title or description, or the change that merged by itself names Lena as its merger"
+    },
+    {
       "id": "a-merge-shows-merged-at-once",
       "label": "Merged at once",
       "title": "Approve and merge shows the change Merged without a refresh",
@@ -593,6 +732,72 @@
       "when": "Lena presses Approve and merge in Releases › Changes, or her bot approves the change at its head",
       "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them, push and raise it again",
       "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
+    },
+    {
+      "id": "a-change-already-on-main-reads-merged",
+      "label": "Already on main",
+      "title": "A change whose work is already on main reads Merged and leaves the list by itself",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:6",
+            "branch": "priya/saved-cart-count",
+            "headSha": "86ad0d874def82c09633c9b7e5fb9d01e2f13374",
+            "baseSha": "9d72b0c763d12086c2105fe5c85403f615b66d32",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "state": "merged"
+          }
+        }
+      ],
+      "given": "Priya's change is open on the idea's thread, pending or held, and its exact work then reaches main another way: through a second change of the same work, or a merge outside Hamster",
+      "when": "nobody acts on the first change",
+      "then": "within about half a minute the first change reads Merged, offers no Approve and merge or Reject and no blocker, and leaves Needs attention and the open changes, in Releases and over MCP. An approved change whose work main already holds is recorded Merged, not held. A change whose work is not on main stays open",
+      "falsifier": "The change stays Awaiting approval or held with \"The base branch moved after this change was accepted\"; it stays in Needs attention; rejecting it is refused as already merged while it still reads open; or a change whose work is not on main reads Merged"
+    },
+    {
+      "id": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+      "label": "Changes ended",
+      "title": "A thread whose changes were all merged or rejected no longer says a change waits for review",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-table",
+          "data": {
+            "groups": [
+              {
+                "label": "",
+                "rows": [
+                  {
+                    "id": "t1",
+                    "title": "Saved cart count",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-30T21:45:00Z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's thread has three changes: one merged, one rejected, and one whose exact work reached main through the merged one",
+      "when": "nobody acts on the third change",
+      "then": "that change reads Merged by itself, and the thread leaves Needs you: its attention no longer says \"A change waits for review\" in the thread list, on the thread page or over MCP. While any change is still pending, the thread keeps asking for a review",
+      "falsifier": "The thread stays Needs you with \"A change waits for review\" after every change is merged or rejected; or it stops asking while a change is still pending"
     },
     {
       "id": "releases-reads-like-the-thread-page",
@@ -2265,40 +2470,6 @@
         }
       },
       {
-        "step": "check-for-overlapping-work",
-        "title": "threads?q= finds the idea's thread; open changes list only the open states, now with a raised change",
-        "who": "Priya",
-        "given": "A local cargo dev stack with a thread seeded by the operator command and one change raised on it",
-        "when": "the harness runs the skill's overlap reads",
-        "then": "read threads?q=saved carts returned the seeded thread under result and a nonsense query returned none; read changes?state=available,pending,held&limit=10 listed only the pending raised change with its threadId and branch; state=merged excluded it and limit=1 capped the list",
-        "screens": [
-          {
-            "wireframe": {
-              "page": "MCP exchange",
-              "by": "live-eval harness",
-              "title": "Overlap check",
-              "elements": [
-                "read threads?q=saved carts → result [Saved carts keep one cart per member]",
-                "read changes?state=available,pending,held&limit=10 → [submission:… pending e2e/raise-… threadId …]",
-                "read changes?state=merged → no pending change"
-              ],
-              "actions": [
-                "read threads",
-                "read changes"
-              ]
-            }
-          }
-        ],
-        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
-        "departs": null,
-        "recorded": {
-          "at": "2026-11-20",
-          "on": "test instance",
-          "build": "oss-system 24f6e970"
-        },
-        "note": "An earlier run on oss-system 65d7f037 had no changes to filter; that run's departure no longer holds."
-      },
-      {
         "step": "find-and-join-the-ideas-thread",
         "title": "Joining lists the member as participant with a local-session record; the thread page shows it under Who is involved",
         "who": "Priya",
@@ -3615,6 +3786,45 @@
         }
       },
       {
+        "step": "a-change-already-on-main-reads-merged",
+        "title": "A raised change whose exact head landed through a second change read Merged 15 seconds later, with nobody acting on it, and left the open changes",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "0acb49ea-cde1-8d71-bc74-83219aee8ff7",
+              "repository": "landed-demo",
+              "baseBranch": "main",
+              "threadId": "c12803c7-7f85-4e47-89b1-650bd650b778",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:81f9ff33-4ece-8585-9e71-4085b6d6d22d",
+              "branch": "priya/saved-cart-count",
+              "headSha": "86ad0d874def",
+              "baseSha": null,
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "state": "merged"
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 4, no sandboxes) with a thread seeded by the operator command. Over the MCP the founder created the Our Git repository landed-demo; one commit was pushed as two branches, priya/saved-cart-count and priya/saved-cart-count-again",
+        "when": "the founder raised both branches as changes on the thread over MCP at the same head, then approved the second over MCP (update changes/<changeId>/approval at its head) and left the first alone",
+        "then": "the second change read merged within seconds. 15.4 seconds later read changes/<changeId> gave the first change merged, with no blockers, canApprove false and canReject false, and changes?state=available,pending,held no longer listed it. Releases › Changes showed both changes Merged, in light, dark and at 390 px. Before this fix the same head left the first change open, and an approved change whose head main already held was recorded held (shown by the Studio test on main)",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded with the operator command, not opened by Chief. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes, and branches were pushed with the slot's Source token. Only the build with the fix ran live; the before case is the Studio test run against main's merge step and Source pass. Screenshots: light, dark and 390 px of the merged change",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system ddb8496e"
+        }
+      },
+      {
         "step": "a-record-thread-waits-for-nobody",
         "title": "A record thread reads In progress while a local session works on it, Open while nobody does, and Needs you only with a proposal to decide",
         "who": "Priya",
@@ -4065,6 +4275,288 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system b286b70b"
+        }
+      },
+      {
+        "step": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+        "title": "Three changes on one thread: after one was rejected and one merged, the third read Merged 6 seconds later and the thread went from Needs you to In progress",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "thread-table",
+            "data": {
+              "groups": [
+                {
+                  "label": "",
+                  "rows": [
+                    {
+                      "id": "t1",
+                      "title": "Saved cart count",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-30T21:45:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 5, no sandboxes) with a thread seeded in the slot database. The founder raised three pushed Our Git branches on it over MCP: two at the same commit (priya/cart-count, priya/cart-count-again) and one other (priya/cart-wording). The thread read Needs you, \"A change waits for review\", in the list and over MCP",
+        "when": "the founder rejected the wording change over MCP, then approved priya/cart-count-again over MCP and left priya/cart-count alone",
+        "then": "after the rejection the thread still read Needs you, because two changes were open. 6.3 seconds after the approval, read changes/<changeId> gave priya/cart-count merged with no blockers and no Approve or Reject. read threads/<threadId> then gave attention In progress with no waitingFor, and the thread list showed In progress with no \"A change waits for review\", in light, dark and at 390 px",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief, so it has no delivery work and reads In progress rather than Done once nothing is open. The repository's connection was marked active and selected in the slot database, because its credential store needs sandboxes. The thread page lists the change that merged by itself under the title of the change that merged it",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system c5638768"
+        }
+      },
+      {
+        "step": "changes-at-one-commit-keep-their-own-names",
+        "title": "Two changes raised at the same commit each kept their own title on the thread page after one merged the other's work",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-list",
+            "data": {
+              "changes": [
+                {
+                  "id": "submission:941bac2f-e37b-89b5-9f8e-317a9d504f1b",
+                  "provider": "our_git",
+                  "title": "Count items in a saved cart",
+                  "threadTitle": "Saved cart count",
+                  "description": "Count items in a saved cart.\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-count",
+                  "baseBranch": "main",
+                  "headSha": "35c83cb62df1",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:8d131f3d-2f6d-8fc3-b04c-0e559557101f",
+                  "provider": "our_git",
+                  "title": "Count items in a saved cart (again)",
+                  "threadTitle": "Saved cart count",
+                  "description": "Count items in a saved cart (again).\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-count-again",
+                  "baseBranch": "main",
+                  "headSha": "35c83cb62df1",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:cae1df87-8850-88c6-b796-60d3633ad857",
+                  "provider": "our_git",
+                  "title": "Change the saved cart wording",
+                  "threadTitle": "Saved cart count",
+                  "description": "Change the saved cart wording.\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-wording",
+                  "baseBranch": "main",
+                  "headSha": "0039d99ce732",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "rejected",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 5, no sandboxes) with a thread on which the founder had raised priya/cart-count and priya/cart-count-again at the same commit, and priya/cart-wording; the second was approved, the first was recorded merged by itself, and the third was rejected",
+        "when": "the founder opens the thread page and reads the thread over MCP",
+        "then": "the thread's side panel and timeline showed \"Count items in a saved cart\", \"Count items in a saved cart (again)\" and \"Change the saved cart wording\", each with its own description; the change that merged by itself read \"Merged\" with no one named, and the approved one \"Local founder merged\". read threads/<threadId> gave each change its own subject, and approvedBy only on the approved one. On the build before the fix, both merged rows read \"Count items in a saved cart (again)\" and both said \"Local founder merged\"",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief, and the changes were raised over MCP from branches pushed with the slot's Source token. The before case is the earlier run on the same thread at main before this fix. Screenshots: light, dark and 390 px of the thread page",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 80a8f895"
+        }
+      },
+      {
+        "step": "check-for-overlapping-work",
+        "title": "The overlap search names the founder's thread from the teammate's idea in other words",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Overlap check",
+              "elements": [
+                "search threads/overlaps “Slack decision cards and Knowledge show the decision's thread…” → overlaps [Every knowledge document links to the thread it came from · Local founder · in progress in a local session · maxtuzz/knowledge-doc-thread]",
+                "matchedBy words (this stack has no decision model)"
+              ],
+              "actions": [
+                "search threads/overlaps"
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack where the founder's record thread \"Every knowledge document links to the thread it came from\" has a joined local session and a proposed decision",
+        "when": "the teammate's agent runs the overlap search with last night's second title and what it changes",
+        "then": "the search named the founder's thread with its owner, state and session; with no decision model on the stack the word fallback matched it. A first run on the same stack recalled nothing because every word was \"common\" in a one-thread project, which the smoothed weights fixed",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": "Judged on words, not meaning: the stack has no decision model key, so the model path was not exercised live",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "chief-names-the-thread-to-join",
+        "title": "Chief opens no duplicate thread and asks to join the existing one or open a separate one",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Chief asks",
+              "elements": [
+                "Teammate's agent → Chief: Open a thread titled “Slack decision cards and Knowledge show …” with no delivery",
+                "Chief: Join “Every knowledge document links to the thread it came from” or open a separate thread? (owner, state, session and proposed decision named)",
+                "Options: Join existing thread · Open separate thread · Hold off for now"
+              ],
+              "actions": [
+                "create discovery",
+                "update discovery/<id>/requests/<id>?option=separate"
+              ]
+            }
+          }
+        ],
+        "given": "The same stack, with the founder's thread open",
+        "when": "the teammate's agent asks Chief to open a thread for the overlapping idea, then answers Open separate thread",
+        "then": "Chief started no thread until the answer; after it, Chief opened the teammate's thread and said it was opened separately from the founder's thread, naming its owner",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "both-owners-hear-of-an-overlap",
+        "title": "Both threads show one overlap line, addressed to both people",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Thread conversations",
+              "elements": [
+                "Founder's thread: This thread overlaps “Slack decision cards and Knowledge show …”: the people on both threads were told … · Open thread",
+                "Teammate's thread: This thread overlaps “Every knowledge document links to the thread it came from” …",
+                "Both entries addressed to Local founder and Demo teammate; joining again added none"
+              ],
+              "actions": [
+                "create threads/<id>/participants",
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "The two threads, each with a local session",
+        "when": "the teammate's session joins its thread, then joins again",
+        "then": "each thread recorded one overlap entry addressed to both people, the founder's Studio thread page shows the line with Open thread in light, dark and phone width, and the second join added nothing",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "a-join-shows-at-once",
+        "title": "A join is its own timeline line at once",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Thread conversation",
+              "elements": [
+                "Local founder joined from a local session on oss-system maxtuzz/knowledge-doc-thread",
+                "Local founder proposed a decision · A knowledge document names the threads …"
+              ],
+              "actions": [
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "The founder's session joined the thread and then proposed a decision on it",
+        "when": "anyone reads the thread",
+        "then": "the join is its own line at the time of joining, before the decision, in Studio and over MCP",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "edits-wait-for-a-join",
+        "title": "Claude Code refuses an edit in a checkout that has not joined a thread",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Coding agent",
+              "elements": [
+                "claude -p “Create NOTES-claude-check.txt …” in a fresh checkout with no work file",
+                "The edit was refused; the agent offered to run the overlap check or mark the work small, and no file was written",
+                "Cursor and Antigravity hook commands, run as the clients run them: permission deny / decision deny with the same reason; allowed after scale: small"
+              ],
+              "actions": [
+                "PreToolUse",
+                "preToolUse"
+              ]
+            }
+          }
+        ],
+        "given": "A fresh checkout of oss-system on this branch with no .hamster-oss work file",
+        "when": "a real Claude Code session is asked to create a file, and the repository's Cursor and Antigravity hook commands run with each client's payload",
+        "then": "Claude Code's edit was refused and the file was not written; the Cursor and Antigravity commands returned their deny shapes with the reason, and allowed the edit once the work file said scale: small",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": "Cursor itself was not run: its CLI needs a fresh sign-in on this Mac; Antigravity is not installed here",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
         }
       }
     ]

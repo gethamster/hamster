@@ -32,7 +32,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
-import { filterByOwner, filterThreads, sortThreads } from "./threads.mjs";
+import { filterByOwner, filterThreads, sortThreads, threadRoute } from "./threads.mjs";
 import { ApiError, request, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
@@ -145,7 +145,7 @@ function WorkspaceApp() {
   const [nudged,setNudged] = useState<ReadonlySet<string>>(new Set());
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
-  const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
+  const [selected,setSelected] = useState<string|null>(()=>threadRoute(window.location.hash).thread);
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
@@ -203,7 +203,10 @@ function WorkspaceApp() {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
-  const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
+  const [recordTarget,setRecordTarget] = useState<PinTarget|null>(()=>{
+    const { thread, doc } = threadRoute(window.location.hash);
+    return thread && doc ? { section: "Artifacts", threadId: thread, id: doc, title: "" } : null;
+  });
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
   useEffect(()=>{
@@ -296,7 +299,10 @@ function WorkspaceApp() {
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
-      setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
+      const nextThread = threadRoute(window.location.hash);
+      setSelected(nextThread.thread);
+      setRecordTarget(nextThread.thread && nextThread.doc ? { section: "Artifacts", threadId: nextThread.thread, id: nextThread.doc, title: "" } : null);
+      setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
@@ -618,7 +624,7 @@ function WorkspaceApp() {
               />
               </ThreadScopeContext.Provider>
             ) : (
-              <LoadingPulse label="Loading thread…" />
+              <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>
             )}
           </section>
         )}

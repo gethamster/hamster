@@ -10,7 +10,13 @@ export type ModelSettingsConnection = ProviderConnection & { usable: boolean; un
 /** What the Decisions job offers: the platform choice, the instance connections that can serve a decision model, and the models. */
 export type DecisionOptions = { platformConnectionId: string; connections: (ModelSettingsConnection & { billed?: boolean })[]; models: { id: string; name: string; libraryId: string }[] };
 export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptions; connections: ModelSettingsConnection[]; unusable: UnusableConnection[]; canManageInstance: boolean; installationDefault: (EffectiveModel & { source: 'installation' }) | null;
-  reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions> };
+  reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions>;
+  /** The member's preferred coding agent; null is automatic. */
+  codingAgent: CodingAgent | null };
+/** The coding agents a thread's delivery can use, by the library id of the subscription that connects each. */
+export type CodingAgent = 'claude' | 'codex' | 'cursor';
+export const codingAgents: { id: CodingAgent; libraryId: string; name: string }[] = [
+  { id: 'claude', libraryId: 'claude-code', name: 'Claude Code' }, { id: 'codex', libraryId: 'codex', name: 'Codex' }, { id: 'cursor', libraryId: 'cursor', name: 'Cursor' }];
 export type AvailableModel = { id: string; name: string; contextWindowTokens?: number };
 /** How much a model reasons before it answers, in the provider index's own words. */
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -53,6 +59,15 @@ export function saveModelDefault(scope: ProviderScope, role: ModelRole, connecti
 /** Sets the scope's Discovery reasoning; an empty effort returns to the model's own default. */
 export function saveReasoning(scope: ProviderScope, effort: ReasoningEffort | '') {
   return post('/api/v1/models/reasoning', {scope,role:'discovery',effort:effort||null});
+}
+/** The coding agents the member has connected: active coding subscriptions. */
+export async function loadConnectedCodingAgents(signal?: AbortSignal) {
+  const { connections } = await request<{ connections: { libraryId: string; state: string }[] }>('/api/v1/providers', { signal });
+  return codingAgents.filter(agent => connections.some(item => item.libraryId === agent.libraryId && item.state === 'active'));
+}
+/** Sets the coding agent threads use unless a request names another; null is automatic. */
+export function saveCodingAgent(codingAgent: CodingAgent | null) {
+  return post('/api/v1/models/coding-agent', { codingAgent });
 }
 export function loadModelCatalog(connectionId: string, signal?: AbortSignal) {
   return request<{models:AvailableModel[]}>(`/api/v1/models/catalog?connectionId=${encodeURIComponent(connectionId)}`, {signal});

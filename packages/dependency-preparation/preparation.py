@@ -668,10 +668,27 @@ def restore(repository, runtime, manifest, archive, sandbox='/sandbox', timeout=
         return {'status': 'reused', 'fingerprint': descriptor['fingerprint'], 'files': count, 'bytes': total}
 
 
+def restored_before(status_file):
+    """Builds this sandbox's disk already holds, by build ID, from its last boot's status.
+
+    A woken sandbox keeps its disk, so a build restored then is still in place: restoring
+    it again only verifies and unpacks the same archive (seconds on every wake). The file is
+    the sandbox's own; a wrong one can only skip a restore, which the package manager
+    then makes up by installing normally."""
+    try:
+        status = read_json(status_file)
+        return {item['build_id']: item for item in status.get('preparations', [])
+                if isinstance(item, dict) and item.get('status') == 'reused'
+                and re.fullmatch(r'[0-9a-f]{64}', str(item.get('build_id', '')))}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def restore_boot(boot, sandbox='/sandbox'):
     """Consume only owner-staged artifacts before any thread coding process starts."""
     boot, sandbox = Path(boot), Path(sandbox)
     status_file = sandbox / '.system-minion/dependency-preparation.json'
+    previous = restored_before(status_file)
     results = []
     try:
         index_path = boot / 'index.json'
@@ -709,6 +726,10 @@ def restore_boot(boot, sandbox='/sandbox'):
                 full_name = repository if isinstance(repository, str) else repository.get('fullName', repository.get('full_name', ''))
                 if full_name.rsplit('/', 1)[-1] != runtime['repository_name']:
                     raise ValueError('Dependency artifact targets another repository')
+                kept = previous.get(build_id)
+                if kept and kept.get('fingerprint') == request['fingerprint']:
+                    results.append({**kept, 'kept': True})
+                    continue
                 directory = boot / build_id
                 if directory.is_symlink() or not directory.resolve().is_relative_to(boot.resolve()):
                     raise ValueError('Dependency staging directory escapes the owner boot')

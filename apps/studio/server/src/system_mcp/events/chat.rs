@@ -1,8 +1,9 @@
 //! Direct-message prompts for linked chat members (`crate::chat::prompts`).
 //!
 //! A linked member's chat connection (`chat_links.connection_id`) holds one `chat`-origin
-//! subscription per event while its app has prompts on and the member did not opt out. The
-//! sweep reads those subscriptions like any other, with the member's own access, and hands each
+//! subscription per event while that person left prompts on. The organization's
+//! direct-message switch is not a gate. The sweep reads those subscriptions like any other,
+//! with the member's own access, and hands each
 //! event to the chat core instead of a webhook. Each sweep first makes the rows match: it adds
 //! the missing ones and deletes the ones that no longer qualify (prompts turned off, opted out,
 //! link ended, connection ended). A new one starts as an events/subscribe subscription does,
@@ -31,9 +32,8 @@ const EVENTS: [&str; 5] = [
 /// The column is required and shaped like a webhook's; nothing signs with it.
 const SECRET: &str = "whsec_unused-chat-direct-message-prompts";
 
-/// The connections that should hold chat subscriptions: a live link that direct messages reach
-/// (the app's prompts on, or the member chose Slack for their updates; the member did not opt
-/// out), and a live connection.
+/// The connections that should hold chat subscriptions: a live link whose person left prompts
+/// on, and a live connection. A Slack profile of `none` drops the event in `prompts::record`.
 fn eligible() -> String {
     format!(
         "SELECT l.connection_id FROM chat_links l \

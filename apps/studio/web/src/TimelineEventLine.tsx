@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
+import { Box, CircleCheck, Copy, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -11,6 +11,8 @@ import { ClampedText } from "./components/MessageAbout";
 import { plainLines } from "./change-title.mjs";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { StatusRegion } from "./components/StatusRegion";
 
 const ICONS = {
   origin: MessagesSquare, person: UserPlus, sandbox: Box, result: CircleCheck, knowledge: FileText, question: MessageCircleQuestion, conversation: MessageSquare,
@@ -18,6 +20,7 @@ const ICONS = {
 /** A conversation entry's own icon, by what happened. */
 const ENTRY_ICONS: Record<string, typeof Box> = {
   participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, shared: Share2, decision: FileText,
+  overlap: Copy,
 };
 
 /**
@@ -41,6 +44,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
           {event.kind === "conversation" && event.artifactId && <> · {link("View changes", event.artifactId)}</>}
+          {event.kind === "conversation" && !event.artifactId && event.href && <> · {link("Open thread", null, event.href)}</>}
           {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
         {/* A join merged into this, their first action on the thread. */}
@@ -128,23 +132,53 @@ function ResultDetail({ event }: { event: Extract<TimelineEvent, { kind: "result
   </EvidenceDisclosure>;
 }
 
+/** A subtle inset surface shared by the Chief conversation transcript and its loading skeleton. */
+const CONVERSATION_PANEL = "rounded-panel border border-border bg-surface-subtle px-3.5 py-3";
+
 /** The conversation with Chief that opened the thread, read only when the reader opens it. */
 function OriginConversation({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
-  return <EvidenceDisclosure label="Show the conversation" onOpenChange={setOpen}>
+  return <EvidenceDisclosure label={open ? "Hide the conversation" : "Show the conversation"} onOpenChange={setOpen}>
     {open && <ConversationTranscript id={id} />}
   </EvidenceDisclosure>;
 }
 
 function ConversationTranscript({ id }: { id: string }) {
-  const { messages, refusal } = useAgentConversation(id);
-  if (refusal) return <p>{refusal}</p>;
+  const { messages, loaded, refusal } = useAgentConversation(id);
+  if (refusal) {
+    return <div className={CONVERSATION_PANEL}>
+      <p role="alert" className="m-0 text-sm text-muted-foreground">{refusal}</p>
+    </div>;
+  }
   const shown = messages.filter(message => message.text.trim() && (message.role === "user" || message.role === "assistant"));
-  if (!shown.length) return <p>Loading the conversation…</p>;
-  return <ol className="m-0 grid list-none gap-3 p-0 text-foreground" aria-label="Conversation with Chief">
-    {shown.map(message => <li key={message.id}>
-      <span className="block text-xs font-medium text-muted-foreground uppercase">{message.role === "assistant" ? "Chief" : message.author || "You"}</span>
-      <MarkdownView compact frontmatter={false} content={message.text} />
-    </li>)}
-  </ol>;
+  if (!loaded && !shown.length) {
+    return <div className={CONVERSATION_PANEL} data-slot="conversation-skeleton" aria-busy="true">
+      <StatusRegion className="sr-only">Loading the conversation…</StatusRegion>
+      <div aria-hidden="true" className="grid gap-3">
+        <div className="grid gap-1.5">
+          <Skeleton className="h-3 w-12 rounded-sm" />
+          <Skeleton className="h-4 w-5/6" />
+          <Skeleton className="h-4 w-2/5" />
+        </div>
+        <div className="grid gap-1.5">
+          <Skeleton className="h-3 w-10 rounded-sm" />
+          <Skeleton className="h-4 w-11/12" />
+          <Skeleton className="h-4 w-3/5" />
+        </div>
+      </div>
+    </div>;
+  }
+  if (!shown.length) {
+    return <div className={CONVERSATION_PANEL}>
+      <p className="m-0 text-sm text-muted-foreground">No messages in this conversation yet.</p>
+    </div>;
+  }
+  return <div className={CONVERSATION_PANEL}>
+    <ol className="m-0 grid list-none gap-3 p-0 text-foreground" aria-label="Conversation with Chief">
+      {shown.map(message => <li key={message.id} className="grid gap-0.5">
+        <span className="block text-xs font-medium text-muted-foreground uppercase">{message.role === "assistant" ? "Chief" : message.author || "You"}</span>
+        <MarkdownView compact frontmatter={false} content={message.text} />
+      </li>)}
+    </ol>
+  </div>;
 }

@@ -89,10 +89,64 @@ pub(super) async fn create(
     Path(org): Path<Uuid>,
     Json(input): Json<ProjectInput>,
 ) -> AppResult<Json<Value>> {
+    studio_core::onboarding::record_actor(Some(u.user_id), Some(org));
     let mut tx = s.pool.begin().await?;
-    let result = create_project_in_tx(&s, &mut tx, u.user_id, org, input).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+    let prior_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM projects WHERE org_id=$1 AND archived_at IS NULL",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(0);
+    let is_first_project = prior_count == 0;
+    let result = create_project_in_tx(&s, &mut tx, u.user_id, org, input).await;
+    match result {
+        Ok(value) => {
+            tx.commit().await?;
+            let project_id = value["id"].as_str().unwrap_or("");
+            tracing::info!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.project_created",
+                channel = "browser",
+                user_id = %u.user_id,
+                org_id = %org,
+                project_id = %project_id,
+                is_first_project,
+                outcome = "ok",
+                "project created"
+            );
+            Ok(Json(value))
+        }
+        Err(error) => {
+            let (outcome, error_code) = studio_core::onboarding::classify_error(&error);
+            if outcome == "error" {
+                tracing::error!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.project_created",
+                    channel = "browser",
+                    user_id = %u.user_id,
+                    org_id = %org,
+                    is_first_project,
+                    outcome,
+                    error_code,
+                    "project creation failed"
+                );
+            } else {
+                tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.project_created",
+                    channel = "browser",
+                    user_id = %u.user_id,
+                    org_id = %org,
+                    is_first_project,
+                    outcome,
+                    error_code,
+                    "project creation rejected"
+                );
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Shared owning operation; the caller controls the transaction and receipt.

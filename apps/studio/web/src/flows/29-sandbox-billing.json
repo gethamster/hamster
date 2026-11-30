@@ -1,0 +1,600 @@
+{
+  "id": "sandbox-billing",
+  "title": "Delivery sandbox time is billed by use",
+  "story": "Lena runs a hosted Hamster OSS instance. Before a delivery runs she sees what each sandbox size costs an hour without and with Docker; while it runs her thread shows what its sandbox has cost so far; the account site records every sandbox and, once Hamster switches charging on, takes each minute from her credits. A Standalone install never bills.",
+  "done": {
+    "given": "Lena is an admin of a hosted instance with prepaid credits, and her project's delivery sandboxes run with and without Docker",
+    "when": "she checks prices, a delivery runs, and Hamster later switches sandbox charging on",
+    "then": "Settings > Delivery and her bot show each size's hourly price without and with Docker, the thread shows its sandbox's cost so far as an estimate, nothing is charged while charging is off, and once it is on each minute after that is taken from her credits at the size and Docker rate; a Standalone install shows “Not billed”",
+    "falsifier": "A price or bill line says Kata, a sandbox is charged while charging is off, switching on charges time from before it was on, a with-Docker sandbox is charged at the without-Docker rate, or a Standalone install shows a price"
+  },
+  "steps": [
+    {
+      "id": "see-what-each-sandbox-size-costs",
+      "label": "Prices",
+      "title": "Lena sees what each sandbox size costs an hour, without and with Docker",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Settings > Delivery and the bot’s delivery read list each offered size’s hourly price without and with Docker, and say sandbox time is not charged yet."
+        }
+      ],
+      "given": "Lena is an admin of a hosted instance whose account site has not switched sandbox charging on",
+      "when": "she asks her bot what sandboxes cost, or opens Settings > Delivery",
+      "then": "each size the instance offers has an hourly price without Docker and with Docker, read from the account site's current prices, and both say sandbox time is not charged yet",
+      "falsifier": "A price says Kata, a size the instance does not offer is listed, the prices differ from the account site's, or nothing says charging has not started"
+    },
+    {
+      "id": "the-thread-shows-its-sandbox-cost",
+      "label": "Cost so far",
+      "title": "The thread shows what its sandbox has cost so far",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e70",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "In progress",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": null,
+              "previews": [],
+              "spend": {
+                "billedUsd": 0.0043,
+                "modelUsd": 0.0043,
+                "sandboxUsd": 0.32,
+                "sandboxCharging": false,
+                "sandboxPricesCurrent": true,
+                "tokens": 28493,
+                "sandboxSeconds": 3600
+              }
+            }
+          }
+        }
+      ],
+      "given": "Lena's delivery has run for an hour in a Standard sandbox without Docker",
+      "when": "she opens the thread, or her bot reads it",
+      "then": "the thread shows the sandbox's cost so far at its recorded size and Docker state, marked “not charged yet” while charging is off and left out of the cost on her bill",
+      "falsifier": "The cost uses one fixed size, a with-Docker sandbox is priced without Docker, or sandbox time is counted on the bill while charging is off"
+    },
+    {
+      "id": "nothing-is-charged-until-charging-is-on",
+      "label": "Not charged",
+      "title": "The account site records each sandbox but charges nothing while charging is off",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "Billing",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
+            "title": "Balance unchanged",
+            "elements": [
+              "Available funds stay the same after a sandbox runs",
+              "No sandbox line in usage or on the invoice"
+            ],
+            "actions": [
+              "Add funds"
+            ]
+          }
+        }
+      ],
+      "given": "The account site's sandbox charging is off and Lena's sandbox runs for an hour",
+      "when": "the sandbox driver reports the allocation, with Docker or without",
+      "then": "the account site records the allocation and whether it ran Docker, debits nothing, reserves nothing and refuses no sandbox for funds",
+      "falsifier": "Credits go down, a sandbox line or a zero-dollar line appears on the invoice, or a sandbox is refused with “add funds”"
+    },
+    {
+      "id": "charging-takes-each-minute-from-credits",
+      "label": "Charged",
+      "title": "Once charging is on, each minute after it is taken from credits at the size and Docker rate",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "Billing",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
+            "title": "Sandbox time charged",
+            "elements": [
+              "Usage: sandbox CPU with Docker and sandbox memory with Docker",
+              "Available funds go down by the hour after charging was switched on"
+            ],
+            "actions": [
+              "Add funds"
+            ]
+          }
+        }
+      ],
+      "given": "Lena's sandbox has run while charging was off, and Hamster switches charging on",
+      "when": "the sandbox keeps running for an hour and ends",
+      "then": "only the hour after the switch is charged, at the current price version's rate for its size, with Docker or without, and the usage line names that price version",
+      "falsifier": "Time from before the switch is charged, a with-Docker sandbox is charged without Docker, or a missing price charges nothing instead of failing"
+    },
+    {
+      "id": "a-stop-ends-billing-even-mid-turn",
+      "label": "Stops on time",
+      "title": "A sandbox asked to stop stops within 10 minutes, even when its agent's turn never finishes",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9b4d2c61-5e7f-4a80-b1c2-3d4e5f607182",
+            "projectId": "tessera",
+            "title": "Rebuild the search index",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Rebuild the search index and run its tests.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T10:12:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "This sandbox stopped after waiting 10 minutes for the delivery agent to finish its turn, so the stop cut that turn off. The sandbox's files are kept. Send a message to continue the work.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": [],
+                  "stopCutOff": {
+                    "generation": 1,
+                    "graceMinutes": 10
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's delivery sandbox is asked to stop (it went idle, its work ended, or its project was archived) while its agent's turn is stuck and never reports finished",
+      "when": "the stop waits for the turn",
+      "then": "Hamster asks the running coding session to end, waits at most 10 minutes, then stops the sandbox with its files kept, so its allocation and its cost end; the thread says in plain words that the stop cut the turn off, and a message continues the work; a sandbox that stops serving during a stop stays stopped, and one still allocated 30 minutes after the ask is swept",
+      "falsifier": "A sandbox stays allocated more than 10 minutes after a stop because its turn never ends, a sandbox that stopped during a stop is restarted, its files are lost, or the thread does not say the turn was cut off"
+    },
+    {
+      "id": "coding-minutes-are-counted-per-sandbox-start",
+      "label": "Minutes per start",
+      "title": "Every coding turn in every sandbox start is kept with when it started and ended, so active minutes can be counted per start",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Each sandbox start shows how many minutes it was up and how many of them a coding turn ran, read from the turn records."
+        }
+      ],
+      "given": "Lena's thread runs several coding turns, and its delivery sandbox stops and starts again between them",
+      "when": "each turn starts and ends, and a sandbox stops while a turn still runs",
+      "then": "Studio keeps one record per turn and sandbox start with when it started, was last seen and ended, and how it ended; an earlier turn or start keeps its own times when a later one begins; a stop ends the turn still running in it, at the stop; the measure of active minutes per sandbox start reads these records, so no coding time is lost between turns",
+      "falsifier": "A later turn or sandbox start overwrites an earlier one's times, a turn the stop cut off stays open after the sandbox stopped, or the record holds coding output"
+    },
+    {
+      "id": "standalone-is-never-billed",
+      "label": "Not billed",
+      "title": "A Standalone install shows no sandbox prices and no cost",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Settings > Delivery on a Standalone install says sandbox time is not billed and lists no prices, and its threads show no cost."
+        }
+      ],
+      "given": "Lena's team runs Hamster OSS as a Standalone install",
+      "when": "she opens Settings > Delivery or a thread",
+      "then": "Settings > Delivery says sandbox time is not billed, it lists no prices, and threads show no cost",
+      "falsifier": "A Standalone install shows a price, a cost or a charge"
+    },
+    {
+      "id": "a-waiting-sandbox-stops-and-wakes-on-the-answer",
+      "label": "Stops while waiting",
+      "title": "Lena's sandbox stops a few minutes after it asks her a question and wakes when she answers",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e71",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "waiting",
+              "progress": null,
+              "attention": {
+                "stage": "Question for you",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": {
+                "phase": "suspended",
+                "generation": 1,
+                "draftCheckpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "observedAt": "2026-11-30T09:24:30Z"
+              },
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Lena's delivery asked her a question and waits for her answer, with nothing running and nothing queued",
+      "when": "three minutes pass, then she answers from her bot or the thread",
+      "then": "Studio stops the sandbox three minutes after the question, keeping its disk and draft, even when the sandbox's own stop failed; her answer wakes the same sandbox within seconds and the delivery carries on",
+      "falsifier": "The sandbox stays up for an hour waiting for her, an answer is lost, the work starts again from scratch, or the wake takes minutes"
+    },
+    {
+      "id": "a-finished-sandbox-stops-within-minutes",
+      "label": "Stops when done",
+      "title": "Lena's sandbox stops two minutes after its work ends",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e72",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "completed",
+              "progress": null,
+              "attention": {
+                "stage": "Execution complete",
+                "state": "Done",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": {
+                "phase": "suspended",
+                "generation": 1,
+                "draftCheckpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "observedAt": "2026-11-30T09:24:30Z"
+              },
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Lena's delivery completed, failed or was blocked, and nobody has its preview open",
+      "when": "two minutes pass",
+      "then": "Studio stops the sandbox two minutes after the work ended, whether or not the sandbox asked to stop; a thread still running keeps its sandbox",
+      "falsifier": "A finished sandbox stays up for an hour, or a sandbox still running a long build is stopped"
+    },
+    {
+      "id": "a-preview-holds-the-sandbox-only-while-open",
+      "label": "Preview holds",
+      "title": "A preview keeps Lena's sandbox up only while a tab has it open",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The preview tab renews its lease every 20 seconds; the thread shows its sandbox up while the tab is open and paused a few minutes after it closes."
+        }
+      ],
+      "given": "Lena opened her finished thread's preview",
+      "when": "she keeps the tab open, then closes it",
+      "then": "the sandbox stays up while the tab is open (at most an hour per preview session) and stops about two minutes after the tab closes",
+      "falsifier": "The sandbox stops under an open preview, or stays up ten minutes or more after the tab closed"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "see-what-each-sandbox-size-costs",
+        "title": "The delivery read listed each offered size's hourly price without and with Docker, not charged yet",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 1) on this branch, run as a hosted instance against a local account site (dashboard-dev) with sandbox charging off; the seeded founder stood in for Lena.",
+        "when": "The live-eval MCP harness read delivery",
+        "then": "prices came back from the account site's price version 2 (pricesCurrent true, charging false): Standard $0.32 and Large $0.64 an hour, the same without and with Docker.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP read delivery",
+              "by": "Studio",
+              "title": "prices",
+              "elements": [
+                "charging: false · pricesCurrent: true · version 2",
+                "standard: 0.32 without Docker, 0.32 with Docker",
+                "large: 0.64 without Docker, 0.64 with Docker"
+              ],
+              "actions": [
+                "update delivery"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The local stack read the account site's public prices; the Settings > Delivery page itself was not yet wired into Studio's navigation in the phase 2 work this ran on.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 131c0376"
+        }
+      },
+      {
+        "step": "the-thread-shows-its-sandbox-cost",
+        "title": "A real delivery's thread showed its Standard sandbox's cost so far, not charged yet",
+        "who": "Lena",
+        "given": "The same stack; a real delivery started from a Discovery ask ran in a Standard sandbox for 92 seconds.",
+        "when": "Lena opened the thread, and the harness read it",
+        "then": "The thread read “delivery sandbox under $0.01 (2 min, not charged yet) · estimate” and the Usage page kept it out of the total; the bot's thread read carried the same estimate, $0.0081550.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Delivery sandbox details",
+              "elements": [
+                "Cost on your bill: under $0.01 · delivery sandbox under $0.01 (2 min, not charged yet) · estimate"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Light, dark and 390 px screenshots are on the thread.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 131c0376"
+        }
+      },
+      {
+        "step": "nothing-is-charged-until-charging-is-on",
+        "title": "With charging off the account site recorded a with-Docker sandbox hour and charged nothing",
+        "who": "Lena",
+        "given": "The local account site with sandbox charging off and the billed organization Harbor Labs",
+        "when": "The Docker driver's reservation and allocation reports for one Standard hour were replayed against it",
+        "then": "The reservation answered enrolled with no reservation, the allocation was recorded with Docker and marked metered, and no usage line, ledger debit or reservation was written; a report flipping it to without Docker was refused.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Billing",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
+              "title": "Balance unchanged",
+              "elements": [
+                "No sandbox line in usage",
+                "Available funds unchanged by the sandbox"
+              ],
+              "actions": [
+                "Add funds"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The contributor, replaying the driver's reports",
+        "departs": null,
+        "setup": "Hosted sandbox drivers were not run; their exact report bodies were sent with the local billing authority token. Account site build: oss-dashboard 8aeacfdc on branch maxtuzz/sandbox-billing-by-use.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "charging-takes-each-minute-from-credits",
+        "title": "With charging on the real thread's sandbox was taken from credits, matching Studio's estimate",
+        "who": "Lena",
+        "given": "The local account site restarted with sandbox charging on",
+        "when": "The real thread sandbox's interval (Standard, with Docker, 91.7 seconds) was reported as the Docker driver reports it",
+        "then": "A funded reservation was taken and settled, and sandbox CPU with Docker and sandbox memory with Docker were debited at price version 2: $0.008154974 in total, the amount Studio estimated for the same sandbox.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Billing",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
+              "title": "Sandbox time charged",
+              "elements": [
+                "sandbox_docker_cpu 0.005096859",
+                "sandbox_docker_memory 0.003058115"
+              ],
+              "actions": [
+                "Add funds"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The contributor, replaying the driver's reports",
+        "departs": null,
+        "setup": "The account site's Billing page lists instances only, so the lines were read from its ledger. Account site build: oss-dashboard 8aeacfdc on branch maxtuzz/sandbox-billing-by-use.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "standalone-is-never-billed",
+        "title": "The same stack as a Standalone install showed no prices and no costs",
+        "who": "Lena",
+        "given": "The same local stack restarted without an account site",
+        "when": "The harness read delivery and the thread, and Lena opened the Usage page",
+        "then": "billed was false with no prices, the thread had no spend, and the Usage page said the instance is not billed.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio Usage",
+              "by": "Studio",
+              "title": "Usage",
+              "elements": [
+                "This instance is not billed by Hamster, so it shows no costs."
+              ],
+              "actions": [
+                "Close settings"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The local stack was restarted without the account site settings, as a Standalone install runs.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 131c0376"
+        }
+      },
+      {
+        "step": "a-waiting-sandbox-stops-and-wakes-on-the-answer",
+        "title": "Studio stopped a sandbox 3 minutes after its question when its own stop failed, and the answer woke it in about 6 seconds",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 8) on this branch with a small repository and a Codex subscription. The sandbox's own stop was refused as busy (the environment was held for 30 seconds right after the question), a failure also seen on hosted.",
+        "when": "A real delivery from a Discovery ask asked its question; the harness answered it over MCP after the stop",
+        "then": "Before the change the same case left the sandbox up and idle (70-minute timer). After it: question at 22:21:21, Studio asked to stop at 22:24:27 and the sandbox stopped at 22:24:30; answered at 22:24:44.6, running again by 22:24:50; the delivery finished and raised its change. When the sandbox stops itself, nothing changes: paused about 10 seconds after the question, woken about 8 seconds after the answer.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Add clap(name) function in greeter",
+              "elements": [
+                "The delivery sandbox asked a question · Local founder answered: Bravo",
+                "Delivery finished: Add a Bravo message for a named person",
+                "Delivery sandbox: Finished · paused, draft saved"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Light, dark and 390 px screenshots, before and after, are on the thread.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "a-finished-sandbox-stops-within-minutes",
+        "title": "Studio stopped a finished sandbox 2 minutes after its work completed",
+        "who": "Lena",
+        "given": "The same stack; a real delivery whose own stop after completing was refused as busy.",
+        "when": "The delivery completed and nobody had its preview open",
+        "then": "Completed at 22:26:58; Studio asked to stop at 22:29:00 and the sandbox stopped at 22:29:04, then retired.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Delivery finished",
+              "elements": [
+                "Delivery finished",
+                "Delivery sandbox paused"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Measured from Studio's environment records every 5 seconds.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "coding-minutes-are-counted-per-sandbox-start",
+        "title": "Two real deliveries kept one record per coding turn and sandbox start, and a stop closed the running turn",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 0) on this branch with a snapshot of oss-system in Our Git and Codex connected; the seeded founder stood in for Lena.",
+        "when": "The live-eval MCP harness asked Chief for two deliveries; the second asked a question first, was answered after its sandbox suspended, and was stopped while its second turn ran",
+        "then": "The first delivery's turn opened at its first report and closed idle 26 seconds later. The second kept turn 1 in sandbox start 1 (idle) and turn 2 in sandbox start 2 as separate records; stopping the thread ended turn 2 as interrupted at the stop, while the attempt row showed only turn 2. The active-minutes query gave each sandbox start its bound and coding minutes.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio database",
+              "by": "Studio",
+              "title": "Coding turns of the second delivery",
+              "elements": [
+                "turn 1 · sandbox start 1 · codex · started 02:38:48 · ended 02:39:03 · idle",
+                "turn 2 · sandbox start 2 · codex · started 02:40:04 · ended 02:40:14 · interrupted",
+                "sandbox start 1: bound 1.1 min · coding 0.2 min",
+                "sandbox start 2: bound 0.5 min · coding 0.2 min"
+              ],
+              "actions": [
+                "Count active minutes per sandbox start"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Read from the slot's Postgres; the capture is on the thread as media 865903ac-5237-83f3-b5c7-90aa56e10878.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 02710435"
+        }
+      }
+    ]
+  }
+}

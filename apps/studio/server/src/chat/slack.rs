@@ -1,9 +1,10 @@
 //! The Slack adapter: Slack's conventions for each stage the chat core runs (see `chat`).
 //! Each organization uses its own internal Slack app, made from the manifest below.
 pub mod api;
+pub mod files;
 pub mod verify;
 
-use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
+use super::{AppAddress, Connected, Created, Credentials, Inbound, Message, SharedFile};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -12,12 +13,15 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 7;
+pub(crate) const MANIFEST_VERSION: i64 = 8;
+/// The first manifest that can read a file shared in a channel (`files:read`).
+/// An older app is told to add the file on the thread in Studio.
+pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 13] = [
+const BOT_SCOPES: [&str; 14] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -33,7 +37,36 @@ const BOT_SCOPES: [&str; 13] = [
     "channels:read",
     "groups:read",
     "mpim:read",
+    // Since version 8: read a file shared under a thread-list parent and add it
+    // to the thread. An older app is refused `files.info` and keeps the private note.
+    "files:read",
 ];
+
+/// Whether this install's app was made from a manifest that includes `files:read`.
+pub(crate) fn reads_files(app_version: i64) -> bool {
+    app_version >= MANIFEST_VERSION_FILES
+}
+
+/// What an admin sees before updating a Studio-made Slack app (`chat::setup` → Settings).
+pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
+    if installed >= latest {
+        return vec![];
+    }
+    let mut notes = Vec::new();
+    if installed < MANIFEST_VERSION_ACTIONS && latest >= MANIFEST_VERSION_ACTIONS {
+        notes.push("Question cards in Slack can include action buttons.");
+    }
+    if installed < 6 && latest >= 6 {
+        notes.push("Channel and group membership for inline media in Slack.");
+    }
+    if installed < MANIFEST_VERSION_FILES && latest >= MANIFEST_VERSION_FILES {
+        notes.push("Image and file replies under a thread list parent become Hamster comments.");
+    }
+    if notes.is_empty() {
+        notes.push("Slack scopes and event settings stay in sync with Hamster.");
+    }
+    notes
+}
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
 pub(crate) fn setup(app: &AppAddress) -> Value {
@@ -298,6 +331,63 @@ pub(crate) async fn private_members(
     }
 }
 
+/// Private channels the app is already in. Public channels, direct messages, group direct
+/// messages, archived channels, and channels shared outside this workspace are left out.
+pub(crate) async fn private_channels(token: &str) -> AppResult<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..5 {
+        let mut body = json!({
+            "types": "private_channel",
+            "exclude_archived": true,
+            "limit": 200
+        });
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        let page = api::call(token, "conversations.list", body).await?;
+        for channel in page["channels"].as_array().into_iter().flatten() {
+            if !private_list_channel(channel) {
+                continue;
+            }
+            let Some(id) = channel["id"].as_str() else {
+                continue;
+            };
+            let name = channel["name"].as_str().unwrap_or(id);
+            found.push((id.to_owned(), name.to_owned()));
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    found.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok(found)
+}
+
+/// A private channel in this workspace that the thread list can offer.
+pub(crate) fn private_list_channel(channel: &Value) -> bool {
+    channel["is_private"] == json!(true)
+        && channel["is_mpim"] != json!(true)
+        && channel["is_archived"] != json!(true)
+        && channel["is_member"] != json!(false)
+        && in_this_workspace(channel)
+}
+
+/// Not a direct message, a group direct message, or a channel shared outside this workspace.
+pub(crate) fn in_this_workspace(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    !flag("is_im")
+        && !flag("is_mpim")
+        && !flag("is_shared")
+        && !flag("is_ext_shared")
+        && !flag("is_org_shared")
+        && !flag("is_pending_ext_shared")
+}
+
 /// Whether only the conversation's members can read it: a private channel or a group DM,
 /// not shared with another organization.
 fn closed_audience(channel: &Value) -> bool {
@@ -309,6 +399,38 @@ fn closed_audience(channel: &Value) -> bool {
         && !flag("is_pending_ext_shared")
 }
 
+const IMAGE_LABEL_MAX: usize = 2000;
+
+/// Bounds a Slack `image` block's `title` / `alt_text` to Slack's 2000-character limit.
+fn bound_image_label(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= IMAGE_LABEL_MAX {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(IMAGE_LABEL_MAX - 1).collect();
+    out.push('…');
+    out
+}
+
+fn image_block(image: &super::media::Image) -> Value {
+    let caption = bound_image_label(&image.caption);
+    // Slack rejects an image block whose alt text or title text is empty.
+    let alt_text = if caption.is_empty() {
+        "Image".to_owned()
+    } else {
+        caption.clone()
+    };
+    let mut block = json!({
+        "type": "image",
+        "image_url": image.url,
+        "alt_text": alt_text,
+    });
+    if !caption.is_empty() {
+        block["title"] = json!({"type": "plain_text", "text": caption});
+    }
+    block
+}
+
 /// The blocks for a post of `text` with `images` below it: the text as one `markdown` block
 /// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
 /// its caption as alt text and title. `None` when there are no images or the text is longer
@@ -317,16 +439,54 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;
     }
-    let caption = |text: &str| text.chars().take(2000).collect::<String>();
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
-    blocks.extend(images.iter().map(|image| {
-        json!({
-            "type": "image",
-            "image_url": image.url,
-            "alt_text": caption(&image.caption),
-            "title": {"type": "plain_text", "text": caption(&image.caption)},
-        })
-    }));
+    blocks.extend(images.iter().map(image_block));
+    Some(blocks)
+}
+
+/// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
+/// Populates `image.title` with the image's caption (rendered by Slack in the muted line directly
+/// above the image preview) whenever non-empty, while always keeping Slack's required `alt_text`.
+pub(crate) fn transcript_image_blocks(
+    text: &str,
+    images: &[super::media::Image],
+) -> Option<Vec<Value>> {
+    if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
+        return None;
+    }
+    let body = api::bounded_section(text);
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": body},
+    })];
+    blocks.extend(images.iter().map(image_block));
+    Some(blocks)
+}
+
+/// Maximum `image` blocks in one grouped image-only Slack message (1 header section + 49 images
+/// fits within Slack's 50-block limit).
+pub(crate) const MAX_GROUPED_IMAGES: usize = 49;
+
+/// Builds Block Kit blocks for a grouped image-only thread reply: 1 `section` (`mrkdwn`) header
+/// block followed by up to [`MAX_GROUPED_IMAGES`] `image` blocks. Each `image` block puts its
+/// caption in `title` (`plain_text`, rendered by Slack directly above the image preview) when
+/// non-empty, and keeps Slack's required `alt_text` (`"Image"` when empty).
+pub(crate) fn grouped_image_blocks(
+    header: &str,
+    images: &[super::media::Image],
+) -> Option<Vec<Value>> {
+    if images.is_empty()
+        || images.len() > MAX_GROUPED_IMAGES
+        || adam_channel_slack::limits::js_length(header) > api::MARKDOWN_TEXT_MAX
+    {
+        return None;
+    }
+    let body = api::bounded_section(header);
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": body},
+    })];
+    blocks.extend(images.iter().map(image_block));
     Some(blocks)
 }
 
@@ -335,7 +495,7 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
 /// posted, so the same text can go without them.
 pub(crate) fn refused_blocks(error: &AppError) -> bool {
     let error = error.to_string();
-    error.contains("invalid_blocks")
+    error.contains("invalid_blocks") || error.contains("downloading image failed")
 }
 
 /// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
@@ -595,10 +755,22 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max - 1).collect::<String>() + "…"
 }
 
+/// A question shows at most three buttons. Accept, reject, submit, approve, and ask show two.
+fn button_cap(options: &[Value]) -> usize {
+    let action = options.iter().all(|option| {
+        matches!(
+            option["id"].as_str(),
+            Some("accept" | "reject" | "submit" | "approve" | "ask")
+        )
+    });
+    let cap = if action { 2 } else { 3 };
+    cap.min(super::prompts::MAX_BUTTONS)
+}
+
 /// Prompt: the text, then one button per option, or one select menu when there are more than
-/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
-/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
-/// against the prompt's own message and member.
+/// the card allows. The primary option is first and is the green button. Each value names the
+/// prompt and the option (`<prompt>:<option id>`); the click is still checked against the
+/// prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
     let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
         return Vec::new();
@@ -622,14 +794,18 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
     if options.is_empty() {
         return Some(Vec::new());
     }
+    let mut order: Vec<usize> = (0..options.len()).collect();
+    order.sort_by_key(|&index| usize::from(options[index]["style"].as_str() != Some("primary")));
     // The text above names no numbers when buttons show, so neither do the buttons.
     let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
-    if options.len() > super::prompts::MAX_BUTTONS {
-        let choices: Vec<Value> = options
+    if options.len() > button_cap(options) {
+        let choices: Vec<Value> = order
             .iter()
-            .zip(&values)
-            .map(|(option, value)| {
-                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            .map(|&index| {
+                json!({
+                    "text": {"type": "plain_text", "text": labelled(&options[index])},
+                    "value": &values[index],
+                })
             })
             .collect();
         return Some(vec![json!({
@@ -640,16 +816,16 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
         })]);
     }
     Some(
-        options
+        order
             .iter()
-            .zip(&values)
             .enumerate()
-            .map(|(n, (option, value))| {
+            .map(|(n, &index)| {
+                let option = &options[index];
                 let mut button = json!({
                     "type": "button",
                     "action_id": format!("prompt_option_{n}"),
                     "text": {"type": "plain_text", "text": labelled(option)},
-                    "value": value,
+                    "value": &values[index],
                 });
                 if let Some(style) = option["style"]
                     .as_str()
@@ -675,9 +851,32 @@ fn context(text: String) -> Value {
     json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
 }
 
-/// A card's grey first line: what it is, who and where, then when.
+/// A Slack mrkdwn hyperlink with label characters escaped so user text cannot break link syntax.
+fn slack_link(url: &str, label: &str) -> String {
+    let label = escaped(label).replace('|', "∣");
+    format!("<{url}|{label}>")
+}
+
+/// A card's grey first line: what it is, who and where (with clickable thread link when known),
+/// then when.
 fn card_context(card: &Value) -> Option<Value> {
     let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    if let Some(thread_title) = card["thread"]["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        let short = cut(thread_title, 60);
+        let thread_part = match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
+            Some(url) => format!("on {}", slack_link(url, &short)),
+            None => format!("on “{}”", escaped(&short)),
+        };
+        line = [line, thread_part]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
     if let Some(at) = card["at"].as_i64() {
         line = [line, ago(at)]
             .into_iter()
@@ -688,9 +887,41 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
+/// Shared top blocks for a decision card (both pending and resolved): divider, context header
+/// ("Decision for you · proposed by …"), full bold title + optional `>Why:` quote shown once
+/// without truncating and restating, and optional source line.
+fn decision_card_blocks(card: &Value) -> Vec<Value> {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
+    // Legacy rows stored a truncated `title` alongside the full `body`; prefer `body` when
+    // present so the full statement is shown once and never duplicated.
+    let statement = words("body").or_else(|| words("title"));
+    let why = words("why");
+    let mut lines = Vec::new();
+    if let Some(statement) = statement {
+        let cap = if why.is_some() { 2400 } else { 2900 };
+        lines.push(format!("*{}*", escaped(&cut(statement, cap))));
+    }
+    if let Some(why) = why {
+        let why_text = why.replace('\n', " ");
+        lines.push(format!(">Why: {}", escaped(&cut(&why_text, 450))));
+    }
+    if !lines.is_empty() {
+        blocks
+            .push(json!({"type": "section", "text": {"type": "mrkdwn", "text": lines.join("\n")}}));
+    }
+    if let Some(source) = words("source") {
+        blocks.push(context(escaped(source)));
+    }
+    blocks
+}
+
 /// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
 /// quoted reason, a grey source line, then the bold title on the option buttons and a button
-/// that opens `link`, and a grey hint on how to reply. Every word a person or an agent wrote
+/// that opens `link`, and a grey hint on how to reply. Decision cards show the full title once
+/// above the reason so it is never truncated and restated. Every word a person or an agent wrote
 /// is escaped.
 /// Empty when Slack cannot show the options, so the caller posts the text instead.
 pub(crate) fn prompt_card_blocks(
@@ -703,35 +934,40 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
-    // apart from the one above it. The title is the line on the buttons, so they read as this
-    // card's.
-    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
-        .chain(card_context(card))
-        .collect();
-    let mut lines = Vec::new();
-    if let Some(body) = words("body") {
-        lines.push(escaped(body));
-    }
-    if let Some(quote) = words("quote") {
-        lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
-    }
-    if let Some(why) = words("why") {
-        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
-    }
-    if !lines.is_empty() {
-        let text = cut(&lines.join("\n"), 3000);
-        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
-    }
-    if let Some(source) = words("source") {
-        blocks.push(context(escaped(source)));
-    }
-    if let Some(title) = words("title") {
-        blocks.push(json!({
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
-        }));
-    }
+    let mut blocks = if card["kind"] == "decision" {
+        decision_card_blocks(card)
+    } else {
+        // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+        // apart from the one above it. The title is the line on the buttons, so they read as this
+        // card's.
+        let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+            .chain(card_context(card))
+            .collect();
+        let mut lines = Vec::new();
+        if let Some(body) = words("body") {
+            lines.push(escaped(body));
+        }
+        if let Some(quote) = words("quote") {
+            lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
+        }
+        if let Some(why) = words("why") {
+            lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+        }
+        if !lines.is_empty() {
+            let text = cut(&lines.join("\n"), 3000);
+            blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
+        }
+        if let Some(source) = words("source") {
+            blocks.push(context(escaped(source)));
+        }
+        if let Some(title) = words("title") {
+            blocks.push(json!({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
+            }));
+        }
+        blocks
+    };
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
@@ -755,8 +991,91 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Plain-text decision summary (full title once + optional `Why:`) for Slack notification fallback.
+fn decision_fallback_text(question: &str, card: &Value) -> String {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let statement = words("body").or_else(|| words("title")).unwrap_or(question);
+    let mut lines = vec![cut(statement, 2400)];
+    if let Some(why) = words("why") {
+        let why_text = why.replace('\n', " ");
+        lines.push(format!("Why: {}", cut(&why_text, 450)));
+    }
+    lines.join("\n")
+}
+
+/// Transient progress state shown on a prompt card immediately after a button click, while
+/// Hamster records the answer or wakes Chief's workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptProgress<'a> {
+    Recording { choice: &'a str },
+    WakingChief { choice: &'a str },
+    LoadingItems,
+}
+
+/// Prompt: an in-progress prompt card, as (fallback text, blocks): keeps the card's context and
+/// question/title, removes all action buttons so the person cannot double-click, and shows a
+/// transient status line.
+pub(crate) fn progress_blocks(
+    question: &str,
+    detail: &Value,
+    progress: PromptProgress<'_>,
+) -> (String, Vec<Value>) {
+    let link = detail["link"].as_str().unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    let status = match progress {
+        PromptProgress::Recording { choice } => {
+            let label = escaped(&cut(choice.trim(), 120));
+            format!(":hourglass_flowing_sand: Recording *{label}*…{open}")
+        }
+        PromptProgress::WakingChief { choice } => {
+            let label = escaped(&cut(choice.trim(), 120));
+            format!(":hourglass_flowing_sand: Waking Chief to deliver *{label}*…{open}")
+        }
+        PromptProgress::LoadingItems => {
+            format!(":hourglass_flowing_sand: Loading waiting items…{open}")
+        }
+    };
+    let card = &detail["card"];
+    if detail["decide"] == true {
+        let text = format!(
+            "{}\n{}",
+            decision_fallback_text(question, card),
+            api::plain(&status)
+        );
+        let mut blocks = decision_card_blocks(card);
+        blocks.push(context(status));
+        return (text, blocks);
+    }
+    let text = format!("{question}\n{}", api::plain(&status));
+    let mut blocks = vec![json!({"type": "divider"})];
+    if let Some(ctx) = card_context(card) {
+        blocks.push(ctx);
+    }
+    let title = card["title"]
+        .as_str()
+        .map(|title| format!("*{}*", escaped(title)))
+        .unwrap_or_else(|| api::bounded_section(question));
+    blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}));
+    blocks.push(context(status));
+    (text, blocks)
+}
+
+/// A note with its action button replaced by a transient status line (e.g. "Asking Hamster…").
+pub(crate) fn note_progress_blocks(text: &str, status: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        context(status.to_owned()),
+    ]
+}
+
 /// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
-/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+/// with the answer, who gave it and when. Decision cards keep their description (`body`, `why`,
+/// `source`) so readers can still see what the decision was about. No actions block, so buttons
+/// are gone.
 pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
     let outcome = &detail["outcome"];
     let answer = outcome["answer"]
@@ -796,6 +1115,7 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         let (mark, done) = match action {
             "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
             "Reject" | "Rejected" => ("", "Rejected"),
+            "retire" | "Retire" | "Retired" => ("", "Retired"),
             _ => ("", "Withdrawn"),
         };
         let reason = if reason.is_empty() {
@@ -835,9 +1155,20 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
         }
     };
+    let card = &detail["card"];
+    if detail["decide"] == true {
+        let text = format!(
+            "{}\n{}",
+            decision_fallback_text(question, card),
+            api::plain(&line)
+        );
+        let mut blocks = decision_card_blocks(card);
+        blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}));
+        return (text, blocks);
+    }
     let text = format!("{question}\n{}", api::plain(&line));
     // A card collapses to its title; an older prompt keeps its question.
-    let title = detail["card"]["title"]
+    let title = card["title"]
         .as_str()
         .map(|title| format!("*{}*", escaped(title)))
         .unwrap_or_else(|| api::bounded_section(question));
@@ -905,34 +1236,51 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
     let options = SlackWebhookParseOptions {
         content_type: Some("application/x-www-form-urlencoded".into()),
     };
-    match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
-        SlackWebhookPayload::SlashCommand(call)
-            if !call.user_id.is_empty() && !call.channel_id.is_empty() =>
-        {
-            Some(super::CommandCall {
-                user: call.user_id,
-                conversation: call.channel_id,
-                text: call.text.trim().to_owned(),
-                workspace: call.team_id,
-                // Only Slack's own address is ever called back.
-                later: call
-                    .response_url
-                    .filter(|url| url.starts_with("https://hooks.slack.com/")),
-            })
-        }
-        _ => None,
+    let SlackWebhookPayload::SlashCommand(call) =
+        parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()?
+    else {
+        return None;
+    };
+    if call.user_id.is_empty() {
+        return None;
     }
+    // A channel always carries `channel_id`. A private DM with the app is Slack's `im`:
+    // `channel_name` is `directmessage`, and `channel_id` is sometimes empty. Refusing that
+    // form is an empty 400, which Slack shows as `dispatch_unknown_error` and leaves the
+    // command in the composer. `dm off` and `dm on` then never reach the profile write.
+    // The stand-in id starts with `D`, so mute, quiet and ambient stay channel-scoped.
+    let conversation = if !call.channel_id.is_empty() {
+        call.channel_id
+    } else if call.channel_name.as_deref() == Some("directmessage") {
+        "D".to_owned()
+    } else {
+        return None;
+    };
+    Some(super::CommandCall {
+        user: call.user_id,
+        conversation,
+        text: call.text.trim().to_owned(),
+        workspace: call.team_id,
+        // Only Slack's own address is ever called back.
+        later: call
+            .response_url
+            .filter(|url| url.starts_with("https://hooks.slack.com/")),
+    })
 }
 
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
 /// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
 /// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
-/// acted on).
+/// acted on). An edit or a deletion is a subtype, so it is ignored: a comment already on the
+/// thread stays as it was.
 pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     let e = &envelope["event"];
     let kind = e["type"].as_str()?;
+    // An edit or a deletion stays ignored. A file with no words is `file_share`. The list
+    // still answers it: with `files:read` the file is added to the thread.
+    let subtype = e["subtype"].as_str();
     if e.get("bot_id").is_some_and(|v| !v.is_null())
-        || e.get("subtype").is_some_and(|v| !v.is_null())
+        || subtype.is_some_and(|subtype| subtype != "file_share")
     {
         return None;
     }
@@ -960,7 +1308,41 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
         text: unescape(&raw.replace(&mention_tag, "")).trim().to_owned(),
         direct,
         mention,
+        files: shared_files(e),
     })
+}
+
+/// File ids on a Slack event. At most ten, in order, with empty and repeated ids left out.
+fn shared_files(event: &Value) -> Vec<SharedFile> {
+    let Some(files) = event["files"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for file in files {
+        let Some(id) = file["id"].as_str().filter(|id| {
+            (1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }) else {
+            continue;
+        };
+        if out.iter().any(|kept: &SharedFile| kept.id == id) {
+            continue;
+        }
+        let name: String = file["name"]
+            .as_str()
+            .unwrap_or("File")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        out.push(SharedFile {
+            id: id.to_owned(),
+            name,
+        });
+        if out.len() == 10 {
+            break;
+        }
+    }
+    out
 }
 
 /// Ambient: a person's channel message that does not address the app, with its own `ts`, or
@@ -994,6 +1376,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
             direct: false,
             mention: false,
             mentions_other: raw.contains("<@"),
+            files: Vec::new(),
         },
         ts.to_owned(),
     ))
@@ -1015,6 +1398,63 @@ fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_image_without_a_caption_still_has_alt_text() {
+        let images = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "  ".into(),
+        }];
+        let blocks = image_blocks("Edwin added an image", &images).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "Image");
+        assert!(blocks[1].get("title").is_none());
+        let captioned = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "The minutes field".into(),
+        }];
+        let blocks = image_blocks("Edwin commented", &captioned).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "The minutes field");
+        assert_eq!(blocks[1]["title"]["text"], "The minutes field");
+    }
+
+    #[test]
+    fn transcript_image_blocks_sets_title_and_truncates_long_captions() {
+        let images = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "A & B < C".into(),
+        }];
+        let blocks = transcript_image_blocks("Max added an image to the thread", &images).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "A & B < C");
+        assert_eq!(
+            blocks[1]["title"],
+            json!({"type": "plain_text", "text": "A & B < C"})
+        );
+
+        // Even when a real message body mentions the caption text, image.title stays populated.
+        let mentioned = transcript_image_blocks(
+            "_Max commented on the thread with an image_\n> See A &amp; B &lt; C",
+            &images,
+        )
+        .unwrap();
+        assert_eq!(mentioned[1]["alt_text"], "A & B < C");
+        assert_eq!(
+            mentioned[1]["title"],
+            json!({"type": "plain_text", "text": "A & B < C"})
+        );
+
+        // Captions longer than Slack's 2000-character limit truncate cleanly with an ellipsis.
+        let long_caption = "x".repeat(2500);
+        let long_images = [super::super::media::Image {
+            url: "https://studio.example/m/long".into(),
+            caption: long_caption,
+        }];
+        let bounded =
+            transcript_image_blocks("Max added an image to the thread", &long_images).unwrap();
+        let title_text = bounded[1]["title"]["text"].as_str().unwrap();
+        assert_eq!(title_text.chars().count(), 2000);
+        assert!(title_text.ends_with('…'));
+        assert_eq!(bounded[1]["alt_text"], title_text);
+    }
+
     #[test]
     fn an_apps_sent_using_footer_is_not_a_hand_off() {
         assert_eq!(
@@ -1055,6 +1495,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_words_is_still_a_thread_reply() {
+        let file = read(json!({
+            "type":"message","subtype":"file_share","channel_type":"group","user":"U1",
+            "channel":"C1","ts":"3.3","thread_ts":"2.2","text":"",
+            "files":[
+                {"id":"F123","name":"crop.png"},
+                {"id":"","name":"skip"},
+                {"id":"F123","name":"again"},
+                {"id":"not a file","name":"no"},
+            ]
+        }))
+        .unwrap();
+        assert!(file.in_thread && file.text.is_empty());
+        assert_eq!(file.files.len(), 1);
+        assert_eq!(file.files[0].id, "F123");
+        assert_eq!(file.files[0].name, "crop.png");
+        assert!(read(json!({"type":"message","subtype":"message_deleted","channel_type":"group","user":"U1","channel":"C1","ts":"3.4","thread_ts":"2.2"})).is_none());
+    }
+
+    #[test]
     fn ambient_reads_only_unaddressed_channel_messages() {
         let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
         let (top, ts) = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"a &amp; b"})).unwrap();
@@ -1087,6 +1547,35 @@ mod tests {
         );
         assert!(!closed_audience(
             &json!({"is_private": true, "is_shared": true})
+        ));
+    }
+
+    #[test]
+    fn the_thread_list_lists_private_channels_only() {
+        let public = json!({"is_channel": true, "is_private": false, "is_member": true});
+        let private = json!({"is_channel": true, "is_private": true, "is_member": true});
+        assert!(private_list_channel(&private));
+        assert!(
+            !private_list_channel(&public),
+            "a public channel is not offered"
+        );
+        assert!(!private_list_channel(
+            &json!({"is_im": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_mpim": true, "is_private": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_ext_shared": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_org_shared": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_member": true, "is_archived": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_member": false})
         ));
     }
 
@@ -1159,6 +1648,22 @@ mod tests {
     }
 
     #[test]
+    fn an_app_dm_slash_command_is_read_when_slack_omits_the_channel_id() {
+        // The form Slack posts for `/hamster` in the app DM (`channel_name=directmessage`).
+        // An empty `channel_id` used to be dropped, and Slack showed dispatch_unknown_error.
+        let off = b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fx";
+        let call = command(off).expect("app DM dm off");
+        assert_eq!(call.user, "U1");
+        assert_eq!(call.text, "dm off");
+        assert_eq!(call.workspace.as_deref(), Some("T1"));
+        assert!(private_conversation(&call.conversation));
+        let on = b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on";
+        let call = command(on).expect("app DM dm on");
+        assert_eq!(call.conversation, "D0123ABC");
+        assert_eq!(call.text, "dm on");
+    }
+
+    #[test]
     fn refuses_pasted_values_of_the_wrong_kind() {
         let ok =
             json!({"botToken":"xoxb-1-2-abc","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"});
@@ -1213,8 +1718,20 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 6 reads who is in a channel, for inline media, and posts nothing new.
-        assert_eq!(BOT_SCOPES.len(), 13);
+        // Version 8 reads a file shared in a channel. Version 6 still reads who is in it.
+        assert_eq!(BOT_SCOPES.len(), 14);
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("files:read"))
+        );
+        assert!(reads_files(MANIFEST_VERSION));
+        assert!(!reads_files(MANIFEST_VERSION_FILES - 1));
+        assert!(!reads_files(0));
+        let v7_to_v8 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v8.iter().any(|n| n.contains("thread list")));
+        assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
@@ -1243,5 +1760,83 @@ mod tests {
             matches!(configuration_token("xoxe-1-abc"), Err(AppError::Invalid(m)) if m.contains("refresh"))
         );
         assert!(configuration_token("xoxb-1").is_err());
+    }
+
+    #[test]
+    fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
+        let single = vec![super::super::media::Image {
+            url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
+            caption: "Before: two separate Slack replies".into(),
+        }];
+        let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[0]["text"]["type"], "mrkdwn");
+        assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared an image");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["image_url"], single[0].url);
+        assert_eq!(blocks[1]["alt_text"], "Before: two separate Slack replies");
+        assert_eq!(
+            blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before: two separate Slack replies"})
+        );
+
+        let multi = vec![
+            single[0].clone(),
+            super::super::media::Image {
+                url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
+                caption: "   ".into(),
+            },
+            super::super::media::Image {
+                url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
+                caption: "z".repeat(2500),
+            },
+        ];
+        let multi_blocks = grouped_image_blocks("Edwin Chow shared 3 images", &multi).unwrap();
+        assert_eq!(multi_blocks.len(), 4);
+        assert_eq!(
+            multi_blocks[0]["text"]["text"],
+            "Edwin Chow shared 3 images"
+        );
+        assert_eq!(
+            multi_blocks[1]["alt_text"],
+            "Before: two separate Slack replies"
+        );
+        assert_eq!(
+            multi_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before: two separate Slack replies"})
+        );
+        assert_eq!(multi_blocks[2]["alt_text"], "Image");
+        assert!(multi_blocks[2].get("title").is_none());
+        let truncated = multi_blocks[3]["title"]["text"].as_str().unwrap();
+        assert_eq!(truncated.chars().count(), 2000);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(multi_blocks[3]["alt_text"], truncated);
+
+        assert!(grouped_image_blocks("Edwin Chow shared an image", &[]).is_none());
+
+        let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
+            .map(|i| super::super::media::Image {
+                url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
+                caption: format!("Shot {i}"),
+            })
+            .collect();
+        let max_blocks = grouped_image_blocks("Edwin Chow shared 49 images", &max_images).unwrap();
+        assert_eq!(max_blocks.len(), 50);
+        assert_eq!(
+            max_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Shot 0"})
+        );
+        assert_eq!(
+            max_blocks[49]["title"],
+            json!({"type": "plain_text", "text": "Shot 48"})
+        );
+
+        let mut too_many = max_images;
+        too_many.push(super::super::media::Image {
+            url: "https://foundry.tryhamster.dev/m/50/preview".into(),
+            caption: "Shot 50".into(),
+        });
+        assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
     }
 }

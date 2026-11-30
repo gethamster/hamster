@@ -9,7 +9,8 @@ agent kit" (`decisions/agent-kit-served-by-each-instance-v2.md`).
 
 oss-system uses this same skill (`.agents/skills/hamster-oss/` is a thin entry point
 that adds the repository's own rules) and runs these hooks from its own
-`.claude/settings.json` and `.codex/hooks.json` with `--project-hook`.
+`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json` and `.agents/hooks.json`
+(Antigravity) with `--project-hook`; `.cursor/rules/hamster-oss.mdc` points Cursor at the skill.
 
 ## Layout
 
@@ -22,7 +23,9 @@ that adds the repository's own rules) and runs these hooks from its own
 | `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
 | `scripts/hooks_test.py` | Tests for all of the above. |
 | `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
-| `codex/hooks.json` | The three Codex hooks (session start, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
+| `codex/hooks.json` | The four Codex hooks (session start, the pre-edit gate, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
+| `cursor/hooks.json` | The Cursor hooks (session start, the pre-edit gate on `Write`, stop), merged into `~/.cursor/hooks.json` at install. |
+| `antigravity/hooks.json` | The Antigravity hook entry (session start, the pre-edit gate on its file-editing tools, stop), added to `~/.gemini/config/hooks.json` at install. |
 
 ## When the hooks speak
 
@@ -41,6 +44,18 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
 
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
+
+## Join before code
+
+`hooks.py pre` runs before each file edit (decision 144ffc24, rule 6): Claude Code's `Edit`,
+`Write`, `MultiEdit` and `NotebookEdit`, Codex's `apply_patch`, Cursor's `Write` and
+Antigravity's `write_to_file`, `replace_file_content` and `multi_replace_file_content`. In a
+switched-on repository it refuses an edit to any file outside `.hamster-oss/` until the work
+file says `joined: yes` or `scale: small`, and its reason says what to do: run the overlap
+check (`search threads/overlaps`), join the idea's thread, or mark the work small. Each client
+gets the refusal in its own shape (`permissionDecision: deny`, Cursor's `permission: deny`,
+Antigravity's `decision: deny`). It never runs inside a delivery sandbox, and any error lets
+the edit through.
 
 ## Progress on the thread
 
@@ -71,12 +86,13 @@ works, not only at close-out. They speak only when the work file names a thread 
     `media: no` silences it.
   - about 30 minutes with nothing shared on the thread while the session keeps working (a
     long build or stack setup with no commits) asks once for a short comment. The clock is
-    `.hamster-oss/.shared`: the hook touches it when the session joins, shares anything on
-    the thread, starts a new session on a joined work file, or is reminded. For a call the
-    first check lets through, the hook command runs `find .hamster-oss/.shared -mmin +29`
-    in the checkout's top folder and starts Python only when the file is that old (about
-    2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at most once
-    every 30 minutes, stays quiet while the session shares, and is off until it joined.
+    `.shared` in the active work folder (`.hamster-oss`, or the older `.supabuild` only
+    when the `.hamster-oss` directory is absent): the hook touches it when the session
+    joins, shares anything on the thread, starts a new session on a joined work file, or
+    is reminded. For a call the first check lets through, the hook command checks the age
+    of `.shared` in that same folder and starts Python only when the file is that old
+    (about 2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at
+    most once every 30 minutes, stays quiet while the session shares, and is off until it joined.
     `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
 - **Stop** blocks once per session and reason when the session has not joined, or when the
@@ -106,7 +122,7 @@ proposal the session publishes (`create knowledge/decisions/…` or a document o
 is recorded as `proposed: <time>` in the work file and settles
 both, including signals that land after it (propose first, then build). `decision: none` in
 the work file settles it when the choice is already made. Session start says to propose first
-when the planned work is itself a design choice. A branch with no signals gets nothing.
+when the work itself is a design choice. A branch with no signals gets nothing.
 
 `progress: no` in the work file silences the comment nudges and the stop gate (the developer
 asked not to post). Inside delivery sandboxes all of this stays off, as every hook does.

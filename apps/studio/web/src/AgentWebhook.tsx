@@ -20,7 +20,7 @@ const kinds: { value: WebhookEvent; label: string }[] = [
  * One connection's event webhook, for clients that receive webhooks but never subscribe themselves (a Grok routine).
  * `initial` is the saved webhook, loaded before the panel opens so the panel does not grow after it appears.
  */
-export function AgentWebhook({ connectionId, initial, onClose }: { connectionId: string; initial: Webhook | null; onClose: () => void }) {
+export function AgentWebhook({ connectionId, initial, onClose, onChanged }: { connectionId: string; initial: Webhook | null; onClose: () => void; onChanged?: () => void }) {
   const [current, setCurrent] = useState<Webhook | null>(initial);
   const [url, setUrl] = useState('');
   const [authorization, setAuthorization] = useState('');
@@ -41,7 +41,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
 
   return <form role="group" aria-label="Event webhook" aria-describedby={error ? errorId : undefined} className={formClass} onSubmit={event => {
     event.preventDefault();
-    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
+    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); onChanged?.(); });
   }}>
     <p className="text-muted-foreground">For agents that cannot subscribe to events, such as a Grok routine.</p>
     {current && <p role="status">Sending to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
@@ -60,6 +60,6 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
       <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
     </SettingsActions>
     {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
-      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
+      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); onChanged?.(); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
   </form>;
 }

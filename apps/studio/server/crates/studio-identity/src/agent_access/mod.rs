@@ -8,7 +8,7 @@ mod git_oauth;
 mod guard;
 mod oauth;
 mod registration;
-pub use connections::{cover_created, create_internal, end_internal};
+pub use connections::{cover_created, create_internal, end_internal, renew_internal};
 #[cfg(test)]
 pub(crate) use git_connections::new_token as new_git_token;
 pub use git_connections::{

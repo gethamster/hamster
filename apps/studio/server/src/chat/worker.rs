@@ -13,20 +13,60 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use studio_core::PRODUCT_NAME;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
 /// an event that stops the process each time also ends here.
 const MAX_ATTEMPTS: i64 = 5;
+/// How many times a button click retries while Chief's workspace is cold-starting (at 2s each,
+/// ~90 seconds total) before restoring the buttons and telling the person.
+const MAX_STARTING_ATTEMPTS: i64 = 45;
+/// Short retry delay while Chief's workspace is starting, instead of the 15s * attempts backoff.
+const STARTING_RETRY_SECS: i64 = 2;
 /// How long an ask may stay open (working or waiting for answers in Studio) before the thread
 /// stops following it.
 const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
+/// Wakes the main chat worker loop immediately when new work is queued.
+static WORKER_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the interactive action fast-lane immediately when a button click is accepted.
+static ACTION_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub(super) fn wake() {
+    WORKER_WAKE.notify_one();
+}
+
+pub(super) fn wake_actions() {
+    ACTION_WAKE.notify_one();
+    WORKER_WAKE.notify_one();
+}
+
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
+    let actions = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let step = actions.clone();
+            let busy = match tokio::spawn(async move { next_action(&step).await }).await {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat action processing pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat action processing stopped");
+                    false
+                }
+            };
+            if !busy {
+                let _ = tokio::time::timeout(Duration::from_secs(1), ACTION_WAKE.notified()).await;
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
         loop {
@@ -85,7 +125,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 }
             }
             if !busy {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), WORKER_WAKE.notified()).await;
             }
         }
     })
@@ -115,12 +155,24 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     .await?)
 }
 
-/// Takes the next due event, counting the claim as an attempt. An event left 'processing' by a
-/// stopped process is taken again after five minutes.
+/// Takes the next due event, counting the claim as an attempt. Interactive button clicks are
+/// prioritized ahead of regular messages. An event left 'processing' by a stopped process is
+/// taken again after five minutes.
 async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY (envelope->>'kind' = $1) DESC, received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
     )
+    .bind(super::prompts::Click::KIND)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Takes the next due interactive button click for the fast-lane action worker.
+async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE envelope->>'kind' = $1 AND ((state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes')) ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+    )
+    .bind(super::prompts::Click::KIND)
     .fetch_optional(pool)
     .await?)
 }
@@ -164,6 +216,170 @@ pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> Ap
     }
 }
 
+/// A reply under a thread-list parent, posted as that person's comment. A mention does not come here.
+async fn list_comment(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    event_id: &str,
+    resource: Uuid,
+) -> AppResult<bool> {
+    let Some(project) = install.project_id else {
+        tell(
+            install,
+            message,
+            &format!(
+                "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+                install.provider.label()
+            ),
+        )
+        .await?;
+        return Ok(true);
+    };
+    let Some((_, grant)) = linked(state, install, message, project, Some(event_id), false).await?
+    else {
+        return Ok(true);
+    };
+    // Images and videos Studio already shows become media on the comment. A PDF or any
+    // other file stays a Slack permalink in the text: media does not store it, and this
+    // app does not take `files:write`. `remember_event` below is the same echo suppression
+    // a text comment uses, so the list does not post the comment back into Slack.
+    let fetch = if !message.files.is_empty() && super::slack::reads_files(install.app_version) {
+        match super::slack::files::load(&install.token, &message.files).await {
+            Ok(files) => super::slack::files::Fetch::Read(files),
+            Err(error) if super::slack::files::scope_missing(&error) => {
+                super::slack::files::Fetch::ScopeMissing
+            }
+            Err(error) => return Err(error),
+        }
+    } else if message.text.trim().is_empty()
+        && (!super::slack::reads_files(install.app_version) || !message.files.is_empty())
+    {
+        super::slack::files::Fetch::Unreadable
+    } else {
+        super::slack::files::Fetch::Read(Vec::new())
+    };
+    let planned = match super::slack::files::reply_plan(&message.text, fetch) {
+        super::slack::files::ReplyPlan::Note(note) => {
+            tell(install, message, note).await?;
+            return Ok(true);
+        }
+        super::slack::files::ReplyPlan::Post(planned) => planned,
+    };
+    let mut text = planned.text;
+    let mut media_ids = Vec::new();
+    for file in planned.media {
+        let caption = file.caption.clone();
+        match store_list_media(state, &grant, project, event_id, file).await? {
+            Stored::Media(id) => media_ids.push(id),
+            Stored::Link(url) => super::slack::files::append_link(&mut text, &caption, &url),
+        }
+    }
+    if text.trim().is_empty() && media_ids.is_empty() {
+        tell(install, message, super::slack::files::NOTE_EMPTY).await?;
+        return Ok(true);
+    }
+    let operation = format!("slack-{event_id}");
+    if let Err(error) = crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        resource,
+        crate::workspace::Command {
+            operation_id: operation.clone(),
+            expected_version: None,
+            action: "comment".into(),
+            payload: json!({"text": text, "mediaIds": media_ids}),
+        },
+    )
+    .await
+    {
+        if matches!(error, AppError::Forbidden | AppError::NotFound) {
+            tell(
+                install,
+                message,
+                "You cannot comment on this thread. Mention me if you want me to answer here.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        return Err(error);
+    }
+    let activity: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(grant.org_id)
+            .bind(crate::workspace::comment_operation(
+                grant.actor_id,
+                &operation,
+            ))
+            .fetch_optional(&state.pool)
+            .await?;
+    if let Some(activity) = activity {
+        super::thread_list::remember_event(
+            &state.pool,
+            install.id,
+            resource,
+            &activity.to_string(),
+        )
+        .await?;
+    }
+    // A person replied in the Slack thread itself, so the next Hamster image upload starts a
+    // fresh reply below their message instead of editing an older grouped image post above it.
+    super::thread_list::clear_last_media_group(&state.pool, install.id, resource).await?;
+    Ok(true)
+}
+
+enum Stored {
+    Media(Uuid),
+    Link(String),
+}
+
+/// Saves one Slack file as media for this event. A second try of the same event finds the
+/// item it already saved. A file Studio cannot show becomes its permalink instead.
+async fn store_list_media(
+    state: &AppState,
+    grant: &Grant,
+    project: Uuid,
+    event_id: &str,
+    file: super::slack::files::StoredFile,
+) -> AppResult<Stored> {
+    let permalink = file.permalink.clone();
+    let id = Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        format!("slack-list-file:{event_id}:{}", file.file_id).as_bytes(),
+    );
+    let new = crate::media::NewMedia {
+        org: grant.org_id,
+        project,
+        uploader: grant.actor_id,
+        media_type: file.media_type,
+        size: file.bytes.len() as u64,
+        sha256: file.sha256,
+        caption: file.caption,
+        poster: None,
+        targets: Vec::new(),
+    };
+    match crate::media::create_with_id(state, id, new).await {
+        Ok(_) => {}
+        Err(AppError::Conflict(_)) => {
+            let existing = crate::media::item(state, id).await?;
+            if existing.state == crate::media::State::Ready && existing.uploader == grant.actor_id {
+                return Ok(Stored::Media(id));
+            }
+            if existing.state != crate::media::State::Uploading {
+                return Ok(Stored::Link(permalink));
+            }
+        }
+        Err(AppError::Invalid(_)) => return Ok(Stored::Link(permalink)),
+        Err(error) => return Err(error),
+    }
+    match crate::media::finish(state, id, grant.actor_id, file.bytes).await {
+        Ok(_) => Ok(Stored::Media(id)),
+        Err(AppError::Conflict(_)) => Ok(Stored::Media(id)),
+        Err(AppError::Invalid(_)) => Ok(Stored::Link(permalink)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Answers in the message's thread, where everyone in the conversation sees it.
 pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     install
@@ -177,40 +393,67 @@ async fn next_event(state: &AppState) -> AppResult<bool> {
     let Some(row) = claim_event(&state.pool).await? else {
         return Ok(false);
     };
+    process_event(state, row).await
+}
+
+/// Takes one due interactive button click and acts on it without waiting behind polling steps.
+async fn next_action(state: &AppState) -> AppResult<bool> {
+    let Some(row) = claim_action(&state.pool).await? else {
+        return Ok(false);
+    };
+    process_event(state, row).await
+}
+
+async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<bool> {
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
+    let envelope: Value = row.get("envelope");
     let attempts: i64 = row.get("attempts");
-    let outcome = if attempts > MAX_ATTEMPTS {
+    let is_click = envelope["kind"] == super::prompts::Click::KIND;
+    let hard_limit = if is_click {
+        MAX_STARTING_ATTEMPTS
+    } else {
+        MAX_ATTEMPTS
+    };
+    let outcome = if attempts > hard_limit {
         Err(AppError::Unavailable(
             "The event stopped processing too many times.".into(),
         ))
     } else {
-        act(
-            state,
-            install_id,
-            &event_id,
-            &row.get::<Value, _>("envelope"),
-        )
-        .await
+        act(state, install_id, &event_id, &envelope).await
     };
-    let (next, code) = match &outcome {
-        Ok(true) => ("done", None),
-        Ok(false) => ("ignored", None),
-        Err(_) if attempts < MAX_ATTEMPTS => ("queued", None),
+    let starting = outcome
+        .as_ref()
+        .is_err_and(crate::team_work::workspace::is_starting);
+    let (next, code, retry_secs) = match &outcome {
+        Ok(true) => ("done", None, 0),
+        Ok(false) => ("ignored", None, 0),
+        Err(_) if starting && attempts < MAX_STARTING_ATTEMPTS => {
+            ("queued", None, STARTING_RETRY_SECS)
+        }
+        Err(_) if !starting && attempts < MAX_ATTEMPTS => ("queued", None, attempts * 15),
         Err(error) => (
             "failed",
             Some(error.to_string().chars().take(200).collect::<String>()),
+            attempts * 15,
         ),
     };
     if let Err(error) = &outcome {
-        tracing::warn!(%install_id, %event_id, attempts, %error, "chat event not handled");
+        tracing::warn!(%install_id, %event_id, attempts, starting, %error, "chat event not handled");
     }
-    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>attempts*15),updated_at=now() WHERE install_id=$1 AND event_id=$2")
+    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>$5),updated_at=now() WHERE install_id=$1 AND event_id=$2")
         .bind(install_id)
         .bind(&event_id)
         .bind(next)
         .bind(code)
+        .bind(retry_secs)
         .execute(&state.pool)
         .await?;
+    if next == "failed"
+        && let Some(click) = super::prompts::Click::of(&envelope)
+        && let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
+    }
     Ok(true)
 }
 
@@ -232,23 +475,35 @@ async fn act(
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
     }
-    let Some((message, unsure)) = read_message(state, &install, envelope) else {
+    let Some(message) = read_message(&install, envelope) else {
         return Ok(false);
     };
-    route(state, &install, event_id, message, unsure).await
+    route(state, &install, event_id, message).await
 }
 
-/// The message an event carries. A message that calls the app by name is read as a mention
-/// ([`super::named`]); `true` with it when the name may be meant for the app.
-fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option<(Message, bool)> {
+/// The raw message an event carries. Only an explicit provider `@mention` sets `message.mention`;
+/// plain-word name matching (`apply_named`) runs only after thread-list parent routing so a reply
+/// like `"Hamster, ..."` under a thread-list parent stays a comment.
+fn read_message(install: &Install, envelope: &Value) -> Option<Message> {
     let provider = install.provider;
-    let mut message = provider
+    provider
         .message(envelope, &install.app_user_id)
         .or_else(|| {
             provider
                 .ambient_message(envelope, &install.app_user_id)
                 .map(|(message, _)| message)
-        })?;
+        })
+}
+
+/// Whether a raw message under a thread-list parent should be treated as a thread comment rather
+/// than an ask. Only an explicit provider `@mention` (or a DM) bypasses thread-list comments.
+fn is_thread_list_comment(message: &Message) -> bool {
+    message.in_thread && !message.mention && !message.direct
+}
+
+/// Applies plain-word name matching ([`super::named`]) to a message that was not routed as a
+/// thread-list comment. Returns `(message, unsure)`.
+fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
     let mut unsure = false;
     if !message.direct && !message.mention {
         match super::named(&message.text, &super::app_label(state.config.origin())) {
@@ -260,17 +515,50 @@ fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option
             super::Named::No => {}
         }
     }
-    Some((message, unsure))
+    (message, unsure)
 }
 
-/// Acts on one message. `unsure`: it names the app but may not be meant for it.
+/// Acts on one message.
 async fn route(
     state: &AppState,
     install: &Install,
     event_id: &str,
     message: Message,
-    unsure: bool,
 ) -> AppResult<bool> {
+    // A reply under a thread-list parent is a comment, unless it explicitly @mentions the app.
+    if is_thread_list_comment(&message) {
+        if let Some(place) = super::thread_list::resource_for_parent(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+        {
+            let current = matches!(place, super::thread_list::ParentPlace::Current(_));
+            let listed =
+                super::thread_list::is_list_channel(&state.pool, install.id, &message.conversation)
+                    .await?;
+            if current && listed {
+                let super::thread_list::ParentPlace::Current(resource) = place else {
+                    return Ok(true);
+                };
+                return list_comment(state, install, &message, event_id, resource).await;
+            }
+            // The list moved or was turned off. Say so once, in private, and do not
+            // store the reply as a comment.
+            if super::thread_list::claim_stop_note(&state.pool, install.id, &message.user).await? {
+                tell(
+                    install,
+                    &message,
+                    "This channel is no longer the thread list. A reply here is not added to the thread. Comment on the thread in Studio.",
+                )
+                .await?;
+            }
+            return Ok(true);
+        }
+    }
+    let (message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -363,7 +651,7 @@ async fn route(
     }
     let Some(project) = install.project_id else {
         tell(install, &message, &format!(
-            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Integrations.",
             install.provider.label()
         )).await?;
         return Ok(true);
@@ -406,11 +694,16 @@ async fn route(
     // "What's pending", alone in a new direct message, gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
-        let (text, total) =
-            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
-        let origin = state.config.origin().trim_end_matches('/');
-        let button = (buttons(install) && !origin.is_empty() && total > 0)
-            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
+        let super::prompts::Waiting {
+            text,
+            total,
+            messages,
+        } = super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let open = super::prompts::summary_open(state.config.origin(), &messages);
+        let button = (buttons(install) && !open.is_empty() && total > 0).then_some((
+            concat!("Open in ", studio_core::product_name!()),
+            open.as_str(),
+        ));
         install
             .provider
             .post_note(
@@ -601,12 +894,13 @@ async fn chief_text(
     grant: &Grant,
 ) -> AppResult<String> {
     let text = super::addressee::ask_text(state, install, message).await;
-    Ok(
-        match super::prompts::message_context(state, install, message, grant).await? {
-            Some(context) => format!("{context}\n{text}"),
-            None => text,
-        },
-    )
+    if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    if let Some(context) = super::prompts::inbox_quotes(state, grant, &text).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    Ok(text)
 }
 
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
@@ -731,7 +1025,7 @@ async fn continue_ask(
 
 fn answer_in_studio(state: &AppState) -> String {
     format!(
-        "The agent is waiting for your answers in Studio. Answer there to continue: {}",
+        "The agent is waiting for your answers in Hamster. Answer there to continue: {}",
         state.config.origin().trim_end_matches('/')
     )
 }
@@ -895,13 +1189,15 @@ async fn tell_button(
         .await
 }
 
-/// The click value of "Ask Supabuild": run the message it names as if it mentioned the app.
+/// The click value of "Ask Hamster": run the message it names as if it mentioned the app.
 const ASK_NAMED: &str = "named:";
 
-/// A click on "Ask Supabuild": who clicked, and the message (by its event) it is for.
+/// A click on "Ask Hamster": who clicked, where, and the message (by its event) it is for.
 struct AskClick {
     user: String,
     event: String,
+    conversation: Option<String>,
+    message_ts: Option<String>,
 }
 
 impl AskClick {
@@ -913,11 +1209,13 @@ impl AskClick {
         Some(Self {
             user: envelope["user"].as_str()?.to_owned(),
             event: event.to_owned(),
+            conversation: envelope["conversation"].as_str().map(str::to_owned),
+            message_ts: envelope["messageTs"].as_str().map(str::to_owned),
         })
     }
 }
 
-/// Acts on "Ask Supabuild": only for the person who sent the message it names, and only while
+/// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
 async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
     let envelope: Option<Value> =
@@ -926,14 +1224,30 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
             .bind(&click.event)
             .fetch_optional(&state.pool)
             .await?;
-    let Some((mut message, _)) = envelope.and_then(|e| read_message(state, install, &e)) else {
+    let Some(mut message) = envelope.and_then(|e| read_message(install, &e)) else {
         return Ok(false);
     };
     if message.user != click.user {
         return Ok(false);
     }
+    if let (Some(conversation), Some(ts)) =
+        (click.conversation.as_deref(), click.message_ts.as_deref())
+        && install.provider.private_conversation(conversation)
+        && let Err(error) = install
+            .provider
+            .show_note_progress(
+                install,
+                conversation,
+                ts,
+                "Did you mean to ask me?",
+                &format!(":hourglass_flowing_sand: Asking {PRODUCT_NAME}…"),
+            )
+            .await
+    {
+        tracing::warn!(%error, "chat ask action progress not shown");
+    }
     message.mention = true;
-    route(state, install, &click.event, message, false).await
+    route(state, install, &click.event, message).await
 }
 
 /// How long starting an ask waits for Chief before it returns `working`; the answer is posted
@@ -1052,7 +1366,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Ok(read) => read,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             ask.post_once(state, &install, ask.state, "failed",
-                "I can no longer read this ask as you, because your link to Studio ended. Send me a message to link again.").await?;
+                "I can no longer read this ask as you, because your link to Hamster ended. Send me a message to link again.").await?;
             return Ok(true);
         }
         Err(error) => return Err(error),
@@ -1198,6 +1512,28 @@ fn status_line(progress: &Value) -> String {
     adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
+/// Posts an ask's answer into `thread`. A missing parent does not stay as a channel root.
+async fn post_ask(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    text: &str,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    if !images.is_empty()
+        && let Some(blocks) = super::slack::image_blocks(text, images)
+    {
+        match super::slack::api::post_in_thread(&install.token, conversation, thread, text, blocks)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) if super::slack::refused_blocks(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    super::slack::api::post_in_thread(&install.token, conversation, thread, text, Vec::new()).await
+}
+
 /// An open ask, as `next_answer` read it.
 struct Ask {
     install: Uuid,
@@ -1239,28 +1575,79 @@ impl Ask {
     ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
-            let posted = if images.is_empty() {
-                install
-                    .provider
-                    .post(install, &self.conversation, Some(&self.thread), text)
-                    .await
-            } else {
-                install
-                    .provider
-                    .post_with_images(
+            let mut thread = self.thread.clone();
+            let posted = post_ask(install, &self.conversation, &thread, text, images).await;
+            if let Err(error) = posted {
+                if super::slack::api::lost_thread(&error) {
+                    // The parent is gone, so Slack would have made a channel root. That
+                    // message is already removed. One new list parent, then the reply.
+                    match super::thread_list::reopen_parent(
+                        state,
                         install,
                         &self.conversation,
-                        Some(&self.thread),
-                        text,
-                        images,
+                        &thread,
                     )
                     .await
-            };
-            if let Err(error) = posted {
-                self.set(state, "posting", from).await?;
-                return Err(error);
+                    {
+                        Ok(Some(new_ts)) => {
+                            let moved = sqlx::query(
+                                "UPDATE chat_asks SET thread_id=$4, updated_at=now() \
+                                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='posting'",
+                            )
+                            .bind(self.install)
+                            .bind(&self.conversation)
+                            .bind(&thread)
+                            .bind(&new_ts)
+                            .execute(&state.pool)
+                            .await?
+                            .rows_affected()
+                                == 1;
+                            if !moved {
+                                self.set(state, "posting", "failed").await?;
+                                return Ok(());
+                            }
+                            thread = new_ts;
+                            if let Err(error) =
+                                post_ask(install, &self.conversation, &thread, text, images).await
+                            {
+                                sqlx::query(
+                                    "UPDATE chat_asks SET state=$4, updated_at=now() \
+                                     WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='posting'",
+                                )
+                                .bind(self.install)
+                                .bind(&self.conversation)
+                                .bind(&thread)
+                                .bind(from)
+                                .execute(&state.pool)
+                                .await?;
+                                return Err(error);
+                            }
+                        }
+                        Ok(None) => {
+                            self.set(state, "posting", "failed").await?;
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            self.set(state, "posting", from).await?;
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    self.set(state, "posting", from).await?;
+                    return Err(error);
+                }
             }
-            self.set(state, "posting", to).await?;
+            sqlx::query(
+                "UPDATE chat_asks SET state=$5, updated_at=now() \
+                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4",
+            )
+            .bind(self.install)
+            .bind(&self.conversation)
+            .bind(&thread)
+            .bind("posting")
+            .bind(to)
+            .execute(&state.pool)
+            .await?;
         }
         Ok(())
     }
@@ -1340,7 +1727,8 @@ async fn remember_deliveries(
 }
 
 /// Shows one `thread.updated` event in the chat thread that started that delivery, as its live
-/// status card ([`super::notice`]).
+/// status card ([`super::notice`]). Thread-list projection runs from the dedicated
+/// `chat-thread-list` feed subscription in `sweep.rs`, not from per-member subscriptions.
 pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
     super::notice::deliver(state, body).await
 }
@@ -1469,7 +1857,7 @@ fn phase_notice(title: &str, phase: &str, url: &str) -> String {
 
 fn questions(result: &Value, origin: &str) -> String {
     let mut text = String::from(
-        "The agent has a question for you. Answer it in Studio, and I will post the answer here.",
+        "The agent has a question for you. Answer it in Hamster, and I will post the answer here.",
     );
     for request in result["inputRequests"]
         .as_object()
@@ -1495,12 +1883,12 @@ pub(in crate::chat) mod tests {
     fn a_failed_ask_says_what_failed_and_whether_replying_helps() {
         let not_started = serde_json::json!({"code":-32000,"message":"…","failure":{
             "code":"model_call_not_started",
-            "reason":"Studio could not start the model call, so the model was not asked.",
-            "next":"Ask the people who run this Studio installation to check Studio, then send your message again.",
+            "reason":"Hamster could not start the model call, so the model was not asked.",
+            "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
             super::failed_ask(&not_started),
-            "Chief could not finish this ask. Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. Error `01JDXV`."
+            "Chief could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
@@ -1620,7 +2008,7 @@ pub(in crate::chat) mod tests {
     }
 
     /// A member with a chat link on `install`; returns (member, link).
-    async fn linked_member(
+    pub(in crate::chat) async fn linked_member(
         pool: &sqlx::PgPool,
         org: Uuid,
         install: Uuid,
@@ -1660,6 +2048,7 @@ pub(in crate::chat) mod tests {
             let message = |user: &str| crate::chat::Message {
                 user: user.into(), conversation: "C1".into(), thread: "1.1".into(), in_thread: true,
                 text: "what next?".into(), direct: false, mention: true, mentions_other: false,
+                files: Vec::new(),
             };
             super::join(&pool, install, &message("UMAX"), max, "originator").await?;
             let seen = |user: &'static str| {
@@ -1823,6 +2212,82 @@ pub(in crate::chat) mod tests {
         assert!(
             long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
             "{long}"
+        );
+    }
+
+    #[test]
+    fn plain_word_hamster_under_thread_list_parent_routes_to_comment_not_ask() {
+        let install = crate::chat::Install {
+            id: Uuid::new_v4(),
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: Some(Uuid::new_v4()),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let plain_reply = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "Hamster, we should rename this button",
+                "ts": "1.2",
+                "thread_ts": "1.1"
+            }
+        });
+        let msg = super::read_message(&install, &plain_reply).expect("plain reply parsed");
+        assert!(msg.in_thread);
+        assert!(
+            !msg.mention,
+            "plain-word Hamster must not set mention before thread-list routing"
+        );
+        assert!(!msg.direct);
+        assert_eq!(msg.text, "Hamster, we should rename this button");
+        assert!(
+            super::is_thread_list_comment(&msg),
+            "plain-word Hamster reply under a thread-list parent must route to list_comment"
+        );
+
+        // In Slack, an explicit `<@UBOT>` mention in a thread arrives as both `message` (ignored
+        // to avoid double-handling) and `app_mention` (the one acted on as an ask).
+        let duplicate_message_copy = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "<@UBOT> summarize this thread",
+                "ts": "1.3",
+                "thread_ts": "1.1"
+            }
+        });
+        assert!(
+            super::read_message(&install, &duplicate_message_copy).is_none(),
+            "message copy of an explicit <@UBOT> mention is ignored in favor of app_mention"
+        );
+
+        let app_mention = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "app_mention",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "<@UBOT> summarize this thread",
+                "ts": "1.3",
+                "thread_ts": "1.1"
+            }
+        });
+        let ask = super::read_message(&install, &app_mention).expect("app_mention parsed");
+        assert!(ask.in_thread);
+        assert!(ask.mention, "explicit <@BOT_ID> app_mention sets mention");
+        assert_eq!(ask.text, "summarize this thread");
+        assert!(
+            !super::is_thread_list_comment(&ask),
+            "explicit <@BOT_ID> mention under a thread-list parent must still route to an ask"
         );
     }
 }

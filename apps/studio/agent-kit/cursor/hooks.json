@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": ": hamster-oss-kit; command -v python3 >/dev/null 2>&1 && python3 \"{{HOOKS_PY}}\" start --client cursor || true",
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": ": hamster-oss-kit; command -v python3 >/dev/null 2>&1 && python3 \"{{HOOKS_PY}}\" pre --client cursor || true",
+        "matcher": "Write",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": ": hamster-oss-kit; command -v python3 >/dev/null 2>&1 && python3 \"{{HOOKS_PY}}\" stop --client cursor || true",
+        "timeout": 10
+      }
+    ]
+  }
+}

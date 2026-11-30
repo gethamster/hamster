@@ -387,6 +387,18 @@ pub(crate) async fn save_with(
     )
     .await?;
     tx.commit().await?;
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.source_connected",
+        provider = "github",
+        stage = "repo_bind",
+        user_id = %actor,
+        org_id = %org,
+        project_id = %project,
+        repo_count = names.len(),
+        outcome = "ok",
+        "GitHub project repositories saved"
+    );
     if let Err(error) = tokens::rotate_project(state, org, project).await {
         tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
     }

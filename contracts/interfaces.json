@@ -21,6 +21,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-desktop-sign-in": {
+      "summary": "Studio authorizes a desktop client through a browser confirmation at GET and POST /auth/desktop/authorize and S256 PKCE. POST /auth/desktop/exchange redeems the one-use code into an independent Studio session cookie. The client uses the ordinary human API, /auth/session and /auth/logout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-our-git-clone-url": {
       "summary": "Studio gives each Our Git repository a cloneUrl (<origin>/git/<owner>/<name>.git) in System MCP read source and read source/repositories, readable by a member with Read Git, and serves Git there with a member's Git connection. The agent kit and the account MCP read it instead of building the address from fullName.",
       "provider": "studio",
@@ -75,9 +81,9 @@
       }
     },
     "sandbox-access-gateway": {
-      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and provider profile methods for Studio, sandbox lifecycle, exec, forward and config methods for the agent and the thread owner, forwards for sandbox preview.",
+      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and provider profile methods for Studio, sandbox lifecycle, exec, forward and config methods for the agent and the thread owner, forwards for sandbox preview. L2 owner placements also name a size the operator declared (`<template>-<size>`, for example thread-minion-large).",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "agent": {"speaks": 1},
         "sandbox-preview": {"speaks": 1},
@@ -116,9 +122,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth; L4 budget.reserve(coding), team.coding(native), team.get(answerOp). L5 previewLink. L6 model.selection. L7 guidance.put(roles?). L8 team.complete. L9 delegate(startDelivery=false). L10 media.read. L11 team.media parts. L12 scopeBinding.lessons. L13 team.pickup. L14 delegate(followsFrom). L15 threads q finds older Done threads",
+      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16 knowledge pages; 17 comment/submit; 18 draft changes; 19 knowledge.used; 20-22 knowledge read/search/terms; 23 codingAgent; 24 separate (a strong overlap pauses a thread open)",
       "provider": "studio",
-      "serves": {"min": 1, "max": 15},
+      "serves": {"min": 1, "max": 24},
       "consumers": {
         "agent": {"speaks": 1}
       }
@@ -152,9 +158,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens, reads dependency preparations and relays the sandbox agent's Studio calls. L2 resumeRequestedAt; L3 hostedCoding (desired environments); L4 hostedCoding (activation); L5 lifecycle thread_media and thread_media_part (/sandbox/media at boot).",
+      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding environments, activation; 5 thread media; 6 lost stepUp; 7 delivery sizes and Docker; 8 thread_knowledge (guidance, INDEX.md, .revision) for every owner, with or without accepts=index; never the whole tree",
       "provider": "studio",
-      "serves": {"min": 1, "max": 5},
+      "serves": {"min": 1, "max": 8},
       "consumers": {
         "agent": {"speaks": 1}
       }

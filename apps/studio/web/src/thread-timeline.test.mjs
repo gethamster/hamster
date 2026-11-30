@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { entryVisibility, exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -169,7 +169,7 @@ const talked = {
     { entryId: 'e1', kind: 'proposal', at: '2026-11-24T09:00:00Z', summary: 'Max brought the proposal “Retry twice” to the thread, waiting on Edwin', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: {} },
     { entryId: 'e2', kind: 'message', at: '2026-11-24T09:05:00Z', summary: 'Edwin messaged Max', body: 'Why twice? See [media:11111111-2222-3333-4444-555555555555]', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], data: {} },
     { entryId: 'e3', kind: 'message', at: '2026-11-24T09:06:00Z', summary: 'Max replied to Edwin', body: 'Three is fine.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: { replyTo: 'm1' } },
-    { entryId: 'e4', kind: 'revision', at: '2026-11-24T09:07:00Z', summary: 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { from: 1, to: 2, changed: '1 lines added, 1 removed; changed: Decision', respondsTo: { by: 'Edwin' } } },
+    { entryId: 'e4', kind: 'revision', at: '2026-11-24T09:07:00Z', summary: 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { from: 1, to: 2, changed: '1 line added, 1 removed; changed: Decision', respondsTo: { by: 'Edwin' } } },
     { entryId: 'e5', kind: 'review_requested', at: '2026-11-24T09:08:00Z', summary: 'Max asked Edwin to review the change “Retries”', body: 'Quick look?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'change', id: 'submission:x', title: 'Retries' }, data: {} },
     { entryId: 'e5b', kind: 'shared', at: '2026-11-24T09:08:30Z', summary: 'Max shared “Retry notes” with Edwin', body: 'FYI', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd2', title: 'Retry notes' }, data: {} },
     { entryId: 'e6', kind: 'participant_removed', at: '2026-11-24T09:09:00Z', summary: 'Max removed Edwin from the thread', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'member', id: 'ed', name: 'Edwin' }, data: {} },
@@ -190,10 +190,28 @@ test('Close and Reopen show on the thread with who and why; other outcomes stay 
   ]);
 });
 
+test('a nudge shows on the thread as a quiet line; an idle notice does not, its status line says it', () => {
+  const quiet = { ...talked, conversation: [
+    { entryId: 'n1', kind: 'nudge', at: '2026-11-24T10:00:00Z', summary: 'Max nudged Edwin', body: 'Any update?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: {} },
+    { entryId: 'i1', kind: 'idle', at: '2026-11-25T10:00:00Z', summary: 'The thread went idle: it has had no activity for 24 hours', by: null, to: [{ memberId: 'max', name: 'Max' }], data: {} },
+  ] };
+  const lines = timelineEvents(quiet).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.entry, event.text, event.system]), [
+    ['nudge', 'Max nudged Edwin', true],
+  ]);
+});
+
 test('a proposal brought to the thread names who brought it and who it waits on', () => {
   const proposed = timelineEvents(talked).find(event => event.key.startsWith('proposal:d1'));
   assert.equal(proposed.text, 'Max proposed a decision');
   assert.equal(proposed.detail, 'Waiting on Edwin');
+});
+
+test('a proposal waiting on the viewer says you, first', () => {
+  const conversation = talked.conversation.map(entry => entry.kind === 'proposal'
+    ? { ...entry, to: [{ memberId: 'ed', name: 'Edwin' }, { memberId: 'max', name: 'Max' }] } : entry);
+  const proposed = timelineEvents({ ...talked, conversation }).find(event => event.key.startsWith('proposal:d1'));
+  assert.equal(proposed.detail, 'Waiting on you and Edwin');
 });
 
 test('conversation lines are attributed and say what changed', () => {
@@ -205,7 +223,7 @@ test('conversation lines are attributed and say what changed', () => {
     ['person', 'Max removed Edwin from the thread'],
     ['conversation', 'Max rejected the proposal “Retry twice”'],
   ]);
-  assert.equal(lines[0].detail, '1 lines added, 1 removed; changed: Decision · In answer to Edwin');
+  assert.equal(lines[0].detail, '1 line added, 1 removed; changed: Decision · In answer to Edwin');
   assert.equal(lines[1].quote, 'Quick look?');
   assert.equal(lines[2].quote, 'FYI');
   assert.equal(lines[4].quote, 'Superseded by v3.');
@@ -320,4 +338,77 @@ test('a merged change says where Releases took it: live in an environment, or pu
   assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
   assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
   assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
+});
+
+test("a delivery sandbox's comment says whose sandbox wrote it and is never the viewer's own", () => {
+  const thread = {
+    viewerId: 'max',
+    conversation: [
+      { entryId: 's1', kind: 'comment', at: '2026-11-27T10:00:00Z', by: { memberId: 'max', name: 'Max' },
+        body: 'Tabs now keep their place. Next I am checking the release page.', data: { agent: 'delivery-sandbox', mediaIds: [] } },
+      { entryId: 'c1', kind: 'comment', at: '2026-11-27T10:05:00Z', by: { memberId: 'max', name: 'Max' }, body: 'Nice.', data: { mediaIds: [] } },
+    ],
+  };
+  const [sandbox, own] = exchangeMessages(thread);
+  assert.equal(sandbox.author, 'Delivery sandbox · for Max');
+  assert.equal(sandbox.outgoing, false);
+  assert.equal(sandbox.authorId, undefined);
+  assert.equal(own.author, 'Max');
+  assert.equal(own.outgoing, true);
+});
+
+test('entry visibility matches the server classification and drives timeline rendering', () => {
+  for (const kind of ['comment', 'media', 'change', 'revision', 'review_requested', 'shared', 'proposal', 'decision']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'primary', `${kind} should be primary`);
+  }
+  for (const state of ['closed', 'reopened', 'finished', 'more_coming', 'completed', 'failed', 'stopped']) {
+    assert.equal(entryVisibility({ kind: 'outcome', data: { state } }), 'primary', `outcome:${state} should be primary`);
+  }
+  assert.equal(entryVisibility({ kind: 'outcome', data: {} }), 'hidden');
+  assert.equal(entryVisibility({ kind: 'outcome', data: { state: 'unknown_state' } }), 'hidden');
+  for (const kind of ['joined', 'participant_added', 'participant_removed', 'nudge']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'quiet', `${kind} should be quiet`);
+  }
+  for (const kind of ['idle', 'review_withdrawn', 'picked_up', 'message', 'unknown_kind']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'hidden', `${kind} should be hidden`);
+  }
+
+  // Server-supplied visibility tier takes precedence for new/future entries.
+  const entries = [
+    { entryId: 'v1', kind: 'future_primary', visibility: 'primary', at: '2026-11-28T10:00:00Z', summary: 'Primary server event', body: 'Details', by: { memberId: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'v2', kind: 'future_quiet', visibility: 'quiet', at: '2026-11-28T10:01:00Z', summary: 'Quiet server event', by: { memberId: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'v3', kind: 'review_withdrawn', visibility: 'hidden', at: '2026-11-28T10:02:00Z', summary: 'Max took Edwin off the review', by: { memberId: 'max', name: 'Max' }, data: {} },
+    { entryId: 'v4', kind: 'idle', visibility: 'hidden', at: '2026-11-28T10:03:00Z', summary: 'The thread went idle', by: null, data: {} },
+  ];
+  const lines = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, conversation: entries });
+  assert.deepEqual(lines.map(line => [line.entry, line.text, Boolean(line.system), line.quote ?? null]), [
+    ['future_primary', 'Primary server event', false, 'Details'],
+    ['future_quiet', 'Quiet server event', true, null],
+  ]);
+});
+
+test('primary proposal and decision entries keep dedicated web rendering with no duplicate rows', () => {
+  const proposal = {
+    fileId: 'd1', revision: 'r1', proposedAt: '2026-11-30T09:00:00Z',
+    acceptedAt: '2026-11-30T09:10:00Z', acceptedBy: 'Max',
+    file: { path: 'decisions/retry.md', content: '---\ntype: decision\ntitle: Retry twice\n---\n' },
+  };
+  const thread = {
+    id: 't', projectId: 'p', members, viewerId: 'ed',
+    records: { artifacts: [] }, teamWork: null,
+    knowledgeProposals: [proposal],
+    conversation: [
+      { entryId: 'p1', kind: 'proposal', visibility: 'primary', at: '2026-11-30T09:00:00Z', summary: 'Edwin brought the proposal “Retry twice” to the thread, waiting on Max', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: {} },
+      { entryId: 'd-acc', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:10:00Z', summary: 'Max accepted the proposal “Retry twice”', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { action: 'accept' } },
+      { entryId: 'd-rej', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:15:00Z', summary: 'Max rejected the proposal “Retry thrice”', body: 'Too noisy.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd2', title: 'Retry thrice' }, data: { action: 'reject' } },
+      { entryId: 'd-ret', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:20:00Z', summary: 'Max retired the proposal “Old policy”', body: 'Superseded.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd3', title: 'Old policy' }, data: { action: 'retire' } },
+    ],
+  };
+  const events = timelineEvents(thread);
+  assert.deepEqual(events.map(event => [event.kind, event.text, event.change ?? null, event.quote ?? null]), [
+    ['knowledge', 'Edwin proposed a decision', 'Retry twice', null],
+    ['knowledge', 'Max accepted the decision', 'Retry twice', null],
+    ['conversation', 'Max rejected the proposal “Retry thrice”', null, 'Too noisy.'],
+    ['conversation', 'Max retired the proposal “Old policy”', null, 'Superseded.'],
+  ]);
 });

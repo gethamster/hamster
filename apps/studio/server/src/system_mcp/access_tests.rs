@@ -270,7 +270,7 @@ fn contributor_entries() -> Vec<Value> {
     [
         ("Only an admin of this instance can invite people.", "invitations.create"),
         (
-            "Only an admin of this instance can see, approve and merge GitHub pull requests in Supabuild.",
+            "Only an admin of this instance can see, approve and merge GitHub pull requests in Hamster.",
             "changes.approve",
         ),
         ("Only an admin of this instance can create a project.", "projects.create"),

@@ -257,6 +257,21 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     )
     .await;
     assert_eq!(second_list["connections"], json!([]));
+    // Settings reads what All, Balanced and None send from the server's one definition.
+    let levels: Vec<(String, String, String)> = studio_core::notification_levels::CONNECTION_LEVELS
+        .iter()
+        .map(|(v, l, m)| (v.to_string(), l.to_string(), m.to_string()))
+        .collect();
+    let returned: Vec<(String, String, String)> = second_list["levels"]
+        .as_array()
+        .expect("levels")
+        .iter()
+        .map(|level| {
+            let field = |key: &str| level[key].as_str().expect(key).to_owned();
+            (field("value"), field("label"), field("meaning"))
+        })
+        .collect();
+    assert_eq!(returned, levels);
     assert_eq!(
         app.clone()
             .oneshot(request(

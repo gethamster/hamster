@@ -196,12 +196,22 @@ pub async fn forward(
         .config
         .for_runtime(initial_runtime)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+    let mut owner_rules = crate::policy::OwnerRules::from_config(&policy_config);
+    if caller == crate::store::Caller::Owner
+        && method == "CreateSandbox"
+        && policy_config.deployment_profile == crate::config::DeploymentProfile::Hosted
+    {
+        owner_rules.own_origin = app
+            .store
+            .own_issuer_host(&binding.tenant_id, app.identity.policy_principal().issuer())
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    }
     let mut policy = match Policy::for_caller(
         &method,
         &binding.workspace_id,
         caller,
         app.config.network_profile.as_ref(),
-        crate::policy::OwnerRules::from_config(&policy_config),
+        owner_rules,
     ) {
         Ok(policy) => policy,
         Err(error) => return Ok(policy_refusal("method_denied", &error)),
@@ -222,6 +232,14 @@ pub async fn forward(
         Ok(operation) => operation,
         Err(error) => return Ok(policy_refusal("target_denied", &error)),
     };
+    if !operation.providers.is_empty()
+        && let Err(error) = crate::policy::docker_github_credentials(
+            resolve_runtime(&app, &binding, &operation, requested_runtime)?,
+            &operation.providers,
+        )
+    {
+        return Ok(policy_refusal("target_denied", &error));
+    }
     if operation
         .request_id
         .as_ref()

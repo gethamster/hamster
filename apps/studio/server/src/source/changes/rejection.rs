@@ -105,6 +105,10 @@ pub(super) async fn reject_as(
         ));
     }
     if reconcile::is_ancestor(&checkout, &head, &base).await? {
+        // Its work landed another way: the open record of this head is merged, not held.
+        if let Err(error) = landed(state, project, thread, repository, &head).await {
+            tracing::warn!(%thread, %error, "A landed change could not be recorded merged");
+        }
         return Err(AppError::Conflict(
             "This change is already merged and can’t be rejected.".into(),
         ));
@@ -311,4 +315,22 @@ async fn retire(state: &AppState, binding: &RepositoryBinding, thread: Uuid, hea
         tracing::warn!(%thread, %error, "A rejected thread branch could not be retired");
     }
     studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
+}
+
+/// Record the thread's open submissions of `head`, which its base already holds, merged.
+async fn landed(
+    state: &AppState,
+    project: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+    head: &str,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    let open: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL AND head_sha=$4 AND state IN ('pending','held') FOR UPDATE")
+        .bind(thread).bind(project).bind(repository).bind(head).fetch_all(&mut *tx).await?;
+    for id in open {
+        our_git::landed::record(&mut tx, id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }

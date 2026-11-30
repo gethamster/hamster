@@ -505,11 +505,16 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         set_dm(&pool, install, "U1", true).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 5);
-        // An admin turns the app's setting off: every member's subscriptions end.
+        // The org-wide switch still clears subscriptions when an old client turns it off.
+        // The next sweep follows the person: prompts on, and no Slack profile of none.
         set_enabled(&pool, install, false).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 0);
+        assert_eq!(
+            subscriptions(&pool, &bob).await?,
+            5,
+            "dm_prompts on and no Slack profile of none still receives"
+        );
         // `/hamster dm off` from someone who is not linked changes nothing.
         assert_eq!(set_dm(&pool, install, "U9", false).await?, None);
         Ok(())
@@ -657,6 +662,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             direct: true,
             mention: false,
             mentions_other: false,
+            files: Vec::new(),
         };
         sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1700000000.000100' WHERE target_id=$1")
             .bind(message)
@@ -842,7 +848,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Supabuild]({origin}/#system)."
+                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -857,7 +863,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Supabuild]({origin}/#system).")
+            format!("This one is answered in [Hamster]({origin}/#system).")
         );
         assert_eq!(
             prompt(
@@ -1356,27 +1362,28 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         // The summary row is never posted as a prompt of its own.
         assert!(!post_next(&state).await?);
 
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
+        // A message on no thread opens nowhere in particular, so its time carries no link.
+        assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
         assert!(text.ends_with(&format!("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [{name}](http://localhost)._", name = studio_core::PRODUCT_NAME)), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
             detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 5);
         assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
         assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
         // Bob answers one message: it leaves the summary.
         worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
-        let (text, _) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert!(text.starts_with("**2 messages · "), "{text}");
         assert!(!text.contains("missing"), "{text}");
         // Carol, with nothing asked of her in this DM, sees her own message only.
-        let (text, total) = waiting(&state, install, "UCAROL", &carol).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UCAROL", &carol).await?;
         assert_eq!(total, 1);
         assert!(text.contains("only for Carol") && !text.contains("secret plans"), "{text}");
         // A reply under the summary answers nothing.
@@ -1384,7 +1391,8 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let note = answer(&state, &bob, &prompt(&row), Given::Text("ok".into()), "chat:e9").await?;
         assert!(note.starts_with("Open a message to answer it in "), "{note}");
         // Nobody waits on Ana.
-        assert_eq!(waiting(&state, install, "UANA", &ana).await?, (CAUGHT_UP.to_owned(), 0));
+        let caught_up = waiting(&state, install, "UANA", &ana).await?;
+        assert_eq!((caught_up.text, caught_up.total), (CAUGHT_UP.to_owned(), 0));
         Ok(())
     })
     .await
@@ -1440,22 +1448,33 @@ fn texts(blocks: &[Value]) -> String {
 }
 
 #[test]
-fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
+fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let read = json!({
-        "from": {"name": "Andrew"}, "thread": {"title": "Slack DMs both ways"},
+        "messageId": "m1",
+        "from": {"name": "Andrew"}, "thread": {"threadId": "t1", "title": "Slack DMs both ways"},
         "sentAt": "2026-11-26T01:00:00Z", "replyTo": null,
         "body": "one\ntwo\n\nthree\nfour <!channel>",
     });
     let card = message_card(&json!({"from": "Andrew"}), &read);
     assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
-    assert_eq!(card["quote"], "one\ntwo\nthree…");
+    assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
     assert_eq!(card["hint"], "Reply to answer");
-    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://s/#m");
+    // A message with a real thread deep link keeps its Open in Hamster button.
+    let deep_link = message_link("https://foundry.tryhamster.dev", &read);
+    assert_eq!(
+        deep_link,
+        "https://foundry.tryhamster.dev/#thread=t1&message=m1"
+    );
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &deep_link);
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
+        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;!channel&gt;"),
+        "{all}"
+    );
+    assert!(
         all.contains(concat!("Open in ", studio_core::product_name!()))
-            && all.contains("https://s/#m"),
+            && all.contains("https://foundry.tryhamster.dev/#thread=t1&message=m1"),
         "{all}"
     );
     assert!(
@@ -1466,11 +1485,64 @@ fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
         !all.contains("<!channel>"),
         "typed words cannot mention: {all}"
     );
-    // A long one-line body is cut at the preview limit.
-    let long = message_card(&json!({}), &json!({"body": "x".repeat(400)}));
-    assert_eq!(
-        long["quote"].as_str().unwrap().chars().count(),
-        PREVIEW_CHARS + 1
+
+    // A teammate message without a thread deep link emits no Open in Hamster button and no
+    // empty actions block, while preserving header, full body, and reply hint.
+    let loose = json!({
+        "messageId": "m2",
+        "from": {"name": "Andrew"},
+        "sentAt": "2026-11-26T01:05:00Z",
+        "body": "a".repeat(900),
+    });
+    let (loose_card, loose_link) = group_card(
+        &json!({"from": "Andrew"}),
+        &[loose],
+        "https://foundry.tryhamster.dev",
+    );
+    assert_eq!(loose_link, "", "no root-homepage fallback link");
+    assert_eq!(loose_card["quote"].as_str().unwrap().chars().count(), 900);
+    assert!(!loose_card["quote"].as_str().unwrap().ends_with('…'));
+    let loose_blocks =
+        super::super::slack::prompt_card_blocks(&loose_card, Uuid::nil(), &[], &loose_link);
+    let loose_all = texts(&loose_blocks);
+    assert!(
+        loose_all.contains(&"a".repeat(900)),
+        "full body rendered without truncation"
+    );
+    assert!(
+        !loose_all.contains("…"),
+        "900-char message must not truncate: {loose_all}"
+    );
+    assert!(
+        !loose_all.contains(concat!("Open in ", studio_core::product_name!())),
+        "no Open in Hamster button without deep link: {loose_all}"
+    );
+    assert!(
+        !loose_blocks.iter().any(|b| b["type"] == "actions"),
+        "no empty actions block: {loose_blocks:?}"
+    );
+    assert!(loose_all.contains("Reply to answer"), "{loose_all}");
+
+    // Very long messages above Slack's 3,000-char section block limit are safely capped.
+    let huge = message_card(
+        &json!({"from": "Andrew"}),
+        &json!({"body": "x".repeat(4000)}),
+    );
+    let huge_blocks = super::super::slack::prompt_card_blocks(&huge, Uuid::nil(), &[], "");
+    let section_text = huge_blocks
+        .iter()
+        .find(|b| b["type"] == "section")
+        .and_then(|b| b["text"]["text"].as_str())
+        .expect("quote section");
+    assert!(
+        section_text.chars().count() <= 3000,
+        "section exceeds Slack 3000-char limit: {}",
+        section_text.chars().count()
+    );
+    assert!(section_text.ends_with('…'), "{section_text}");
+    assert!(
+        card_text(&huge).chars().count() <= TEXT_MAX + 1,
+        "fallback notification text stays bounded"
     );
     assert_eq!(
         message_card(&json!({}), &json!({"body": "ok"}))["quote"],
@@ -1487,15 +1559,17 @@ fn decision(title: &str, excerpt: &str) -> Value {
 }
 
 #[test]
-fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
+fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     let long = format!("Grouped per sender: {}", "reasons go on and on ".repeat(10));
     let item = &items(&decision(
         &long,
         "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
     ))[0];
     let card = &item.detail["card"];
+    assert_eq!(card["kind"], "decision");
     assert_eq!(card["context"], "Decision for you · proposed by Max");
-    assert!(card["title"].as_str().unwrap().chars().count() <= 90);
+    assert_eq!(card["title"], flat(&long));
+    assert!(card.get("body").is_none() || card["body"].is_null());
     assert_eq!(card["why"], "Quiet DMs matter.");
     assert_eq!(card["source"], "From local work on oss-system branch b");
     assert_eq!(card["hint"], "Or reply with a reason");
@@ -1506,16 +1580,27 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
         blocks[0]["type"], "divider",
         "a card stands apart from the one above"
     );
-    let actions = blocks
-        .iter()
-        .position(|block| block["type"] == "actions")
-        .expect("buttons");
     assert_eq!(
-        blocks[actions - 1]["text"]["text"],
-        format!("*{}*", card["title"].as_str().unwrap()),
-        "the decision's title sits on its buttons"
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
     );
+    let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
+    assert!(
+        statement_block.starts_with(&format!("*{}*\n>Why: Quiet DMs matter.", flat(&long))),
+        "{statement_block}"
+    );
+    assert_eq!(
+        blocks[3]["elements"][0]["text"],
+        "From local work on oss-system branch b"
+    );
+    assert_eq!(blocks[4]["type"], "actions");
+    // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
+    assert_eq!(
+        all.matches("Grouped per sender:").count(),
+        1,
+        "title must not be repeated: {all}"
+    );
     for label in [
         "Accept",
         "Reject",
@@ -1530,24 +1615,278 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
 }
 
 #[test]
-fn a_decided_card_becomes_its_title_and_who_decided() {
+fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     use super::super::slack::outcome_blocks;
-    let item = &items(&decision("Use one queue", "Because."))[0];
+    let item = &items(&decision(
+        "Use one queue",
+        "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
+    ))[0];
     let mut detail = item.detail.clone();
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
-    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("*Use one queue*")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("From local work on oss-system branch b")
+            && all.contains("*Accepted* by Edwin"),
         "{all}"
     );
-    assert!(!all.contains("\"actions\""), "{all}");
-    detail["outcome"] =
-        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
-    assert!(
-        texts(&crate::chat::slack::outcome_blocks(&lead(&detail), &detail).1).contains("Rejected")
+    // Block order mirrors the open card: divider, context header, bold title + why, source, outcome.
+    assert_eq!(blocks[0]["type"], "divider");
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
     );
+    assert_eq!(
+        blocks[2]["text"]["text"],
+        "*Use one queue*\n>Why: Quiet DMs matter."
+    );
+    assert_eq!(
+        blocks[3]["elements"][0]["text"],
+        "From local work on oss-system branch b"
+    );
+    assert!(
+        blocks[4]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("*Accepted* by Edwin")
+    );
+    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
+    assert!(!all.contains("\"actions\""), "{all}");
+
+    // Rejected via Slack button/typed reply with a reason.
+    detail["outcome"] =
+        json!({"answer": "Reject: two queues are clearer", "by": "U1", "at": 1_700_000_000});
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("*Use one queue*")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("*Rejected* by <@U1>")
+            && all.contains("two queues are clearer"),
+        "{all}"
+    );
+    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
+    assert!(!all.contains("\"actions\""), "{all}");
+
+    // Retired via event sync.
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "retired", "decidedBy": {"actor": "Edwin"}}}));
+    let all = texts(&outcome_blocks(&lead(&detail), &detail).1);
+    assert!(
+        all.contains("Decision for you · proposed by Max")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("*Retired* by Edwin"),
+        "{all}"
+    );
+
+    // Long title (> 90 chars) is shown once in full (not truncated + restated) and escapes Slack tokens.
+    let long = format!(
+        "Grouped per sender: {} <!channel> & <https://bad.example>",
+        "reasons go on and on ".repeat(6)
+    );
+    let long_item = &items(&decision(&long, "Keep context visible after resolving."))[0];
+    let mut long_detail = long_item.detail.clone();
+    long_detail["outcome"] = json!({"answer": "Accept", "by": "U2", "at": 1_700_000_000});
+    let (text, blocks) = outcome_blocks(&lead(&long_detail), &long_detail);
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("reasons go on and on")
+            && all.contains("&lt;!channel&gt;")
+            && all.contains(">Why: Keep context visible after resolving.")
+            && all.contains("*Accepted* by <@U2>"),
+        "{all}"
+    );
+    assert_eq!(
+        all.matches("Grouped per sender:").count(),
+        1,
+        "resolved title must not be repeated: {all}"
+    );
+    assert!(!all.contains("<!channel>"), "must escape mrkdwn: {all}");
+    assert!(
+        text.contains("reasons go on and on")
+            && text.contains("Why: Keep context visible after resolving."),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("Grouped per sender:").count(),
+        1,
+        "fallback text must not repeat title: {text}"
+    );
+
+    // Legacy stored row with truncated `title` + full `body`: shows full `body` once, no duplicate.
+    let mut legacy_detail = long_item.detail.clone();
+    legacy_detail["card"]["title"] = json!("Grouped per sender: reasons…");
+    legacy_detail["card"]["body"] = json!(flat(&long));
+    legacy_detail["outcome"] = json!({"answer": "Accept", "by": "U2", "at": 1_700_000_000});
+    let (_, legacy_blocks) = outcome_blocks(&lead(&legacy_detail), &legacy_detail);
+    let legacy_all = texts(&legacy_blocks);
+    assert_eq!(
+        legacy_all.matches("Grouped per sender:").count(),
+        1,
+        "legacy row must not repeat title: {legacy_all}"
+    );
+
+    // Empty description: no empty section block, keeps context header + title + outcome.
+    let bare = &items(&decision("Use one queue", ""))[0];
+    let mut bare_detail = bare.detail.clone();
+    bare_detail["outcome"] =
+        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
+    let (text, blocks) = outcome_blocks(&lead(&bare_detail), &bare_detail);
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
+    );
+    assert_eq!(blocks[2]["text"]["text"], "*Use one queue*");
+    assert!(texts(&blocks).contains("Rejected"));
+    assert!(text.starts_with("Use one queue\n"), "{text}");
+
+    // Oversized title + why stays within Slack's 3000-char section limit with closing bold intact.
+    let mut huge_detail = bare.detail.clone();
+    huge_detail["card"]["title"] = json!("x".repeat(4000));
+    huge_detail["card"]["why"] = json!("y".repeat(600));
+    huge_detail["outcome"] = json!({"answer": "Accept", "by": "U1", "at": 1_700_000_000});
+    let (_, blocks) = outcome_blocks(&lead(&huge_detail), &huge_detail);
+    let desc_text = blocks[2]["text"]["text"]
+        .as_str()
+        .expect("description section");
+    assert!(
+        desc_text.chars().count() <= 3000,
+        "len={}",
+        desc_text.chars().count()
+    );
+    assert!(desc_text.contains("…*\n>Why: "), "{desc_text}");
+    assert!(desc_text.ends_with('…'));
+}
+
+#[test]
+fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolved_states() {
+    use super::super::slack::{outcome_blocks, prompt_card_blocks};
+    let thread_id = Uuid::new_v4();
+    let doc_id = Uuid::new_v4();
+    let thread_url = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+    let doc_in_thread_url =
+        format!("https://foundry.tryhamster.dev/#thread={thread_id}&doc={doc_id}");
+    let event = json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": doc_id, "revision": "r1",
+        "summary": "s", "studioUrl": doc_in_thread_url, "decideWith": {"tool": "update"},
+        "title": "The OpenShell gateway sends every SQLite write through one in-process writer queue",
+        "proposedBy": {"actor": "Max"},
+        "excerpt": "Eliminates database is locked errors under load.",
+        "thread": {
+            "threadId": thread_id,
+            "title": "The OpenShell gateway never refuses work with 'database is locked'",
+            "studioUrl": thread_url,
+        },
+    }});
+    let item = &items(&event)[0];
+    let card = &item.detail["card"];
+    assert_eq!(item.detail["link"], doc_in_thread_url);
+    assert_eq!(
+        card["thread"]["title"],
+        "The OpenShell gateway never refuses work with 'database is locked'"
+    );
+    assert_eq!(card["thread"]["url"], thread_url);
+    assert!(
+        card_text(card).contains("on “The OpenShell gateway"),
+        "{}",
+        card_text(card)
+    );
+
+    // Pending card: context line has clickable thread link, button opens doc in thread context.
+    let options = item.detail["options"].as_array().unwrap().clone();
+    let pending_blocks = prompt_card_blocks(card, Uuid::nil(), &options, &doc_in_thread_url);
+    let ctx = pending_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("context block");
+    assert!(
+        ctx.starts_with(&format!(
+            "Decision for you · proposed by Max · on <{thread_url}|"
+        )),
+        "expected clickable thread link in context: {ctx}"
+    );
+    assert!(
+        ctx.contains("The OpenShell gateway never refuses work"),
+        "{ctx}"
+    );
+    let open_btn = pending_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .expect("Open in Hamster button");
+    assert_eq!(open_btn["url"], doc_in_thread_url);
+    assert_eq!(
+        open_btn["text"]["text"],
+        concat!("Open in ", studio_core::product_name!())
+    );
+
+    // Resolved card (accepted): preserves clickable thread link and thread-context URL.
+    let mut detail = item.detail.clone();
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
+    let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
+    let resolved_ctx = resolved_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("resolved context");
+    assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
+    let outcome_line = resolved_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("outcome line");
+    assert!(
+        outcome_line.contains(&format!(
+            "<{doc_in_thread_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "resolved card must link to doc in thread context: {outcome_line}"
+    );
+
+    // Special characters in thread title (`|`, `<`, `>`, `&`) are escaped safely in Slack mrkdwn.
+    let mut special = card.clone();
+    special["thread"]["title"] = json!("Fix A|B & <script>");
+    let special_blocks = prompt_card_blocks(&special, Uuid::nil(), &options, &doc_in_thread_url);
+    let special_ctx = special_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("special context");
+    assert!(
+        special_ctx.contains(&format!("<{thread_url}|Fix A∣B &amp; &lt;script&gt;>")),
+        "escaped thread title link: {special_ctx}"
+    );
+
+    // Fallback without thread: no "on <thread>" in context, keeps standalone knowledge link.
+    let standalone_url = format!(
+        "https://foundry.tryhamster.dev/#knowledge&project={}&doc={doc_id}",
+        Uuid::new_v4()
+    );
+    let mut no_thread = decision("Standalone decision", "Applies project-wide.");
+    no_thread["data"]["studioUrl"] = json!(standalone_url);
+    let fallback_item = &items(&no_thread)[0];
+    assert!(fallback_item.detail["card"].get("thread").is_none());
+    assert_eq!(fallback_item.detail["link"], standalone_url);
+    let fallback_blocks = prompt_card_blocks(
+        &fallback_item.detail["card"],
+        Uuid::nil(),
+        &options,
+        &standalone_url,
+    );
+    assert_eq!(
+        fallback_blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
+    );
+    let fallback_btn = fallback_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .expect("fallback button");
+    assert_eq!(fallback_btn["url"], standalone_url);
 }
 
 fn submitted() -> Value {
@@ -1594,7 +1933,10 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         named.detail["card"]["open"],
         concat!("Review in ", studio_core::product_name!())
     );
-    assert_eq!(named.detail["card"]["context"], "Change to approve · on “Raise a branch”");
+    assert_eq!(
+        named.detail["card"]["context"],
+        "Change to approve · on “Raise a branch”"
+    );
     let mut held = later;
     held["data"]["data"]["state"] = json!("held");
     assert!(items(&held).is_empty());
@@ -1722,6 +2064,86 @@ fn an_older_app_gets_the_summary_link_as_text() {
     );
 }
 
+#[test]
+fn a_digest_line_names_who_the_message_replies_to() {
+    assert_eq!(
+        summary_sender_line(
+            "Andrew Somervell",
+            "",
+            "2 days ago",
+            Some("Max Tuzzolino"),
+            "“missing”",
+        ),
+        "• Andrew Somervell 2 days ago, replying to Max Tuzzolino: “missing”",
+    );
+    assert_eq!(
+        summary_sender_line("Ana", " · 3 messages, newest", "just now", None, "“hi”"),
+        "• Ana · 3 messages, newest just now: “hi”",
+    );
+}
+
+#[test]
+fn a_digest_keeps_the_message_ids_a_reply_needs() {
+    let stored = json!({"hash": "1", "total": 2, "messages": ["m-new", "m-old"]});
+    assert_eq!(
+        digest_message_ids(&stored),
+        vec!["m-new".to_owned(), "m-old".to_owned()]
+    );
+    assert!(digest_message_ids(&json!({"hash": "1", "total": 2})).is_empty());
+    let context = digest_context(&[json!({
+        "messageId": "m-new",
+        "from": {"name": "Andrew Somervell"},
+        "body": "missing",
+    })]);
+    assert!(context.contains("m-new"), "{context}");
+    assert!(context.contains("missing"), "{context}");
+    assert!(
+        context.contains("until the person asks you to reply or mark one seen"),
+        "{context}"
+    );
+}
+
+#[test]
+fn a_quoted_line_is_looked_up_in_the_inbox_in_any_state() {
+    assert_eq!(
+        quoted_phrases("what about “missing”"),
+        vec!["missing".to_owned()]
+    );
+    assert!(quoted_phrases("what is waiting").is_empty());
+    assert!(crate::team_messages::body_matches_query(
+        "The file is missing",
+        "missing"
+    ));
+    assert!(!crate::team_messages::body_matches_query(
+        "present", "missing"
+    ));
+    let args = inbox_lookup_args("missing");
+    assert_eq!(args["q"], "missing");
+    assert!(args.get("state").is_none(), "{args}");
+}
+
+#[test]
+fn the_digest_opens_the_message_rather_than_the_home_page() {
+    let messages = vec![json!({
+        "messageId": "m1",
+        "thread": {"threadId": "t1"},
+    })];
+    let open = summary_open("https://hamster.example", &messages);
+    assert_eq!(open, "https://hamster.example/#thread=t1&message=m1");
+    let (text, button) = summary_link("2 wait".into(), &open, 2, false);
+    assert!(!button);
+    assert!(
+        text.contains("https://hamster.example/#thread=t1&message=m1"),
+        "{text}"
+    );
+    assert!(!text.ends_with("](https://hamster.example)"), "{text}");
+    let loose = vec![json!({"messageId": "m2"})];
+    assert_eq!(
+        summary_open("https://hamster.example/", &loose),
+        "https://hamster.example/#message=m2"
+    );
+}
+
 /// A member who answers in Supabuild gets no event. A posted summary that lists something is
 /// read again after five minutes, and a posted message card closes once its message no longer
 /// waits, so the card is edited in place.
@@ -1817,9 +2239,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A member who chose Slack for their updates gets direct messages with the app's switch off,
-/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
-/// offer is gone. A teammate who did not choose gets nothing.
+/// A linked person receives direct messages with the app's switch off, without a Slack
+/// where-choice. A Slack profile of none does not. An explicit All profile records a short
+/// line for an event that asks nothing of them. `read updates` shows Slack, and the offer is gone.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -1834,13 +2256,64 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         link(&pool, install, "U1", &bob).await?;
         link(&pool, install, "U2", &cara).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 0, "the switch is off");
-        assert!(updates::open(&pool, bob.org_id, bob.actor_id).await?);
+        assert_eq!(
+            subscriptions(&pool, &bob).await?,
+            5,
+            "dm_prompts on and no Slack profile of none"
+        );
+        assert_eq!(
+            subscriptions(&pool, &cara).await?,
+            5,
+            "a missing Slack where-choice does not block a linked person"
+        );
+        assert!(
+            !updates::open(&pool, bob.org_id, bob.actor_id).await?,
+            "Slack already reaches a linked person, so the offer is not open"
+        );
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 5, "Bob's own opt-in");
-        assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "choosing Slack keeps delivery");
+        assert_eq!(subscriptions(&pool, &cara).await?, 5, "Cara still receives");
+        let cara_subscription = Subscription {
+            id: "sub_cara".into(),
+            grant_id: cara.id,
+            event: "decision.requested".into(),
+            arguments: json!({}),
+            url: "chat:cara".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+            batch: false,
+        };
+        record(
+            &state,
+            &cara_subscription,
+            &proposal(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            [("proposal".to_owned(), "open".to_owned())],
+            "dm_prompts on and no Slack profile of none records a proposal"
+        );
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        let mut none = pool.acquire().await?;
+        updates::save_profile(&mut none, bob.org_id, cara.actor_id, "slack", "none").await?;
+        drop(none);
+        record(
+            &state,
+            &cara_subscription,
+            &proposal(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "a Slack profile of none records nothing"
+        );
         let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
         assert_eq!(shown["setUp"], true, "{shown}");
         assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
@@ -1862,11 +2335,19 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         };
         let done = json!({"eventId": "evt_done", "name": "thread.updated",
             "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         record(&state, &subscription, &done.to_string()).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
 
         // A decline is recorded only while the step is open; a choice replaces it.
+        // Cara receives until she turns her own prompts off, which opens the step again.
+        set_dm(&pool, install, "U2", false).await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &cara).await?, 0, "her own prompts off");
+        assert!(updates::open(&pool, cara.org_id, cara.actor_id).await?);
         updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
         assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
         let declined = updates::state(&pool, cara.org_id, cara.actor_id).await?;
@@ -2125,10 +2606,11 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         ))
         .remove(0);
         insert(&pool, install, "UBOB", &item).await?;
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
-        assert!(text.contains("Review:"), "{text}");
+        // The item links to the review it waits on.
+        assert!(text.contains("• [Review](https://s/#doc):"), "{text}");
         Ok(())
     })
     .await
@@ -2202,11 +2684,27 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
         json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
     ];
     for event in &keep {
-        assert!(aimed_at(event), "{event}");
+        assert!(aimed_at(event, None), "{event}");
     }
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}})));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}),
+        None
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "progress"}}),
+        None
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "completed"}}),
+        None
+    ));
+    // A nudge or idle notice is kept for the member it is addressed to, and for no one else.
+    for change in ["nudge", "idle"] {
+        let event = json!({"name": "thread.activity", "data": {"change": change, "to": [{"memberId": "member-1"}]}});
+        assert!(aimed_at(&event, Some("member-1")), "{event}");
+        assert!(!aimed_at(&event, Some("member-2")), "{event}");
+        assert!(!aimed_at(&event, None), "{event}");
+    }
 }
 
 async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {
@@ -2239,13 +2737,14 @@ fn progress_notice(thread: Uuid) -> Value {
     }})
 }
 
-/// No profile and a Slack where-choice still records a notice. No profile and no Slack choice
-/// does not. An explicit balanced profile records a proposal and a direct message and does not
+/// An explicit All profile records a notice. No profile and no Slack choice does not.
+/// An explicit balanced profile records a proposal and a direct message and does not
 /// record a notice, even when the where-choice is Slack. An explicit none records nothing.
 /// A test still goes out when the profile is none.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()> {
+async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()>
+{
     studio_db::test_util::isolated("chat_notification_profiles", |pool| async move {
         use crate::system_mcp::events::updates;
         let state = events::state_for(pool.clone()).await?;
@@ -2258,12 +2757,15 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
         assert!(prompts(&pool).await?.is_empty(), "no slack choice, no notice");
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, vec![("notice".to_owned(), "open".to_owned())]);
 
-        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced')")
-            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE member_id=$1 AND target='slack'")
+            .bind(bob.actor_id).execute(&pool).await?;
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
         record(&state, &subscription, &direct_message(Uuid::new_v4()).to_string()).await?;
@@ -2288,6 +2790,40 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
     .await
 }
 
+/// No saved Slack profile is Balanced, even when Slack is where updates go: a proposal is
+/// recorded and a progress notice is not.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_slack_default_balanced", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        record(
+            &state,
+            &subscription,
+            &progress_notice(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "choosing Slack is not All; a completion stays off Balanced"
+        );
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "open".to_owned())],
+            "Balanced still records a proposal"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// `/hamster dm off` stores none. `dm on` from none stores balanced. `dm on` from all leaves all.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
@@ -2298,15 +2834,523 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
         let install = app(&pool, &bob).await?;
         link(&pool, install, "U1", &bob).await?;
         assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
-        assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("none")
+        );
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
         assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("balanced")
+        );
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
+        sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
+            .bind(bob.actor_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("all")
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
+/// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
+/// is empty. That form used to be refused before the profile write. Mute there does not change it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_app_dm_slash", |pool| async move {
+        use super::super::command::run;
+        use super::super::slack::command;
+        use super::super::Provider;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
+            .expect("app DM dm off");
+        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on");
+        run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
-        assert!(sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
         sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
             .bind(bob.actor_id).execute(&pool).await?;
-        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"));
+        let again = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on again");
+        run(&state, Provider::Slack, install, bob.org_id, &again.conversation, &again.user, &again.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "dm on leaves all");
+        let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
+            .expect("app DM mute");
+        let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
+        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_action() {
+    use super::super::slack::{PromptProgress, note_progress_blocks, progress_blocks};
+
+    // 1. discovery_input: Recording & WakingChief states remove all actions blocks.
+    let discovery_detail = json!({
+        "text": "Chief needs your input:\nWhich queue design should we use?",
+        "link": "https://foundry.tryhamster.dev/#chief",
+        "card": {
+            "context": "Chief needs your input",
+            "title": "Which queue design should we use?",
+        }
+    });
+    let (rec_text, rec_blocks) = progress_blocks(
+        &lead(&discovery_detail),
+        &discovery_detail,
+        PromptProgress::Recording {
+            choice: "Option A: Single queue",
+        },
+    );
+    assert!(
+        rec_blocks.iter().all(|b| b["type"] != "actions"),
+        "{rec_blocks:?}"
+    );
+    let rec_status = rec_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        rec_status.contains("Recording *Option A: Single queue*…"),
+        "{rec_status}"
+    );
+    assert!(rec_status.contains("Open in Hamster"), "{rec_status}");
+    assert!(
+        !rec_status.contains("Studio") && !rec_status.contains("Supabuild"),
+        "{rec_status}"
+    );
+    assert!(
+        rec_text.contains("Recording *Option A: Single queue*"),
+        "{rec_text}"
+    );
+
+    let (_, wake_blocks) = progress_blocks(
+        &lead(&discovery_detail),
+        &discovery_detail,
+        PromptProgress::WakingChief {
+            choice: "Option A: Single queue",
+        },
+    );
+    assert!(
+        wake_blocks.iter().all(|b| b["type"] != "actions"),
+        "{wake_blocks:?}"
+    );
+    let wake_status = wake_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        wake_status.contains("Waking Chief to deliver *Option A: Single queue*…"),
+        "{wake_status}"
+    );
+
+    // 2. proposal (decision) card keeps its statement + Why: and removes Accept/Reject buttons.
+    let decision_detail = json!({
+        "text": "Ana proposes: use one queue.",
+        "link": "https://foundry.tryhamster.dev/#doc",
+        "decide": true,
+        "card": {
+            "kind": "decision",
+            "context": "Decision for you · proposed by Ana",
+            "title": "Use one queue for chat actions",
+            "why": "Keeps interactive button clicks responsive.",
+        }
+    });
+    let (_, dec_blocks) = progress_blocks(
+        &lead(&decision_detail),
+        &decision_detail,
+        PromptProgress::Recording { choice: "Accept" },
+    );
+    assert!(
+        dec_blocks.iter().all(|b| b["type"] != "actions"),
+        "{dec_blocks:?}"
+    );
+    let dec_json = serde_json::to_string(&dec_blocks).unwrap();
+    assert!(
+        dec_json.contains("Use one queue for chat actions"),
+        "{dec_json}"
+    );
+    assert!(
+        dec_json.contains("Why: Keeps interactive button clicks responsive."),
+        "{dec_json}"
+    );
+    assert!(dec_json.contains("Recording *Accept*…"), "{dec_json}");
+
+    // 3. overflow summary ("Show them here") removes buttons and shows loading status.
+    let overflow_detail = json!({
+        "text": "3 items wait for you.",
+        "link": "https://foundry.tryhamster.dev/#inbox",
+    });
+    let (_, ov_blocks) = progress_blocks(
+        &lead(&overflow_detail),
+        &overflow_detail,
+        PromptProgress::LoadingItems,
+    );
+    assert!(
+        ov_blocks.iter().all(|b| b["type"] != "actions"),
+        "{ov_blocks:?}"
+    );
+    let ov_status = ov_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(ov_status.contains("Loading waiting items…"), "{ov_status}");
+
+    // 4. Ask Hamster note removes the action button and shows Asking Hamster….
+    let ask_blocks = note_progress_blocks(
+        "Did you mean to ask me?",
+        ":hourglass_flowing_sand: Asking Hamster…",
+    );
+    assert!(
+        ask_blocks.iter().all(|b| b["type"] != "actions"),
+        "{ask_blocks:?}"
+    );
+    assert_eq!(
+        ask_blocks[1]["elements"][0]["text"],
+        ":hourglass_flowing_sand: Asking Hamster…"
+    );
+}
+
+async fn mock_slack_server() -> (
+    String,
+    std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{Router, extract::Path, routing::post};
+    let calls = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let recorded = calls.clone();
+    let app = Router::new().route(
+        "/{method}",
+        post(move |Path(method): Path<String>, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                recorded.lock().await.push((method, body));
+                axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, calls, handle)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_and_handles_double_click()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_decision", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let document = events::propose(&state, &olga, "fast-buttons", "Make buttons instant").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Make buttons instant",
+                "summary": "Olga proposes: make buttons instant.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='1.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, action, "action:1.0:1:UBOB").await?);
+
+        // Two chat.update calls occurred directly inside click() (no show_next needed):
+        // 1) Immediate progress state ("Recording *Accept*…", no actions block)
+        // 2) Settled outcome ("*Accepted* by <@UBOB>", no actions block)
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + outcome updates: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[1].contains("*Accepted*"), "{}", updates[1]);
+        assert!(updates[1].contains("<@UBOB>"), "{}", updates[1]);
+        assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+
+        // Already marked shown so Step 6 show_next does not double-edit.
+        assert!(!show_next(&state).await?);
+
+        // Second click (double-click) tells the user it was already answered and makes no extra edit.
+        let second = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, second, "action:1.0:2:UBOB").await?);
+        let posts: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            posts.iter().any(|b| b.contains("already+answered+by+%3C%40UBOB%3E") || b.contains("already answered by <@UBOB>")),
+            "expected already-answered reply: {posts:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_refused", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UOLGA", &olga).await?;
+        let document = events::propose(&state, &olga, "refuse-restore", "Refuse restores buttons").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Refuse restores buttons",
+                "summary": "Olga proposes: refuse restores buttons.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UOLGA", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUOLGA',message_ts='2.0' WHERE external_user_id='UOLGA'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UOLGA'")
+            .fetch_one(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UOLGA".into(),
+            conversation: "DUOLGA".into(),
+            message_ts: "2.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, action, "action:2.0:1:UOLGA").await?);
+
+        // 1st update: Recording *Accept*… (buttons disabled)
+        // 2nd update: buttons restored because Olga has no approve right
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + restore updates: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+        assert!(updates[1].contains("prompt_option_0"), "{}", updates[1]);
+
+        let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+            .bind(prompt_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(detail.get("pending").is_none(), "pending lock cleared: {detail}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_waking", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let event = json!({
+            "name": "discovery.updated",
+            "data": {
+                "change": "input_required",
+                "invocationId": Uuid::new_v4(),
+                "studioUrl": "https://foundry.tryhamster.dev/#chief",
+                "answerWith": {"tool": "update"},
+                "inputRequests": {
+                    "req-1": {
+                        "prompt": "Which queue design should we use?",
+                        "options": [
+                            {"id": "opt_a", "label": "Single queue"},
+                            {"id": "opt_b", "label": "Two queues"}
+                        ],
+                        "allowFreeform": true
+                    }
+                }
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='3.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+
+        // 1. Fresh claim succeeds, concurrent second event is deduplicated as InFlight,
+        //    and retry of the first event is recognized as Retry.
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-1", "UBOB", "Single queue").await?,
+            PendingClaim::Fresh
+        );
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-2", "UBOB", "Single queue").await?,
+            PendingClaim::InFlight
+        );
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-1", "UBOB", "Single queue").await?,
+            PendingClaim::Retry
+        );
+
+        // 2. mark_click_waking returns true exactly once (avoids spamming chat.update every 2s).
+        assert!(mark_click_waking(&pool, prompt_id, "ev-1").await?);
+        assert!(!mark_click_waking(&pool, prompt_id, "ev-1").await?);
+
+        // 3. fail_click clears pending, restores buttons via chat.update, and tells the member.
+        let click_val = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "3.0".into(),
+            prompt: prompt_id,
+            option: "opt_a".into(),
+        };
+        // Set readable token on install so install() loads it.
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+
+        fail_click(&state, install_id, &click_val, true).await?;
+        let _ = std::fs::remove_file(&fake_gcloud);
+
+        let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+            .bind(prompt_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(detail.get("pending").is_none(), "pending cleared after fail_click: {detail}");
+
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 1, "restored buttons on fail_click: {updates:?}");
+        assert!(updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[0].contains("prompt_option_0"), "{}", updates[0]);
+
+        let posts: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            posts.iter().any(|b| b.contains("Chief+took+too+long+to+wake")),
+            "expected waking timeout notice: {posts:?}"
+        );
         Ok(())
     })
     .await

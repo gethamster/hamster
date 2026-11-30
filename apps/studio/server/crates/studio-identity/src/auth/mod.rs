@@ -1,6 +1,7 @@
 //! Studio-owned authentication, adapted from Adam's browser_auth.rs/auth.rs.
 //! Google credentials and opaque browser sessions never reach the harness.
 pub mod agents;
+mod desktop;
 pub mod email_verification;
 pub mod federation;
 mod git;
@@ -46,8 +47,22 @@ pub struct CurrentUser {
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        authenticated(state, &parts.headers, &parts.method).await
+        let user = authenticated(state, &parts.headers, &parts.method).await?;
+        studio_core::onboarding::record_actor(Some(user.user_id), None);
+        Ok(user)
     }
+}
+
+/// Identifies the signed-in user from the browser session cookie without requiring
+/// a CSRF header (for read-only telemetry sinks like `navigator.sendBeacon`).
+pub async fn identify_session(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
+    authenticated(state, headers, &Method::GET)
+        .await
+        .ok()
+        .map(|u| {
+            studio_core::onboarding::record_actor(Some(u.user_id), None);
+            u.user_id
+        })
 }
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
@@ -212,6 +227,7 @@ pub fn router() -> Router<AppState> {
         .merge(identity::router())
         .merge(identity_admin::router())
         .merge(identity_connections::router())
+        .merge(desktop::router())
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/session", get(identity_sessions::session))
@@ -556,7 +572,11 @@ async fn issue_session_in_tx(
     )?;
     Ok(result)
 }
-async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
+async fn session(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: &HeaderMap,
+) -> AppResult<Response> {
     let row=sqlx::query("SELECT u.id,u.name,u.email,s.csrf_token FROM users u JOIN browser_sessions s ON s.user_id=u.id WHERE s.id=$1 AND u.id=$2")
         .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
     let organizations = state.authz.accessible_organizations(user.user_id).await?;
@@ -573,10 +593,11 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,
     };
-    Ok(response(
-        StatusCode::OK,
-        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode}),
-    ))
+    let mut value = json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode});
+    if let Some(binding) = desktop::pending(&state, headers).await? {
+        value["desktopAuthorization"] = json!(binding);
+    }
+    Ok(response(StatusCode::OK, value))
 }
 async fn logout(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     sqlx::query("DELETE FROM browser_sessions WHERE id=$1 AND user_id=$2")

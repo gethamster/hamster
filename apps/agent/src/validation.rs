@@ -1210,10 +1210,23 @@ mod tests {
         );
     }
 
+    /// A process that ended but is not yet reaped (a zombie). An orphan goes to the
+    /// nearest subreaper, not to this test, and that one may not reap it soon.
+    ///
+    /// Foundry, 26 November 2026: in a delivery sandbox the workspace process controller
+    /// is a subreaper that reaps only its own command, so killed fixture descendants
+    /// stayed zombies and these tests exited 101 with "fixture process survived".
+    fn zombie(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        })
+    }
+
     async fn gone(pid: i32) -> bool {
         for _ in 0..100 {
             // SAFETY: signal zero only checks the exact fixture PID.
-            if unsafe { libc::kill(pid, 0) } == -1 {
+            if unsafe { libc::kill(pid, 0) } == -1 || zombie(pid) {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

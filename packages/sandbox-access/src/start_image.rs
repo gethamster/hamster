@@ -18,7 +18,8 @@ pub enum Reason {
 
 /// Resolve only an explicitly configured thread placement.
 pub fn decide(config: &Config, template: &str) -> Option<StartImage> {
-    if template != THREAD_TEMPLATE {
+    let base = crate::sizes::SandboxSize::split(template).map_or(template, |(base, _)| base);
+    if base != THREAD_TEMPLATE {
         return None;
     }
     Some(StartImage::ThreadImage {

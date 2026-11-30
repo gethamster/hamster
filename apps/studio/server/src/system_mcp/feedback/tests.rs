@@ -1067,7 +1067,7 @@ async fn postgres_a_queued_report_after_a_lost_receipt_claims_no_delivery_either
             assert_eq!(retried["feedbackId"], first["feedbackId"]);
             assert_eq!((&retried["status"], &retried["replayed"]), (&json!("queued"), &json!(true)));
             let message = retried["message"].as_str().unwrap();
-            assert!(message.starts_with("This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed."), "{message}");
+            assert!(message.starts_with("This report is waiting to be sent to the people who run this Hamster installation. Delivery is not confirmed."), "{message}");
             assert!(!message.contains("do not have it"), "{message}");
             let status = read_report(&state, &sender, &json!({"feedbackId":first["feedbackId"]})).await?;
             assert_eq!((&status["destination"], &status["status"]), (&json!("hosted_operators"), &json!("queued")));
@@ -1240,8 +1240,7 @@ async fn postgres_supabuild_feedback_is_its_own_report_with_its_own_limit() -> a
                 &state,
                 &sender,
                 None,
-                request_supabuild(&json!({"kind":"idea","body":"one more about Supabuild"}))
-                    .unwrap(),
+                request_supabuild(&json!({"kind":"idea","body":"one more about Hamster"})).unwrap(),
             )
             .await?;
             assert!(still["feedbackId"].is_string());

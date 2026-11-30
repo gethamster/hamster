@@ -6,7 +6,9 @@
 // item ids, so a record can never point the member elsewhere; a caption only renders as text.
 
 import { timelineIndex } from './timeline-placement.mjs';
-import { walkthroughRows } from './walkthrough-line.mjs';
+import { mediaRows } from './mcp-apps-cards.mjs';
+
+export { mediaRows };
 
 /** One person's uploads this close to the first of a card join that card. */
 export const GROUP_WINDOW_MS = 2 * 60 * 1000;
@@ -33,36 +35,6 @@ export function mediaTile(item) {
       ...(item.kind === 'video' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
     },
   };
-}
-
-/** Rows of a card: two items with the same pair key are one row, Before then After, where the
- * first of them was; otherwise a Before directly followed by an After is a pair (the walkthrough
- * rule), and every other item is a row of its own. */
-export function mediaRows(tiles) {
-  const paired = new Map();
-  for (const tile of tiles) {
-    if (!tile.pair || !tile.side) continue;
-    paired.set(tile.pair, [...(paired.get(tile.pair) ?? []), tile]);
-  }
-  const rows = [];
-  const loose = [];
-  const flush = () => { rows.push(...walkthroughRows(loose.splice(0))); };
-  const placed = new Set();
-  for (const tile of tiles) {
-    const group = tile.pair ? paired.get(tile.pair) : undefined;
-    const before = group?.find(t => t.side === 'Before');
-    const after = group?.find(t => t.side === 'After');
-    if (before && after) {
-      if (placed.has(tile.pair)) continue;
-      placed.add(tile.pair);
-      flush();
-      rows.push([before.image, after.image]);
-      continue;
-    }
-    loose.push(tile);
-  }
-  flush();
-  return rows;
 }
 
 const time = at => Date.parse(at);

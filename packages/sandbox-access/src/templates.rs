@@ -762,6 +762,50 @@ mod tests {
         assert!(!fixture.state.templates.lock().await.contains_key(&key));
     }
 
+    #[tokio::test]
+    async fn declared_sizes_converge_as_their_own_templates_with_the_base_image() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        let mut config = fixture.app.config.as_ref().clone();
+        let thread = config
+            .owner_placements
+            .iter_mut()
+            .find(|placement| placement.template == crate::config::THREAD_TEMPLATE)
+            .expect("thread placement");
+        thread.sizes = vec![crate::sizes::SandboxSize::Large];
+        let image = thread.image.clone();
+        let mut app = fixture.app.clone();
+        app.config = std::sync::Arc::new(config);
+        converge_owner_placement(&app, &binding, "thread-minion-large")
+            .await
+            .expect("a declared size converges");
+        let template = fixture.state.templates.lock().await["tenant-a/thread-minion-large"].clone();
+        let workload = template
+            .spec
+            .and_then(|spec| spec.workload)
+            .expect("sized workload");
+        let resources = workload.resources.expect("sized resources");
+        assert_eq!(
+            (
+                workload.image.as_str(),
+                resources.cpu.as_str(),
+                resources.memory.as_str()
+            ),
+            (image.as_str(), "8", "16Gi")
+        );
+        assert_eq!(
+            converge_owner_placement(&app, &binding, "thread-minion-extra-large")
+                .await
+                .expect_err("only declared sizes")
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
     #[test]
     fn operator_profiles_pin_exact_resources_and_cannot_adopt_other_shapes() {
         let binding = Binding::for_tenant("local-dogfood").expect("valid test fixture");
@@ -770,6 +814,9 @@ mod tests {
             (SandboxResourceProfile::Local1Cpu2Gib, "1", "2Gi"),
             (SandboxResourceProfile::Standalone32Cpu128Gib, "32", "128Gi"),
             (SandboxResourceProfile::Owner4Cpu8Gib, "4", "8Gi"),
+            (SandboxResourceProfile::Owner2Cpu4Gib, "2", "4Gi"),
+            (SandboxResourceProfile::Owner8Cpu16Gib, "8", "16Gi"),
+            (SandboxResourceProfile::Owner8Cpu32Gib, "8", "32Gi"),
         ] {
             let template = expected(&binding, "registry.example/guest", profile);
             let resources = template
@@ -794,8 +841,12 @@ mod tests {
                 "7"
             );
             let other = match profile {
-                SandboxResourceProfile::Hosted2Cpu4Gib => SandboxResourceProfile::Local1Cpu2Gib,
+                SandboxResourceProfile::Hosted2Cpu4Gib | SandboxResourceProfile::Owner2Cpu4Gib => {
+                    SandboxResourceProfile::Local1Cpu2Gib
+                }
                 SandboxResourceProfile::Local1Cpu2Gib
+                | SandboxResourceProfile::Owner8Cpu16Gib
+                | SandboxResourceProfile::Owner8Cpu32Gib
                 | SandboxResourceProfile::Standalone32Cpu128Gib
                 | SandboxResourceProfile::Owner4Cpu8Gib => SandboxResourceProfile::Hosted2Cpu4Gib,
             };

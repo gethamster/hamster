@@ -3,7 +3,7 @@ import { UsagePage } from "./admin/UsagePage";
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Bell, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
+import { Bell, Box, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/sonner";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -21,7 +21,6 @@ import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
 import { PersonalSourceSettings, InstanceSourceSettings, OrganizationSourceSettings } from "./SourceProviderSettings";
 import { AgentProviderSettings } from "./IntegrationsSettings";
-import { SlackDecisions } from "./SlackDecisions";
 import { SourceSettings } from "./SourceSettings";
 import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
@@ -30,10 +29,11 @@ import { Alerts } from "./Alerts";
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 import { ProjectVariables } from "./ProjectVariables";
+import { DeliverySettings } from "./DeliverySettings";
 import { DependencyPreparations } from "./DependencyPreparations";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "slack-decisions" | "personal-inference" | "instance-inference" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
+export type SettingsPage = "source" | "delivery" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "personal-inference" | "instance-inference" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
 
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
@@ -46,7 +46,6 @@ const personalPages: SettingsNavItem[] = [
 const organizationPages: SettingsNavItem[] = [
   { id: "organization-agents", label: "Agents", icon: Plug },
   { id: "organization-source", label: "Source", icon: GitBranch },
-  { id: "slack-decisions", label: "Slack decisions", icon: SlidersHorizontal },
   { id: "people", label: "People", icon: UserRound },
   { id: "sign-in", label: "Sign-in", icon: Fingerprint },
   { id: "units", label: "Business units", icon: Building2 },
@@ -59,6 +58,7 @@ const organizationPages: SettingsNavItem[] = [
 const projectPages: SettingsNavItem[] = [
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
   { id: "source", label: "Source", icon: GitBranch },
+  { id: "delivery", label: "Delivery", icon: Box },
   { id: "build", label: "Build", icon: Package },
   { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "telemetry", label: "Telemetry", icon: Radio },
@@ -82,13 +82,13 @@ export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
@@ -206,7 +206,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           {onProjectPage && projectPicker("field")}
         </div>
       </aside>
-      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
+      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${orgId}:${page}`}>
         <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
@@ -224,8 +224,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "instance-source" && <InstanceSourceSettings />}
             {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
             {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
-            {open && page === "slack-decisions" && orgId && <><PanelContentHeader title="Slack decisions" /><SlackDecisions orgId={orgId} /></>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "delivery" && orgId && <DeliverySettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}

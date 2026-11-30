@@ -19,10 +19,10 @@ pub(super) struct Connection {
     expires_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     status: String,
-    /// `all`, `balanced`, or `none`. A missing row is balanced.
+    /// `all`, `balanced`, or `none`. A missing row is `all`, the reach before profiles.
     profile: String,
 }
-const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status,COALESCE(n.profile,'balanced') AS profile FROM agent_connections c JOIN projects p ON p.id=c.project_id LEFT JOIN member_notification_profiles n ON n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text";
+const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status,COALESCE(n.profile,'all') AS profile FROM agent_connections c JOIN projects p ON p.id=c.project_id LEFT JOIN member_notification_profiles n ON n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text";
 pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppResult<Connection> {
     sqlx::query_as(&format!("{PROJECTION} WHERE c.id=$1 AND c.actor_id=$2"))
         .bind(id)
@@ -31,14 +31,25 @@ pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppRe
         .await?
         .ok_or(AppError::NotFound)
 }
+/// Connections Studio holds for the member (the Slack link, the incident hand-off). They act
+/// as the member, but they are not MCP clients, so the agent list does not offer Revoke for
+/// them. Revoke, rename and project changes by id still work: linking again and an install
+/// moving project use those routes.
+const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff"];
+
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
+    let held: Vec<String> = STUDIO_HELD_CLIENTS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
     let rows: Vec<Connection> = sqlx::query_as(&format!(
-        "{PROJECTION} WHERE c.actor_id=$1 ORDER BY c.created_at DESC LIMIT 200"
+        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
     ))
     .bind(user.user_id)
+    .bind(&held)
     .fetch_all(&state.pool)
     .await?;
     let clients: Vec<_> = state
@@ -48,7 +59,7 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     Ok(Json(
-        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients}),
+        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients,"levels":studio_core::notification_levels::connection_levels()}),
     ))
 }
 #[derive(Deserialize)]
@@ -424,6 +435,35 @@ pub async fn end_internal(
     Ok(())
 }
 
+/// Extends unrevoked internal connections `create_internal` made for `client_id` once they
+/// have fewer than 15 days left (or have already lapsed without being revoked), so long-lived
+/// Studio feeds stay alive while their backing install is active. Revoked connections and
+/// connections whose user or project is inactive are left alone.
+pub async fn renew_internal(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+    client_id: &str,
+) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let renewed = sqlx::query(
+        "UPDATE agent_connections c SET expires_at = now() + interval '30 days' \
+         FROM users u, projects p \
+         WHERE c.id = ANY($1) AND c.client_id = $2 \
+           AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL \
+           AND c.expires_at < now() + interval '15 days' \
+           AND u.id = c.actor_id AND u.active \
+           AND p.id = c.project_id AND p.archived_at IS NULL",
+    )
+    .bind(ids)
+    .bind(client_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(renewed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,6 +521,70 @@ mod tests {
             .fetch_one(&pool)
             .await?;
             assert_eq!(left, 0);
+            Ok(())
+        })
+        .await
+    }
+
+    /// The agent list is MCP clients. A Slack link and an incident hand-off stay out of it,
+    /// and revoke by id still ends them.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_the_agent_list_hides_studio_held_connections_and_revoke_still_ends_them()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("connection_list_hides_held", |pool| async move {
+            let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let mut tx = pool.begin().await?;
+            let mut ids = Vec::new();
+            for client in ["claude", "slack", "incident-handoff"] {
+                let grant = Grant {
+                    id: Uuid::new_v4(),
+                    actor_id: owner,
+                    org_id: org,
+                    project_id: project,
+                    client_id: client.into(),
+                };
+                insert(&mut tx, &grant, client, Some(client)).await?;
+                ids.push((client.to_owned(), grant.id));
+            }
+            tx.commit().await?;
+            let user = crate::auth::CurrentUser { user_id: owner, session_id: Uuid::new_v4() };
+            let listed = list(State(state.clone()), user.clone()).await?;
+            let clients: Vec<String> = listed.0["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["clientId"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(clients, ["claude"]);
+            let slack = ids.iter().find(|(client, _)| client == "slack").unwrap().1;
+            revoke(State(state), user, Path(slack)).await?;
+            let ended: bool = sqlx::query_scalar(
+                "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
+            )
+            .bind(slack)
+            .fetch_one(&pool)
+            .await?;
+            assert!(ended);
             Ok(())
         })
         .await

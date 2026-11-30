@@ -28,11 +28,15 @@ import { TermAnchors } from "./TermAnchors";
 import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
 
 type View = "document" | "activity" | "people" | "links" | "versions";
+/** The threads the document came from; a server without the list names only its one thread. */
+const documentThreadList = (view: DocumentView): NonNullable<DocumentView["threads"]> =>
+  view.threads ?? (view.thread ? [{ threadId: view.thread.id, title: view.thread.title, role: "proposed" }] : []);
 /** Small muted text under the document: notes, rationales, the empty Links line. */
 const meta = "text-xs text-muted-foreground wrap-anywhere";
-export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true }: {
+export function KnowledgeDocument({ view, projectId, orgId, currentUserId, currentThreadId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true, closable = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
-  /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; onShared: () => void;
+  /** Whether the pane draws its own close; a phone's Back to knowledge closes it instead. */ closable?: boolean;
+  /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; currentThreadId?: string; onShared: () => void;
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
   /** The link named a revision, as links did before: the page notes it shows the current version. */ pinned?: boolean;
@@ -81,15 +85,15 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       ]} />} actions={<>
         <DocumentShareAction projectId={projectId} documentId={view.document.id} orgId={orgId} standing={view.document.standing}
           currentUserId={currentUserId} sharedWith={view.sharedWith ?? []} onShared={onShared} />
-        <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>
+        {closable && <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>}
       </>} />
-    <div className="knowledge-document-body min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div className="knowledge-document-body relative -me-(--pane-content-inset) min-h-0 flex-1 overflow-y-auto overscroll-contain pe-(--pane-content-inset)">
     {pinned && <p className={`${meta} mb-4`} role="status">This link named an earlier version. This is the current version; earlier ones are in the version history.</p>}
     {section === "versions" && <KnowledgeVersions view={view} projectId={projectId} initial={version} />}
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
-      <DocumentByline type={view.document.type} standing={view.document.standing} showStanding={false} proposedBy={view.proposedBy} waitingOn={view.waitingOn} />
+      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
@@ -103,7 +107,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
-          <strong className="font-medium">{event.actor}</strong>
+          <strong className="font-medium wrap-anywhere">{event.actor}</strong>
           <p className="m-0 text-xs text-muted-foreground">{event.detail}</p>
           {event.rationale && <p className="m-0 wrap-anywhere">{event.rationale}</p>}
         </TimelineRow>)}

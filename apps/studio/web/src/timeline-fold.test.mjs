@@ -39,7 +39,7 @@ test('each change is one line at its latest event, saying how it ended', () => {
     ['Edwin Chow merged', null, '2026-11-23T18:13:19Z', true],
     ['Edwin Chow dropped', null, '2026-11-23T18:37:04Z', true],
     ['Edwin Chow merged', null, '2026-11-23T20:31:52Z', true],
-    ['Edwin Chow', 'Awaiting review · it conflicts with its base branch', '2026-11-24T00:05:10Z', true],
+    ['Edwin Chow', 'Awaiting review · conflicts with its base', '2026-11-24T00:05:10Z', true],
     ['Edwin Chow merged', null, '2026-11-24T01:12:56Z', true],
   ]);
   assert.ok(lines.every(line => line.system));
@@ -55,18 +55,14 @@ test('result notes ride on the change they name or their author raised last', ()
   assert.equal(alone.length, 2);
 });
 
-test('a join merges into the person\'s first action after it, and stays a line until then', () => {
+test('a join is its own line at once, not merged into the person\'s first action', () => {
   const { events } = mergeJoins(timelineEvents(edwin), []);
-  assert.ok(!events.some(event => event.join));
-  const first = events.find(event => event.joined);
-  assert.equal(first.key, 'change:submission:48fd2750');
-  assert.equal(first.joined, 'Joined from a local session on gethamster/oss-system chowed/rabbitfish');
-  // A message they wrote first carries it instead.
+  const joins = events.filter(event => event.join);
+  assert.equal(joins.length, 1);
+  assert.equal(joins[0].text, 'Edwin Chow joined from a local session on gethamster/oss-system chowed/rabbitfish');
+  assert.ok(!events.some(event => !event.join && event.joined));
   const said = mergeJoins(timelineEvents(edwin), [{ id: 'm', author: 'Edwin Chow', at: '2026-11-23T21:41:00Z', metadata: null }]);
-  assert.equal(said.messages[0].metadata, 'Joined from a local session on gethamster/oss-system chowed/rabbitfish');
-  // Nothing done yet: the join is its own line.
-  const fresh = { ...edwin, teamWork: null, records: { artifacts: [] } };
-  assert.equal(mergeJoins(timelineEvents(fresh), []).events.filter(event => event.join).length, 1);
+  assert.equal(said.messages[0].metadata, null);
 });
 
 test('four or more system lines between full-size items fold into one summary', () => {
@@ -76,14 +72,33 @@ test('four or more system lines between full-size items fold into one summary', 
   const folds = items.filter(item => item.fold);
   // Changes through the feature note fold; the proposal, its acceptance and what follows do not.
   assert.equal(folds.length, 1);
-  assert.equal(folds[0].fold.entries.length, 7);
-  assert.match(foldSummary(folds[0].fold.entries.map(entry => entry.event), now), /^Edwin Chow: 4 changes merged, 1 dropped, 1 awaiting review, 2 results, 1 note · /);
+  assert.equal(folds[0].fold.entries.length, 8); // the join is one of them
+  assert.match(foldSummary(folds[0].fold.entries.map(entry => entry.event), now), /^Edwin Chow: 4 changes merged, 1 dropped, 1 awaiting review, 2 results, 1 note, 1 join · /);
   // Three in a row stay as they are.
   assert.equal(foldRuns(events.slice(0, 3).map(event => ({ event }))).filter(item => item.fold).length, 0);
+});
+
+test('a fold counts the nudges it holds', () => {
+  const at = '2026-11-24T10:00:00Z';
+  const events = [{ entry: 'participant_added', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }];
+  assert.match(foldSummary(events, new Date('2026-11-24T12:00:00Z')), /^Ana Ruiz: 1 person added, 2 nudges · /);
 });
 
 test('a span says a shared day and AM or PM once', () => {
   const now = new Date('2026-11-24T12:00:00');
   assert.equal(timeSpan('2026-11-24T07:09:00', '2026-11-24T07:12:00', now).replace(/\s/g, ' '), '7:09 → 7:12 AM');
   assert.equal(timeSpan('2026-11-23T21:43:00', '2026-11-24T00:05:00', now).replace(/\s/g, ' '), 'Nov 23, 9:43 PM → 12:05 AM');
+});
+
+test('an overlap entry is a full line that names the other thread', () => {
+  const thread = { id: 't', conversation: [{ entryId: 'o1', kind: 'overlap', at: '2026-11-30T01:24:46Z', by: null,
+    summary: 'This thread overlaps “Every knowledge document links to the thread it came from”: the people on both threads were told, so they can work together or drop one',
+    data: { threadId: '87f57d51', title: 'Every knowledge document links to the thread it came from' } }] };
+  const line = timelineEvents(thread).find(event => event.entry === 'overlap');
+  assert.ok(line, 'shown');
+  assert.ok(!line.system);
+  assert.match(line.text, /overlaps “Every knowledge document links/);
+  assert.equal(line.href, null, 'a malformed id gets no link');
+  const linked = timelineEvents({ ...thread, conversation: [{ ...thread.conversation[0], data: { threadId: '87f57d51-3097-40ec-b2ed-4a32aaa4006a' } }] });
+  assert.equal(linked.find(event => event.entry === 'overlap').href, '#thread=87f57d51-3097-40ec-b2ed-4a32aaa4006a');
 });

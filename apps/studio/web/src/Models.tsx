@@ -7,7 +7,7 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadModelCatalog, loadModelSettings, reasoningLabels, saveModelDefault, saveReasoning, type AvailableModel, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadConnectedCodingAgents, loadModelCatalog, loadModelSettings, reasoningLabels, saveCodingAgent, saveModelDefault, saveReasoning, type AvailableModel, type CodingAgent, type DecisionOptions, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { isTransientError, userMessage } from "./api-errors.mjs";
 
@@ -29,6 +29,7 @@ function unusableNotice(items:UnusableConnection[],tab:ProviderScope) {
     'Connect an API key provider to choose models here.',
   ].filter(Boolean).join(' ');
 }
+const codingAgentNames: Record<CodingAgent,string> = {claude:'Claude Code',codex:'Codex',cursor:'Cursor'};
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
@@ -45,6 +46,11 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {
   const [loading,setLoading] = useState(true);
   const [retryable,setRetryable] = useState(false);
   const [loadAttempt,setLoadAttempt] = useState(0);
+  const [connectedAgents,setConnectedAgents] = useState<{id:CodingAgent;name:string}[]>([]);
+  useEffect(()=>{
+    // Without the list, only Automatic is offered.
+    void loadConnectedCodingAgents().then(setConnectedAgents).catch(()=>undefined);
+  },[]);
   useEffect(()=>{
     const controller = new AbortController();
     void loadModelSettings(controller.signal).then(value=>{
@@ -91,6 +97,18 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {
       setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
   }
+  async function applyCodingAgent(value:string) {
+    if(!settings||applying.current)return;
+    const codingAgent=(value||null) as CodingAgent|null;
+    if(codingAgent===settings.codingAgent)return;
+    applying.current=true;setBusy('delivery');setError('');
+    try {
+      await saveCodingAgent(codingAgent);
+      setSettings(current=>current?{...current,codingAgent}:current);
+    } catch(failure) {
+      setError(userMessage(failure));
+    } finally {applying.current=false;setBusy(undefined);}
+  }
   const notice=settings?unusableNotice(settings.unusable,scope):'';
   const openProvidersLabel = embedded ? 'Open connections' : 'Open Providers';
 
@@ -120,6 +138,12 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {
           saveError={errorRole==='decisions'?error:undefined}
           busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
           onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
+        {scope==='personal'&&<SettingsRow label="Coding agent" description="Threads use this coding agent unless a request names another."
+          control={<div className="w-72 max-w-full"><PillPicker variant="field" value={settings.codingAgent??''} ariaLabel="Coding agent" disabled={!!busy}
+            options={[{value:'',label:'Automatic'},...connectedAgents.map(agent=>({value:agent.id,label:agent.name})),
+              // A saved choice whose subscription was disconnected stays visible.
+              ...(settings.codingAgent&&!connectedAgents.some(agent=>agent.id===settings.codingAgent)?[{value:settings.codingAgent,label:`${codingAgentNames[settings.codingAgent]} · not connected`}]:[])]}
+            onChange={value=>void applyCodingAgent(value)}/></div>}/>}
       </div>
   </>;
 

@@ -448,10 +448,22 @@ pub(super) async fn callback(
         }
         Ok(Next::Authorize(url)) => url,
         Err(error) => {
-            if failure_code(&error) == "failed" {
+            let code = failure_code(&error);
+            if code == "failed" {
                 tracing::warn!(%error, "GitHub connection failed");
             }
-            format!("/?githubConnectionError={}{scope}", failure_code(&error))
+            tracing::warn!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.source_connected",
+                channel = "browser",
+                provider = "github",
+                stage = "account_link",
+                user_id = %user.user_id,
+                outcome = "rejected",
+                error_code = code,
+                "GitHub connection failed"
+            );
+            format!("/?githubConnectionError={code}{scope}")
         }
     };
     if let Some(detail) = location
@@ -672,6 +684,17 @@ pub(super) async fn finish_link(
     };
     tokens::recheck_waiting();
     tracing::info!(%member, "linked GitHub account");
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.source_connected",
+        channel = "browser",
+        provider = "github",
+        stage = "account_link",
+        user_id = %member,
+        org_id = org.map(|id| id.to_string()).unwrap_or_default(),
+        outcome = "ok",
+        "GitHub account linked"
+    );
     // A link that makes the account this member's, personal or install, may record an account
     // another member linked. Told apart from this flow, so no link waits on another member's
     // webhook. Linking the same account again tells nobody again.

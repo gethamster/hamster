@@ -168,5 +168,6 @@ pub(crate) async fn start(
     sqlx::query("UPDATE intelligence_events SET receipt=jsonb_build_object('starter',$2::uuid,'threadId',$3::uuid) WHERE id=$1")
         .bind(report.id).bind(actor).bind(thread).execute(&mut *tx).await?;
     tx.commit().await?;
+    workspace::log_thread_created(actor, org, Some(project), thread);
     Ok(json!({"threadId":visible_thread(state, actor, org, Some(thread)).await?}))
 }

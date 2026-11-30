@@ -242,6 +242,30 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
     )
 }
 
+/// The thread a document belongs to — its ID and title — when a thread the `actor` can read
+/// contributed it: the first of its threads in role order (proposed, revised, brought), from the
+/// same reader-filtered list the document read gives (`knowledge_files::origin_threads`). A
+/// decision recorded on a thread keeps that thread after the proposal is decided.
+pub async fn document_thread_summary(
+    state: &crate::AppState,
+    actor: Uuid,
+    org: Uuid,
+    document: Uuid,
+) -> AppResult<Option<(Uuid, String)>> {
+    let threads =
+        crate::knowledge_files::origin_threads::contributing(state, actor, org, document, &[])
+            .await?;
+    Ok(threads.into_iter().next().map(|link| {
+        let title = link.title.trim().to_owned();
+        let title = if title.is_empty() {
+            "Untitled thread".to_owned()
+        } else {
+            title
+        };
+        (link.thread, title)
+    }))
+}
+
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
 /// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(
@@ -485,7 +509,8 @@ pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> 
     if added + removed == 0 && sections == ["title"] {
         return "title changed".to_owned();
     }
-    let mut said = format!("{added} lines added, {removed} removed");
+    let noun = if added == 1 { "line" } else { "lines" };
+    let mut said = format!("{added} {noun} added, {removed} removed");
     if !sections.is_empty() {
         said.push_str(&format!("; changed: {}", sections.join(", ")));
     }
@@ -734,9 +759,9 @@ pub async fn entry(
     Ok(Some((value, thread, project)))
 }
 
-/// How long a raised change or a join waits before its followers hear of it, so a change merged
-/// or rejected soon after is one notice ("X merged <change>") and a join is told with the
-/// person's next action.
+/// How long a raised change waits before its followers hear of it, so a change merged or
+/// rejected soon after is one notice ("X merged <change>"). A join is told at once (decision
+/// 144ffc24, rule 7).
 pub const SETTLE_SECONDS: i64 = 300;
 
 /// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
@@ -745,15 +770,16 @@ pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
-/// change's [`OUTCOMES`]. A teammate
+/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
 ///
 /// Like the thread's timeline (`quiet`), a change is one notice: a raised change is heard of
 /// once it has waited [`SETTLE_SECONDS`] without being merged or rejected, and never again when
-/// it is raised again; a merge or rejection is heard of at once. A join waits the same time and
-/// is not heard of when the person did something else on the thread meanwhile.
+/// it is raised again; a merge or rejection is heard of at once. A join is heard of at once, so
+/// people see right away that a session started on the thread.
 pub async fn changed(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -765,14 +791,12 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8))) \
-        AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
+        AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
         AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
             AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
-        AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
-            AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
@@ -780,6 +804,276 @@ pub async fn changed(
         ORDER BY e.created_at,e.id LIMIT $6")
         .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
         .fetch_all(pool).await?)
+}
+
+/// Every `thread_activity.kind` recorded in the database and emitted on `thread.activity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActivityKind {
+    Joined,
+    ParticipantAdded,
+    ParticipantRemoved,
+    Message,
+    Comment,
+    Revision,
+    ReviewRequested,
+    ReviewWithdrawn,
+    Shared,
+    Proposal,
+    Decision,
+    Change,
+    Outcome,
+    Media,
+    PickedUp,
+    Nudge,
+    Idle,
+    Overlap,
+}
+
+/// All known `thread_activity` kinds, in canonical order.
+pub const KINDS: [&str; 18] = [
+    "joined",
+    "participant_added",
+    "participant_removed",
+    "message",
+    "comment",
+    "revision",
+    "review_requested",
+    "review_withdrawn",
+    "shared",
+    "proposal",
+    "decision",
+    "change",
+    "outcome",
+    "media",
+    "picked_up",
+    "nudge",
+    "idle",
+    "overlap",
+];
+
+/// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
+pub const MIRROR_OUTCOME_STATES: [&str; 7] = [
+    "closed",
+    "reopened",
+    "finished",
+    "more_coming",
+    "completed",
+    "failed",
+    "stopped",
+];
+
+/// Visibility tier of a conversation entry across the web thread timeline and Slack two-way sync.
+///
+/// - `Primary`: full timeline item on the web and mirrored to Slack two-way sync (`comment`,
+///   `media`, `change`, `proposal`, and `decision` keep their dedicated web rendering).
+/// - `Quiet`: foldable system line on the web; not mirrored to Slack two-way sync.
+/// - `Hidden`: not mirrored to Slack two-way sync and not shown as a generic timeline line on the
+///   web (`message` keeps its dedicated web bubble rendering).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Primary,
+    Quiet,
+    Hidden,
+}
+
+impl Visibility {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Quiet => "quiet",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub const fn mirrored_to_slack(self) -> bool {
+        matches!(self, Self::Primary)
+    }
+}
+
+impl ActivityKind {
+    pub const ALL: [Self; 18] = [
+        Self::Joined,
+        Self::ParticipantAdded,
+        Self::ParticipantRemoved,
+        Self::Message,
+        Self::Comment,
+        Self::Revision,
+        Self::ReviewRequested,
+        Self::ReviewWithdrawn,
+        Self::Shared,
+        Self::Proposal,
+        Self::Decision,
+        Self::Change,
+        Self::Outcome,
+        Self::Media,
+        Self::PickedUp,
+        Self::Nudge,
+        Self::Idle,
+        Self::Overlap,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Joined => "joined",
+            Self::ParticipantAdded => "participant_added",
+            Self::ParticipantRemoved => "participant_removed",
+            Self::Message => "message",
+            Self::Comment => "comment",
+            Self::Revision => "revision",
+            Self::ReviewRequested => "review_requested",
+            Self::ReviewWithdrawn => "review_withdrawn",
+            Self::Shared => "shared",
+            Self::Proposal => "proposal",
+            Self::Decision => "decision",
+            Self::Change => "change",
+            Self::Outcome => "outcome",
+            Self::Media => "media",
+            Self::PickedUp => "picked_up",
+            Self::Nudge => "nudge",
+            Self::Idle => "idle",
+            Self::Overlap => "overlap",
+        }
+    }
+
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "joined" => Some(Self::Joined),
+            "participant_added" => Some(Self::ParticipantAdded),
+            "participant_removed" => Some(Self::ParticipantRemoved),
+            "message" => Some(Self::Message),
+            "comment" => Some(Self::Comment),
+            "revision" => Some(Self::Revision),
+            "review_requested" => Some(Self::ReviewRequested),
+            "review_withdrawn" => Some(Self::ReviewWithdrawn),
+            "shared" => Some(Self::Shared),
+            "proposal" => Some(Self::Proposal),
+            "decision" => Some(Self::Decision),
+            "change" => Some(Self::Change),
+            "outcome" => Some(Self::Outcome),
+            "media" => Some(Self::Media),
+            "picked_up" => Some(Self::PickedUp),
+            "nudge" => Some(Self::Nudge),
+            "idle" => Some(Self::Idle),
+            "overlap" => Some(Self::Overlap),
+            _ => None,
+        }
+    }
+
+    /// Classifies this kind (and its payload, for `outcome`) into one visibility tier.
+    pub fn visibility(self, data: &Value) -> Visibility {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared
+            | Self::Proposal
+            | Self::Decision
+            | Self::Overlap => Visibility::Primary,
+            Self::Outcome => match data["state"].as_str() {
+                Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
+                _ => Visibility::Hidden,
+            },
+            Self::Joined | Self::ParticipantAdded | Self::ParticipantRemoved | Self::Nudge => {
+                Visibility::Quiet
+            }
+            Self::Idle | Self::ReviewWithdrawn | Self::PickedUp | Self::Message => {
+                Visibility::Hidden
+            }
+        }
+    }
+
+    /// Whether entries of this kind can ever be mirrored to Slack two-way sync.
+    pub const fn can_mirror(self) -> bool {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared
+            | Self::Proposal
+            | Self::Decision
+            | Self::Overlap
+            | Self::Outcome => true,
+            Self::Joined
+            | Self::ParticipantAdded
+            | Self::ParticipantRemoved
+            | Self::Nudge
+            | Self::Idle
+            | Self::ReviewWithdrawn
+            | Self::PickedUp
+            | Self::Message => false,
+        }
+    }
+}
+
+/// Visibility tier for an arbitrary `kind` + `data`. Unknown kinds default to [`Visibility::Hidden`].
+pub fn entry_visibility(kind: &str, data: &Value) -> Visibility {
+    ActivityKind::parse(kind)
+        .map(|kind| kind.visibility(data))
+        .unwrap_or(Visibility::Hidden)
+}
+
+/// Allowlist of `thread_activity` kinds that Slack two-way sync may mirror, derived from
+/// [`ActivityKind`]. New kinds default to not mirrored unless explicitly classified as primary.
+pub fn mirror_kinds() -> Vec<&'static str> {
+    ActivityKind::ALL
+        .into_iter()
+        .filter(|kind| kind.can_mirror())
+        .map(ActivityKind::as_str)
+        .collect()
+}
+
+/// Whether `kind` is in the Slack two-way sync allowlist.
+pub fn mirrors_kind(kind: &str) -> bool {
+    ActivityKind::parse(kind).is_some_and(ActivityKind::can_mirror)
+}
+
+/// Whether a `thread_activity` entry (`kind` + `data`) is mirrored to Slack two-way sync.
+pub fn mirrors_entry(kind: &str, data: &Value) -> bool {
+    entry_visibility(kind, data).mirrored_to_slack()
+}
+
+/// Org timeline activity for the thread-list channel: only allowlisted primary kinds (and
+/// user-facing outcome states), with the same change settle rules as [`changed`] and without
+/// follower or DM filters.
+pub async fn changed_for_mirror(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    let allowed: Vec<String> = mirror_kinds().into_iter().map(str::to_owned).collect();
+    let outcome_states: Vec<String> = MIRROR_OUTCOME_STATES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+        CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
+        WHERE e.org_id=$1 AND e.project_id=ANY($2) \
+        AND e.kind = ANY($5) \
+        AND (e.kind <> 'outcome' OR e.data->>'state' = ANY($6)) \
+        AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
+            THEN e.created_at>$3-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
+            ELSE e.created_at>$3 END) \
+        AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
+            AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
+        AND ($4::uuid IS NULL OR t.thread=$4) \
+        ORDER BY e.created_at,e.id LIMIT $8")
+        .bind(org)
+        .bind(projects)
+        .bind(since)
+        .bind(only)
+        .bind(&allowed)
+        .bind(&outcome_states)
+        .bind(SETTLE_SECONDS as f64)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Entries as their readers see them: who, what, about what, for whom, and in plain words.
@@ -839,9 +1133,11 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         if let (Some(about), Some(title)) = (about.as_mut(), data["title"].as_str()) {
             about["title"] = json!(title);
         }
+        let visibility = entry_visibility(&kind, &data);
         let mut entry = json!({
             "entryId": id,
             "kind": kind,
+            "visibility": visibility.as_str(),
             "at": row.get::<DateTime<Utc>, _>("created_at"),
             "by": by,
             "to": to,
@@ -858,7 +1154,17 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
 
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
-    let by = entry["by"]["name"].as_str().unwrap_or("Someone");
+    // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
+    let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
+        && entry["kind"] == "comment")
+        .then(|| {
+            let name = entry["by"]["name"].as_str().unwrap_or("A teammate");
+            let owner = if name.ends_with('s') { "'" } else { "'s" };
+            format!("{name}{owner} delivery sandbox")
+        });
+    let by = sandbox
+        .as_deref()
+        .unwrap_or_else(|| entry["by"]["name"].as_str().unwrap_or("Someone"));
     let names = |list: &Value| {
         let names: Vec<&str> = list
             .as_array()
@@ -1025,6 +1331,15 @@ pub fn summary(entry: &Value) -> String {
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
         }
+        "nudge" => format!("{by} nudged {}", names(&entry["to"])),
+        "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
+        "overlap" => match data["title"].as_str() {
+            Some(title) => format!(
+                "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            None => "This thread overlaps a private thread: the people on both threads were told"
+                .to_owned(),
+        },
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
             let agent = data["agent"].as_str().unwrap_or("agent");
@@ -1061,6 +1376,9 @@ pub fn summary(entry: &Value) -> String {
                     _ => format!("{by} closed the thread as dropped"),
                 },
                 (Some("reopened"), _) => format!("{by} reopened the thread"),
+                // "More coming, because ...": the work goes on, nobody stopped it.
+                (Some("more_coming"), true) => format!("{by} said more is coming"),
+                (Some("more_coming"), false) => "More is coming".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -1214,6 +1532,26 @@ mod tests {
     }
 
     #[test]
+    fn changed_line_uses_singular_for_one_line_added() {
+        assert_eq!(
+            super::changed_line::<&str>(1, 0, &[]),
+            "1 line added, 0 removed"
+        );
+        assert_eq!(
+            super::changed_line(1, 1, &["Decision"]),
+            "1 line added, 1 removed; changed: Decision"
+        );
+        assert_eq!(
+            super::changed_line::<&str>(0, 1, &[]),
+            "0 lines added, 1 removed"
+        );
+        assert_eq!(
+            super::changed_line(2, 1, &["Payload"]),
+            "2 lines added, 1 removed; changed: Payload"
+        );
+    }
+
+    #[test]
     fn entries_read_as_plain_attributed_lines() {
         let by = json!({"memberId": "a", "name": "Edwin"});
         let line = |kind: &str,
@@ -1225,6 +1563,24 @@ mod tests {
         assert_eq!(
             line("message", json!(null), json!([{"name": "Max"}]), json!({})),
             "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "outcome",
+                json!(null),
+                json!([]),
+                json!({"state": "more_coming", "reason": "The mobile check is left to the team."})
+            ),
+            "Edwin said more is coming: The mobile check is left to the team"
+        );
+        assert_eq!(
+            line(
+                "comment",
+                json!(null),
+                json!([]),
+                json!({"agent": "delivery-sandbox"})
+            ),
+            "Edwin's delivery sandbox commented on the thread"
         );
         assert_eq!(
             line(
@@ -1263,6 +1619,27 @@ mod tests {
             "Edwin asked Ana to review the proposal “Retry policy”"
         );
         assert_eq!(
+            line("nudge", json!(null), json!([{"name": "Ana"}]), json!({})),
+            "Edwin nudged Ana"
+        );
+        assert_eq!(
+            line("idle", json!(null), json!([]), json!({})),
+            "The thread went idle: it has had no activity for 24 hours"
+        );
+        assert_eq!(
+            line(
+                "overlap",
+                json!(null),
+                json!([]),
+                json!({"title": "Slack decision cards show the thread"})
+            ),
+            "This thread overlaps “Slack decision cards show the thread”: the people on both threads were told, so they can work together or drop one"
+        );
+        assert_eq!(
+            line("overlap", json!(null), json!([]), json!({"private": true})),
+            "This thread overlaps a private thread: the people on both threads were told"
+        );
+        assert_eq!(
             line(
                 "shared",
                 json!({"kind": "document", "title": "Retry notes"}),
@@ -1288,6 +1665,115 @@ mod tests {
                 json!({})
             ),
             "Edwin brought the proposal “T” to the thread, waiting on Ana"
+        );
+    }
+
+    #[test]
+    fn every_activity_kind_is_explicitly_classified_and_allowlisted() {
+        use super::{ActivityKind, KINDS, MIRROR_OUTCOME_STATES, Visibility};
+
+        // `KINDS` and `ActivityKind::ALL` stay in 1:1 lockstep.
+        let from_enum: Vec<&str> = ActivityKind::ALL
+            .into_iter()
+            .map(ActivityKind::as_str)
+            .collect();
+        assert_eq!(from_enum, KINDS);
+        for kind in KINDS {
+            let parsed = ActivityKind::parse(kind)
+                .unwrap_or_else(|| panic!("unrecognized kind in KINDS: {kind}"));
+            assert_eq!(parsed.as_str(), kind);
+        }
+
+        // Primary kinds (non-outcome).
+        for kind in [
+            "comment",
+            "media",
+            "change",
+            "revision",
+            "review_requested",
+            "shared",
+            "proposal",
+            "decision",
+            "overlap",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Primary,
+                "{kind} must be primary"
+            );
+            assert!(super::mirrors_kind(kind));
+            assert!(super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Outcome: only user-facing states are primary and mirrored; unknown/missing states are hidden.
+        assert!(super::mirrors_kind("outcome"));
+        for state in MIRROR_OUTCOME_STATES {
+            let data = json!({"state": state});
+            assert_eq!(
+                super::entry_visibility("outcome", &data),
+                Visibility::Primary,
+                "outcome state {state} must be primary"
+            );
+            assert!(super::mirrors_entry("outcome", &data));
+        }
+        for hidden_state in [json!({}), json!({"state": "unknown_future_state"})] {
+            assert_eq!(
+                super::entry_visibility("outcome", &hidden_state),
+                Visibility::Hidden
+            );
+            assert!(!super::mirrors_entry("outcome", &hidden_state));
+        }
+
+        // Quiet kinds: foldable on web, never mirrored to Slack.
+        for kind in [
+            "joined",
+            "participant_added",
+            "participant_removed",
+            "nudge",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Quiet,
+                "{kind} must be quiet"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Hidden kinds: never mirrored to Slack.
+        for kind in ["idle", "review_withdrawn", "picked_up", "message"] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Hidden,
+                "{kind} must be hidden"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Unknown future kinds default to hidden and are never mirrored.
+        assert_eq!(
+            super::entry_visibility("brand_new_internal_kind", &json!({})),
+            Visibility::Hidden
+        );
+        assert!(!super::mirrors_kind("brand_new_internal_kind"));
+        assert!(!super::mirrors_entry("brand_new_internal_kind", &json!({})));
+
+        // Allowlist contains only the 10 primary kinds.
+        assert_eq!(
+            super::mirror_kinds(),
+            vec![
+                "comment",
+                "revision",
+                "review_requested",
+                "shared",
+                "proposal",
+                "decision",
+                "change",
+                "outcome",
+                "media",
+                "overlap",
+            ]
         );
     }
 }

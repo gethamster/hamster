@@ -44,6 +44,31 @@ use sqlx::Row;
 use std::time::Instant;
 use uuid::Uuid;
 
+/// Asks the instance's Decisions model (the provider and key Slack decisions use) `questions`
+/// about `state`, for a check outside chat such as the overlap check. `Err` starts with
+/// `not_configured` when no model is set up.
+pub(crate) async fn ask_decision_model(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Option<Uuid>,
+    state: &str,
+    questions: &[decide::Question],
+    attribution: Value,
+) -> Result<decide::Answers, String> {
+    let resolved = settings::resolve(pool, org, project)
+        .await
+        .map_err(|failure| failure.message)?;
+    provider::decide(
+        resolved.provider.as_ref(),
+        resolved.key.as_ref().map(|k| k.as_str()),
+        state,
+        questions,
+        attribution,
+    )
+    .await
+    .map(|decision| decision.answers)
+}
+
 /// A burst is decided after this long without a new message in its thread…
 const QUIET_SECS: i32 = 45;
 /// …or once it holds this many messages.
@@ -74,6 +99,10 @@ pub(crate) async fn buffer(
         return Ok(());
     };
     if message.text.is_empty() {
+        return Ok(());
+    }
+    // The thread-list channel is a projection, not a discussion. Mentions never reach here.
+    if super::thread_list::is_list_channel(&state.pool, install, &message.conversation).await? {
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
@@ -146,6 +175,10 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
     let Some(burst) = claim(&state.pool).await? else {
         return Ok(false);
     };
+    // A channel marked as the thread list after messages were already buffered stays silent.
+    if super::thread_list::is_list_channel(&state.pool, burst.install, &burst.conversation).await? {
+        return Ok(true);
+    }
     // Off and a mute mean no decision at all; shadow decides and records but never posts.
     let held = channels::suppression(
         channels::mode(&state.pool, burst.install, &burst.conversation).await?,
@@ -811,6 +844,7 @@ mod tests {
                 direct: false,
                 mention: false,
                 mentions_other: false,
+                files: Vec::new(),
             };
             let kept = |event: &'static str| {
                 let pool = pool.clone();
@@ -957,6 +991,7 @@ mod tests {
                 direct: false,
                 mention: false,
                 mentions_other: false,
+                files: Vec::new(),
             };
             // U1 posts three top-level messages; U2 posts one between; U1 replies inside a real thread.
             for (event, user, ts, thread) in [

@@ -289,7 +289,7 @@ fn title_only(old: &str, new: &str) -> bool {
 }
 
 /// A pending version stays the pending version of the document it revises when its new text
-/// leaves that out: the link is Supabuild's, not something a writer copies, and without it the
+/// leaves that out: the link is Hamster's, not something a writer copies, and without it the
 /// edit would become a separate proposal and stop showing on the document's thread.
 fn keep_revises(old: &str, new: &str) -> AppResult<String> {
     let revises = |text: &str| {

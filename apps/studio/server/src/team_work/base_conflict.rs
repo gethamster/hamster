@@ -95,7 +95,7 @@ fn message(conflict: &Conflict<'_>) -> String {
         (false, more) => format!(" The conflicting files are: {listed} and {more} more."),
     };
     format!(
-        "Studio: a member accepted this thread's change in {repository_name}, but {base_branch} moved to {base} and now conflicts with it.{files} Studio started this thread again to resolve the conflicts. Fetch origin and merge origin/{base_branch} into threads/{thread}. Do not rebase: the Git host refuses force pushes. Resolve each conflict so that this thread's change and the new {base_branch} commits both keep working. Change nothing else. Run the checks for the files you resolved, push the thread branch, then complete the work and cite those checks. Studio returns the change for approval when you finish."
+        "Hamster: a member accepted this thread's change in {repository_name}, but {base_branch} moved to {base} and now conflicts with it.{files} Hamster started this thread again to resolve the conflicts. Fetch origin and merge origin/{base_branch} into threads/{thread}. Do not rebase: the Git host refuses force pushes. Resolve each conflict so that this thread's change and the new {base_branch} commits both keep working. Change nothing else. Run the checks for the files you resolved, push the thread branch, then complete the work and cite those checks. Hamster returns the change for approval when you finish."
     )
 }
 
@@ -149,7 +149,7 @@ pub(crate) async fn ask(state: &AppState, conflict: &Conflict<'_>) -> AppResult<
         "ready" | "completed" if asked => return Ok(Asked::Before),
         "ready" | "completed" if total >= LIMIT => {
             return Ok(Asked::Refused(format!(
-                "Studio asked this thread {LIMIT} times to resolve conflicts with {}. {START_AGAIN}",
+                "Hamster asked this thread {LIMIT} times to resolve conflicts with {}. {START_AGAIN}",
                 conflict.base_branch
             )));
         }
@@ -172,7 +172,7 @@ pub(crate) async fn ask(state: &AppState, conflict: &Conflict<'_>) -> AppResult<
     sqlx::query("UPDATE team_work SET state='queued',progress=$2,updated_at=now() WHERE thread_id=$1 AND state IN ('ready','completed')")
         .bind(thread)
         .bind(format!(
-            "Studio started this thread again to merge {} and resolve conflicts.",
+            "Hamster started this thread again to merge {} and resolve conflicts.",
             conflict.base_branch
         ))
         .execute(&mut *tx)

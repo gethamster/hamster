@@ -598,9 +598,42 @@ async fn message(
         crate::tenant_activity::admitted(&result),
     )
     .await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let error_code = result
+        .as_ref()
+        .err()
+        .map(|err| studio_core::onboarding::classify_error(err).1)
+        .unwrap_or("");
     tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
-        operation_id=%input.operation_id, success=result.is_ok(),
-        elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
+        user_id=%user.user_id, operation_id=%input.operation_id, success=result.is_ok(),
+        error_code, elapsed_ms);
+    if let Err(error) = &result {
+        let (outcome, code) = studio_core::onboarding::classify_error(error);
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.first_work",
+            channel = "browser",
+            work_kind = "chief_message",
+            user_id = %user.user_id,
+            conversation_id = %id,
+            outcome,
+            error_code = code,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "Chief message admission rejected"
+        );
+    } else {
+        tracing::info!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.first_work",
+            channel = "browser",
+            work_kind = "chief_message",
+            user_id = %user.user_id,
+            conversation_id = %id,
+            outcome = "ok",
+            latency_ms = started.elapsed().as_millis() as u64,
+            "Chief message admitted"
+        );
+    }
     result
 }
 pub async fn send(
@@ -747,6 +780,9 @@ enum MessageOrigin {
     Ordinary(&'static str),
     Team,
 }
+/// The longest message a conversation takes, from a person, an agent or a thread start Studio
+/// built.
+pub(crate) const MESSAGE_MAX: usize = 32_000;
 
 async fn send_scoped(
     state: &AppState,
@@ -771,12 +807,14 @@ async fn send_scoped(
             ));
         }
     }
-    if (text.trim().is_empty() && files.is_empty()) || text.len() > 32_000 {
+    if (text.trim().is_empty() && files.is_empty()) || text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
     let wait = agent_wait(&origin);
+    // A person's words, typed or relayed by their own agent over MCP: vocabulary evidence.
+    let personal = matches!(origin, MessageOrigin::Ordinary("human" | "external_agent"));
     let source_kind = match origin {
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
@@ -871,24 +909,25 @@ async fn send_scoped(
     } else {
         operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     }
-    if result.is_ok() && source_kind == "human" && provenance.is_none() {
+    if result.is_ok() && provenance.is_none() {
+        let org = conversation.org;
         tokio::join!(
-            crate::intelligence::memory::evidence::capture_message(
-                state,
-                conversation.org,
-                actor,
-                id,
-                operation,
-                text,
-            ),
-            crate::vocabulary::evidence::capture_message(
-                state,
-                conversation.org,
-                actor,
-                id,
-                operation,
-                text,
-            ),
+            async {
+                if source_kind == "human" {
+                    crate::intelligence::memory::evidence::capture_message(
+                        state, org, actor, id, operation, text,
+                    )
+                    .await;
+                }
+            },
+            async {
+                if personal {
+                    crate::vocabulary::evidence::capture_message(
+                        state, org, actor, id, operation, text,
+                    )
+                    .await;
+                }
+            },
         );
     }
     result

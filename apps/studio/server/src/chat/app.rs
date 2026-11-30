@@ -117,7 +117,7 @@ async fn start(
     let address = super::AppAddress::of(&state, provider, org);
     if !address.redirect_url.starts_with("https://") {
         return Err(AppError::Invalid(format!(
-            "{} can reach this instance only over HTTPS, so Studio cannot make the app. Set it up by hand.",
+            "{} can reach this instance only over HTTPS, so Hamster cannot make the app. Set it up by hand.",
             provider.label()
         )));
     }
@@ -250,7 +250,7 @@ pub(super) async fn drop_pending(
 fn consent_url(base: &str, redirect: &str, state: &str) -> AppResult<String> {
     let mut url = reqwest::Url::parse(base).map_err(|_| {
         AppError::Unavailable(
-            "The provider sent a consent page Studio could not read. Try again.".into(),
+            "The provider sent a consent page Hamster could not read. Try again.".into(),
         )
     })?;
     url.query_pairs_mut()
@@ -357,7 +357,7 @@ async fn finish(state: &AppState, provider: Provider, back: Back) -> AppResult<(
     if let Err(error) = &result {
         let message = match error {
             AppError::Invalid(m) | AppError::Unavailable(m) => m.clone(),
-            _ => "Studio could not finish connecting. Choose Continue to try again.".into(),
+            _ => "Hamster could not finish connecting. Choose Continue to try again.".into(),
         };
         sqlx::query("UPDATE chat_setups SET failure=left($2,512) WHERE install_id=$1")
             .bind(install)
@@ -410,8 +410,8 @@ async fn connect(
                 app: Some(MadeApp {
                     id: &app_id,
                     version: row.get("app_version"),
-                    client_id: &client_id,
-                    client_ref: &client_ref,
+                    client_id: Some(&client_id),
+                    client_ref: Some(&client_ref),
                 }),
                 project: row.get("project_id"),
             },

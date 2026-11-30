@@ -200,6 +200,77 @@ class SwitchOnTest(Base):
                          [("x", URL)])
 
 
+class EditGateTest(Base):
+    """Join before code (decision 144ffc24, rule 6): an edit waits for a join or 'scale: small'."""
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+
+    def edit(self, client="claude", **call):
+        return self.run_hook("pre", client=client, **call)
+
+    def denied(self, result):
+        self.assertIsNotNone(result)
+        text = json.dumps(result)
+        self.assertIn("threads/overlaps", text)
+        self.assertIn("scale: small", text)
+        return result
+
+    def test_claude_edit_is_refused_until_the_session_joins(self):
+        call = {"tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "src/app.rs")}}
+        refused = self.denied(self.edit(**call))
+        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: t\njoined: yes\n")
+        self.assertIsNone(self.edit(**call))
+
+    def test_a_small_fix_is_never_refused(self):
+        self.write(".hamster-oss/work.md", "# Typo\nscale: small\n")
+        self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": "README.md"}))
+
+    def test_the_work_file_itself_can_always_be_written(self):
+        for path in (".hamster-oss/work.md", str(self.repo / ".hamster-oss" / "work.md")):
+            self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": path}))
+
+    def test_a_file_outside_the_checkout_is_not_gated(self):
+        self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": "/tmp/scratch.txt"}))
+
+    def test_codex_patch_names_its_files(self):
+        patch = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n"
+        refused = self.denied(self.edit("codex", tool_name="apply_patch",
+                                        tool_input={"command": patch}))
+        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
+        only_work = "*** Begin Patch\n*** Add File: .hamster-oss/work.md\n+scale: small\n*** End Patch\n"
+        self.assertIsNone(self.edit("codex", tool_name="apply_patch",
+                                    tool_input={"command": only_work}))
+
+    def test_cursor_refuses_in_its_own_shape(self):
+        refused = self.denied(self.edit("cursor", tool_name="Write",
+                                        tool_input={"file_path": "src/app.ts"}))
+        self.assertEqual(refused["permission"], "deny")
+        self.assertIn("threads/overlaps", refused["agent_message"])
+        # A Write whose path Cursor names differently still counts as an edit here.
+        self.assertEqual(self.edit("cursor", tool_name="Write", tool_input={})["permission"],
+                         "deny")
+
+    def test_antigravity_refuses_in_its_own_shape(self):
+        body = json.dumps({"workspacePaths": [str(self.repo)], "toolCall": {
+            "name": "replace_file_content", "args": {"TargetFile": str(self.repo / "a.py")}}})
+        refused = hooks.main(["pre", "--client", "antigravity"], io.StringIO(body),
+                             self.home, NOW, lambda origin: None)
+        self.assertEqual(refused["decision"], "deny")
+        self.assertIn("scale: small", refused["reason"])
+
+    def test_an_unrelated_repository_is_never_gated(self):
+        sh(self.repo, "git", "remote", "set-url", "origin", "https://github.com/someone/else.git")
+        self.assertIsNone(self.edit(tool_name="Edit", tool_input={"file_path": "a.rs"}))
+
+    def test_a_delivery_sandbox_is_never_gated(self):
+        os.environ["IS_SANDBOX"] = "1"
+        self.assertIsNone(self.edit(tool_name="Edit", tool_input={"file_path": "a.rs"}))
+
+
 class RepositoriesTest(Base):
     def test_repos_saves_and_adds(self):
         result = hooks.main(["repos", "--url", URL + "/"], io.StringIO(json.dumps(SOURCE)),
@@ -455,6 +526,47 @@ class WorkFileTest(Base):
         self.assertIn("no evidence is attached", reason)
         self.assertIn("close-out is open: Lessons saved.", reason)
 
+    def test_stop_blocks_a_raised_web_change_without_the_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("npm run build", reason)
+        self.assertIn("node --test", reason)
+        self.assertIn("Web build passed", reason)
+
+    def test_a_recorded_web_build_stays_quiet(self):
+        self.raised_work_file(
+            evidence="- [x] Evidence attached to the change\n"
+            "- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n")
+        self.write("apps/studio/web/src/Page.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/server/src/lib.rs")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_the_web_build_nag_waits_until_the_change_is_raised(self):
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.write("apps/studio/web/src/Other.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_small_raised_web_change_still_requires_the_build(self):
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [ ] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.write("apps/studio/web/src/agent-connection-list.test.mjs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("`npm run build` in apps/studio/web did not pass", reason)
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+
     def test_start_on_a_thread_shares_media_and_reads_teammates_media(self):
         self.raised_work_file()
         text = self.context()
@@ -654,6 +766,15 @@ class ProgressTest(Base):
         self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
         self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=5)))
         self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=30)))
+
+        self.marker(31)
+        current = self.repo / ".hamster-oss"
+        current.rename(self.repo / ".supabuild")
+        current.mkdir()
+        self.assertFalse(hooks.idle_due(self.repo, NOW))
+        self.assertIsNone(self.idle_call())
+        current.rmdir()
+        self.assertIn("about 31 minutes", self.idle_call() or "")
 
     def test_sharing_keeps_the_idle_reminder_quiet(self):
         self.work()
@@ -1001,15 +1122,19 @@ class PostHookCommandTest(unittest.TestCase):
                          "BashOutput"):
                 self.assertFalse(pattern.search(tool), (name, tool))
 
-    def run_command(self, name, payload, marker_minutes=None):
+    def run_command(self, name, payload, marker_minutes=None,
+                    marker_dir=".hamster-oss", current_dir=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             if marker_minutes is not None:
-                marker = root / ".hamster-oss" / ".shared"
+                marker = root / marker_dir / ".shared"
                 marker.parent.mkdir()
                 marker.touch()
                 at = dt.datetime.now().timestamp() - marker_minutes * 60
                 os.utime(marker, (at, at))
+            if current_dir:
+                (root / ".hamster-oss").mkdir()
+
             script = root / "apps/studio/agent-kit/scripts/hooks.py"
             script.parent.mkdir(parents=True)
             script.write_text(FAKE_HOOKS)
@@ -1029,6 +1154,9 @@ class PostHookCommandTest(unittest.TestCase):
         for name in self.CONFIGS:
             self.assertEqual(self.run_command(name, quiet, marker_minutes=31), quiet, name)
             self.assertIsNone(self.run_command(name, quiet, marker_minutes=5), name)
+            with self.subTest(config=name):
+                self.assertIsNone(self.run_command(name, quiet, 31, ".supabuild", current_dir=True))
+                self.assertEqual(self.run_command(name, quiet, 31, ".supabuild"), quiet)
         os.environ["HAMSTER_OSS_IDLE_MINUTES"] = "2"
         try:
             for name in self.CONFIGS:
@@ -1042,6 +1170,47 @@ class PostHookCommandTest(unittest.TestCase):
                 self.assertEqual(self.run_command(name, payload), payload, (name, payload))
             for payload in self.QUIET:
                 self.assertIsNone(self.run_command(name, payload), (name, payload))
+
+
+class PreEditHookConfigTest(unittest.TestCase):
+    """Every client's hooks run the pre-edit gate on its file-editing tools only."""
+
+    GATES = {
+        REPO / "apps/studio/agent-kit/claude/plugin/hooks/hooks.json": "claude",
+        REPO / "apps/studio/agent-kit/codex/hooks.json": "codex",
+        REPO / ".claude/settings.json": "claude",
+        REPO / ".codex/hooks.json": "codex",
+    }
+    EDITS = {"claude": ["Edit", "Write", "MultiEdit", "NotebookEdit"],
+             "codex": ["apply_patch", "Edit", "Write"]}
+
+    def test_claude_and_codex_gate_their_edit_tools(self):
+        for path, client in self.GATES.items():
+            group = json.loads(path.read_text())["hooks"]["PreToolUse"][0]
+            pattern = re.compile(group["matcher"])
+            for tool in self.EDITS[client]:
+                self.assertTrue(pattern.search(tool), (path, tool))
+            for tool in ("Bash", "Read", "mcp__foundry__create"):
+                self.assertFalse(pattern.search(tool), (path, tool))
+            self.assertIn(f"pre --client {client}", group["hooks"][0]["command"])
+
+    def test_cursor_and_antigravity_gate_their_edit_tools(self):
+        for path in (REPO / ".cursor/hooks.json", REPO / "apps/studio/agent-kit/cursor/hooks.json"):
+            config = json.loads(path.read_text())
+            self.assertEqual(config["version"], 1)
+            gate = config["hooks"]["preToolUse"][0]
+            self.assertEqual(gate["matcher"], "Write")
+            self.assertIn("pre --client cursor", gate["command"])
+            self.assertEqual(set(config["hooks"]), {"sessionStart", "preToolUse", "stop"})
+        for path in (REPO / ".agents/hooks.json", REPO / "apps/studio/agent-kit/antigravity/hooks.json"):
+            (entry,) = json.loads(path.read_text()).values()
+            gate = entry["PreToolUse"][0]
+            pattern = re.compile(gate["matcher"])
+            for tool in ("write_to_file", "replace_file_content", "multi_replace_file_content"):
+                self.assertTrue(pattern.search(tool), tool)
+            for tool in ("view_file", "run_command"):
+                self.assertFalse(pattern.search(tool), tool)
+            self.assertIn("pre --client antigravity", gate["hooks"][0]["command"])
 
 
 class KitTest(Base):
@@ -1099,7 +1268,7 @@ class KitTest(Base):
         self.assertEqual(len(config["hooks"]["Stop"]), 1)
         report = self.kit_command(kit_dir, "doctor", "--client", "codex")
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["client_setup"], {"skill": True, "hooks": 3})
+        self.assertEqual(report["client_setup"], {"skill": True, "hooks": 4})
         self.assertEqual(report["installed"], version)
         git = report["git"][0]
         self.assertEqual((git["origin"], git["helper"], git["state"]),
@@ -1112,6 +1281,30 @@ class KitTest(Base):
         self.assertEqual(config, mine)
         self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
         self.assertFalse((self.home / ".agents" / "skills" / "hamster-oss").exists())
+
+    def test_cursor_and_antigravity_install_their_hooks_and_keep_the_persons(self):
+        version, kit_dir = self.build()
+        cursor = self.home / ".cursor" / "hooks.json"
+        hooks._write_json(cursor, {"version": 1, "hooks": {"stop": [{"command": "mine"}]}})
+        antigravity = self.home / ".gemini" / "config" / "hooks.json"
+        hooks._write_json(antigravity, {"my-hook": {"Stop": [{"type": "command", "command": "mine"}]}})
+        for client, path, skill in (
+                ("cursor", cursor, self.home / ".cursor" / "skills" / "hamster-oss"),
+                ("antigravity", antigravity,
+                 self.home / ".gemini" / "antigravity" / "skills" / "hamster-oss")):
+            self.kit_command(kit_dir, "install", "--client", client)
+            self.kit_command(kit_dir, "install", "--client", client)  # again: no duplicates
+            text = path.read_text()
+            self.assertEqual(text.count(f"pre --client {client}"), 1, text)
+            self.assertIn("mine", text)
+            self.assertTrue((skill / "SKILL.md").is_file())
+            report = self.kit_command(kit_dir, "doctor", "--client", client)
+            self.assertTrue(report["client_setup"]["skill"], report)
+            self.assertEqual(report["client_setup"]["hooks"], 3, report)
+            self.kit_command(kit_dir, "uninstall", "--client", client)
+            self.assertNotIn("hamster-oss-kit", path.read_text())
+            self.assertIn("mine", path.read_text())
+            self.assertFalse(skill.exists())
 
     def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
         base = hooks.kit_home(self.home)

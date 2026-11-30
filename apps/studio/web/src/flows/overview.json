@@ -255,6 +255,50 @@
           "proof": "unproven"
         },
         {
+          "id": "D93",
+          "label": "Overlapping work is named before code",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "check-for-overlapping-work"
+          }
+        },
+        {
+          "id": "D94",
+          "label": "Chief names the thread to join, opens no duplicate",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "chief-names-the-thread-to-join"
+          }
+        },
+        {
+          "id": "D95",
+          "label": "Both owners hear of an overlap",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "both-owners-hear-of-an-overlap"
+          }
+        },
+        {
+          "id": "D96",
+          "label": "No code edits before a join",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "edits-wait-for-a-join"
+          }
+        },
+        {
           "id": "D9",
           "label": "Your coding agent joins the idea's thread",
           "actor": "bot",
@@ -265,6 +309,17 @@
             "step": "find-and-join-the-ideas-thread"
           },
           "breakBefore": true
+        },
+        {
+          "id": "D97",
+          "label": "Your join shows on the thread at once",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-join-shows-at-once"
+          }
         },
         {
           "id": "D10",
@@ -344,6 +399,17 @@
           }
         },
         {
+          "id": "D86",
+          "label": "Changes at one commit keep their own names",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "changes-at-one-commit-keep-their-own-names"
+          }
+        },
+        {
           "id": "D40",
           "label": "A merge shows Merged at once",
           "actor": "you",
@@ -374,6 +440,28 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "a-change-merges-past-a-moved-main"
+          }
+        },
+        {
+          "id": "D84",
+          "label": "A change already on main reads Merged",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-change-already-on-main-reads-merged"
+          }
+        },
+        {
+          "id": "D87",
+          "label": "A thread with every change ended stops asking",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-thread-whose-changes-all-ended-stops-asking-for-review"
           }
         },
         {
@@ -817,6 +905,314 @@
             "file": "27-grok-coordinates.json",
             "step": "review-the-screenshots-before-raising"
           }
+        },
+        {
+          "id": "D62",
+          "label": "The delivery sandbox posts its own progress",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-session-posts-its-own-progress"
+          }
+        },
+        {
+          "id": "D63",
+          "label": "A comment with hashes or paths goes back",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-comment-that-breaks-the-rules-goes-back"
+          }
+        },
+        {
+          "id": "D64",
+          "label": "The delivery proposes a design choice and carries on",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-design-choice-goes-up-and-the-work-carries-on"
+          }
+        },
+        {
+          "id": "D65",
+          "label": "The delivery saves what cost it time as a lesson",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-lesson-is-saved-as-it-happens"
+          }
+        },
+        {
+          "id": "D70",
+          "label": "A sandbox that runs out of memory moves up a size",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-sandbox-that-runs-out-of-memory-moves-up"
+          }
+        },
+        {
+          "id": "D71",
+          "label": "An admin sets the project's Docker and sandbox sizes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "an-admin-sets-docker-and-sizes"
+          }
+        },
+        {
+          "id": "D72",
+          "label": "With Docker off, docker says so and the work carries on",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "docker-off-says-so-and-the-work-carries-on"
+          }
+        },
+        {
+          "id": "D73",
+          "label": "The thread shows its sandbox's size and Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-thread-shows-the-sandboxs-size-and-docker"
+          }
+        },
+        {
+          "id": "D74",
+          "label": "A sandbox never moves above the project's largest size",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-step-up-stops-at-the-largest-size"
+          }
+        },
+        {
+          "id": "D75",
+          "label": "Each sandbox size's price shows, without and with Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "see-what-each-sandbox-size-costs"
+          }
+        },
+        {
+          "id": "D76",
+          "label": "The thread shows its sandbox's cost so far",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "the-thread-shows-its-sandbox-cost"
+          }
+        },
+        {
+          "id": "D77",
+          "label": "Sandboxes are recorded but not charged while charging is off",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "nothing-is-charged-until-charging-is-on"
+          }
+        },
+        {
+          "id": "D78",
+          "label": "Once charging is on, sandbox minutes come from credits",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "charging-takes-each-minute-from-credits"
+          }
+        },
+        {
+          "id": "D91",
+          "label": "A sandbox asked to stop stops within 10 minutes, even mid-turn",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-stop-ends-billing-even-mid-turn"
+          }
+        },
+        {
+          "id": "D92",
+          "label": "Coding minutes are counted per sandbox start",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "coding-minutes-are-counted-per-sandbox-start"
+          }
+        },
+        {
+          "id": "D79",
+          "label": "A Standalone install never bills sandbox time",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "standalone-is-never-billed"
+          }
+        },
+        {
+          "id": "D88",
+          "label": "A sandbox stops while it waits for your answer, and wakes when you answer",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-waiting-sandbox-stops-and-wakes-on-the-answer"
+          }
+        },
+        {
+          "id": "D89",
+          "label": "A sandbox stops two minutes after its work ends",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-finished-sandbox-stops-within-minutes"
+          }
+        },
+        {
+          "id": "D90",
+          "label": "A preview keeps its sandbox up only while it is open",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-preview-holds-the-sandbox-only-while-open"
+          }
+        },
+        {
+          "id": "D66",
+          "label": "The delivery raises its own change",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-sandbox-raises-its-own-change"
+          }
+        },
+        {
+          "id": "D67",
+          "label": "Unchecked work keeps the thread at More coming",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "unchecked-work-keeps-the-thread-open"
+          }
+        },
+        {
+          "id": "D68",
+          "label": "A blocked delivery asks one short line",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-blocked-question-is-one-short-line"
+          }
+        },
+        {
+          "id": "D69",
+          "label": "A sandbox that moves to run Docker keeps its coding agent",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-docker-move-keeps-the-same-coding-agent"
+          }
+        },
+        {
+          "id": "D85",
+          "label": "A sandbox that cannot move or start again is replaced on Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker"
+          }
+        },
+        {
+          "id": "D80",
+          "label": "A delivery sandbox starts with its guidance and an index",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-sandbox-starts-with-guidance-and-an-index"
+          }
+        },
+        {
+          "id": "D81",
+          "label": "A delivery fetches other knowledge on demand, every fetch logged",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-session-fetches-knowledge-on-demand"
+          }
+        },
+        {
+          "id": "D82",
+          "label": "Knowledge search finds what rg finds",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "knowledge-search-finds-what-rg-finds"
+          }
+        },
+        {
+          "id": "D83",
+          "label": "A fetch fails clearly when Hamster is down",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-fetch-fails-clearly-when-hamster-is-down"
+          }
         }
       ]
     },
@@ -988,6 +1384,17 @@
           "link": {
             "file": "4-decide.json",
             "step": "changes-proposed-says-what-changes"
+          }
+        },
+        {
+          "id": "E49",
+          "label": "See which thread a decision came from, and open it",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "open-the-thread-it-came-from"
           }
         },
         {
@@ -1266,6 +1673,17 @@
           }
         },
         {
+          "id": "E43",
+          "label": "Docked changes scroll in the panel",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-docked-changes-scroll"
+          }
+        },
+        {
           "id": "E32",
           "label": "Read whole thread titles at any width",
           "actor": "you",
@@ -1329,6 +1747,61 @@
           "link": {
             "file": "25-chief.json",
             "step": "chief-reads-knowledge-files-when-search-is-slow"
+          }
+        },
+        {
+          "id": "E44",
+          "label": "Your vocabulary learns from your team's code",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "vocabulary-grows-from-the-teams-code"
+          }
+        },
+        {
+          "id": "E47",
+          "label": "Your vocabulary learns from what the team writes",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "vocabulary-learns-from-the-shared-record"
+          }
+        },
+        {
+          "id": "E48",
+          "label": "Your vocabulary relates terms, keeps your writing notes and says why a term left",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "terms-relate-from-peoples-words"
+          }
+        },
+        {
+          "id": "E45",
+          "label": "Chief keeps every knowledge file at any size",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "chief-keeps-every-knowledge-file-at-any-size"
+          }
+        },
+        {
+          "id": "E46",
+          "label": "A busy workspace takes the new agent between turns",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-busy-workspace-takes-the-new-agent-between-turns"
           }
         }
       ]

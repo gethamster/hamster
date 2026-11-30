@@ -31,7 +31,7 @@ pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult
         .await
         .map_err(|error| {
             tracing::warn!(%error, method, "slack call failed");
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
         })?;
     Ok(Value::Object(response.0))
 }
@@ -52,12 +52,12 @@ pub(crate) async fn oauth_access(
         .send()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
         })?
         .json()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
+            AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
         })
 }
 
@@ -88,8 +88,10 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .unwrap_or_default(),
+        // A 429 sleeps for Slack's Retry-After (at most 30s) and tries again. One attempt
+        // dropped a list post the sweep would not send a second time.
         retry: SlackRetryPolicy {
-            max_attempts: 1,
+            max_attempts: 4,
             ..SlackRetryPolicy::default()
         },
         sleeper: tokio_sleeper(),
@@ -192,6 +194,274 @@ pub(crate) fn bounded_section(text: &str) -> String {
     text.chars().take(2999).collect::<String>() + "…"
 }
 
+/// The thread a `chat.postMessage` response landed in. Slack puts it on `message`.
+pub(crate) fn response_thread(
+    raw: &adam_channel_slack::chat_adapter_slack::api::SlackApiResponse,
+) -> Option<String> {
+    raw.string("thread_ts")
+        .or_else(|| {
+            raw.get("message")
+                .and_then(|message| message.get("thread_ts"))
+                .and_then(|value| value.as_str())
+        })
+        .filter(|ts| !ts.is_empty())
+        .map(str::to_owned)
+}
+
+/// Slack answered `ok` but did not keep the message in `wanted`. A missing parent does this:
+/// the message becomes a new channel root, and `thread_ts` is absent.
+pub(crate) fn posted_in_thread(landed: Option<&str>, wanted: Option<&str>) -> bool {
+    match wanted.filter(|ts| !ts.is_empty()) {
+        None => true,
+        Some(wanted) => landed == Some(wanted),
+    }
+}
+
+/// The ask or list reply was removed because Slack had placed it outside the thread.
+pub(crate) fn lost_thread(error: &AppError) -> bool {
+    error.to_string().contains("posted outside the thread")
+}
+
+struct Sent {
+    channel: String,
+    ts: String,
+    thread_ts: Option<String>,
+}
+
+fn post_body(
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    blocks: Vec<Value>,
+    mrkdwn_text: bool,
+) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("channel".to_owned(), json!(channel));
+    if let Some(ts) = thread_ts.filter(|ts| !ts.is_empty()) {
+        body.insert("thread_ts".to_owned(), json!(ts));
+    }
+    if blocks.is_empty() {
+        if mrkdwn_text {
+            body.insert(
+                "text".to_owned(),
+                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
+                    text
+                ))),
+            );
+        } else if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+            body.insert("markdown_text".to_owned(), json!(text));
+        } else {
+            body.insert(
+                "text".to_owned(),
+                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
+                    text
+                ))),
+            );
+        }
+    } else {
+        body.insert("text".to_owned(), json!(bounded(&plain(text))));
+        body.insert("blocks".to_owned(), Value::Array(blocks));
+    }
+    body.insert("unfurl_links".to_owned(), json!(false));
+    body.insert("unfurl_media".to_owned(), json!(false));
+    Value::Object(body)
+}
+
+async fn send_message(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    blocks: Vec<Value>,
+    mrkdwn_text: bool,
+) -> AppResult<Sent> {
+    use adam_channel_slack::chat_adapter_slack::api::{assert_slack_ok, call_slack_api};
+    let body = post_body(channel, thread_ts, text, blocks, mrkdwn_text);
+    let raw = call_slack_api("chat.postMessage", &body, &adam_api(token))
+        .await
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    assert_slack_ok("chat.postMessage", &raw)
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    let posted_channel = raw.string("channel").map(str::to_owned);
+    let ts = raw.ts().unwrap_or_default().to_owned();
+    match (posted_channel, ts) {
+        (Some(channel), ts) if !ts.is_empty() => Ok(Sent {
+            channel,
+            ts,
+            // A reply's thread is on `message`, not a top-level field. Reading only the top
+            // level looks like a missing parent, and the message would be deleted.
+            thread_ts: response_thread(&raw),
+        }),
+        _ => Err(AppError::Unavailable(
+            "Slack did not say where the message was posted.".into(),
+        )),
+    }
+}
+
+/// Whether `ts` is a channel root. A reply is absent from channel history.
+async fn channel_root(token: &str, channel: &str, ts: &str) -> AppResult<bool> {
+    let history = call(
+        token,
+        "conversations.history",
+        json!({
+            "channel": channel,
+            "latest": ts,
+            "oldest": ts,
+            "inclusive": true,
+            "limit": 1
+        }),
+    )
+    .await?;
+    Ok(history["messages"].as_array().is_some_and(|messages| {
+        messages
+            .iter()
+            .any(|message| message["ts"].as_str() == Some(ts))
+    }))
+}
+
+/// Posts into `thread_ts` and removes the message when Slack drops it into the channel
+/// instead (the parent is gone). The caller can post a new parent and try once more.
+pub(crate) async fn post_in_thread(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<()> {
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false).await?;
+    if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
+        return Ok(());
+    }
+    // No thread on the response. Confirm it is a channel root before removing it: a reply
+    // that simply omitted the field must stay.
+    if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
+        return Ok(());
+    }
+    if let Err(error) = call(
+        token,
+        "chat.delete",
+        json!({"channel": sent.channel, "ts": sent.ts}),
+    )
+    .await
+    {
+        tracing::warn!(%error, "a Slack message landed outside its thread and could not be removed");
+    }
+    Err(AppError::Unavailable(
+        "Slack posted outside the thread, so that message was removed.".into(),
+    ))
+}
+
+/// Like [`post_in_thread`], but `text` is Slack mrkdwn so `>` lines become block quotes.
+/// Returns the posted message's `ts` so callers can update it in place later.
+pub(crate) async fn post_in_thread_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<String> {
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, true).await?;
+    if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
+        return Ok(sent.ts);
+    }
+    if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
+        return Ok(sent.ts);
+    }
+    if let Err(error) = call(
+        token,
+        "chat.delete",
+        json!({"channel": sent.channel, "ts": sent.ts}),
+    )
+    .await
+    {
+        tracing::warn!(%error, "a Slack message landed outside its thread and could not be removed");
+    }
+    Err(AppError::Unavailable(
+        "Slack posted outside the thread, so that message was removed.".into(),
+    ))
+}
+
+async fn send_raw_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<Sent> {
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.thread_ts = thread_ts.map(str::to_owned);
+    options.unfurl_links = false;
+    options.unfurl_media = false;
+    options.text = Some(bounded(text));
+    let posted = post_slack_message(&options)
+        .await
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    match (posted.channel, posted.id) {
+        (Some(channel), ts) if !ts.is_empty() => Ok(Sent {
+            channel,
+            ts,
+            thread_ts: response_thread(&posted.raw),
+        }),
+        _ => Err(AppError::Unavailable(
+            "Slack did not say where the message was posted.".into(),
+        )),
+    }
+}
+
+/// Posts a raw Slack mrkdwn message (e.g. `*<url|Title>*` or `*Question for Name*\n> ...`)
+/// without running GFM conversion or using `markdown_text`.
+pub(crate) async fn post_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<(String, String)> {
+    let sent = send_raw_mrkdwn(token, channel, thread_ts, text).await?;
+    Ok((sent.channel, sent.ts))
+}
+
+/// Like [`post_in_thread_mrkdwn`], but sends pre-formatted Slack mrkdwn verbatim in `text`
+/// so `<url|label>`, `*bold*`, and `> blockquote` are preserved without GFM conversion.
+pub(crate) async fn post_in_thread_raw_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+) -> AppResult<()> {
+    let sent = send_raw_mrkdwn(token, channel, Some(thread_ts), text).await?;
+    if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
+        return Ok(());
+    }
+    if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
+        return Ok(());
+    }
+    if let Err(error) = call(
+        token,
+        "chat.delete",
+        json!({"channel": sent.channel, "ts": sent.ts}),
+    )
+    .await
+    {
+        tracing::warn!(%error, "a Slack message landed outside its thread and could not be removed");
+    }
+    Err(AppError::Unavailable(
+        "Slack posted outside the thread, so that message was removed.".into(),
+    ))
+}
+
+/// Updates an existing Slack message in place with raw Slack mrkdwn `text` (no `markdown_text`
+/// and no `blocks`), keeping `<url|label>` links clickable across every `chat.update`.
+pub(crate) async fn update_mrkdwn(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    text: &str,
+) -> AppResult<bool> {
+    let body = json!({"channel": channel, "ts": ts, "text": bounded(text)});
+    let response = request(token, "chat.update", body).await?;
+    update_outcome(&response)
+}
+
 /// A message in `channel` (a user id opens the app's DM with them) with Block Kit `blocks`
 /// below `text`, which is also what a person sees where blocks do not show, in the thread
 /// `thread_ts` when given. Returns the conversation and `ts` it landed at, so a reply under it
@@ -203,33 +473,17 @@ pub(crate) async fn post_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<(String, String)> {
-    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
-    let mut options = SlackMessageOptions::new(adam_api(token), channel);
-    options.thread_ts = thread_ts.map(str::to_owned);
-    options.unfurl_links = false;
-    options.unfurl_media = false;
-    if blocks.is_empty() {
-        set_markdown(&mut options, text);
-    } else {
-        // The notification and the no-blocks fallback show link labels, never a raw URL.
-        options.text = Some(bounded(&plain(text)));
-        options.blocks = Some(blocks);
-    }
-    let posted = post_slack_message(&options)
-        .await
-        .map_err(|error| slack_refused("chat.postMessage", error))?;
-    match (posted.channel, posted.id) {
-        (Some(channel), ts) if !ts.is_empty() => Ok((channel, ts)),
-        _ => Err(AppError::Unavailable(
-            "Slack did not say where the message was posted.".into(),
-        )),
-    }
+    let sent = send_message(token, channel, thread_ts, text, blocks, false).await?;
+    Ok((sent.channel, sent.ts))
 }
 
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
-/// not notify anyone). `Ok(false)` when the message can no longer be edited (deleted, too old,
-/// or not the app's own): the caller posts a new one. Any other refusal, a rate limit included,
-/// is an error, so a failed edit never turns into a new post.
+/// not notify anyone). An empty `blocks` list updates the text as Markdown (or Slack mrkdwn when
+/// over `MARKDOWN_TEXT_MAX`) without sending `blocks: []`, which Slack rejects. Non-empty `blocks`
+/// keep `plain(text)` as the notification and no-blocks fallback.
+/// `Ok(false)` when the message can no longer be edited (deleted, too old, or not the app's
+/// own): the caller posts a new one. Any other refusal, a rate limit included, is an error, so
+/// a failed edit never turns into a new post.
 pub(crate) async fn update_blocks(
     token: &str,
     channel: &str,
@@ -237,13 +491,23 @@ pub(crate) async fn update_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<bool> {
-    let response = request(
-        token,
-        "chat.update",
-        json!({"channel": channel, "ts": ts, "text": bounded(&plain(text)), "blocks": blocks}),
-    )
-    .await?;
+    let body = update_body(channel, ts, text, blocks);
+    let response = request(token, "chat.update", body).await?;
     update_outcome(&response)
+}
+
+fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value {
+    if blocks.is_empty() {
+        if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+            json!({"channel": channel, "ts": ts, "markdown_text": text})
+        } else {
+            let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text));
+            json!({"channel": channel, "ts": ts, "text": text})
+        }
+    } else {
+        let text = bounded(&plain(text));
+        json!({"channel": channel, "ts": ts, "text": text, "blocks": blocks})
+    }
 }
 
 fn update_outcome(response: &Value) -> AppResult<bool> {
@@ -456,5 +720,531 @@ mod tests {
         assert!(long.markdown_text.is_none());
         let text = long.text.unwrap();
         assert!(text.starts_with("*Done.*\n"), "{}", &text[..20]);
+    }
+
+    #[test]
+    fn transcript_replies_use_mrkdwn_text_for_blockquotes() {
+        let body = post_body(
+            "C1",
+            Some("1.1"),
+            "_Local founder commented on the thread_\n> looks good",
+            Vec::new(),
+            true,
+        );
+        assert!(body.get("markdown_text").is_none());
+        let text = body["text"].as_str().unwrap();
+        assert!(text.contains("_Local founder"));
+        assert!(text.contains("> looks good"));
+    }
+
+    #[test]
+    fn a_reply_reports_its_thread_on_the_message() {
+        use adam_channel_slack::chat_adapter_slack::api::SlackApiResponse;
+        let reply = SlackApiResponse(
+            serde_json::json!({"ok": true, "ts": "2.2", "message": {"thread_ts": "1.1"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(super::response_thread(&reply).as_deref(), Some("1.1"));
+        let root = SlackApiResponse(
+            serde_json::json!({"ok": true, "ts": "3.3", "message": {"text": "left in the channel"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(super::response_thread(&root), None);
+    }
+
+    #[test]
+    fn a_missing_parent_is_not_a_thread() {
+        assert!(posted_in_thread(Some("1.1"), Some("1.1")));
+        assert!(!posted_in_thread(None, Some("1.1")));
+        assert!(!posted_in_thread(Some("2.2"), Some("1.1")));
+        assert!(posted_in_thread(None, None));
+        assert!(posted_in_thread(None, Some("")));
+        let error = AppError::Unavailable(
+            "Slack posted outside the thread, so that message was removed.".into(),
+        );
+        assert!(lost_thread(&error));
+        assert!(!lost_thread(&AppError::Unavailable(
+            "Slack refused chat.postMessage (ratelimited).".into(),
+        )));
+    }
+
+    #[test]
+    fn update_body_keeps_markdown_links_without_blocks_and_plain_fallback_with_blocks() {
+        let url = "https://foundry.tryhamster.dev/#thread=1";
+        let short = format!("Title\nStatus\n[Open in Hamster]({url})");
+        let md = update_body("C9", "1.1", &short, Vec::new());
+        assert_eq!(md["channel"], "C9");
+        assert_eq!(md["ts"], "1.1");
+        assert_eq!(md["markdown_text"], short);
+        assert!(md.get("text").is_none());
+        assert!(md.get("blocks").is_none());
+
+        let long = format!(
+            "{}\n[Open in Hamster]({url})",
+            "a".repeat(MARKDOWN_TEXT_MAX)
+        );
+        let mrkdwn = update_body("C9", "1.1", &long, Vec::new());
+        assert!(mrkdwn.get("markdown_text").is_none());
+        assert!(mrkdwn.get("blocks").is_none());
+        let mrkdwn_text = mrkdwn["text"].as_str().expect("long update text");
+        assert!(
+            mrkdwn_text.contains(&format!("<{url}|Open in Hamster>")),
+            "long update must preserve Slack mrkdwn link: {}",
+            &mrkdwn_text[mrkdwn_text.len().saturating_sub(120)..]
+        );
+
+        let blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": "hi"}})];
+        let with_blocks = update_body("C9", "1.1", &short, blocks.clone());
+        assert!(with_blocks.get("markdown_text").is_none());
+        assert_eq!(with_blocks["text"], "Title\nStatus\nOpen in Hamster");
+        assert_eq!(with_blocks["blocks"], json!(blocks));
+    }
+
+    static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    type RecordedCalls =
+        std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
+
+    #[test]
+    fn post_body_omits_reply_broadcast_and_sets_thread_ts_only_when_non_empty() {
+        let blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": "hi"}})];
+
+        let top_level = post_body("D1", None, "first card", blocks.clone(), false);
+        assert_eq!(top_level["channel"], "D1");
+        assert!(top_level.get("thread_ts").is_none());
+        assert!(top_level.get("reply_broadcast").is_none());
+        assert_eq!(top_level["blocks"], json!(blocks));
+
+        let empty_thread = post_body("D1", Some(""), "follow-up card", blocks.clone(), false);
+        assert!(empty_thread.get("thread_ts").is_none());
+        assert!(empty_thread.get("reply_broadcast").is_none());
+
+        let normal_reply = post_body(
+            "C9",
+            Some("1700000000.000100"),
+            "sync reply",
+            Vec::new(),
+            false,
+        );
+        assert_eq!(normal_reply["thread_ts"], "1700000000.000100");
+        assert!(normal_reply.get("reply_broadcast").is_none());
+    }
+
+    #[tokio::test]
+    async fn prompt_cards_post_as_top_level_and_never_send_reply_broadcast() {
+        use axum::{Json, Router};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use uuid::Uuid;
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                let thread_ts = fields.get("thread_ts").cloned();
+                recorded.lock().unwrap().push((method, fields));
+                let mut response = json!({"ok": true, "channel": "D1", "ts": "1700000000.000200"});
+                if let Some(ts) = thread_ts {
+                    response["message"] = json!({"thread_ts": ts});
+                }
+                Json(response)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slack");
+        let base_url = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let install = crate::chat::Install {
+            id: Uuid::nil(),
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: None,
+            app_version: super::super::MANIFEST_VERSION,
+        };
+        let card = json!({
+            "context": "Ana · now",
+            "quote": "Please hold the merge until then",
+            "hint": "Reply to answer"
+        });
+        let link = "https://foundry.tryhamster.dev/#thread=1";
+
+        let initial_card = install
+            .provider
+            .post_prompt(
+                &install,
+                "U1",
+                None,
+                "Initial FYI card",
+                "Initial FYI card",
+                Uuid::nil(),
+                &[],
+                Some((&card, link)),
+            )
+            .await;
+        let follow_up_card = install
+            .provider
+            .post_prompt(
+                &install,
+                "U1",
+                None,
+                "Please hold the merge until then",
+                "Please hold the merge until then",
+                Uuid::nil(),
+                &[],
+                Some((&card, link)),
+            )
+            .await;
+        let sync_reply = post_in_thread(
+            "xoxb-test",
+            "C9",
+            "1700000000.000100",
+            "Thread list update",
+            Vec::new(),
+        )
+        .await;
+        let mrkdwn_reply = post_in_thread_mrkdwn(
+            "xoxb-test",
+            "C9",
+            "1700000000.000100",
+            "> Quoted update",
+            Vec::new(),
+        )
+        .await;
+        let discovery_reply =
+            post("xoxb-test", "D1", Some("1700000000.000100"), "Chief reply").await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(
+            initial_card.is_ok(),
+            "initial_card failed: {initial_card:?}"
+        );
+        assert!(
+            follow_up_card.is_ok(),
+            "follow_up_card failed: {follow_up_card:?}"
+        );
+        assert!(sync_reply.is_ok(), "sync_reply failed: {sync_reply:?}");
+        assert!(
+            mrkdwn_reply.is_ok(),
+            "mrkdwn_reply failed: {mrkdwn_reply:?}"
+        );
+        assert!(
+            discovery_reply.is_ok(),
+            "discovery_reply failed: {discovery_reply:?}"
+        );
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            5,
+            "expected 5 chat.postMessage calls: {calls:?}"
+        );
+
+        // 1-2. Initial and follow-up DM cards: both top-level, no thread_ts, no reply_broadcast.
+        for (idx, label) in [(0, "initial_card"), (1, "follow_up_card")] {
+            assert_eq!(calls[idx].0, "chat.postMessage");
+            assert!(
+                !calls[idx].1.contains_key("thread_ts"),
+                "{label} must post as a top-level card: {:?}",
+                calls[idx].1
+            );
+            assert!(
+                !calls[idx].1.contains_key("reply_broadcast"),
+                "{label} must not set reply_broadcast: {:?}",
+                calls[idx].1
+            );
+        }
+
+        // 3-5. Unrelated thread replies (sync, mrkdwn, Discovery): thread_ts set, no reply_broadcast.
+        for (idx, label) in [
+            (2, "post_in_thread"),
+            (3, "post_in_thread_mrkdwn"),
+            (4, "post"),
+        ] {
+            assert_eq!(calls[idx].0, "chat.postMessage");
+            assert_eq!(
+                calls[idx].1.get("thread_ts").map(String::as_str),
+                Some("1700000000.000100"),
+                "{label} must preserve thread_ts"
+            );
+            assert!(
+                !calls[idx].1.contains_key("reply_broadcast"),
+                "{label} must not set reply_broadcast: {:?}",
+                calls[idx].1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn thread_list_parent_post_and_update_keep_clickable_open_link() {
+        use axum::{Json, Router};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                recorded.lock().unwrap().push((method, fields));
+                Json(json!({"ok": true, "channel": "C9", "ts": "1.1"}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slack");
+        let base_url = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let working = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            ..Default::default()
+        };
+        let paused = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            waiting_on: Some("Max Tuzzolino".into()),
+            change: Some("question".into()),
+            ..Default::default()
+        };
+        let initial = crate::chat::thread_list::channel_parent(
+            "Measure a delivery sandbox wake on Foundry (after fixes)",
+            "building",
+            url,
+            &working,
+        );
+        let updated = crate::chat::thread_list::channel_parent(
+            "Measure a delivery sandbox wake on Foundry (after fixes)",
+            "building",
+            url,
+            &paused,
+        );
+
+        let posted = post_mrkdwn("xoxb-test", "C9", None, &initial).await;
+        let edited = update_mrkdwn("xoxb-test", "C9", "1.1", &updated).await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(posted.is_ok(), "post_mrkdwn failed: {posted:?}");
+        assert_eq!(edited.unwrap(), true);
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
+
+        let (post_method, post_fields) = &calls[0];
+        assert_eq!(post_method, "chat.postMessage");
+        let expected_title =
+            format!("*<{url}|Measure a delivery sandbox wake on Foundry (after fixes)>*");
+        assert_eq!(
+            post_fields.get("text").map(String::as_str),
+            Some(format!("{expected_title}\nWorking · Started by Max Tuzzolino").as_str()),
+            "chat.postMessage must send clickable Slack mrkdwn title + live status: {post_fields:?}"
+        );
+        assert!(
+            !post_fields.contains_key("markdown_text"),
+            "root card must use Slack mrkdwn text, not markdown_text: {post_fields:?}"
+        );
+
+        let (update_method, update_fields) = &calls[1];
+        assert_eq!(update_method, "chat.update");
+        assert_eq!(
+            update_fields.get("text").map(String::as_str),
+            Some(
+                format!("{expected_title}\nPaused · Waiting on Max Tuzzolino · Started by Max")
+                    .as_str()
+            ),
+            "chat.update must update live status in place while keeping clickable title link: {update_fields:?}"
+        );
+        assert!(
+            !update_fields.contains_key("markdown_text"),
+            "chat.update for root card must use Slack mrkdwn text, not markdown_text: {update_fields:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn parent_card_blocks_post_and_update_in_place_over_slack_api() {
+        use axum::{Json, Router, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let payload: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                    let map: serde_json::Map<String, Value> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .map(|(k, v)| (k, Value::String(v)))
+                            .collect();
+                    Value::Object(map)
+                });
+                recorded.lock().unwrap().push((method, payload));
+                Json(json!({"ok": true, "channel": "C9", "ts": "2.1"}))
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let origin = "https://foundry.tryhamster.dev";
+        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let working = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            ..Default::default()
+        };
+        let done = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            change: Some("merged".into()),
+            ..Default::default()
+        };
+        let initial_card = crate::chat::thread_list::channel_parent_card(
+            "Qualify Docker",
+            "building",
+            url,
+            &working,
+            Some(origin),
+        );
+        let done_card = crate::chat::thread_list::channel_parent_card(
+            "Qualify Docker",
+            "released",
+            url,
+            &done,
+            Some(origin),
+        );
+
+        let posted = post_blocks(
+            "xoxb-test",
+            "C9",
+            None,
+            &initial_card.notification_text(),
+            initial_card.slack_blocks(),
+        )
+        .await;
+        let edited = update_blocks(
+            "xoxb-test",
+            "C9",
+            "2.1",
+            &done_card.notification_text(),
+            done_card.slack_blocks(),
+        )
+        .await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
+        assert_eq!(edited.unwrap(), true);
+
+        let parse_blocks = |payload: &Value| -> Vec<Value> {
+            match &payload["blocks"] {
+                Value::Array(arr) => arr.clone(),
+                Value::String(s) => serde_json::from_str(s).expect("blocks JSON string"),
+                other => panic!("unexpected blocks field: {other:?}"),
+            }
+        };
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
+
+        let (post_method, post_payload) = &calls[0];
+        assert_eq!(post_method, "chat.postMessage");
+        assert_eq!(
+            post_payload["text"].as_str(),
+            Some("Qualify Docker — Working · Started by Max Tuzzolino")
+        );
+        let post_blocks = parse_blocks(post_payload);
+        assert_eq!(post_blocks[0]["type"], "section");
+        assert_eq!(
+            post_blocks[0]["text"]["text"],
+            format!("*<{url}|Qualify Docker>*")
+        );
+        assert_eq!(post_blocks[1]["type"], "context");
+        assert_eq!(
+            post_blocks[1]["elements"][0]["image_url"],
+            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/working.png"
+        );
+        assert_eq!(
+            post_blocks[1]["elements"][1]["text"],
+            "*Working* · Started by Max Tuzzolino"
+        );
+
+        let (update_method, update_payload) = &calls[1];
+        assert_eq!(update_method, "chat.update");
+        assert_eq!(
+            update_payload["text"].as_str(),
+            Some("Qualify Docker — Done · Started by Max Tuzzolino")
+        );
+        let update_blocks = parse_blocks(update_payload);
+        assert_eq!(
+            update_blocks[1]["elements"][0]["image_url"],
+            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/done.png"
+        );
+        assert_eq!(
+            update_blocks[1]["elements"][1]["text"],
+            "Done · Started by Max Tuzzolino"
+        );
     }
 }

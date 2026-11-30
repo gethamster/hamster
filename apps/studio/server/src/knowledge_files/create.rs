@@ -120,6 +120,23 @@ async fn publish_new(
             Ok(published) => {
                 let revision = serde_json::from_value(published["revision"].clone())
                     .map_err(anyhow::Error::from)?;
+                let channel = if state.authz.external_grant_id().is_some() {
+                    "agent"
+                } else {
+                    "browser"
+                };
+                tracing::info!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.first_work",
+                    channel,
+                    work_kind = "knowledge_created",
+                    user_id = %grant.actor_id,
+                    org_id = %grant.org_id,
+                    project_id = %grant.project_id,
+                    document_id = %id,
+                    outcome = "ok",
+                    "knowledge document created"
+                );
                 return Ok(receipt(id, &input.path, revision));
             }
             // Someone published between our read and our write: rebuild on the new head.

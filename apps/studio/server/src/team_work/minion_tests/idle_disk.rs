@@ -9,6 +9,10 @@ async fn placed(
     let binding = Uuid::new_v4();
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',2,$2,'tm-disk-idle',now()-interval '3 days',now()-interval '3 days')")
         .bind(thread).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("UPDATE team_work SET updated_at=now()-interval '3 days' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,2,$3,'tm-disk-idle','http://127.0.0.1:18871/sandboxes/tm-disk-idle/','{3000}')")
         .bind(binding).bind(thread).bind(thread.to_string()).execute(pool).await?;
     Ok((thread, binding))

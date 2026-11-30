@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{media, people, signals, variables};
+use crate::system_mcp::{delivery, media, people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 138] = [
+pub(super) static ROUTES: [Route; 145] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -423,6 +423,19 @@ pub(super) static ROUTES: [Route; 138] = [
             people::REMOVE_FROM_GROUP,
         )
     },
+    // Settings > Delivery for an organization admin's agent (`delivery.rs`): the project's
+    // Docker mode, default size and largest size. Saving the same values again changes nothing.
+    base(&[Seg::Lit("delivery")], delivery::GET),
+    Route {
+        verb: Verb::Update,
+        query: &[
+            Query::Text("docker", "docker"),
+            Query::Text("size", "size"),
+            Query::Text("largestSize", "largestSize"),
+            Query::Text("previewLinks", "previewLinks"),
+        ],
+        ..base(&[Seg::Lit("delivery")], delivery::SAVE)
+    },
     // Settings > Variables and secrets for an organization admin's agent (`variables.rs`). A
     // secret's value is never a body: the person adds or replaces it in Supabuild.
     base(&[Seg::Lit("variables")], variables::LIST),
@@ -468,6 +481,16 @@ pub(super) static ROUTES: [Route; 138] = [
             Query::Int("offset", "offset"),
         ],
         ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // The overlap check on demand (decision 144ffc24): other threads on the same idea, judged
+    // by meaning, before a thread is opened or joined.
+    Route {
+        verb: Verb::Search,
+        body: Body::Required("idea"),
+        ..base(
+            &[Seg::Lit("threads"), Seg::Lit("overlaps")],
+            "threads.overlaps",
+        )
     },
     // Joining a thread record from a local session: lists the member and records what the
     // session works on. It needs only read on the thread and grants nothing.
@@ -705,6 +728,7 @@ pub(super) static ROUTES: [Route; 138] = [
         verb: Verb::Create,
         key: Some("idempotencyKey"),
         body: Body::Required("message"),
+        query: &[Query::Text("codingAgent", "codingAgent")],
         ..base(&[Seg::Lit("discovery")], "chief.start")
     },
     Route {
@@ -893,6 +917,7 @@ pub(super) static ROUTES: [Route; 138] = [
             Query::Text("proposed", "proposed"),
             PATH_PREFIX,
             LIMIT,
+            Query::Text("after", "after"),
             REVISION,
         ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
@@ -1310,6 +1335,7 @@ pub(super) static ROUTES: [Route; 138] = [
             Query::Text("url", "url"),
             Query::List("events", "events"),
             Query::Text("batch", "batch"),
+            Query::Text("profile", "profile"),
         ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
@@ -1320,6 +1346,14 @@ pub(super) static ROUTES: [Route; 138] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // This connection's notification profile. It does not need a webhook.
+    base(&[Seg::Lit("notifications")], "notifications.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("profile", "profile")],
+        requires: Some("profile"),
+        ..base(&[Seg::Lit("notifications")], "notifications.save")
     },
     // Where the member's updates reach them, across their connections, and the setup step.
     base(&[Seg::Lit("updates")], "updates.get"),
@@ -1351,6 +1385,19 @@ pub(super) static ROUTES: [Route; 138] = [
         query: &[Query::Text("q", "text"), LIMIT, REVISION],
         requires: Some("q"),
         ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
+    },
+    Route {
+        ..base(
+            &[Seg::Lit("vocabulary"), Seg::Lit("status")],
+            "vocabulary.status",
+        )
+    },
+    Route {
+        query: &[LIMIT],
+        ..base(
+            &[Seg::Lit("vocabulary"), Seg::Lit("changes")],
+            "vocabulary.changes",
+        )
     },
     Route {
         query: &[REVISION],
@@ -1427,6 +1474,7 @@ pub(super) static ROUTES: [Route; 138] = [
         query: &[
             Query::Text("box", "box"),
             Query::Text("state", "state"),
+            Q,
             LIMIT,
             Query::Int("offset", "offset"),
         ],

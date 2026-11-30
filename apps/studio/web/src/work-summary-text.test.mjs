@@ -90,6 +90,12 @@ test('spend line shows what models and sandbox time add to the bill', () => {
     'Cost on your bill: under $0.01 · delivery sandbox under $0.01 (1 min) · estimate');
   assert.equal(spendLine({ spend: { billedUsd: 0.375, modelUsd: 0.375, sandboxUsd: 0, tokens: 2_500_000, sandboxSeconds: 0 } }),
     'Cost on your bill: about $0.38 · models about $0.38 (2.5M tokens) · estimate');
+  // Until the account site charges sandbox time, it is estimated but not on the bill.
+  assert.equal(spendLine({ spend: { billedUsd: 0.0043, modelUsd: 0.0043, sandboxUsd: 0.96, sandboxCharging: false, tokens: 28_493, sandboxSeconds: 10_800 } }),
+    'Cost on your bill: under $0.01 · models under $0.01 (28k tokens) · delivery sandbox about $0.96 (3.0 h, not charged yet) · estimate');
+  // Studio could not read the account site's prices and used its built-in ones.
+  assert.equal(spendLine({ spend: { billedUsd: 0, modelUsd: 0, sandboxUsd: 0.32, sandboxCharging: false, sandboxPricesCurrent: false, tokens: 0, sandboxSeconds: 3600 } }),
+    'Cost on your bill: under $0.01 · delivery sandbox about $0.32 (1.0 h, not charged yet, current prices unavailable) · estimate');
 });
 test('the delivery agent takes a message only while its work runs and no question is open, as Studio routes it', () => {
   for (const state of ['queued', 'running', 'waiting', 'ready']) assert.equal(deliveryAgentTakes({ state, questions: [{ answer: 'Blue.' }] }), true, state);

@@ -17,6 +17,8 @@ use uuid::Uuid;
 pub(super) mod backfill;
 #[path = "our_git_heads.rs"]
 pub(super) mod heads;
+#[path = "our_git_landed.rs"]
+pub(in crate::source) mod landed;
 #[path = "our_git_metadata.rs"]
 mod metadata;
 #[path = "our_git_patch.rs"]
@@ -191,7 +193,7 @@ fn project_submission(row: &Value) -> Change {
                 .unwrap_or_default();
             vec![crate::source::raise::held_blocker(branch, &text(row, "baseBranch"), &paths)]
         }
-        ("held", None) => vec!["The base branch moved after this change was accepted. Studio brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()],
+        ("held", None) => vec!["The base branch moved after this change was accepted. Hamster brings the thread up to date: it merges the base branch, or asks the thread to resolve conflicts.".into()],
         _ => Vec::new(),
     };
     Change {
@@ -316,7 +318,7 @@ async fn release(
         Ok((None, _)) => Hold::Kept(Some(Kept {
             reason: "working",
             blocker: format!(
-                "{base} moved after this thread started. Studio brings the thread up to date when its current turn ends."
+                "{base} moved after this thread started. Hamster brings the thread up to date when its current turn ends."
             ),
             accept: true,
         })),
@@ -328,7 +330,7 @@ async fn release(
             Hold::Kept(Some(Kept {
                 reason: "unavailable",
                 blocker: format!(
-                    "{base} moved after this thread started, and Studio could not bring the thread up to date. Refresh to try again."
+                    "{base} moved after this thread started, and Hamster could not bring the thread up to date. Refresh to try again."
                 ),
                 accept: true,
             }))
@@ -957,19 +959,19 @@ fn conflict_blocker(base_branch: &str, paths: &[String], next: &Next) -> String 
             "No delivery sandbox is working on this thread. Merge {base_branch} into its branch and resolve the conflicts, or reject the change."
         ),
         Next::Accept(Some(_)) => format!(
-            "Accept the change, and Studio starts the thread again to merge {base_branch} and resolve the conflicts."
+            "Accept the change, and Hamster starts the thread again to merge {base_branch} and resolve the conflicts."
         ),
         Next::Asked(Asked::Now | Asked::Working) => format!(
-            "Studio asked the thread to merge {base_branch} and resolve the conflicts. The change returns for approval when the thread finishes."
+            "Hamster asked the thread to merge {base_branch} and resolve the conflicts. The change returns for approval when the thread finishes."
         ),
         Next::Asked(Asked::Before) => format!(
-            "Studio asked the thread to resolve the conflicts, and the thread finished without resolving them. {START_AGAIN}"
+            "Hamster asked the thread to resolve the conflicts, and the thread finished without resolving them. {START_AGAIN}"
         ),
         Next::Asked(Asked::Later(reason)) => {
-            format!("Studio can’t start the thread again to resolve the conflicts yet. {reason}")
+            format!("Hamster can’t start the thread again to resolve the conflicts yet. {reason}")
         }
         Next::Asked(Asked::Refused(reason)) => {
-            format!("Studio can’t start the thread again to resolve the conflicts. {reason}")
+            format!("Hamster can’t start the thread again to resolve the conflicts. {reason}")
         }
     };
     format!("This thread conflicts with the current {base_branch}{where_}. {step}")
@@ -1019,7 +1021,7 @@ fn project_thread_change(
         metadata::State::Held => {
             change.state = "held".into();
             change.blockers.push(format!(
-                "{} moved after this thread started. Studio brings the thread up to date automatically unless they conflict.",
+                "{} moved after this thread started. Hamster brings the thread up to date automatically unless they conflict.",
                 change.base_branch
             ));
         }
@@ -1273,6 +1275,10 @@ mod raise_tests;
 mod pool_tests;
 
 #[cfg(test)]
+#[path = "our_git_landed_tests.rs"]
+mod landed_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     /// A conflict says who acts next: the reader accepts the change, Studio's ask of the
@@ -1286,7 +1292,9 @@ mod tests {
             let (reason, text) = said(Next::Accept(Some(work.into())));
             assert_eq!(reason, "conflict");
             assert!(
-                text.contains("in owner.rs. Accept the change, and Studio starts the thread again"),
+                text.contains(
+                    "in owner.rs. Accept the change, and Hamster starts the thread again"
+                ),
                 "{text}"
             );
         }
@@ -1304,7 +1312,7 @@ mod tests {
         let (reason, asked) = said(Next::Asked(Asked::Now));
         assert_eq!(reason, "resolving");
         assert!(
-            asked.contains("Studio asked the thread to merge main and resolve the conflicts"),
+            asked.contains("Hamster asked the thread to merge main and resolve the conflicts"),
             "{asked}"
         );
         let (reason, unresolved) = said(Next::Asked(Asked::Before));

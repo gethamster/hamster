@@ -193,7 +193,7 @@ async fn ask_stop(
     binding: Uuid,
     checkpoint: Option<String>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',stop_requested_at=now(),preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
         .bind(thread).execute(&mut **tx).await?;
     if let Some(checkpoint) = checkpoint {
         sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
@@ -372,7 +372,7 @@ pub(crate) async fn request_suspension(
 /// deferral ended. The caller holds those environment rows, so no delivery withdraws
 /// an ask while this statement still sees it. Returns how many it promoted.
 async fn promote<'e>(executor: impl sqlx::PgExecutor<'e>, threads: &[Uuid]) -> AppResult<u64> {
-    let promoted = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE e.phase='active' AND e.thread_id=ANY($1) AND EXISTS({ASKED}) AND NOT {}", in_use()))
+    let promoted = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',stop_requested_at=now(),preview_hold_started_at=NULL,updated_at=now() WHERE e.phase='active' AND e.thread_id=ANY($1) AND EXISTS({ASKED}) AND NOT {}", in_use()))
         .bind(threads)
         .execute(executor)
         .await?;
@@ -451,9 +451,21 @@ pub(crate) async fn record_coding(
     // `updated_at` moves with every report; `progressed_at` only when the turn, state,
     // generation or output size changed. A report without a size counts as progress;
     // today that is every Cursor report and any report from an older agent.
-    sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
+    let applied = sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
         .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
         .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).bind(output).execute(&mut **tx).await?;
+    // The turn record follows the attempt row: a report it ignored opens no turn.
+    if applied.rows_affected() == 1 {
+        let report = super::coding_turns::Report {
+            thread: binding.thread,
+            attempt,
+            turn,
+            generation: binding.generation,
+            harness,
+            state,
+        };
+        super::coding_turns::record(tx, &report).await?;
+    }
     if let Some(op) = args["operationId"].as_str() {
         crate::integrations::operations::validate_operation(op)?;
         let named: Option<String> = sqlx::query_scalar("INSERT INTO team_coding_operations(thread_id,operation_id,attempt_id) VALUES($1,$2,$3) ON CONFLICT(thread_id,operation_id) DO UPDATE SET operation_id=excluded.operation_id RETURNING attempt_id")
@@ -467,62 +479,61 @@ pub(crate) async fn record_coding(
     Ok(())
 }
 
-/// Observe quiescence outside the sandbox: after a suspension request, the
-/// minion's turn must have finished before its owner may stop compute.
+/// Observe quiescence outside the sandbox: after a suspension request, the minion's
+/// turn should finish before its owner stops compute, but a stop waits for it at most
+/// `stop_grace::GRACE_MINUTES` (`stop_grace::step`): then the turn is cut off.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
-    let row = sqlx::query("SELECT e.thread_id,e.generation,w.conversation_id,w.actor_id,w.grant_id,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
+    let row = sqlx::query("SELECT e.thread_id,e.generation,EXTRACT(EPOCH FROM now()-COALESCE(e.stop_requested_at,now()))::bigint AS asked_seconds,w.conversation_id,w.actor_id,w.grant_id,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
     let Some(row) = row else {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
     let generation: i64 = row.get("generation");
-    let quiet = match quiescence(state, &row).await {
-        Ok(quiet) => quiet,
-        Err(error) => {
-            // Behind the others, so one thread that cannot be observed stalls none.
-            sqlx::query("UPDATE team_delivery_environments SET updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
-                .bind(thread).bind(generation).execute(&state.pool).await?;
-            return Err(error);
-        }
+    let asked: i64 = row.get("asked_seconds");
+    let observed = quiescence(state, &row).await;
+    // `None` in `Ok`: the owner's access lapsed, which blocks the work.
+    let lapsed = matches!(observed, Ok(None));
+    let quiet = match &observed {
+        Ok(quiet) => Some(quiet.unwrap_or("blocked")),
+        Err(_) => None,
     };
-    // `None`: the owner's access lapsed, which blocks the work.
-    let (quiet, lapsed) = (quiet.unwrap_or("blocked"), quiet.is_none());
     // A stop waits for the turn to finish, but not for a hung one. The signs are read
     // only for a turn that could be hung; a read that fails leaves the turn waited for.
     let work: String = row.get("state");
-    let silent = super::stall::hung(quiet, &work, true)
-        && super::stall::silent(state, thread, row.get("conversation_id"))
-            .await
-            .unwrap_or(false);
-    let hung = super::stall::hung(quiet, &work, silent);
-    if hung {
-        tracing::warn!(%thread, generation, work, "hung turn no longer holds its thread's stop");
-    }
-    let next = if quiet == "running" && !hung {
-        "suspend_requested"
-    } else {
-        "quiesced"
+    let hung = match quiet {
+        Some(quiet) if super::stall::hung(quiet, &work, true) => {
+            let silent = super::stall::silent(state, thread, row.get("conversation_id"))
+                .await
+                .unwrap_or(false);
+            super::stall::hung(quiet, &work, silent)
+        }
+        _ => false,
     };
+    let step = super::stop_grace::step(quiet, hung, asked);
+    if step == super::stop_grace::Step::Wait {
+        // Behind the others, so one thread that cannot be observed stalls none. An ask an
+        // older Studio recorded starts its grace period now.
+        sqlx::query("UPDATE team_delivery_environments SET stop_requested_at=COALESCE(stop_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
+            .bind(thread).bind(generation).execute(&state.pool).await?;
+        return observed.map(|_| true);
+    }
+    let cut_off = step == super::stop_grace::Step::CutOff;
+    if cut_off {
+        tracing::warn!(%thread, generation, work, asked_seconds = asked, hung, readable = quiet.is_some(),
+            "a stop cut off its thread's unfinished turn");
+    }
     let mut tx = state.pool.begin().await?;
-    let changed = sqlx::query("UPDATE team_delivery_environments SET phase=$3,updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
-        .bind(thread).bind(generation).bind(next).execute(&mut *tx).await?;
-    if next == "quiesced" && changed.rows_affected() == 1 {
-        // Stored status must not keep reporting a stopped environment as running.
-        let observed = sqlx::query(
-            "UPDATE team_work SET state=$2,updated_at=now() WHERE thread_id=$1 AND state='running'",
-        )
-        .bind(thread)
-        .bind(quiet)
-        .execute(&mut *tx)
-        .await?;
-        if quiet == "failed" && observed.rows_affected() == 1 {
-            crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None)
-                .await?;
-        }
-        if lapsed && observed.rows_affected() == 1 {
-            super::record_owner_lapse(&mut tx, thread).await?;
-        }
+    let quiesced = super::stop_grace::quiesce(
+        &mut tx,
+        thread,
+        generation,
+        quiet.unwrap_or("running"),
+        cut_off.then_some(super::stop_grace::CUT_OFF),
+    )
+    .await?;
+    if quiesced && lapsed && work == "running" {
+        super::record_owner_lapse(&mut tx, thread).await?;
     }
     tx.commit().await?;
     Ok(true)
@@ -562,11 +573,21 @@ const BACKSTOP: &str = "backstop:";
 /// NULL when there is neither.
 pub(super) const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
 
-/// A preview used within this defers its thread's suspension.
-const USE_WINDOW: &str = "10 minutes";
+/// A preview used within this defers its thread's suspension. An open preview tab
+/// renews its lease every 20 seconds, and each renewal is a use, so this holds the
+/// sandbox while a tab has the preview open and lets it go soon after the tab closes.
+const USE_WINDOW: &str = "2 minutes";
 /// The longest preview use defers a thread's suspension, from when the deferral (or a
-/// hold the backstop started) began.
+/// hold the backstop started) began: one preview session's lifetime.
 const HOLD_CEILING: &str = "60 minutes";
+/// How long the backstop waits for a thread still observed as running: its turn may run
+/// a long build or test with no code change, and a hung one is the stall check's.
+const RUNNING_BACKSTOP: &str = "70 minutes";
+/// How long the backstop waits for a thread that waits for a person's answer.
+const WAITING_BACKSTOP: &str = "3 minutes";
+/// How long the backstop waits for a thread whose work ended, or whose session sits
+/// ready for a message.
+const ENDED_BACKSTOP: &str = "2 minutes";
 /// A suspension asked for thread environment `e`'s generation. Only an `active`
 /// environment's ask is still deferred; promotion changes the phase.
 const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation";
@@ -581,10 +602,25 @@ fn in_use() -> String {
 pub(super) fn preview_held() -> String {
     format!("(e.phase='active' AND EXISTS({ASKED}) AND {})", in_use())
 }
-/// How long the backstop waits for a thread with no preview use: past any hold, which
-/// is `USE_WINDOW` of use held at most `HOLD_CEILING`. A SQL interval.
+/// How long the backstop waits for a running thread, and how long coding counts as
+/// still writing (`writing`). A SQL interval.
 fn backstop_period() -> String {
-    format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
+    format!("interval '{RUNNING_BACKSTOP}'")
+}
+/// Environment `e`'s thread is parked: its work `w` waits for a person's answer
+/// (`waiting`) or is over (`ready`, `completed`, `failed`, `blocked`), and no delivery is
+/// queued. Nothing runs in it until a person acts.
+fn parked() -> &'static str {
+    "(w.state IN ('waiting','ready','completed','failed','blocked') AND NOT EXISTS(SELECT 1 FROM team_deliveries d WHERE d.thread_id=e.thread_id AND d.state='queued'))"
+}
+/// How long the backstop waits for environment `e`'s thread: minutes for a `parked` one
+/// (longer while it waits for an answer), else `backstop_period`. A SQL interval.
+fn parked_period() -> String {
+    format!(
+        "(CASE WHEN NOT {parked} THEN {long} WHEN w.state='waiting' THEN interval '{WAITING_BACKSTOP}' ELSE interval '{ENDED_BACKSTOP}' END)",
+        parked = parked(),
+        long = backstop_period()
+    )
 }
 /// When environment `e`'s generation last changed its checkpointed code. This protects
 /// recent saved work independently of the supervisor's coding observations. An
@@ -592,13 +628,17 @@ fn backstop_period() -> String {
 const CODE_CHANGED_AT: &str = "(SELECT max(c.progressed_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
 /// Environment `e` (with its work `w`) its backstop may suspend: no code change
 /// (`CODE_CHANGED_AT`), preview use (`last_preview_at`), completion or delivery within
-/// a `backstop_period`, or a hold that reached `HOLD_CEILING`. A
-/// delivery stamps the environment's `updated_at` (`delivered`), as does its activation.
+/// its `parked_period`, or a hold that reached `HOLD_CEILING`. A delivery stamps the
+/// environment's `updated_at` (`delivered`), as does its activation. A parked thread
+/// also waits that long from its work's last change (`w.updated_at`: the question, or
+/// the observed end of its turn); a running one does not, as a history read that
+/// fails stamps it again on every pass.
 fn past_hold() -> String {
     format!(
-        "(COALESCE({CODE_CHANGED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
+        "(COALESCE({CODE_CHANGED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at,CASE WHEN {} THEN w.updated_at END)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
         super::preview::RETAINED_FROM,
-        period = backstop_period()
+        parked(),
+        period = parked_period()
     )
 }
 /// Current-generation coding that progressed or changed its code within the backstop
@@ -825,9 +865,23 @@ async fn lifecycle(
     Ok(Json(lifecycle_action(&state, &input).await?))
 }
 
+/// The size and Docker state an activation reports for its sandbox
+/// (`"sandbox":{"size":"large","docker":true}`); a size Studio does not know is dropped.
+fn placed_shape(input: &Value) -> (Option<&str>, Option<bool>) {
+    let sandbox = &input["sandbox"];
+    let size = sandbox["size"]
+        .as_str()
+        .filter(|size| crate::delivery_settings::size_label(size).is_some());
+    (size, sandbox["docker"].as_bool())
+}
+
 pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResult<Value> {
     let action = text(input, "action", 32)?;
     if action == "desired" {
+        // The owner says which thread sizes its host may place (Settings > Delivery).
+        if let Some(sizes) = input.get("sizes") {
+            crate::delivery_settings::record_offer(&state.pool, sizes).await?;
+        }
         let mut environments = desired(state).await?;
         environments.extend(super::workspace::desired(state).await?);
         return Ok(json!({ "environments": environments }));
@@ -836,6 +890,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         return super::workspace::lifecycle(state, action, input).await;
     }
     if action == "thread_knowledge" {
+        // Every owner gets the thread's guidance and an index, whatever `accepts` says: there is
+        // no whole-tree copy (decision 23d01bb1, phase 4).
         return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
     // The thread's media for /sandbox/media, placed when a generation boots.
@@ -934,8 +990,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     &variable_environment,
                 )
                 .await?;
-                sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,variables_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                    .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(variables).execute(&mut *tx).await?;
+                // The size and Docker state the owner placed this sandbox with; an older
+                // owner reports neither (Settings > Delivery).
+                let (size, docker) = placed_shape(input);
+                sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,variables_snapshot,sandbox_size,sandbox_docker) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                    .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(variables).bind(size).bind(docker).execute(&mut *tx).await?;
                 // A new generation boots with the organization's current execution grant,
                 // and its agent accepts only conversations stamped with that grant's
                 // revision. Stamp the thread's conversation to match, or an Agent update
@@ -949,7 +1008,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .execute(&mut *tx)
                     .await?;
                 // Deliveries wait until the owner confirms this generation's process is serving.
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+                // A new generation's sandbox has not had its providers refreshed: the revision the
+                // last one applied does not count, or a checkout of a recorded repository would
+                // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
                     // Failed work keeps its sandbox for `team.retry`, but only a retry
@@ -1094,7 +1156,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             .bind(thread)
             .fetch_one(&mut *tx)
             .await?;
-            if writing && !env.get::<bool, _>("archived") {
+            // A stop past its grace period does not wait for coding either: the turn is
+            // cut off (`stop_grace`), and the stopped sandbox keeps its files.
+            let overdue: bool = sqlx::query_scalar(&format!(
+                "SELECT {} FROM team_delivery_environments e WHERE e.thread_id=$1",
+                super::stop_grace::overdue()
+            ))
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
+            if writing && !overdue && !env.get::<bool, _>("archived") {
                 return Err(AppError::Conflict(
                     "Coding may still be writing in this generation.".into(),
                 ));
@@ -1144,6 +1215,12 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             // expiration alone is permission to stop, not evidence that it stopped.
             sqlx::query(&format!("UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND generation=$2 AND state IN {}", super::recovery::WRITING))
                 .bind(thread).bind(generation).execute(&mut *tx).await?;
+            super::coding_turns::interrupt(
+                &mut *tx,
+                thread,
+                super::coding_turns::Ended::Generation(generation),
+            )
+            .await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.
@@ -1177,10 +1254,33 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     "Only an environment System wants serving can be recorded lost.".into(),
                 ));
             }
+            // Studio asked it to stop: a sandbox that stopped serving meanwhile is not
+            // restarted. The stop goes on (`stop_grace`): the owner stops it, keeping its
+            // disk, and it stays stopped until a message wakes it.
+            if phase == "suspend_requested" {
+                tracing::warn!(%thread, generation, reason, "a delivery sandbox asked to stop stopped serving; it stays stopped");
+                super::stop_grace::quiesce(
+                    &mut tx,
+                    thread,
+                    generation,
+                    "running",
+                    Some(super::stop_grace::ENDED_BY_LOSS),
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(
+                    json!({"lost":false,"stopping":true,"threadId":thread,"generation":generation}),
+                );
+            }
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                 .bind(thread).bind(reason).execute(&mut *tx).await?;
+            // A sandbox that ran out of memory moves up one size; the thread says so.
+            if let Some(step_up) = input.get("stepUp") {
+                super::sandbox_writes::record_step_up(&mut tx, &env, thread, generation, step_up)
+                    .await?;
+            }
             json!({"lost":true,"threadId":thread,"generation":generation})
         }
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
@@ -1293,6 +1393,12 @@ async fn replacement_continuation(
     .bind(generation)
     .execute(&mut **tx)
     .await?;
+    super::coding_turns::interrupt(
+        &mut **tx,
+        thread,
+        super::coding_turns::Ended::Before(generation),
+    )
+    .await?;
     // A locked dispatch, or one whose receipt is still uncertain, must settle
     // under its original identity before another continuation can be sent. Each
     // withdrawn one reports the state it was in: blocked work reads what held it.
@@ -1401,12 +1507,15 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         .bind(hosted_coding)
         .execute(&state.pool)
         .await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,p.delivery_docker,p.delivery_size,p.delivery_largest_size,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
+    // Each thread follows its project's Settings > Delivery, as far as the host offers.
+    let offered = crate::delivery_settings::offered(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({"kind":"thread","threadId":r.get::<Uuid,_>("thread_id"),
+                "delivery":crate::delivery_settings::stored(r).effective(&offered).to_owner(),
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
                 "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
                 "claudeSubscription":r.get::<bool,_>("claude"),"hostedCoding":hosted_coding,

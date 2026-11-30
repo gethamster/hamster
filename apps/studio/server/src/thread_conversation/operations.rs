@@ -280,7 +280,12 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
 fn refuse_agent_only_labels(agent: Option<&str>) -> AppResult<()> {
     match super::pickups::Agent::parse(agent)? {
         super::pickups::Agent::Chief | super::pickups::Agent::DeliverySandbox => Err(AppError::Invalid(
-            "agent=chief and agent=delivery-sandbox are marked only by Chief and the delivery sandbox themselves. Nothing was recorded. Leave agent out: Supabuild names your agent from this connection.".into(),
+            concat!(
+                "agent=chief and agent=delivery-sandbox are marked only by Chief and the delivery sandbox themselves. Nothing was recorded. Leave agent out: ",
+                studio_core::product_name!(),
+                " names your agent from this connection."
+            )
+            .into(),
         )),
         _ => Ok(()),
     }
@@ -1110,5 +1115,7 @@ async fn withdraw_review(state: &AppState, grant: &Grant, input: AskReview) -> A
     }
     let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
     tx.commit().await?;
-    Ok(json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}))
+    Ok(
+        json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}),
+    )
 }

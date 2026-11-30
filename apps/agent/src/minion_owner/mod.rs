@@ -5,6 +5,7 @@
 //! generation's binding and derived key, and reports each transition back.
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
+mod agent_activity;
 mod backoff;
 mod boot;
 mod cleanup;
@@ -30,11 +31,13 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod size;
 mod state;
 mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod wind_down;
 mod workspace_image;
 mod workspace_lifecycle;
 
@@ -97,6 +100,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// When each forwarded sandbox's agent last called through its relays.
+    activity: HashMap<String, std::sync::Arc<agent_activity::Activity>>,
     /// The model relay workers with a hosted call in hand, which a stop waits for.
     drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
@@ -107,6 +112,8 @@ struct Owner {
     /// Provider sets already released from stopped sandboxes. Kept separate so
     /// a later run still attaches providers this pass only detached.
     released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
+    /// Each thread's Settings > Delivery from Studio's latest desired state.
+    delivery: HashMap<String, size::Delivery>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// Checks in a row that found each environment's generation not serving; they
@@ -146,6 +153,12 @@ struct Owner {
     /// When commands in each environment's sandbox first failed (for example its
     /// supervisor's token went stale on a gateway restart); bounded by STARTUP_WINDOW.
     exec_failing_since: HashMap<String, Instant>,
+    /// Moves to Docker the sandbox's own helper refused in a row, per thread
+    /// (`Owner::move_refused`). The third replaces the sandbox on Docker.
+    move_refusals: HashMap<String, u32>,
+    /// When the provider first refused to start each thread's existing sandbox, and how
+    /// often since (`Owner::start_keeps_failing`).
+    start_failing: HashMap<String, (Instant, u32)>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
     /// Booted generations whose agent has not answered yet, by record key. Their
@@ -156,6 +169,9 @@ struct Owner {
     /// part-way, by record key. The next pass boots the same generation again
     /// (`Owner::resume_refused_boot`).
     refused_boots: HashMap<String, RefusedBoot>,
+    /// The generation of each thread whose agent turn was asked to end before a stop
+    /// (`wind_down`), so it is asked once.
+    wound_down: HashMap<String, i64>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
@@ -363,10 +379,26 @@ const WORKSPACE_PORT_OFFSET: u16 = 40;
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long Studio must have seen a team workspace quiet before the owner moves it to
-/// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
+/// How long a team workspace must be quiet, to Studio or in its own relayed calls,
+/// before the owner moves it to a newly installed agent (see
+/// `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+
+/// How long a team workspace has been quiet, for moving it to a newly installed agent
+/// or workspace image: the longer of Studio's quiet clock and the time since its agent
+/// last called through this owner. Studio's clock also counts people reading
+/// conversations in Studio, so a team that keeps Chief open never looks quiet to Studio
+/// alone; the agent's own calls show whether a Chief turn runs. None of either while a
+/// relayed call is in progress counts as busy for the agent's part.
+fn workspace_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> Option<i64> {
+    let agent_quiet = agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX));
+    match (studio_quiet, agent_quiet) {
+        (Some(studio), Some(agent)) => Some(studio.max(agent)),
+        (studio, agent) => studio.or(agent),
+    }
+}
+
 /// The longest a serving team workspace stays on an agent that is no longer the
 /// installed one when it is never quiet: the limit a workspace behind the installed
 /// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
@@ -452,6 +484,26 @@ fn thread_providers(
         .collect()
 }
 
+/// On the Docker (Kata) runtime the host broker adds GitHub credentials outside the
+/// guest, and a Docker sandbox pushes and opens pull requests as the member: only
+/// the member's GitHub App user token (`github-user-…`) attaches, never the
+/// project's installation token (`github-repo-…`). Without a user token git's
+/// credential helper has no GitHub credential and stops, so nothing falls back to
+/// the installation's bot identity. Sandbox access refuses an installation token on
+/// a Docker sandbox too. The normal runtime keeps both.
+fn docker_github_providers(
+    runtime: crate::openshell::runtime::Runtime,
+    providers: Vec<String>,
+) -> Vec<String> {
+    if runtime != crate::openshell::runtime::Runtime::Docker {
+        return providers;
+    }
+    providers
+        .into_iter()
+        .filter(|name| !name.starts_with("github-repo-"))
+        .collect()
+}
+
 fn compact(id: &str) -> String {
     id.chars().filter(|c| *c != '-').take(12).collect()
 }
@@ -466,6 +518,7 @@ fn thread_authority(
         actor: text(work, "actorId")?.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "conversationId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -479,6 +532,7 @@ fn workspace_authority(
         actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "projectId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -544,8 +598,10 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            activity: HashMap::new(),
             drain: drain::Drain::default(),
             routes,
+            delivery: HashMap::new(),
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
             served: HashMap::new(),
@@ -555,9 +611,12 @@ impl Owner {
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
+            move_refusals: HashMap::new(),
+            start_failing: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             refused_boots: HashMap::new(),
+            wound_down: HashMap::new(),
             workspace_steps: HashMap::new(),
             promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
@@ -654,7 +713,14 @@ impl Owner {
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
             self.settle_boots().await;
-            match self.api(json!({"action": "desired"})).await {
+            // The thread sizes this host may place, which Studio offers in Settings > Delivery.
+            let sizes: Vec<&str> = self
+                .config
+                .thread_sizes
+                .iter()
+                .map(|size| size.name())
+                .collect();
+            match self.api(json!({"action": "desired", "sizes": sizes})).await {
                 Ok(desired) => {
                     let environments = desired["environments"]
                         .as_array()
@@ -716,6 +782,8 @@ impl Owner {
                             &subject,
                             env["resumeRequestedAt"].as_str().unwrap_or_default(),
                         );
+                        self.backoff
+                            .observe_providers(&subject, &env["providerRevision"].to_string());
                         self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)
@@ -1251,6 +1319,9 @@ impl Owner {
             return Ok(());
         }
         self.adopt_environment_authority(env, &key)?;
+        if env["kind"] == "thread" {
+            self.delivery.insert(key.clone(), size::Delivery::of(env));
+        }
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
         }
@@ -1281,6 +1352,10 @@ impl Owner {
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
+                // Studio asked it to stop: ask its agent turn to end first.
+                if !workspace && phase == "suspend_requested" {
+                    self.wind_down(&key, env).await;
+                }
                 if !self
                     .next_check
                     .get(&key)
@@ -1300,13 +1375,9 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                let quiet = self.quiet(&key, env);
                 let checked = self
-                    .check(
-                        &key,
-                        generation,
-                        env["quietSeconds"].as_i64(),
-                        env["applicationRevision"].as_str(),
-                    )
+                    .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;
                 // A revision Studio reports unapplied, such as a first checkout's
                 // repository access, which the agent waits on. When this generation
@@ -1364,13 +1435,20 @@ impl Owner {
     /// generation, so a stale or concurrent owner cannot activate.
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
-        if self
+        if let Some(record) = self
             .store
             .records
             .get(thread)
-            .is_some_and(|record| record.promotion.is_some())
+            .filter(|record| record.promotion.is_some())
+            .cloned()
         {
-            return self.promote(env).await;
+            // A move to Docker that keeps failing is made by a replacement instead.
+            match self.move_exhausted(thread, &record) {
+                Some(cause) if !self.promotions.contains_key(thread) => {
+                    self.give_up_move(thread, &record, &cause).await?;
+                }
+                _ => return self.promote(env).await,
+            }
         }
         let generation = env["generation"].as_i64().context("generation")? + 1;
         self.reconcile_thread_launch(thread).await?;
@@ -1418,33 +1496,51 @@ impl Owner {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
-                    let mode = self.in_place(thread, running);
+                    // A sandbox that could not copy itself to Docker is replaced on Docker.
+                    let mode = if prior.docker_wanted && !self.with_docker(thread, &authority) {
+                        InPlace::Replace
+                    } else {
+                        self.in_place(thread, running)
+                    };
                     if mode == InPlace::Replace {
                         // Repeatedly lost while the provider reports it: replace.
                         self.store
                             .record(json!({"event": "replacing_lost", "threadId": thread,
-                            "sandboxId": sandbox, "generation": generation}));
+                            "sandboxId": sandbox, "generation": generation,
+                            "dockerWanted": prior.docker_wanted}));
                         self.placement
                             .delete(&authority, &prior.name, &sandbox)
                             .await?;
                     } else {
-                        if mode == InPlace::Reboot {
-                            self.placement
-                                .stop(&authority, &prior.name, &sandbox)
-                                .await?;
+                        let started = async {
+                            if mode == InPlace::Reboot {
+                                self.placement
+                                    .stop(&authority, &prior.name, &sandbox)
+                                    .await?;
+                            }
+                            placement::start(
+                                self.placement.as_ref(),
+                                &authority,
+                                &prior.name,
+                                &sandbox,
+                            )
+                            .await
                         }
-                        placement::start(
-                            self.placement.as_ref(),
-                            &authority,
-                            &prior.name,
-                            &sandbox,
-                        )
-                        .await?;
-                        self.store
-                            .record(json!({"event": "restarted", "threadId": thread,
-                            "sandboxId": sandbox, "generation": generation,
-                            "reboot": mode == InPlace::Reboot}));
-                        return self.start_thread(thread, &sandbox, generation).await;
+                        .await;
+                        match started {
+                            Ok(()) => {
+                                self.start_failing.remove(thread);
+                                self.store
+                                    .record(json!({"event": "restarted", "threadId": thread,
+                                    "sandboxId": sandbox, "generation": generation,
+                                    "reboot": mode == InPlace::Reboot}));
+                                return self.start_thread(thread, &sandbox, generation).await;
+                            }
+                            Err(error) => {
+                                self.replace_unstartable(thread, &authority, &prior, error)
+                                    .await?;
+                            }
+                        }
                     }
                 }
                 Presence::Deleting => {
@@ -1508,8 +1604,8 @@ impl Owner {
                 Presence::Missing(_) => {}
             }
         }
-        let authority = thread_authority(env, self.config.runtime())?;
         let prior = self.store.records.get(thread).cloned();
+        let authority = self.replacement_authority(env, prior.as_ref())?;
         self.unforward(thread).await;
         let record = match &prior {
             // An unrecorded launch is retried under its journaled name.
@@ -1644,19 +1740,29 @@ impl Owner {
     /// Every provider a thread or workspace environment keeps attached. Creation,
     /// promotion and a provider refresh use the same set, so a refresh never detaches
     /// the member's subscription or the thread's source (GitHub, Our Git) providers.
-    fn environment_providers(&self, work: &Value, workspace: bool, actor: &str) -> Vec<String> {
+    /// A Docker (Kata) environment reaches GitHub only with the member's own GitHub
+    /// App user token ([`docker_github_providers`]).
+    fn environment_providers(
+        &self,
+        work: &Value,
+        workspace: bool,
+        authority: &Authority,
+    ) -> Vec<String> {
         let installation = self.installation_model_provider(work);
         let selected = self.selected_model_providers(work);
         if workspace {
             return installation.into_iter().chain(selected).collect();
         }
-        let member = format!("claude-sub-{}", compact(actor));
+        let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        thread_providers(
-            installation,
-            selected,
-            subscribed.then_some(member.as_str()),
-            work,
+        docker_github_providers(
+            authority.runtime,
+            thread_providers(
+                installation,
+                selected,
+                subscribed.then_some(member.as_str()),
+                work,
+            ),
         )
     }
 
@@ -1702,8 +1808,9 @@ impl Owner {
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = self.environment_providers(work, false, &authority.actor);
-        let template = placement::THREAD_TEMPLATE.to_owned();
+        let providers = self.environment_providers(work, false, &authority);
+        // A sandbox that stepped up keeps its size when it is placed again.
+        let template = authority.size.template(placement::THREAD_TEMPLATE);
         let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
@@ -1743,6 +1850,154 @@ impl Owner {
         Ok(sandbox.id)
     }
 
+    /// Where a thread's new sandbox goes (Settings > Delivery): on the Docker runtime from
+    /// the start when its project has Docker always on and this host has both runtimes,
+    /// and at the project's default size on a runtime whose sizes the operator declared.
+    pub(super) fn new_thread_authority(&self, env: &Value) -> Result<Authority> {
+        use crate::openshell::runtime::Runtime;
+        let delivery = size::Delivery::of(env);
+        let runtime = if delivery.docker == size::DockerMode::Always
+            && self.config.standard_policy.is_some()
+        {
+            Runtime::Docker
+        } else {
+            self.config.runtime()
+        };
+        let mut authority = thread_authority(env, runtime)?;
+        if self.config.step_up_runtimes.contains(&runtime)
+            && self.config.thread_sizes.contains(&delivery.size)
+        {
+            authority.size = delivery.size;
+        }
+        Ok(authority)
+    }
+
+    /// The placement for a thread's next sandbox. A replacement keeps the Docker runtime
+    /// and the size of the sandbox it replaces, or moves to Docker when that sandbox could
+    /// not copy itself there (`Record::docker_wanted`), while this host offers them and the
+    /// project has not turned Docker off. Otherwise work that needed Docker would start
+    /// Standard again and have to ask and move once more.
+    pub(super) fn replacement_authority(
+        &self,
+        env: &Value,
+        prior: Option<&Record>,
+    ) -> Result<Authority> {
+        use crate::openshell::runtime::Runtime;
+        let mut authority = self.new_thread_authority(env)?;
+        let Some((prior, before)) =
+            prior.and_then(|prior| prior.authority.as_ref().map(|before| (prior, before)))
+        else {
+            return Ok(authority);
+        };
+        let docker = size::Delivery::of(env).docker != size::DockerMode::Off
+            && self.config.standard_policy.is_some()
+            && (before.runtime == Runtime::Docker || prior.docker_wanted);
+        if docker {
+            authority.runtime = Runtime::Docker;
+        }
+        let size = if authority.runtime == before.runtime || docker {
+            before.size
+        } else {
+            authority.size
+        };
+        if size > authority.size
+            && self.config.step_up_runtimes.contains(&authority.runtime)
+            && self.config.thread_sizes.contains(&size)
+        {
+            authority.size = size;
+        }
+        Ok(authority)
+    }
+
+    /// A start of the thread's existing sandbox failed. While the provider refuses it for
+    /// less than the startup window, or fewer than three times, the error stands and the
+    /// start is retried. After that, a sandbox the provider still reports stopped or failed
+    /// never starts again (a Docker-capable sandbox past its 24-hour limit, Foundry,
+    /// 29 Nov 2026): it is deleted and replaced, as a sandbox stuck starting is.
+    async fn replace_unstartable(
+        &mut self,
+        thread: &str,
+        authority: &Authority,
+        prior: &Record,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        if !self.start_keeps_failing(thread, Instant::now()) {
+            return Err(error);
+        }
+        let sandbox = prior.sandbox_id.as_deref().context("no recorded sandbox")?;
+        match self.presence(prior).await {
+            Presence::Stopped | Presence::Failed(_) => {}
+            Presence::Missing(_) => {
+                self.start_failing.remove(thread);
+                return Ok(());
+            }
+            _ => return Err(error),
+        }
+        self.store
+            .record(json!({"event": "replacing_unstartable", "threadId": thread,
+            "sandboxId": sandbox,
+            "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+        self.start_failing.remove(thread);
+        if let Err(error) = self.placement.delete(authority, &prior.name, sandbox).await {
+            // The replacement takes a new name; the leftover stays in `replaced`.
+            self.store
+                .record(json!({"event": "delete_blocked", "threadId": thread,
+                "sandboxId": sandbox,
+                "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+        }
+        Ok(())
+    }
+
+    /// Counts one more refused start of the thread's existing sandbox; true once the
+    /// refusals span the startup window and number at least three.
+    fn start_keeps_failing(&mut self, thread: &str, now: Instant) -> bool {
+        let (since, count) = self
+            .start_failing
+            .entry(thread.to_owned())
+            .or_insert((now, 0));
+        *count += 1;
+        *count >= 3 && now.duration_since(*since) >= STARTUP_WINDOW
+    }
+
+    /// The thread's Settings > Delivery, as Studio last handed it over.
+    pub(super) fn delivery_for(&self, key: &str) -> size::Delivery {
+        self.delivery.get(key).copied().unwrap_or_default()
+    }
+
+    /// Whether a sandbox at `authority` can run Docker, as the thread shows it. On a host
+    /// with both runtimes that is the Docker runtime; a host with only one lets the docker
+    /// command run unless the project turned Docker off.
+    fn with_docker(&self, key: &str, authority: &Authority) -> bool {
+        if self.config.standard_policy.is_some() {
+            authority.runtime == crate::openshell::runtime::Runtime::Docker
+        } else {
+            self.delivery_for(key).docker != size::DockerMode::Off
+        }
+    }
+
+    /// Tells the thread image's docker gate what `docker` does in this sandbox
+    /// (`size::docker_gate`). An image without the gate ignores the file.
+    async fn place_docker_gate(
+        &self,
+        key: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+    ) -> Result<()> {
+        let on_docker = authority.runtime == crate::openshell::runtime::Runtime::Docker;
+        let gate = size::docker_gate(self.delivery_for(key).docker, on_docker);
+        let script = r#"set -eu; umask 022; mkdir -p /sandbox/.system-minion; cat > /sandbox/.system-minion/docker.part; mv /sandbox/.system-minion/docker.part /sandbox/.system-minion/docker"#;
+        self.placement
+            .exec(
+                authority,
+                name,
+                id,
+                ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
+                gate.as_bytes().to_vec(),
+            )
+            .await
+    }
+
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
         let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
@@ -1759,6 +2014,11 @@ impl Owner {
             .filter(|start| start.sandbox_id == sandbox);
         if let Some(start) = start_image {
             activate["startImage"] = json!({"report": start.report, "promoted": start.promoted});
+        }
+        // Studio records the size and Docker state each sandbox allocation starts with.
+        if let Some(authority) = &record.authority {
+            activate["sandbox"] =
+                json!({"size": authority.size, "docker": self.with_docker(thread, authority)});
         }
         let activation = self.api(activate).await?;
         if record.start_image.is_some() {
@@ -2018,16 +2278,23 @@ impl Owner {
                 .await?;
         }
         steps.mark("code_checkpoint");
+        if binding.thread_id().is_some() {
+            self.place_docker_gate(key, &authority, name, id).await?;
+        }
+        steps.mark("docker_gate");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
                 .await?;
         }
         steps.mark("previews");
-        // A thread minion starts with the published knowledge tree at its delegation's bound
-        // revision (ADR 0008).
+        // A thread minion starts with its knowledge at its delegation's bound revision
+        // (ADR 0008): the thread's guidance, an index of every other document and the
+        // revision. It fetches the rest on demand; there is no whole-tree copy.
         if let Some(thread) = binding.thread_id() {
             let bundle = self
-                .api(json!({"action": "thread_knowledge", "threadId": thread}))
+                // `accepts` is for a Studio from before phase 4 of decision 23d01bb1, which
+                // otherwise sent the whole tree; a current Studio sends every owner this start.
+                .api(json!({"action": "thread_knowledge", "threadId": thread, "accepts": "index"}))
                 .await?;
             steps.mark("knowledge_fetch");
             if boot::write_knowledge(&files, &bundle)? {
@@ -2259,6 +2526,10 @@ impl Owner {
                     requests: vec![],
                     workspace_image_revision: Some(revision),
                     create: Some(create),
+                    size: None,
+                    step_up: false,
+                    admission_started: None,
+                    refused_targets: Vec::new(),
                 }),
                 ..r
             })?;
@@ -2338,8 +2609,19 @@ impl Owner {
         self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
+    /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
+    fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
+        workspace_quiet(
+            env["quietSeconds"].as_i64(),
+            self.activity
+                .get(key)
+                .and_then(|activity| activity.quiet_seconds()),
+        )
+    }
+
     /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
+    /// has made no call through this owner for as long (`workspace_quiet`), so the
     /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
     /// it is never quiet. Its generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
@@ -2392,8 +2674,12 @@ impl Owner {
             }
         };
         let behind = now.saturating_sub(since);
-        let quiet = env["quietSeconds"]
-            .as_i64()
+        let agent_quiet = self
+            .activity
+            .get(key)
+            .and_then(|activity| activity.quiet_seconds());
+        let quiet = self
+            .quiet(key, env)
             .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
         if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
@@ -2401,7 +2687,8 @@ impl Owner {
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+            "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
+            "behindSeconds": behind}));
         let reason = if quiet {
             "installed agent changed while the workspace was quiet"
         } else {
@@ -2760,7 +3047,7 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `quiet_seconds` is how long the team workspace has been quiet ([`workspace_quiet`]);
     /// `signed_revision` is the application revision Studio signs for its generation.
     async fn observe(
         &mut self,
@@ -3147,6 +3434,7 @@ impl Owner {
         let mut record = self.store.get(key)?.clone();
         record.binding_id = Some(binding.to_owned());
         record.generation = Some(generation);
+        let activity = agent_activity::Activity::new();
         let task = relay::start(
             &record,
             self.config.system_url.clone(),
@@ -3154,8 +3442,10 @@ impl Owner {
             self.ingress.clone(),
             self.placement.clone(),
             self.drain.clone(),
+            activity.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
+        self.activity.insert(key.to_owned(), activity);
         Ok(())
     }
 
@@ -3167,6 +3457,7 @@ impl Owner {
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
+        self.activity.remove(key);
         if let Some(tunnels) = self.tunnels.remove(key) {
             tunnels.iter().for_each(JoinHandle::abort);
         }
@@ -3174,6 +3465,23 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod upgrade_quiet_tests {
+    use super::workspace_quiet;
+
+    /// On Foundry a team that kept Chief open in Studio held Studio's quiet clock under
+    /// a minute for 18 hours while its agent sat idle for hours at a time.
+    #[test]
+    fn an_idle_agent_is_quiet_even_while_people_read_its_conversations() {
+        assert_eq!(workspace_quiet(Some(5), Some(400)), Some(400));
+        assert_eq!(workspace_quiet(Some(400), Some(5)), Some(400));
+        // A relayed call in progress leaves Studio's clock to decide, as before.
+        assert_eq!(workspace_quiet(Some(5), None), Some(5));
+        assert_eq!(workspace_quiet(None, Some(30)), Some(30));
+        assert_eq!(workspace_quiet(None, None), None);
     }
 }
 
@@ -3227,6 +3535,40 @@ mod thread_provider_tests {
                 &json!({})
             ),
             ["vertex-local", "openrouter-0123456789ab"]
+        );
+    }
+
+    /// A Docker sandbox pushes and opens pull requests as the member: only the
+    /// member's GitHub App user token attaches there, never the project's installation
+    /// token, so git's credential helper finds no installation token to fall back to.
+    /// The normal runtime keeps both.
+    #[test]
+    fn docker_threads_attach_only_the_member_github_user_token() {
+        use crate::openshell::runtime::Runtime;
+        let work = json!({"githubProviders":["github-repo-0123456789ab","github-user-0123456789ab","system-provider-0123456789abcdef0123456789abcdef"]});
+        let providers =
+            || thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work);
+        assert_eq!(
+            docker_github_providers(Runtime::Docker, providers()),
+            [
+                "claude-sub-0123456789ab",
+                "github-user-0123456789ab",
+                "system-provider-0123456789abcdef0123456789abcdef"
+            ]
+        );
+        assert_eq!(
+            docker_github_providers(Runtime::Standard, providers()),
+            providers()
+        );
+        // A member who never linked GitHub: no GitHub credential at all on Docker.
+        let unlinked = json!({"githubProviders":["github-repo-0123456789ab"]});
+        assert!(
+            docker_github_providers(
+                Runtime::Docker,
+                thread_providers(None, Vec::new(), None, &unlinked)
+            )
+            .iter()
+            .all(|name| !name.starts_with("github-"))
         );
     }
 }

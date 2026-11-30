@@ -35,7 +35,7 @@ pub async fn prepare(client: StudioClient, args: Value) -> anyhow::Result<Value>
 pub const QUESTION_MAX_CHARS: u64 = 140;
 /// Background for agents that read the question; Studio shows people only its line, links and options.
 pub const CONTEXT_MAX_CHARS: u64 = 600;
-const OPTION_LABEL_MAX_CHARS: u64 = 60;
+pub const OPTION_LABEL_MAX_CHARS: u64 = 60;
 
 pub fn ask_question_definition() -> adam::ToolDefinition {
     let mut tool = adam::tools::ask_question();

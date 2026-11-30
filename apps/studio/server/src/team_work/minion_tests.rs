@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/blocked_recovery.rs"]
 mod blocked_recovery;
+#[path = "minion_tests/coding_turns.rs"]
+mod coding_turns;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
 #[path = "minion_tests/failed_recovery.rs"]
@@ -16,6 +18,8 @@ mod failed_recovery;
 mod idle_disk;
 #[path = "minion_tests/model.rs"]
 mod model;
+#[path = "minion_tests/parked.rs"]
+mod parked;
 #[path = "minion_tests/preview.rs"]
 mod preview;
 #[path = "minion_tests/restarted.rs"]
@@ -2076,7 +2080,19 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { parked::parked(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { coding_session(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            coding_turns::kept_per_generation(&state, &pool, (org, project, actor, grant)).await
+        }
     })
     .await??;
     tokio::spawn({
@@ -2741,7 +2757,7 @@ async fn stopped_thread(
         external(state, &owner, "team.stop", &stop).await?["progress"],
         stopped["progress"]
     );
-    super::super::member_stop(state, actor, org, thread).await?;
+    super::super::member_stop(state, actor, org, thread, None).await?;
     lifecycle_action(
         state,
         &json!({"action":"retired","threadId":thread,"sandboxId":"stop-2"}),
@@ -2760,6 +2776,7 @@ async fn stopped_thread(
         Err(AppError::Conflict(_))
     ));
     // A name reads as one line; a member with no readable name is named only as a member.
+    // The stopper is always a member with a row: the stop is recorded on the thread as theirs.
     let blank = Uuid::new_v4();
     let spaced = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,E'\\n'),($2,E' Ada\\n\\tLovelace ')")
@@ -2768,7 +2785,6 @@ async fn stopped_thread(
         .execute(pool)
         .await?;
     for (stopper, expected) in [
-        (Uuid::new_v4(), "Stopped by a member."),
         (blank, "Stopped by a member."),
         (spaced, "Stopped by Ada Lovelace."),
     ] {
@@ -2798,18 +2814,18 @@ async fn backstopped(
     grant: Uuid,
 ) -> anyhow::Result<()> {
     let checkpoint = "c".repeat(64);
-    // Oldest first: idle with an observation, idle without one, used 5 minutes ago
-    // within its hold, used 5 minutes ago past the hold ceiling (an open tab whose
-    // runtime died), and used 5 minutes ago with no hold started (that runtime never
+    // Oldest first: idle with an observation, idle without one, used a minute ago
+    // within its hold, used a minute ago past the hold ceiling (an open tab whose
+    // runtime died), and used a minute ago with no hold started (that runtime never
     // asked to suspend). Each tuple is (days since update, minutes since use,
     // observed, minutes since the hold started or 0 for none).
     let mut threads = Vec::new();
     for (age, used, observed, hold) in [
         (3, 120, true, 0),
         (2, 120, false, 0),
-        (1, 5, true, 5),
-        (5, 5, true, 61),
-        (6, 5, true, 0),
+        (1, 1, true, 5),
+        (5, 1, true, 61),
+        (6, 1, true, 0),
     ] {
         let thread = bare_thread(pool, (org, project, actor, grant), "completed").await?;
         let sandbox = thread.to_string();
@@ -2822,6 +2838,13 @@ async fn backstopped(
         }
         sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,preview_hold_started_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-idle',now()-make_interval(mins=>$3),CASE WHEN $5>0 THEN now()-make_interval(mins=>$5) END,now()-make_interval(days=>$4))")
             .bind(thread).bind(&sandbox).bind(used).bind(age).bind(hold).execute(pool).await?;
+        sqlx::query(
+            "UPDATE team_work SET updated_at=now()-make_interval(days=>$2) WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .bind(age)
+        .execute(pool)
+        .await?;
         sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-idle','http://127.0.0.1:1/','{3000}')")
             .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
         threads.push(thread);
@@ -2838,6 +2861,10 @@ async fn backstopped(
         .await?;
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',2,$2,'tm-idle',now()-interval '2 hours',now()-interval '4 days')")
         .bind(woken).bind(woken.to_string()).execute(pool).await?;
+    sqlx::query("UPDATE team_work SET updated_at=now()-interval '4 days' WHERE thread_id=$1")
+        .bind(woken)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports,state) VALUES($1,$3,1,$4,'tm-idle','http://127.0.0.1:1/','{3000}','revoked'),($2,$3,2,$4,'tm-idle','http://127.0.0.1:1/','{3000}','active')")
         .bind(b1).bind(b2).bind(woken).bind(woken.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint,acknowledged_at,stopped_at) VALUES($1,1,$2,'minion-suspend',$3,now(),now())")
@@ -3061,8 +3088,12 @@ async fn backstopped(
     // Failed threads retain the same retryable disk, with or without a checkpoint.
     // Each tuple is (minutes since use, observed).
     let mut failed = Vec::new();
-    for (used, observed) in [(120, true), (120, false), (5, true), (5, false)] {
+    for (used, observed) in [(120, true), (120, false), (1, true), (1, false)] {
         let thread = bare_thread(pool, (org, project, actor, grant), "failed").await?;
+        sqlx::query("UPDATE team_work SET updated_at=now()-interval '3 days' WHERE thread_id=$1")
+            .bind(thread)
+            .execute(pool)
+            .await?;
         let sandbox = thread.to_string();
         if observed {
             sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
@@ -3165,6 +3196,10 @@ async fn unasked(
         }
         sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-unasked',CASE WHEN $3>0 THEN now()-make_interval(mins=>$3) END,now()-interval '3 days')")
             .bind(thread).bind(&sandbox).bind(used).execute(pool).await?;
+        sqlx::query("UPDATE team_work SET updated_at=now()-interval '3 days' WHERE thread_id=$1")
+            .bind(thread)
+            .execute(pool)
+            .await?;
         sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-unasked','http://127.0.0.1:1/','{3000}')")
             .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
         threads.push(thread);

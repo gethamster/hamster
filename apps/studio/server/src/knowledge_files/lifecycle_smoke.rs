@@ -462,8 +462,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(binding["method"][0]["fileId"], json!(method));
     assert!(binding["scope"]["contentSha256"].as_str().unwrap().len() == 64);
-    // A delegated minion receives the whole published tree at the bound revision, and
-    // Chief's references are pinned at that same revision (ADR 0008).
+    // A delegated delivery sandbox starts with the thread's guidance and an index at the bound
+    // revision, and Chief's references are pinned at that same revision (ADR 0008).
     let revision: Uuid = serde_json::from_value(binding["revision"].clone())?;
     let pinned =
         crate::team_work::knowledge_bundle::pin(&w.state, w.a.project_id, revision, &[decision])
@@ -480,20 +480,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .is_err(),
         "an unpublished reference is refused"
     );
-    let tree = crate::team_work::knowledge_bundle::tree(&w.state, w.a.project_id, &binding).await?;
-    assert_eq!(tree["revision"], binding["revision"]);
-    let delivered: Vec<String> = tree["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["fileId"].as_str().unwrap().to_owned())
-        .collect();
-    for required in [scope, decision, method] {
+    let start =
+        crate::team_work::knowledge_bundle::guidance_and_index(&w.state, w.a.project_id, &binding)
+            .await?;
+    assert_eq!(start["revision"], binding["revision"]);
+    let files = start["files"].as_array().unwrap();
+    let delivered: Vec<&str> = files.iter().filter_map(|f| f["fileId"].as_str()).collect();
+    for required in [scope, replacement, method] {
         assert!(
-            delivered.contains(&required.to_string()),
-            "{required} missing from {tree}"
+            delivered.contains(&required.to_string().as_str()),
+            "{required} missing from {start}"
         );
     }
+    assert!(files.iter().any(|f| f["path"] == "INDEX.md"), "{start}");
+    assert!(files.iter().any(|f| f["path"] == ".revision"), "{start}");
     // Draft trees (ADR 0007): one member's two Chief conversations recover
     // independently; a concurrent publication is refused, never overwritten.
     let mut conversations = Vec::new();

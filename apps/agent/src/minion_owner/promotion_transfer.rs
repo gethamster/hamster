@@ -248,9 +248,9 @@ impl Transfer {
                 "target helper protocol mismatch"
             );
             // Docker promotion must prove the new build capability. A workspace
-            // image refresh preserves its runtime; a locally Docker-hosted
-            // Discovery workspace does not include the Delivery Docker CLI.
-            if !image_update && target_authority.runtime == Runtime::Docker {
+            // image refresh and a size step-up preserve their runtime; a locally
+            // Docker-hosted Discovery workspace does not include the Delivery Docker CLI.
+            if !image_update && !intent.step_up && target_authority.runtime == Runtime::Docker {
                 self.placement
                     .exec(
                         target_authority,

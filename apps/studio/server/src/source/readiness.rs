@@ -573,10 +573,10 @@ const OWN_SUBSCRIPTION_ONLY: &str = concat!(
 const HOSTED_CODING_OPTIONAL: &str = concat!(
     "Coding sessions run on ",
     studio_core::product_name!(),
-    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps)."
+    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps). During initial onboarding, wait until setup finishes before mentioning this so each setup turn asks only one question."
 );
-const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
-const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
+const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. During initial onboarding, ask one setup question per turn and wait for the person's answer before moving on; save the teammate invite and first-task offer for after setup finishes.";
+const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and decisions on it. During initial onboarding, ask one setup question per turn and wait for the person's answer before moving on; save the teammate invite and first-task offer for after setup finishes.";
 
 /// [`for_manager`] for a member whose project repository management comes with being an
 /// organization admin.
@@ -657,11 +657,11 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
     });
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(concat!(" Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support."));
+        next.push_str(concat!(" During initial onboarding, ask only about connecting code in this turn and wait for the person's answer before offering local coding agents or other setup steps. Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support."));
         if super::create::available() {
             next.push_str(&without_github(url, admin, manages));
         }
-        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. ");
+        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. ");
         if super::create::available() {
             next.push_str("An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
         } else {
@@ -710,7 +710,7 @@ fn without_github(url: &str, admin: bool, manages: bool) -> String {
 fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted: bool) -> String {
     // Without the hosted model the subscription is the other setup step to continue with.
     let carry_on = if hosted {
-        "Knowledge, planning and repository-free work can continue."
+        "Knowledge, decisions and repository-free work can continue."
     } else {
         "Continue with the coding subscription."
     };
@@ -1005,7 +1005,7 @@ mod tests {
         status["githubUnavailable"] = json!(false);
         status["appConfigured"] = json!(false);
         status["githubAppMissing"] = json!(false);
-        status["sourceMissing"] = json!(["The shared callback cannot return to this Supabuild."]);
+        status["sourceMissing"] = json!(["The shared callback cannot return to this Hamster."]);
         for_member(&mut status, true);
         assert_eq!(status["githubNextStep"]["actor"], "operator");
         assert_eq!(status["githubNextStep"]["action"], "repair_github_callback");

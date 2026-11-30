@@ -1,0 +1,30 @@
+{
+  "hamster-oss": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" start --client antigravity --project-hook || true",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(write_to_file|replace_file_content|multi_replace_file_content)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" pre --client antigravity --project-hook || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" stop --client antigravity --project-hook || true",
+        "timeout": 10
+      }
+    ]
+  }
+}

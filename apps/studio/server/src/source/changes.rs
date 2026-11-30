@@ -28,6 +28,15 @@ pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
+/// Record the open change `id` merged, as the Source worker does once its head is on its base.
+#[cfg(test)]
+pub(crate) async fn record_landed_for_test(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    let moved = our_git::landed::record(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(moved)
+}
+
 /// One pass of the Source worker that brings settled delivery threads up to date with their
 /// base branch when they don't conflict.
 pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
@@ -1134,6 +1143,15 @@ struct ThreadSubmission {
     head_sha: String,
     repository_id: Option<Uuid>,
     operation_id: Option<Uuid>,
+    /// The change's own title and short description, from the delivery's report
+    /// (studio-agent-api level 17). Left out, the change keeps what it has.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    /// The delivery's screenshots and media on the thread, shown on the change as its evidence.
+    #[serde(default)]
+    media_ids: Vec<Uuid>,
     // The intelligence relay inserts this field; team_work verifies it before dispatch.
     #[serde(rename = "_minionBinding")]
     _minion_binding: Option<Uuid>,
@@ -1173,12 +1191,34 @@ pub(crate) async fn submit_thread_head(
         ReviewInput {
             operation_id: operation,
             head_sha: input.head_sha,
-            title: None,
-            description: None,
+            title: input.title,
+            description: input.description,
         },
     )
     .await?;
-    Ok(receipt(&change))
+    let mut receipt = receipt(&change);
+    receipt["evidence"] =
+        json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);
+    Ok(receipt)
+}
+
+/// Shows each of `media` on `change`, as the thread's owner. Returns how many it shows; an item
+/// that cannot be shown is logged and never refuses the submission, which already happened.
+async fn evidence(state: &AppState, actor: Uuid, change: &str, media: &[Uuid]) -> usize {
+    let mut shown = 0;
+    for item in media.iter().take(16) {
+        let target = crate::media::Target::new(
+            crate::media::TargetRef::Change(change.to_owned()),
+            crate::media::Source::Walkthrough,
+        );
+        match crate::media::attach(state, actor, *item, target).await {
+            Ok(_) => shown += 1,
+            Err(error) => {
+                tracing::warn!(%change, media = %item, %error, "A delivery's evidence could not be shown on its change");
+            }
+        }
+    }
+    shown
 }
 
 /// A member's review from their agent host, on their own policy: the change's exact commit

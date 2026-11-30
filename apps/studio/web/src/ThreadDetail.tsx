@@ -69,6 +69,7 @@ import {
 import { conversationResource } from "./conversations.mjs";
 import { handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
+import { threadHash, threadRoute } from "./threads.mjs";
 import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -163,7 +164,7 @@ export function Detail({
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
   const ordered=timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged;
-  // A person's local-session join rides on their first action on the thread (`mergeJoins`).
+  // A person's local-session join is its own line, told at once (`mergeJoins`).
   const joined = conversation.id === thread.id ? mergeJoins(timelineEvents(thread), ordered) : { events: [], messages: ordered };
   const displayedConversation={messages:joined.messages};
   // The divider marks the thread's own timeline only, like the start images and previews below.
@@ -352,6 +353,7 @@ export function Detail({
   useLayoutEffect(() => {
     panelChanged.current = false;
     if (conversation.object) return;
+    if (selectedRecordId) { setArtifactBrowsing(false); setView("artifacts"); return; }
     if (stacked) { setView("conversation"); return; }
     const open = readPanelOpen(browserStorage(), panelViewer);
     if (open !== false && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
@@ -502,7 +504,7 @@ export function Detail({
     const sentText = outbox.reserved?.value.payload.text ?? "";
     onResend()?.catch(error => failed(error, sentText));
   }
-  // A pending message reads as its stored copy will: the author's name, mentions marked.
+  // A pending message reads as its stored copy will: "You", mentions marked. `ownName` groups it with stored messages.
   const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
   const mentionText = (text: string) => mentionSegments(text, thread.members).map(
     (part: { text: string; mention: boolean }, partIndex: number) =>
@@ -594,7 +596,12 @@ export function Detail({
               browsing={artifactBrowsing}
               selectedRecordId={panelRecordId}
               onOpenRecord={openDocument}
-              onCloseDocument={() => setArtifactBrowsing(true)}
+              onCloseDocument={() => {
+                setArtifactBrowsing(true);
+                if (threadRoute(window.location.hash).doc) {
+                  history.replaceState(history.state, "", `${location.pathname}${location.search}#${threadHash({ thread: thread.id })}`);
+                }
+              }}
               command={command} currentUserId={currentUserId}
             />
           )}
@@ -737,6 +744,7 @@ export function Detail({
                   const previous = displayedConversation.messages[index - 1];
                   // Untimed timelines are unsorted, so they get no separators.
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
+                  const own = !m.sourceId && (m.authorId ? m.authorId === currentUserId : m.author === "You");
                   return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {placedAt(index)}
@@ -754,14 +762,10 @@ export function Detail({
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)
                             ?.title || "Thread"
-                        : m.author
+                        : own ? "You" : m.author
                     }
                     outgoing={
-                      m.sourceId
-                        ? m.sourceId === conversation.id
-                        : m.authorId
-                          ? m.authorId === currentUserId
-                          : m.author === "You"
+                      m.sourceId ? m.sourceId === conversation.id : own
                     }
                     actions={
                       m.text.trim() && !m.exchange ? <ThreadMessageAction
@@ -825,7 +829,7 @@ export function Detail({
                 <Fragment key={`pending:${message.operationId}`}>
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(index ? { author: ownName } : displayedConversation.messages.at(-1), { author: ownName })}
-                    author={ownName}
+                    author="You"
                     outgoing
                     attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
                   >

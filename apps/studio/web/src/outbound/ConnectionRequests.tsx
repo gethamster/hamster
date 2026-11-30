@@ -74,7 +74,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
   if (!connections.length && !error) return null;
   return <DividedList aria-label="Connection requests">
     {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label}
-      actions={connection.verified ? <Button size="sm" disabled={!!busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button> : <Button size="sm" nativeButton={false} render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>}
+      actions={connection.verified ? <Button size="sm" disabled={!!busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button> : <Button size="sm" nativeButton={false} className="h-auto min-h-(--height-control) max-w-full py-1.5 text-left whitespace-normal wrap-anywhere @xl:max-w-72" render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>}
       panel={connection.verified && revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`} message={`Revoke ${connection.label}? You cannot undo this.`} confirmLabel="Revoke" busy={busy === connection.id}
         onConfirm={() => void revoke(connection)} onCancel={() => setRevoking(null)} />}>
       {uncertain?.id === connection.id && <p className="uncertain-line" role="alert">{uncertain.message}</p>}

@@ -247,8 +247,22 @@ bundle, no commit; `WORKSPACE_HELPER=external`, so the Dockerfile's own
 `kata-workspace` compile is skipped), and `<image>-system.oci.tar`, its
 `<image>-system` stage: the launcher, the contract and, for `thread-minion`, the
 dependency restore. The image is the base plus that revision's `kata-workspace`
-helper, the System files and the revision label; its Kata guest is the base plus
-the Kata layer, the System files and the revision label. The `images` check and
+helper, its Docker request wrappers, the System files and the revision label; its
+Kata guest is the base plus the Kata layer, the System files and the revision label.
+The normal runtime has no Docker daemon, so in both images `docker` and
+`docker-compose` are System's docker gate (`sandboxes/environments/docker-gate`) in front
+of the Kata revision's `runtime/docker-request` and `runtime/docker-compose-request`
+(retained as `docker-request-<n>.file`, installed as `/usr/libexec/openshell/<tool>-request`),
+as its `runtime/Dockerfile.standard-layer` installs them. The gate says when the project
+turned Docker off in Settings > Delivery and fails the call; otherwise the wrappers run: help and version run locally
+through the real CLI (the thread image's) and the layer's Compose plugin under
+`/usr/libexec/openshell/`, with the musl loader that Alpine plugin needs
+(`docker-request-musl.file`, from the layer's `compose` stage), and any
+other call asks the owner to move the session to its Kata guest. The Kata guest
+keeps the real CLI, or a call there would ask to move again. The `images` check
+proves both: the image's `docker run` exits 125 and leaves the Docker request
+`kata-workspace capabilities` reports (and, with Docker off, exits 1 with the plain line and
+no request), and the guest's `docker` is not a wrapper. The `images` check and
 publication build both the same way, so the layer's package installation runs on
 a base that a System commit does not change, and the engine can reuse it from its cache. The check
 runs the helper's protocol and the launcher on each image and builds each guest,

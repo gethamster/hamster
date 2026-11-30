@@ -14,7 +14,8 @@ export type KnowledgeFilters = { query: string; standings: string[]; types: stri
 export function knowledgeFilters(hash: string): KnowledgeFilters;
 export function knowledgeListPath(project: string, filters: KnowledgeFilters, page?: { offset: number; revision?: string | null }, sort?: "updated" | "title"): string;
 export function knowledgeTypeLabel(type?: string | null): string;
-export function kindAndStanding(type: string | null | undefined, standing: Standing | string): string;
+export function waitingOnNames(members: { memberId?: string | null; name?: string | null }[] | null | undefined, viewerId?: string | null): string | null;
+export function documentThreads(threads: { threadId?: string | null; title?: string | null; role?: string | null }[] | null | undefined): { threadId: string; title: string; href: string; note: string | null }[];
 export function shareWords(standing: Standing | string, name: string): { hint: string; done: string; mark: string };
 export function documentFacts(content: string): { type: string | null; standing: Standing };
 export function plainExcerpt(text: string | null | undefined): string;

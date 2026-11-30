@@ -70,13 +70,16 @@ pub struct OwnerRules {
     pub provider_execution_scope: system_provider_library::ExecutionScope,
     pub policies: Vec<(String, Vec<u8>)>,
     pub installation_providers: BTreeSet<String>,
+    /// A hosted tenant's own Studio host, which its Docker (Kata) placements may add
+    /// to the pinned policy (`crate::own_origin`). None everywhere else.
+    pub own_origin: Option<String>,
 }
 impl OwnerRules {
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
-            policies: config.owner_policies.clone(),
+            policies: sized_policies(config),
             installation_providers: config
                 .owner_installation_providers
                 .iter()
@@ -86,8 +89,27 @@ impl OwnerRules {
                         .then(|| "hosted-vertex".into()),
                 )
                 .collect(),
+            own_origin: None,
         }
     }
+}
+
+/// Each owner policy, and the same policy under every size its placement declared:
+/// a sized template places with exactly its base template's policy.
+fn sized_policies(config: &crate::config::Config) -> Vec<(String, Vec<u8>)> {
+    let mut policies = config.owner_policies.clone();
+    for placement in &config.owner_placements {
+        for sized in placement.sized_templates() {
+            policies.extend(
+                config
+                    .owner_policies
+                    .iter()
+                    .filter(|(template, _)| *template == placement.template)
+                    .map(|(_, bytes)| (sized.clone(), bytes.clone())),
+            );
+        }
+    }
+    policies
 }
 
 const RUNTIME_METHODS: &[&str] = &[
@@ -162,6 +184,28 @@ fn compact_named(name: &str, prefix: &str) -> bool {
 pub fn github_provider(name: &str) -> bool {
     compact_named(name, system_github_authority::USER_PROVIDER_PREFIX)
         || compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX)
+}
+
+/// Why a Docker (Kata) sandbox may not take a project's installation token.
+pub const DOCKER_INSTALLATION_TOKEN_REFUSED: &str =
+    "a Docker sandbox reaches GitHub only with the member's own GitHub user token";
+
+/// A Docker (Kata) sandbox pushes and opens pull requests as the member: its host
+/// broker adds only the member's GitHub App user token (`github-user-…`), never a
+/// project's installation token (`github-repo-…`), so nothing it does on GitHub falls
+/// back to the installation's bot identity. The normal runtime takes both.
+pub fn docker_github_credentials(
+    runtime: crate::runtime::Runtime,
+    providers: &[String],
+) -> anyhow::Result<()> {
+    if runtime == crate::runtime::Runtime::Docker
+        && providers
+            .iter()
+            .any(|name| compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX))
+    {
+        return Err(anyhow::Error::msg(DOCKER_INSTALLATION_TOKEN_REFUSED));
+    }
+    Ok(())
 }
 
 /// Connection-scoped providers use the full operation UUID, without hyphens.
@@ -474,10 +518,21 @@ impl Policy {
             .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
             .context("missing native policy descriptor")?;
         let pinned_as = template.as_str();
+        let matches = |bytes: &[u8]| {
+            DynamicMessage::decode(descriptor.clone(), bytes).is_ok_and(|pinned| pinned == policy)
+        };
+        let own_origin = self
+            .owner
+            .own_origin
+            .as_deref()
+            .filter(|_| self.owner.runtime == crate::runtime::Runtime::Docker);
         let pinned = self.owner.policies.iter().any(|(pinned_template, bytes)| {
             pinned_template == pinned_as
-                && DynamicMessage::decode(descriptor.clone(), bytes.as_slice())
-                    .is_ok_and(|pinned| pinned == policy)
+                && (matches(bytes)
+                    || own_origin.is_some_and(|host| {
+                        crate::own_origin::with_own_origin(bytes, host)
+                            .is_ok_and(|own| matches(&own))
+                    }))
         });
         ensure!(
             pinned,
@@ -731,6 +786,25 @@ fn text(message: &DynamicMessage, name: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Docker sandbox reaches GitHub only with the member's GitHub App user token:
+    /// a placement or attach naming a project's installation token is refused on the
+    /// Docker runtime, so a push never goes out under the installation's bot identity.
+    #[test]
+    fn docker_sandboxes_take_only_the_member_github_user_token() {
+        use crate::runtime::Runtime;
+        let user = "github-user-0123456789ab".to_owned();
+        let repo = "github-repo-0123456789ab".to_owned();
+        assert!(docker_github_credentials(Runtime::Docker, std::slice::from_ref(&user)).is_ok());
+        let refused = docker_github_credentials(Runtime::Docker, &[user.clone(), repo.clone()])
+            .expect_err("installation token on Docker");
+        assert_eq!(
+            refused.downcast_ref::<&'static str>(),
+            Some(&DOCKER_INSTALLATION_TOKEN_REFUSED)
+        );
+        assert!(docker_github_credentials(Runtime::Docker, std::slice::from_ref(&repo)).is_err());
+        assert!(docker_github_credentials(Runtime::Standard, &[user, repo]).is_ok());
+    }
     use crate::proto::openshell::{
         datamodel::v1::{WorkspaceSelector, workspace_selector},
         v1::*,
@@ -829,6 +903,7 @@ mod tests {
             provider_execution_scope: Default::default(),
             policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
+            own_origin: None,
         }
     }
     #[test]
@@ -925,6 +1000,70 @@ mod tests {
             ..Default::default()
         }
         .encode_to_vec()
+    }
+    /// A Kata placement policy as the tenant blueprint writes it (JSON is YAML), with
+    /// and without a tenant's own Studio host.
+    fn kata(hosts: &[&str]) -> String {
+        let mut endpoints: Vec<_> = ["openrouter.ai", "registry.npmjs.org"]
+            .iter()
+            .map(|host| (*host, false))
+            .chain(hosts.iter().map(|host| (*host, true)))
+            .collect();
+        endpoints.sort_unstable();
+        let endpoints: Vec<_> = endpoints
+            .into_iter()
+            .map(|(host, own)| {
+                if own || host == "openrouter.ai" {
+                    serde_json::json!({"host": host, "port": 443, "protocol": "rest", "access": "read-write", "enforcement": "enforce"})
+                } else {
+                    serde_json::json!({"host": host, "port": 443, "tls": "skip"})
+                }
+            })
+            .collect();
+        serde_json::json!({"version": 1, "network_policies": {"model_and_subscriptions": {
+            "name": "model_and_subscriptions", "binaries": [{"path": "/**"}], "endpoints": endpoints}}})
+        .to_string()
+    }
+    fn kata_owner(own_origin: Option<&str>, runtime: crate::runtime::Runtime) -> Policy {
+        let pinned = system_sandbox_placement_policy::SandboxPolicy::parse(&kata(&[]))
+            .expect("Kata fixture")
+            .canonical();
+        let rules = OwnerRules {
+            runtime,
+            policies: vec![("thread-minion".into(), pinned)],
+            own_origin: own_origin.map(str::to_owned),
+            ..owner_rules()
+        };
+        Policy::for_caller("CreateSandbox", "mine", Caller::Owner, None, rules).expect("policy")
+    }
+    #[test]
+    fn a_hosted_docker_placement_adds_only_the_tenants_own_studio_host() {
+        use crate::runtime::Runtime;
+        let own = "team-a.tryhamster.dev";
+        let accepted = |own_origin, runtime, policy: &str| {
+            kata_owner(own_origin, runtime)
+                .accept(&placement("thread-minion", policy, &[]))
+                .is_ok()
+        };
+        // The pinned policy itself, and the pinned policy plus the tenant's own host.
+        assert!(accepted(Some(own), Runtime::Docker, &kata(&[])));
+        assert!(accepted(Some(own), Runtime::Docker, &kata(&[own])));
+        // Another tenant's host, a second host, or the host with no own origin: refused.
+        for refused in [
+            kata(&["team-b.tryhamster.dev"]),
+            kata(&[own, "team-b.tryhamster.dev"]),
+            kata(&[own, own]),
+            kata(&[own]).replace("read-write", "full"),
+            kata(&[own]).replace(
+                &format!("\"host\":\"{own}\",\"port\":443"),
+                &format!("\"host\":\"{own}\",\"port\":8443"),
+            ),
+        ] {
+            assert!(!accepted(Some(own), Runtime::Docker, &refused), "{refused}");
+        }
+        assert!(!accepted(None, Runtime::Docker, &kata(&[own])));
+        // The normal runtime never takes it: its policies come from the release.
+        assert!(!accepted(Some(own), Runtime::Standard, &kata(&[own])));
     }
     fn owner(method: &str) -> anyhow::Result<Policy> {
         Policy::for_caller(method, "mine", Caller::Owner, None, owner_rules())

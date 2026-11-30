@@ -121,10 +121,10 @@
    "who": "Lena",
    "screens": [
     {
-     "missing": "The failed reply reads what failed and the one step, with its error id: \"Studio could not start the model call, so the model was not asked\" when Studio failed, never a line that blames the model."
+     "missing": "The failed reply reads what failed and the one step, with its error id: \"Hamster could not start the model call, so the model was not asked\" when Hamster failed to start the call, never a line that blames the model."
     }
    ],
-   "given": "Lena asked Chief from her bot or in Studio, and the turn failed: Studio could not start the model call, the model gave an empty reply, or a step stopped the turn",
+   "given": "Lena asked Chief from her bot or in Hamster, and the turn failed: Hamster could not start the model call, the model gave an empty reply, or a step stopped the turn",
    "when": "her bot reads the ask, Slack posts the outcome, or she opens the conversation in Chief",
    "then": "every client shows the same plain reason, the one next step and the error id; her bot also gets the failure's code and whether asking again helps, and is told not to ask again when it fails the same way; Studio's log has one line for the failed turn with that error id, the conversation and the turn; a failed tool call is not a failed ask: Chief gets the failure and goes on",
    "falsifier": "A client shows \"Chief couldn't finish this request\" or blames the selected model for a call that never reached it, shows the agent's or provider's own text, clients disagree on the reason, or the error id is missing from Studio's log"
@@ -143,6 +143,36 @@
    "when": "she asks Chief from her bot, and Chief falls back to reading the knowledge files itself, with its file tools or a shell command",
    "then": "Chief refreshes its copy and reads the knowledge folder in its own workspace (the file tools' paths, or the same path without the workspace prefix in a shell command), finds the document and answers with it",
    "falsifier": "Chief looks for knowledge in a folder its commands cannot see, finds nothing, and answers without the team's knowledge"
+  },
+  {
+   "id": "chief-keeps-every-knowledge-file-at-any-size",
+   "label": "Every knowledge file",
+   "title": "However many documents the team has, Chief sees and keeps every one",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief's answer counts every published document, and a checkpoint lists only the documents it changed."
+    }
+   ],
+   "given": "Lena's team has published many hundreds of knowledge documents, more than any page or request holds",
+   "when": "she asks Chief from her bot to go through the team's knowledge, change one document and publish it",
+   "then": "Chief lists every document page by page, reads any of them, and a shell command in its workspace finds all of them; the publication changes only the document Chief changed and removes nothing; a draft save keeps every file",
+   "falsifier": "Chief's list or its copy of the knowledge stops at a fixed number of documents, a document past that number is missing, or a publication removes documents nobody deleted"
+  },
+  {
+   "id": "a-busy-workspace-takes-the-new-agent-between-turns",
+   "label": "New agent quietly",
+   "title": "A team that keeps Chief open still gets the newly installed agent",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Nothing changes on screen: Chief's next answer comes from the newly installed agent."
+    }
+   ],
+   "given": "A new agent is installed while Lena's team keeps Chief's conversations open in Studio all day, so Studio never sees the team's workspace quiet",
+   "when": "Chief has no turn running for five minutes",
+   "then": "the workspace moves to the newly installed agent between Chief's turns, without interrupting one, and keeps its files",
+   "falsifier": "The workspace stays on the old agent for hours because people are reading conversations, or the move interrupts a running Chief turn"
   }
  ],
  "observed": {
@@ -289,7 +319,7 @@
     "who": "Lena",
     "given": "Three asks: one while Studio's model admission table was held under an exclusive lock for seven minutes (as the database pool starved admission on Foundry on 25 November); one completed ask followed by the turn the harness records for an empty model reply, added to the stored history because the local model would not reply empty; one that makes Chief open a knowledge document that does not exist",
     "when": "the harness asked Chief and read each ask; the founder opened the first two in Chief at 1440 and 390 px, light and dark",
-    "then": "The first read failed with \"Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error 53600176-…)\", code model_call_not_started, retryable false and a recovery not to ask again until it is fixed; Studio logged one \"agent turn failed\" warning with the conversation, turn_0, that code, effect none and the same error id (while the lock was held the MCP read itself waited past five minutes). The second read failed with \"The model gave an empty reply. The work before it stands. Send a message to continue. (Error err_empty_7f3a21)\", retryable true and a recovery to continue the same conversation. The Chief page showed each line as MCP did. The third completed: Chief got the tool's failure as a result and answered \"The tool failed because no working file has the path or ID …\"",
+    "then": "The first read failed with \"Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. (Error 53600176-…)\", code model_call_not_started, retryable false and a recovery not to ask again until it is fixed; Studio logged one \"agent turn failed\" warning with the conversation, turn_0, that code, effect none and the same error id (while the lock was held the MCP read itself waited past five minutes). The second read failed with \"The model gave an empty reply. The work before it stands. Send a message to continue. (Error err_empty_7f3a21)\", retryable true and a recovery to continue the same conversation. The Chief page showed each line as MCP did. The third completed: Chief got the tool's failure as a result and answered \"The tool failed because no working file has the path or ID …\"",
     "screens": [
      {
       "wireframe": {
@@ -298,7 +328,7 @@
        "title": "In one sentence, what is this project about?",
        "elements": [
         "Your agent (live-eval): In one sentence, what is this project about?",
-        "Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error 53600176-…)"
+        "Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. (Error 53600176-…)"
        ],
        "actions": [
         "Message Chief…"
@@ -446,6 +476,73 @@
      "at": "2026-11-26",
      "on": "test instance",
      "build": "oss-system 20c19a23"
+    }
+   },
+   {
+    "step": "chief-keeps-every-knowledge-file-at-any-size",
+    "title": "At 456 and at 1,400 documents Chief listed, read and counted every one, and a checkpoint removed nothing",
+    "who": "Lena",
+    "given": "Two projects: 456 seeded notes (2.1 MB, Foundry's System project size) and 1,400 seeded notes (6.3 MB), each with 5 other documents; before this change the same list on main stopped at 500",
+    "when": "the harness asked Chief in each project to list every file with its knowledge tool, read one, count the files with one shell command, then change one document and publish a checkpoint, and at 1,400 also to save a draft",
+    "then": "Chief listed 461 and 1,405 files to remaining 0; bash counted 456/456/461 and 1400/1400/1405 in knowledge/published, ~/knowledge/published and its drafts; each checkpoint changed 1 document and removed none, and MCP still listed all 456 and all 1,400 seeded documents; the draft save at 1,400 kept all 1,405 files",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "knowledge_files list · total 1405 · remaining 0 · next null",
+        "bash: 1400 | 1400 | 1405",
+        "knowledge_files checkpoint · changed 1",
+        "knowledge_files save · draftCheckpoint files 1405",
+        "read knowledge?path=notes/seed/ · 3 pages · 1400 documents"
+       ],
+       "actions": [
+        "Read the ask"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness), on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system bc585410"
+    }
+   },
+   {
+    "step": "a-busy-workspace-takes-the-new-agent-between-turns",
+    "title": "With a reader opening Chief every 20 seconds, the workspace moved to the new agent after 5 quiet minutes",
+    "who": "Lena",
+    "given": "A team workspace on one agent; a script read one Chief conversation every 20 s, so Studio's quiet clock stayed under 21 s; on Foundry the same pattern held a workspace on an old agent for 18 hours",
+    "when": "the owner was restarted with a newly installed agent and the workspace's agent made no call",
+    "then": "after 300 s of agent silence the owner moved the workspace (Studio's clock read 18 s), the new agent was placed and the workspace was ready 6 s later; a follow-up to Chief then answered on the new agent with its saved draft restored",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Owner journal",
+       "by": "live-eval harness",
+       "title": "agent_upgrade",
+       "elements": [
+        "agent_upgrade · quietSeconds 18 · agentQuietSeconds 300",
+        "agent_delivered · new agent",
+        "workspace_ready · 6 s after the move",
+        "Chief: 1405 files · Seed document 0043 draft"
+       ],
+       "actions": [
+        "Read the journal"
+       ]
+      }
+     }
+    ],
+    "ranBy": "A script reading Chief over MCP every 20 s, on a local cargo dev stack with a Vertex model; the owner restarted alone with a second agent package",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system 049f5d46"
     }
    }
   ]

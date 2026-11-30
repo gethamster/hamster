@@ -10,10 +10,21 @@ Each image is retained as two archives: `<name>-base.oci.tar`, the Dockerfile's
 `<name>-base` stage built without the System source (operating system, toolchains,
 dependency tooling), and `<name>-system.oci.tar`, the few files a System commit
 changes (the Dockerfile's `<name>-system` stage). The image is the base plus the Kata
-layer's workspace helper, those files and the revision label; its Kata guest is the
-base plus the Kata layer, those files and the revision label. The check and
-publication build both the same way, so the Kata layer's package installation runs on
-a base that a System commit does not change, and the engine can reuse it from its cache.
+layer's workspace helper, its Docker request wrappers, those files and the revision
+label; its Kata guest is the base plus the Kata layer, those files and the revision
+label. The check and publication build both the same way, so the Kata layer's package
+installation runs on a base that a System commit does not change, and the engine can
+reuse it from its cache.
+
+Docker promotion: the normal runtime has no Docker daemon, so the image's
+`/usr/local/bin/docker` and `docker-compose` reach the Kata source's request wrappers
+(`runtime/docker-request`, what its `runtime/Dockerfile.standard-layer` installs, kept as
+`/usr/libexec/openshell/<tool>-request`) through System's docker gate. The gate says when
+the project turned Docker off in Settings > Delivery; otherwise the wrappers answer help
+and version through the real CLI at `/usr/libexec/openshell/` and turn any other call into
+a request the owner reads (apps/agent/src/minion_owner/promotion.rs) to move the session
+to its Kata guest. The Kata guest keeps the real CLI: a wrapper there would request the
+move again.
 """
 import asyncio
 import json
@@ -44,6 +55,35 @@ STAND_IN = ('mkdir -p /sandbox/.system-agent/bin'
 GIT_IMAGE = 'rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6'
 REVISION_LABEL = 'org.opencontainers.image.revision'
 KATA_LABEL = 'dev.tryhamster.kata-layer.revision'
+# The Docker request wrappers of the normal runtime, from the Kata source, and where
+# they and the real CLI go (runtime/Dockerfile.standard-layer). The CLI is the thread
+# image's docker:28.5.2-cli; the Compose plugin is the Kata layer's own, an Alpine build
+# that needs the musl loader (the standard layer installs musl), taken from the same stage.
+REQUEST_WRAPPERS = {'/usr/local/bin/docker': 'runtime/docker-request',
+                    '/usr/local/bin/docker-compose': 'runtime/docker-compose-request'}
+DOCKER = '/usr/local/bin/docker'
+# Settings > Delivery's docker gate, from the System files (`environments/docker-gate`). In
+# the normal-runtime image it stands at each wrapper's place on PATH and the wrapper moves
+# beside the real CLI as `<tool>-request`; the gate says when the project turned Docker off
+# (the lifecycle owner writes GATE_STATE) and otherwise runs the wrapper.
+DOCKER_GATE = '/usr/local/lib/system/docker-gate'
+GATE_STATE = '/sandbox/.system-minion/docker'
+
+
+def request_path(target):
+    """Where the normal-runtime image keeps the request wrapper for one PATH target."""
+    return '/usr/libexec/openshell/' + target.rsplit('/', 1)[1] + '-request'
+
+DOCKER_CLI = '/usr/libexec/openshell/docker'
+COMPOSE_CLI = '/usr/libexec/openshell/docker-compose'
+COMPOSE_PLUGIN = '/usr/libexec/docker/cli-plugins/docker-compose'
+CLI_SOURCE = 'thread-minion'
+# The Kata driver starts a guest from its image with no hosts file of its own, and a
+# Docker build leaves the image's /etc/hosts empty, so `localhost` did not resolve in a
+# Docker-capable delivery sandbox (Foundry, 30 Nov 2026: Studio's webhook and export
+# tests failed there). Docker, Podman and Kubernetes mount their own over this one.
+GUEST_HOSTS = '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n'
+MUSL_ARCHES = {'linux/amd64': 'x86_64', 'linux/arm64': 'aarch64'}
 
 
 def require(condition, message):
@@ -84,11 +124,38 @@ def finish(image, system, commit):
     return image.with_directory('/', system.rootfs()).with_label(REVISION_LABEL, commit)
 
 
-def variants(name, base, system, commit, plan, files):
+def layer_file(plan, target):
+    """The plan file the Kata layer copies to one target."""
+    name, = (step['copy'] for step in plan['steps'] if step.get('target') == target)
+    return name
+
+
+def request_docker(image, docker_cli, plan, files):
+    """Make `docker` request the move to the Kata guest, as Dockerfile.standard-layer does.
+
+    The real CLI and Compose plugin answer help and version locally; the wrappers
+    replace the CLI on PATH. Only the normal-runtime image gets this."""
+    compose = layer_file(plan, COMPOSE_PLUGIN)
+    # The base keeps the real CLI at /usr/local/bin/docker; it moves beside the
+    # wrappers, and the gate's link takes its place (`with_symlink` refuses a path
+    # that exists, which failed every environments build on 27 Nov 2026).
+    image = image.with_file(DOCKER_CLI, docker_cli, permissions=0o755).without_file(DOCKER)
+    for target in (COMPOSE_CLI, COMPOSE_PLUGIN):
+        image = image.with_file(target, files[compose], permissions=int(plan['modes'][compose], 8))
+    for target, name in plan['request_wrappers'].items():
+        image = image.with_file(request_path(target), files[name], permissions=int(plan['modes'][name], 8))
+        image = image.with_symlink(DOCKER_GATE, target)
+    loader = plan['musl_loader']
+    return image.with_file(loader['target'], files[loader['file']], permissions=int(plan['modes'][loader['file']], 8))
+
+
+def variants(name, base, system, commit, plan, files, docker_cli):
     """The retained image and its Kata guest, both built from the same base."""
-    helper, = (step['copy'] for step in plan['steps'] if step.get('target') == WORKSPACE_HELPER)
+    helper = layer_file(plan, WORKSPACE_HELPER)
     image = base.with_file(WORKSPACE_HELPER, files[helper], permissions=int(plan['modes'][helper], 8))
-    return {name: finish(image, system, commit), name + KATA_SUFFIX: finish(apply_layer(base, plan, files), system, commit)}
+    image = request_docker(image, docker_cli, plan, files)
+    guest = apply_layer(base, plan, files).with_new_file('/etc/hosts', GUEST_HOSTS, permissions=0o644)
+    return {name: finish(image, system, commit), name + KATA_SUFFIX: finish(guest, system, commit)}
 
 
 def instructions(text):
@@ -181,8 +248,17 @@ async def kata_layer(source_inputs, platform):
         mode = (await owner.with_exec(['stat', '-c', '%a', row['path']]).stdout()).strip()
         require(re.fullmatch('[0-7]{3,4}', mode), 'Kata layer file mode is unreadable: ' + row['path'])
         modes[row['name']] = mode
-    plan = {'schema_version': 1, 'source_commit': commit, 'layer': KATA_LAYER, 'steps': steps,
-            'files': [row['name'] for row in files], 'modes': modes}
+    # The normal runtime's Docker request wrappers, retained beside the layer's files.
+    wrappers = {}
+    for target, path in REQUEST_WRAPPERS.items():
+        name = 'docker-request-' + str(len(wrappers)) + '.file'
+        resolved[name], modes[name], wrappers[target] = checkout.file(path), '755', name
+    loader = '/lib/ld-musl-' + MUSL_ARCHES[platform] + '.so.1'
+    resolved['docker-request-musl.file'], modes['docker-request-musl.file'] = stages['compose'].file(loader), '755'
+    plan = {'schema_version': 2, 'source_commit': commit, 'layer': KATA_LAYER, 'steps': steps,
+            'files': [row['name'] for row in files] + list(wrappers.values()) + ['docker-request-musl.file'],
+            'modes': modes, 'request_wrappers': wrappers,
+            'musl_loader': {'target': loader, 'file': 'docker-request-musl.file'}}
     return plan, resolved
 
 
@@ -200,6 +276,39 @@ def apply_layer(image, plan, files):
         else:
             image = image.with_entrypoint(step['entrypoint'])
     return image.with_label(KATA_LABEL, plan['source_commit'])
+
+
+async def check_docker(name, image, guest, plan, files):
+    """The image's docker requests the move to the Kata guest unless the project turned
+    Docker off; the guest's docker is real."""
+    for target, wrapper in plan['request_wrappers'].items():
+        require(await image.file(request_path(target)).contents() == await files[wrapper].contents(),
+                name + ' must carry the Docker request wrapper at ' + request_path(target))
+    # Docker off: the gate says so and fails before any request; help still answers.
+    probe = ('set -e; mkdir -p "$(dirname ' + GATE_STATE + ')"; echo off > ' + GATE_STATE + ';'
+             ' docker --version; status=0; docker run --rm example.invalid/none true 2>/tmp/off || status=$?;'
+             ' test "$status" -eq 1; cat /tmp/off; ! kata-workspace capabilities | grep -q docker; rm ' + GATE_STATE)
+    output = await sandbox_user(image).with_exec(['/bin/sh', '-c', probe]).stdout()
+    require('Docker is off for this project.' in output,
+            name + ' docker did not say Docker is off: ' + output[-400:])
+    # Help and version run locally through the real CLI; any other call is retained as
+    # the request the owner reads with `kata-workspace capabilities`, and exits 125.
+    probe = ('set -e; docker --version; docker compose version; docker-compose version;'
+             ' status=0; docker run --rm example.invalid/none true || status=$?;'
+             ' test "$status" -eq 125; kata-workspace capabilities')
+    output = await sandbox_user(image).with_exec(['/bin/sh', '-c', probe]).stdout()
+    require(output.startswith('Docker version ') and '"capability":"docker"' in output,
+            name + ' docker did not request the Docker-capable sandbox: ' + output[-400:])
+    # The guest's docker reaches the guest's own daemon and must never request another move.
+    probe = ('set -e; for tool in docker docker-compose; do'
+             ' ! grep -q kata-workspace "$(readlink -f "$(command -v "$tool")")"; done;'
+             ' docker --version; docker compose version; docker-compose version')
+    await sandbox_user(guest).with_exec(['/bin/sh', '-c', probe]).sync()
+
+
+def sandbox_user(image):
+    """Run as the sandbox user in its workspace, as delivered work does."""
+    return image.with_user('1000:1000').with_env_variable('HOME', '/sandbox').with_workdir('/sandbox')
 
 
 async def check(name, image, guest, commit, plan, declared):
@@ -220,6 +329,8 @@ async def check(name, image, guest, commit, plan, declared):
         if await guest.file(path).size() <= 0:
             raise ValueError(name + ' Kata guest lacks ' + path)
     require((await guest.file(CONTRACT).contents()) == declared, name + ' Kata guest must declare its sandbox contract')
+    # Read the file itself: a build step sees the engine's own hosts file mounted over it.
+    require(await guest.file('/etc/hosts').contents() == GUEST_HOSTS, name + ' Kata guest must resolve localhost')
     require(await guest.label(REVISION_LABEL) == commit and await guest.label(KATA_LABEL) == plan['source_commit'],
             name + ' Kata guest must carry its System and Kata layer revisions')
 
@@ -233,8 +344,11 @@ async def test(source, source_inputs, source_identity, platform, variables):
     platform_ = dagger.Platform(platform)
     bases = {name: dag.container(platform=platform_).import_(bases[name].as_tarball()) for name in COMPONENTS}
     systems = {name: dag.container(platform=platform_).import_(systems[name].as_tarball()) for name in COMPONENTS}
-    built = {name: variants(name, bases[name], systems[name], commit, plan, files) for name in COMPONENTS}
+    docker_cli = bases[CLI_SOURCE].file(DOCKER)
+    built = {name: variants(name, bases[name], systems[name], commit, plan, files, docker_cli) for name in COMPONENTS}
     await asyncio.gather(*(check(name, built[name][name], built[name][name + KATA_SUFFIX], commit, plan, declared)
+                           for name in COMPONENTS),
+                         *(check_docker(name, built[name][name], built[name][name + KATA_SUFFIX], plan, files)
                            for name in COMPONENTS))
     return json.dumps({'verified_images': list(COMPONENTS), 'kata_layer': plan['source_commit']}, sort_keys=True)
 
@@ -277,18 +391,25 @@ async def publish(platform, artifacts, execution, registry_token, secret_version
     retained = {row['name'] for row in identity['artifacts']}
     plan = json.loads(await artifacts.file(KATA_PLAN).contents())
     archives = {name + suffix for name in COMPONENTS for suffix in (BASE_ARCHIVE, SYSTEM_ARCHIVE)}
-    require(plan.get('schema_version') == 1 and re.fullmatch(r'[a-f0-9]{40}', plan.get('source_commit', ''))
+    require(plan.get('schema_version') == 2 and re.fullmatch(r'[a-f0-9]{40}', plan.get('source_commit', ''))
             and isinstance(plan.get('modes'), dict) and set(plan['modes']) == set(plan['files'])
+            and isinstance(plan.get('request_wrappers'), dict) and set(plan['request_wrappers']) == set(REQUEST_WRAPPERS)
+            and set(plan['request_wrappers'].values()) <= set(plan['files'])
+            and isinstance(plan.get('musl_loader'), dict)
+            and plan['musl_loader'].get('target') == '/lib/ld-musl-' + MUSL_ARCHES.get(platform, '') + '.so.1'
+            and plan['musl_loader'].get('file') in plan['files']
             and archives | {KATA_PLAN} | set(plan['files']) <= retained,
             'Publication requires the retained images and Kata layer')
     files = {name: artifacts.file(name) for name in plan['files']}
     registry = base.split('/', 1)[0]
     tag = commit + '-' + platform.split('/')[1] + '-' + build_id
     selected = {}
+    imported = {name: {suffix: dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(name + suffix))
+                       for suffix in (BASE_ARCHIVE, SYSTEM_ARCHIVE)} for name in COMPONENTS}
+    docker_cli = imported[CLI_SOURCE][BASE_ARCHIVE].file(DOCKER)
     for name in COMPONENTS:
-        imported = {suffix: dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(name + suffix))
-                    for suffix in (BASE_ARCHIVE, SYSTEM_ARCHIVE)}
-        selected.update(variants(name, imported[BASE_ARCHIVE], imported[SYSTEM_ARCHIVE], commit, plan, files))
+        selected.update(variants(name, imported[name][BASE_ARCHIVE], imported[name][SYSTEM_ARCHIVE], commit, plan, files,
+                                 docker_cli))
 
     async def push(component, image):
         destination = base + '/' + component

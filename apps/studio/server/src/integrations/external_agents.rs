@@ -444,14 +444,17 @@ async fn execute_observed(
         | "knowledge.context"
         | "vocabulary.glossary"
         | "vocabulary.terms"
-        | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
+        | "vocabulary.term"
+        | "vocabulary.status"
+        | "vocabulary.changes" => crate::knowledge_files::execute(state, grant, operation, args).await,
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
             Box::pin(crate::thread_conversation::operations::execute(state, grant, operation, args)).await
         }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
-        "webhook.get" | "webhook.save" | "webhook.remove" => {
+        "webhook.get" | "webhook.save" | "webhook.remove" | "notifications.get"
+        | "notifications.save" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
         }
         "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {
@@ -511,30 +514,31 @@ async fn execute_observed(
             }
             // A search or a state filter reads every thread, not only the newest page: Done and
             // Closed threads are usually older, and finding them is how new work joins or
-            // follows from them (decision 3b0dca1d).
-            // ponytail: pages through the whole project; a title index in SQL if projects outgrow it.
+            // follows from them (decision 3b0dca1d). A search's words narrow the threads in the
+            // database before any is summarized, as `matches_words` would select them.
             let every = args["q"].is_string() || args["state"].is_string();
-            let (mut threads, mut next) = workspace::list_thread_page(
-                state,
-                grant.actor_id,
-                Some(grant.org_id),
-                Some(grant.project_id),
-                None,
-                workspace::MAX_PAGE,
-            )
-            .await?;
-            while let (true, Some(cursor)) = (every, next.take()) {
-                let (page, after) = workspace::list_thread_page(
+            let words: Option<Vec<String>> = args["q"]
+                .as_str()
+                .map(|q| q.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
+                .filter(|words| !words.is_empty());
+            let mut threads = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let (page, next) = workspace::list_matching_page(
                     state,
                     grant.actor_id,
                     Some(grant.org_id),
                     Some(grant.project_id),
-                    Some(&cursor),
+                    cursor.as_deref(),
                     workspace::MAX_PAGE,
+                    words.as_deref(),
                 )
                 .await?;
                 threads.extend(page);
-                next = after;
+                match next {
+                    Some(next) if every => cursor = Some(next),
+                    _ => break,
+                }
             }
             Ok(select_threads(Value::Array(threads), args))
         }
@@ -581,7 +585,37 @@ async fn execute_observed(
                 },
             )
             .await?;
-            workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
+            let mut joined =
+                workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await?;
+            // The overlap check (decision 144ffc24) runs on every join, with what the session
+            // said it works on, before any code.
+            joined["overlap"] = Box::pin(workspace::overlap::check_thread(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                thread,
+            ))
+            .await;
+            Ok(joined)
+        }
+        // The overlap check on demand, before a thread is opened or joined.
+        "threads.overlaps" => {
+            let idea = args["idea"].as_str().map(str::trim).unwrap_or_default();
+            if idea.is_empty() || idea.chars().count() > 4000 {
+                return Err(AppError::Invalid(
+                    "Describe the idea in body: its title and what it changes, up to 4000 characters.".into(),
+                ));
+            }
+            Ok(Box::pin(workspace::overlap::check(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                idea,
+                None,
+            ))
+            .await
+            .json())
         }
         // The session that built a record thread says its work is finished.
         "threads.finish" => {
@@ -712,6 +746,8 @@ async fn execute_observed(
 }
 
 mod chief;
+#[cfg(test)]
+pub(crate) use chief::observed_threads;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{

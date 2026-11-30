@@ -40,17 +40,26 @@ impl std::fmt::Display for CallerRefused {
 
 impl std::error::Error for CallerRefused {}
 
+/// The gateway's answer when it could not record a request in its own store (on a
+/// shared hosted gateway, its SQLite store was locked by other writes). It is about
+/// the gateway, never the sandbox, and the same call succeeds once the store frees.
+const GATEWAY_STORE_FAILED: &str = "mutation admission storage failed";
+
 /// Whether a status is a caller-side refusal (see [`CallerRefused`]): the gateway's
-/// `ResourceExhausted` (its admission, rate and capacity limits), or an Access refusal
-/// surfaced by `surface_http_errors` with HTTP 429 or a 5xx status. The gateway's
-/// `Unavailable` is not one: it also means the sandbox's supervisor session is not
-/// connected, which is the sandbox's own failure.
+/// `ResourceExhausted` (its admission, rate and capacity limits), its own store failing
+/// to record the request (`GATEWAY_STORE_FAILED`), or an Access refusal surfaced by
+/// `surface_http_errors` with HTTP 429 or a 5xx status. The gateway's `Unavailable` is
+/// not one: it also means the sandbox's supervisor session is not connected, which is
+/// the sandbox's own failure.
 pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
     match status.code() {
         tonic::Code::ResourceExhausted => true,
-        tonic::Code::Internal => http_refusal(status).is_some_and(|http| {
-            http == http::StatusCode::TOO_MANY_REQUESTS || http.is_server_error()
-        }),
+        tonic::Code::Internal => {
+            status.message() == GATEWAY_STORE_FAILED
+                || http_refusal(status).is_some_and(|http| {
+                    http == http::StatusCode::TOO_MANY_REQUESTS || http.is_server_error()
+                })
+        }
         _ => false,
     }
 }
@@ -876,6 +885,18 @@ mod http_error_tests {
                     .starts_with("OpenShell execution returned ")
             );
         }
+        // The gateway's own store failing (a locked SQLite on a shared hosted gateway)
+        // is the gateway's, so a boot that meets it is placed again, not lost.
+        let store = tonic::Status::internal(GATEWAY_STORE_FAILED);
+        assert!(refused_by_caller(&store));
+        assert!(
+            status_error("OpenShell execution returned", &store)
+                .downcast_ref::<CallerRefused>()
+                .is_some()
+        );
+        assert!(!refused_by_caller(&tonic::Status::internal(
+            "sandbox exec failed"
+        )));
     }
 }
 

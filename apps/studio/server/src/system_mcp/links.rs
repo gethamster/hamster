@@ -52,6 +52,11 @@ pub(crate) fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
 }
 
+/// `{origin}/#thread=…&doc=…`: a document opened in the context of its thread.
+pub(crate) fn thread_document(origin: &str, thread_id: &str, doc_id: &str) -> String {
+    format!("{origin}/#thread={thread_id}&doc={doc_id}")
+}
+
 /// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
 pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
     format!("{origin}/#signals&view=issues&signal={id}&project={project}")
@@ -90,10 +95,31 @@ fn thread_change(value: &Value) -> Option<String> {
     }
 }
 
+/// Links each thread the overlap check names (decision 144ffc24), wherever a result carries it:
+/// `overlaps` itself, or `overlap.overlaps` on a join, a knowledge context or a thread receipt.
+fn link_overlaps(result: &mut Value, origin: &str) {
+    for pointer in ["/overlaps", "/overlap/overlaps"] {
+        for item in result
+            .pointer_mut(pointer)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = item["threadId"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                item["studioUrl"] = json!(thread(origin, &id.to_string()));
+            }
+        }
+    }
+}
+
 /// Adds `studioUrl` to each document or thread a successful result of this Studio operation
 /// names. Only IDs that parse as UUIDs are linked, so a result's text can never shape a link.
 pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid) {
     let origin = origin.trim_end_matches('/');
+    link_overlaps(result, origin);
     let uuid = |value: &Value| {
         value
             .as_str()
@@ -269,6 +295,17 @@ mod tests {
         assert_eq!(
             threads[0]["studioUrl"],
             format!("https://studio.example/#thread={thread_id}")
+        );
+        assert_eq!(
+            thread_document("https://studio.example", &thread_id.to_string(), &doc.to_string()),
+            format!("https://studio.example/#thread={thread_id}&doc={doc}")
+        );
+        assert_eq!(
+            pin_origin(
+                &format!("https://wrong.example/#thread={thread_id}&doc={doc}"),
+                ORIGIN
+            ),
+            format!("https://studio.example/#thread={thread_id}&doc={doc}")
         );
         let shot = Uuid::new_v4();
         let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"index":0,"caption":"Saved plan","side":"after","path":format!("/api/v1/threads/{thread_id}/screenshots/{shot}")}],

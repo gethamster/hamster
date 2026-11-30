@@ -10,6 +10,14 @@ throughout.
 Ask before the first write of each kind in a session; one yes covers later ones of
 the same kind.
 
+## No plans
+
+Sessions do not write or publish a plan: no Plan notes, no plan documents, and no
+planning stage before coding. Every published note becomes a permanent knowledge
+document on the thread. Start building after reading the thread's guidance, share
+progress in short thread comments as you go, and publish only genuinely reusable
+lessons (plus an optional **Result** note at close-out).
+
 ## Lesson
 
 One lesson per document. A lesson applies as soon as it is published, with no accept:
@@ -127,6 +135,14 @@ that document. A revision is the session's proposal for the work, as a new propo
 Optional, at close-out, after the change is raised on the thread: the change on the
 thread already shows what came of the work.
 
+For a heavy run (a migration over real data, a load or metering run, a multi-agent
+behavioral eval transcript, or a long multi-step live check), publish a Result note on the
+thread with a short summary on top and the scrubbed output in a fenced block (no tokens,
+keys or customer data). Shorter checks — unit/integration commands and pass summaries, or a
+compact before→after response, DB state/query plan, or event payload — stay in the change
+description or a change comment (`changes/<changeId>/comments`). Never screenshot test
+runner output, never upload a `.txt` file as media, and never commit logs to the branch.
+
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
 
@@ -147,7 +163,8 @@ supabuild:
 - **Change:** <the change's link on the thread>
 - **What changed:** <two or three sentences>
 - **What was checked:** <commands, live checks, evals>
-- **Left out:** <what was not done, and why>
+- **Heavy check:** <omit unless it was a migration over real data, a load or metering run, or a long multi-step flow: a short summary, then the full scrubbed output in a fenced block>
+- **Left out:** <what was not done or could not be live-checked, and why>
 - **Lessons:** <links, or none>
 - **Decisions proposed:** <links, or none>
 ```

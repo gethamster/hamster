@@ -461,7 +461,7 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let first = invoke(
         viewer,
         "chief.start",
-        json!({"idempotencyKey":"viewer-create","message":"Plan the launch."}),
+        json!({"idempotencyKey":"viewer-create","message":"Plan the launch.","codingAgent":"cursor"}),
     )
     .await?;
     harness.emit(
@@ -480,8 +480,26 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let stored: (Uuid, bool) = sqlx::query_as("SELECT c.creator_id,r.private FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1")
         .bind(invocation).fetch_one(&pool).await?;
     assert_eq!(stored, (viewer.actor_id, true));
+    // The ask's coding agent is bound to its conversation: a follow-up without one keeps it,
+    // an unknown name is refused, and a new ask without one starts clean.
+    let coding = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT coding_agent FROM agent_conversations WHERE id=$1",
+        )
+        .bind(invocation)
+        .fetch_one(&pool)
+    };
+    assert_eq!(coding().await?.as_deref(), Some("cursor"));
     let continued = invoke(viewer, "chief.start", json!({"idempotencyKey":"viewer-continue","message":"Continue the launch.","continueInvocationId":invocation})).await?;
     assert_eq!(continued["invocationId"], first["invocationId"]);
+    assert_eq!(coding().await?.as_deref(), Some("cursor"));
+    let unknown = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-unknown","message":"Plan.","codingAgent":"native"}),
+    )
+    .await;
+    assert!(matches!(unknown, Err(AppError::Invalid(_))), "{unknown:?}");
     harness.emit(
         "session-1",
         json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
@@ -506,6 +524,12 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(running["status"], "working", "{running}");
     let running_id: Uuid = running["invocationId"].as_str().unwrap().parse()?;
+    let new_ask: Option<String> =
+        sqlx::query_scalar("SELECT coding_agent FROM agent_conversations WHERE id=$1")
+            .bind(running_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(new_ask, None);
     let delivery = harness.events("session-2")[0]["meta"]["deliveryIds"].clone();
     harness.emit("session-2", json!({"type":"input.requested","meta":{"id":"viewer-question","deliveryIds":delivery},"data":{"requests":[{"requestId":"launch-date","kind":"question","prompt":"When should we launch?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"launch-date","input":{}}}]}}));
     let waiting = invoke(viewer, "chief.get", json!({"invocationId":running_id})).await?;
@@ -983,13 +1007,13 @@ fn reads_as_starting(read: &Value) {
     assert_eq!(read["status"], "working", "{read}");
     assert_eq!(
         read["progress"]["summary"],
-        "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+        "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Hamster sends the ask when it is up.",
         "{read}"
     );
     assert_eq!(
         read["progress"]["stalled"],
         json!({
-            "reason": "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+            "reason": "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Hamster sends the ask when it is up.",
             "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
         }),
         "{read}"

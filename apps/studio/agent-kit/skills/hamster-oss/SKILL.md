@@ -89,6 +89,7 @@ started: <YYYY-MM-DD>
 ## Close-out
 - [ ] Branch pushed and raised as a change on the thread, with its own title and description
 - [ ] Evidence attached to the change
+- [ ] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory
 - [ ] Lessons saved
 - [ ] Thread marked finished, when this session's work is done
 - [ ] Stale terms or decisions flagged
@@ -137,6 +138,12 @@ when a design choice the hooks point out was already settled.
 
 Look for the same idea, using the developer's words and the team's terms for it:
 
+- **Overlap check first:** `search threads/overlaps` with the idea's title and what it
+  changes as body. It compares the idea by meaning with the project's open threads
+  (also those built only in a local session), the decisions proposed or accepted on them
+  lately and the local sessions joined to them, and lists each overlap with its owner,
+  its state and why. A plain word search misses work named in other words, so run this
+  before any code. Joining a thread runs the same check: read the join's `overlap`.
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
   likely match. Its `involved` lists the members and the local sessions on it. Done
@@ -149,9 +156,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 Then:
 
-- **Someone is actively on it** (a delivery working on the thread, another local
-  session on it, or an open change for the idea): tell the developer who and where,
-  with the link, and stop until they say to go ahead together or to drop it.
+- **Someone is actively on it** (the overlap check lists it, a delivery working on the
+  thread, another local session on it, or an open change for the idea): tell the
+  developer who and where, with the link, and stop until they say to go ahead together
+  or to drop it.
 - **A thread matches:** offer to join it. With the developer's yes,
   `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
   with one line on what this session works on as body. Record the thread's link in the
@@ -165,8 +173,14 @@ Then:
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
-  session on this repository and branch. Then find that thread with
-  `read threads?q=<words>`, join it as above and record it. If Chief answers that it
+  session on this repository and branch. When Chief answers that the idea overlaps an
+  existing thread and opened nothing, tell the developer and offer to join that thread
+  instead; ask Chief again saying the work is separate only on their word. Then find the
+  new thread with `read threads?q=<words>`, join it as above and record it.
+
+**Join before code.** The kit's pre-edit hook (Claude Code, Codex, Cursor and
+Antigravity) refuses code edits until the work file says `joined: yes` or `scale: small`.
+When an edit is refused for that, do step 1 (or mark a small fix), then edit again. If Chief answers that it
   can only start a thread with delivery, do not ask it to start delivery: offer a
   claim note instead, as in the fallback below.
 
@@ -192,35 +206,24 @@ is older than local joins: check live claim notes as
 2. `search knowledge/context` with the feature request as body. It returns the
    accepted decisions and method the feature must follow, the lessons to know with their
    text, pending replacements, open proposals, open questions and related work.
-3. `search vocabulary?q=<the request and your plan>` for the team's terms.
-4. If the plan conflicts with an accepted decision, name the decision to the
+3. `search vocabulary?q=<the request and the work>` for the team's terms.
+4. If the work conflicts with an accepted decision, name the decision to the
    developer in plain words and stop before coding. Continue only on their word:
-   change the plan, or propose replacing the decision (step 3).
+   change the work, or propose replacing the decision (step 3).
 5. Use each term's preferred name in code, copy and notes, never an avoided one.
-   If a pending replacement or open question affects the plan, tell the developer.
+   If a pending replacement or open question affects the work, tell the developer.
 
 ## 3. Capture as you go
 
-**Progress comments.** After each commit (or a push), post a short comment on the thread:
+**What you write on the thread follows [thread writing](references/thread-writing.md):**
+progress comments, questions, design choices, lessons, media, the change's title and
+description, what was not checked, and close-out. Delivery sandboxes follow the same file,
+so a thread reads the same whoever works on it. This section says how a local session sends
+each one.
+
+**Progress comments.** After each step of the work, post a short comment on the thread:
 `create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
-already on the thread. One comment per step of the work, not one per small commit. People
-read these to follow along, so write them the way a teammate would say it in chat:
-
-- A few sentences, a short paragraph at most.
-- What changed for people, what is next, and anything someone needs to decide.
-- No commit hashes, branch names, file paths, test counts, migration numbers, ids or tool
-  names. Those belong in the result note or the change.
-- Screenshots carry the detail. With images, say in one sentence what to look at.
-
-Good: "Checkout now shows the order total under the cart, so people see what they will pay
-before they pay. Next I'm adding the free-shipping note. One question for design: grey or
-green when the cart is under $50?"
-
-Bad: "Committed 3f2a9c1 on feature/cart-total: added Total row in web/src/Cart.tsx and
-cart.test.ts (12 passing). Ran create threads/…/comments. Next: implement
-FreeShippingNote component per migration 0042."
-
- The session hooks remind you after a
+already on the thread. The session hooks remind you after a
 commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
 of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
@@ -246,32 +249,28 @@ works in its context. Chief cannot put documents on a thread itself: when the as
 lists documents in `published`, put each on the thread with
 `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
 
-- **Lessons.** Whatever cost time: an environment trap, a misleading error, a
-  non-obvious invariant, a flaky check, a workaround. Add it to the work file's
-  Lessons as `unsaved` when it happens. Before publishing, `search knowledge?q=` for
-  a duplicate; if one exists, revise it instead. Publish one lesson per document
-  ([notes](references/notes.md#lesson)): the symptom, then the fix, what was verified
-  and what is only suspected, linked to related decisions and code. A lesson applies as
-  soon as it is published: later threads it matches, in delivery sandboxes and local
-  sessions, get it with its text. Then mark it saved.
+- **No plans.** Do not write or publish a plan: no Plan notes, no plan documents, and
+  no planning stage before coding. Every published note becomes a permanent knowledge
+  document on the thread. Start building after reading the thread's guidance, share
+  progress in short thread comments as you go, and publish only genuinely reusable
+  lessons (plus an optional Result note at close-out)
+  ([notes](references/notes.md#no-plans)).
+- **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
+  Before publishing, `search knowledge?q=` for a duplicate; if one exists, revise it
+  instead. Publish it as [notes](references/notes.md#lesson) shows, linked to related
+  decisions and code. Then mark it saved.
 - **Fixing a published document.** A typo, a number the body already says or the title,
   when the meaning stays the same, is a wording fix: send it as an amendment
   (`create knowledge/<documentId>/amendments`), which applies at once on accepted guidance
   when the developer may approve. Anything that changes the meaning is a revision and waits
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
-- **Real design choices** (two reasonable options, and the choice changes how others
-  build) go up as a decision proposal for a person to accept
-  ([notes](references/notes.md#decision)), published with the thread. When the planned work
-  is itself the choice, propose first, then build: a new library or component kit, a
-  migration, a new agent rule or config file, a new route or area, or removing a subsystem.
-  Cover the choice, the options considered, why this one, and the consequences, and keep
-  `status: proposed` under `supabuild:` in its front matter: without it the document is
-  only reference text and nobody is asked to decide. Never bury
-  it in a note or a commit message. Tell the developer it is waiting for a decision and who
-  can make it. The session hooks ask once when a commit shows such a change and no proposal
-  is on the thread yet; if the choice was already settled, write `decision: none` in the
-  work file.
+- **Real design choices** go up as a decision proposal for a person to accept
+  ([notes](references/notes.md#decision)), published with the thread. When the work
+  is itself the choice, propose first, then build. Tell the developer it is waiting for a
+  decision and who can make it. The session hooks ask once when a commit shows such a
+  change and no proposal is on the thread yet; if the choice was already settled, write
+  `decision: none` in the work file.
 - **Media as you go.** After a screenshot or short recording that shows a working
   state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
@@ -280,7 +279,16 @@ lists documents in `published`, put each on the thread with
   want that, write `media: no`. One item per meaningful state, not every frame. Take
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
-  ([media](references/media.md#take-the-screenshots-yourself)).
+  ([media](references/media.md#take-the-screenshots-yourself)). For layout, copy, or
+  message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
+  where booting the full app or capturing a live external surface is not needed, you can
+  render a basic self-contained HTML mockup to PNG via headless Chrome or Playwright and
+  upload the PNG via `create media`
+  ([media](references/media.md#lightweight-html-surface-mockups)).
+  Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
+  text in the change description or a change comment (`changes/<changeId>/comments`), and
+  use screenshots only for visible UI changes or a visible downstream surface
+  ([media](references/media.md#evidence-on-the-change-at-close-out)).
 - **Reach your developer yourself, never through Chief.** To ask the developer something, get
   their feedback or show them where the work stands, ask them in this session, and put progress
   and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
@@ -319,11 +327,11 @@ lists documents in `published`, put each on the thread with
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
-   both of these, so each change on the thread reads as its own work, not as the thread:
-   - `title`: one line of what this branch does (up to 200 characters, URL-encoded),
-     never the thread's name.
-   - The body: a short description in 2–4 lines of plain Markdown (up to 1,000
-     characters): what changed, why, and how it was checked.
+   both the change's title (`title`) and its description (the body), written
+   as [thread writing](references/thread-writing.md#the-change-its-title-and-description)
+   says, so each change on the thread reads as its own work, not as the thread.
+   Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
+   space; write a plus sign as `%2B`. Do not encode a space as `+`.
 
    Raising again with a new body replaces the description. An instance that refuses
    `title` as unknown, or the body as unexpected, is older: raise without it, under a
@@ -336,10 +344,56 @@ lists documents in `published`, put each on the thread with
    conflicting files, and that merge, with the conflicts resolved, is the next step.
    Record the change's link in the work file's `change:` line and give it to the
    developer; a person with Merge Git approves it.
-3. **Attach evidence to the change:** the final state, plus a before/after pair for a UI
-   change, with `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>`.
-   It reuses the items already on the thread and uploads nothing again
-   ([media](references/media.md#evidence-on-the-change-at-close-out)).
+3. **Validate and attach evidence to the change** ([media](references/media.md#evidence-on-the-change-at-close-out)):
+   - **Any visible UI change (including copy or labels):** attach a before/after
+     screenshot pair and the final state with
+     `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>` (reusing
+     items already on the thread). Copy or static visual changes only need a lightweight
+     render (dev server, component harness, mocked state, an already-running slot, or a
+     basic self-contained HTML surface mockup captured to PNG); wired or interactive UI
+     changes validate against the running stack.
+   - **Backend or non-UI changes:**
+     - *Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
+       prompts):* targeted unit or integration tests are enough. Put the exact command and
+       pass summary (plus a small before→after snippet if an output or contract changed) in
+       the change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
+     - *Crosses a runtime boundary* (HTTP/MCP routes, auth/permissions, logging/stdout
+       format, DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync):
+       **non-negotiable before raising** — boot the compiled binary or local stack (e.g.
+       scratch Postgres, Docker, `cargo dev`, or a check fixture), exercise the real
+       changed path (real HTTP/MCP/DB/proxy calls), and include the real observed output
+       (captured JSON log lines, HTTP response headers/body, DB query/state, live proxy
+       output, or a downstream surface screenshot) on the thread/change before raising.
+       - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
+         already running", or "unit tests already cover this" do **not** excuse skipping
+         the live check.
+       - **Legitimately blocked:** only an external dependency that genuinely cannot be
+         reached or simulated locally (e.g. live GKE Cloud Logging ingestion, production
+         Stripe/Zitadel cluster secrets, external third-party SaaS callbacks). Even then,
+         live-check the local half first (compiled binary stdout, local DB tests,
+         container/proxy config check) and note only the truly unreachable external
+         boundary under `Not checked here:`.
+       - A basic self-contained HTML surface mockup captured to PNG is great for
+         illustrating before/after layout, copy, or message-format changes without booting
+         the full stack, but it complements — and never replaces — a live check across a
+         runtime boundary or requested proof from a real external client.
+   - **Skill, agent-instruction, or onboarding-prompt changes** (`SKILL.md`,
+     `references/*.md`, agent prompts, or agent-facing MCP/onboarding guides such as
+     `start.md`, `connect.signIn`, or ontology/tool guidance): **run a before-and-after
+     multi-agent behavioral eval**. String or unit tests alone only prove the prompt text
+     changed, not that agents behave better. Run the target scenario against the base
+     (**before**) instructions and the branch (**after**) instructions across multiple
+     real agents/models (for example Gemini, Claude, Codex) to confirm the intended
+     behavioral improvement and no regressions. Attach the before/after eval summary and
+     transcripts/excerpts to the thread and change description (or a change comment) before
+     raising the change — even if a text edit shows no behavioral delta, record what the
+     eval showed. If running multiple agents is blocked in the environment, state
+     explicitly which agents ran, which were blocked, and why.
+   - **Never screenshot test runner output.** Keep test output as text. Only when an
+     external boundary genuinely cannot be reached or simulated locally (and after
+     live-checking the local half), state explicitly what was not live-checked and why
+     under `Not checked here:` instead of substituting unit-test screenshots.
+   Run `npm run build` in apps/studio/web before you raise a change that touches that directory. `node --test` does not replace this build.
 4. **Save any lessons** still marked unsaved.
 5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
@@ -347,13 +401,13 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Close the thread out** with one of two words when this session's work on it ends:
-   - **Done** (nothing more will be built): `update threads/<threadId>/completion?key=<key>`,
-     no body. The thread then reads Done once none of its changes is still open (pending,
-     held or approved) and no question waits; until then it reads as waiting on that.
-   - **More coming, because X**: the same path with X as the body, in one short sentence
-     (for example "the migration lands in a second change"). The thread stays out of Done
-     and shows X as its detail. Close out again with no body when the rest is done.
+8. **Close the thread out** as [thread writing](references/thread-writing.md#close-out)
+   says, when this session's work on it ends:
+   - **Done**: `update threads/<threadId>/completion?key=<key>`, no body. The thread then
+     reads Done once none of its changes is still open (pending, held or approved) and no
+     question waits; until then it reads as waiting on that.
+   - **More coming, because X**: the same path with X as the body. Close out again with
+     no body when the rest is done.
 
    With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
    someone closes it out or sets its status by hand; its creator is told once when it goes

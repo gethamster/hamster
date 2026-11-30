@@ -6,15 +6,20 @@ pub mod artifacts;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
+mod decisions;
 mod drafts;
 pub(crate) mod graph;
+pub(crate) mod grep;
 pub(crate) mod guidance;
 mod lessons;
+pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
 pub(crate) mod okf;
+pub(crate) mod origin_threads;
 mod own;
+mod read_page;
 pub(crate) mod request_scope;
 mod retrieval;
 pub mod revision_lines;
@@ -63,10 +68,10 @@ struct Publish {
     removed: Option<Vec<Uuid>>,
 }
 
-/// Most files one published revision may hold.
-pub(crate) const MAX_FILES: usize = 2048;
-/// Most content bytes one published revision may hold.
-pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Most content bytes one document may hold. A revision holds any number of documents:
+/// whole-corpus transfers go in pages or as changes against a base, so no request has to
+/// carry them all.
+pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 /// The complete file set a publication proposes: its snapshot, or its delta applied to the base.
 fn proposed_files(
@@ -114,6 +119,8 @@ fn proposed_files(
 #[serde(deny_unknown_fields)]
 struct Read {
     revision: Option<Uuid>,
+    /// Present for a paged read (`read_page`); absent, the whole revision in one reply.
+    page: Option<read_page::Page>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,14 +146,11 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn validate(files: &[File]) -> AppResult<()> {
-    if files.is_empty() || files.len() > MAX_FILES {
-        return Err(invalid(&format!(
-            "A published revision holds between 1 and {MAX_FILES} files."
-        )));
+    if files.is_empty() {
+        return Err(invalid("A published revision holds at least one file."));
     }
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    let mut total = 0;
     for file in files {
         if file.path.len() > 512
             || !file.path.ends_with(".md")
@@ -168,9 +172,11 @@ fn validate(files: &[File]) -> AppResult<()> {
                 "Reserved OKF index.md and log.md paths are not concept documents; this endpoint publishes concepts only.",
             ));
         }
-        total += file.content.len();
-        if total > MAX_BYTES {
-            return Err(invalid("Knowledge snapshot exceeds 16 MiB."));
+        if file.content.len() > MAX_FILE_BYTES {
+            return Err(invalid(&format!(
+                "The document {} is larger than 1 MiB. Split it into smaller documents.",
+                file.path
+            )));
         }
         // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
         let normalized = file.content.replace("\r\n", "\n");
@@ -871,16 +877,70 @@ async fn execute_authorized(
         "knowledge.get" => {
             let found = retrieval::execute(state, grant, operation, args, storage).await?;
             let found = retrieval::with_provenance(state, grant.project_id, found, storage).await?;
+            let found = origin_threads::with_threads(state, grant, found).await?;
             with_discussion(state, grant.org_id, found).await
         }
-        "knowledge.context" => context::prepare(state, grant, args, storage).await,
-        "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
+        "knowledge.context" => {
+            let mut package = context::prepare(state, grant, args, storage).await?;
+            // The overlap check (decision 144ffc24): other threads on the same idea, judged by
+            // meaning, which Chief names before it opens a thread.
+            if let Some(request) = args["request"].as_str() {
+                package["overlap"] = Box::pin(crate::workspace::overlap::check(
+                    state,
+                    grant.actor_id,
+                    grant.org_id,
+                    grant.project_id,
+                    request,
+                    None,
+                ))
+                .await
+                .json();
+            }
+            Ok(package)
+        }
+        // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);
+        // no client catalog offers it.
+        "knowledge.grep" => {
+            let revision: Option<Uuid> = serde_json::from_value(args["revision"].clone())
+                .map_err(|_| invalid("Give revision as a revision ID."))?;
+            let mut rest = args.clone();
+            if let Some(fields) = rest.as_object_mut() {
+                fields.remove("revision");
+            }
+            let input: grep::Grep = serde_json::from_value(rest).map_err(|_| {
+                invalid("Give pattern and optional regex, ignoreCase, word, path and after.")
+            })?;
+            let graph = retrieval::graph_at(state, grant, revision, storage).await?;
+            let mut result = grep::page(
+                &input,
+                graph.nodes.values().map(|node| {
+                    let summary = graph.summary(node.id);
+                    (
+                        node.path.as_str(),
+                        node.content.as_str(),
+                        json!({"id": node.id, "title": summary["title"], "type": summary["type"]}),
+                    )
+                }),
+            )
+            .map_err(|message| invalid(&message))?;
+            result["revision"] = json!(graph.revision);
+            Ok(result)
+        }
+        "vocabulary.glossary"
+        | "vocabulary.terms"
+        | "vocabulary.term"
+        | "vocabulary.coverage"
+        | "vocabulary.status"
+        | "vocabulary.changes" => {
             vocabulary::read::execute(state, grant, operation, args, storage).await
         }
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
-            read(state, grant, input.revision, storage).await
+            match input.page {
+                Some(page) => read_page::read(state, grant, input.revision, page, storage).await,
+                None => read(state, grant, input.revision, storage).await,
+            }
         }
         _ => Err(invalid("Unknown knowledge operation.")),
     }
@@ -969,6 +1029,7 @@ async fn publish(
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
     lessons::duplicate_guard(&base, &proposed_set)?;
+    decisions::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
     let proposed = proposed_set.clone();
     let titles: std::collections::HashMap<Uuid, String> = proposed_set
@@ -1058,16 +1119,19 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
             .flatten()
             .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
             .collect();
-        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
+        let thread = crate::thread_conversation::document_thread(&mut conn, id).await?;
+        found["waitingOn"] = waiting_on(&mut conn, thread, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
 }
 
 /// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
-/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
-/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+/// them, `crate::thread_conversation::operations::share_document`); with none of them, its
+/// thread's owner and participants, the same people `team_work` asks (`Needs you`, Nudge).
+/// Naming or asking routes the request; who may accept is unchanged.
 pub(crate) async fn waiting_on(
     conn: &mut sqlx::PgConnection,
+    thread: Option<Uuid>,
     deciders: &[Uuid],
     discussion: &Value,
 ) -> AppResult<Value> {
@@ -1085,6 +1149,11 @@ pub(crate) async fn waiting_on(
                     .and_then(|id| Uuid::parse_str(id).ok())
             }),
     );
+    if wanted.is_empty()
+        && let Some(thread) = thread
+    {
+        wanted = crate::team_work::attention::owner_and_participants(conn, thread).await?;
+    }
     wanted.sort_unstable();
     wanted.dedup();
     let named: Vec<(Uuid, String)> =
@@ -1093,7 +1162,6 @@ pub(crate) async fn waiting_on(
             .fetch_all(&mut *conn)
             .await?;
     Ok(json!({
-        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
         "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
     }))
 }

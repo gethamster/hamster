@@ -11,7 +11,12 @@ export type Term = {
   identity?: string | null;
   states: string[];
   represents: string[];
+  /** Context about other terms, never rules. A term of another project has no name here. */
+  relations?: TermRelation[];
+  /** How to write about the concept, written by a person. */
+  instruction?: string | null;
 };
+export type TermRelation = { rel: "kind_of" | "part_of" | "same_as_in"; says?: string; termId?: string; term?: string; preferred?: string; project?: string };
 export type Summary = { id: string; updatedAt?: string | null; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number; term?: Term };
 type Link = { rel: string; document: Summary };
 export type HistoryEntry = { revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
@@ -39,8 +44,13 @@ export type DocumentView = {
   /** Who published a proposal's current content, when that can be told. */
   proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   /** Who a proposal waits on: its named deciders and the people asked to review it. */
-  waitingOn?: { everyApprover: boolean; members: { memberId: string; name: string }[] };
+  waitingOn?: { members: { memberId: string; name: string }[] };
   /** Who the document was shared with, newest share per person; `review` when they were asked to review a proposal. */
   sharedWith?: SharedWith[];
+  /** The threads that contributed the document and that the viewer can read: where it was proposed, revised or brought in. */
+  threads?: DocumentThread[];
+  /** The thread this document belongs to, when attached to one the viewer can read. */
+  thread?: { id: string; title: string } | null;
 };
+export type DocumentThread = { threadId: string; title: string; studioUrl?: string; role: "proposed" | "revised" | "brought" };
 export type SharedWith = { memberId: string; name: string | null; review: boolean; at: string };

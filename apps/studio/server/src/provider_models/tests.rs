@@ -126,6 +126,33 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
     assert_eq!(listed["defaults"][0]["connectionId"], personal.to_string());
+    // The member's coding agent preference: automatic until set, kept per member, and an
+    // unknown name is refused with the choices.
+    assert_eq!(listed["codingAgent"], Value::Null, "{listed}");
+    let set = |value: Value| {
+        http(
+            &app,
+            "/api/v1/models/coding-agent",
+            json!({"codingAgent":value}),
+            None,
+            &cookie,
+            csrf,
+        )
+    };
+    assert_eq!(set(json!("codex")).await.status(), StatusCode::OK);
+    let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
+    assert_eq!(listed["codingAgent"], "codex", "{listed}");
+    let refused = set(json!("native")).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body(refused)
+            .await
+            .to_string()
+            .contains("Choose Claude Code, Codex or Cursor")
+    );
+    assert_eq!(set(Value::Null).await.status(), StatusCode::OK);
+    let listed = body(get(&app, "/api/v1/models/settings", &cookie).await).await;
+    assert_eq!(listed["codingAgent"], Value::Null, "{listed}");
     let claude = Uuid::new_v4();
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','claude-code','subscription','claude-code','personal',$2,$2,'Claude',$3,'claude-subscription','active',true)")
         .bind(claude).bind(actor).bind(format!("claude-sub-{}", &claude.simple().to_string()[..12])).execute(&pool).await?;

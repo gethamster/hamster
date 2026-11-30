@@ -134,7 +134,7 @@ async fn postgres_listing_matches_policy() -> anyhow::Result<()> {
 }
 
 /// `authz_permission_valid` as migration 0156 defined it, before 0210.
-const BEFORE: &str = r#"CREATE OR REPLACE FUNCTION authz_permission_valid(org uuid, actor uuid, resource uuid, action text, delegation boolean, visited uuid[]) RETURNS boolean
+pub(super) const BEFORE: &str = r#"CREATE OR REPLACE FUNCTION authz_permission_valid(org uuid, actor uuid, resource uuid, action text, delegation boolean, visited uuid[]) RETURNS boolean
     LANGUAGE plpgsql STABLE
     AS $$
 DECLARE kind_value TEXT; guest BOOLEAN; allowed BOOLEAN := FALSE; candidate RECORD; admin_root BOOLEAN := authz_org_admin_implies(action,delegation);
@@ -160,9 +160,9 @@ BEGIN
  RETURN allowed;
 END $$;"#;
 
-struct Fixture {
-    org: Uuid,
-    owner: Uuid,
+pub(super) struct Fixture {
+    pub(super) org: Uuid,
+    pub(super) owner: Uuid,
     member: Uuid,
     guest: Uuid,
     denied: Uuid,
@@ -199,7 +199,7 @@ impl Fixture {
         .await?)
     }
 
-    async fn seed(authz: &Authorization, tx: &mut PgConnection) -> anyhow::Result<Self> {
+    pub(super) async fn seed(authz: &Authorization, tx: &mut PgConnection) -> anyhow::Result<Self> {
         let owner = Uuid::new_v4();
         user(tx, owner).await?;
         let org = authz.personal_org_in_tx(tx, owner).await?;

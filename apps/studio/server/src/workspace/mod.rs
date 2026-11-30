@@ -9,6 +9,9 @@ mod join_smoke;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod lifecycle_smoke;
+pub(crate) mod overlap;
+#[cfg(test)]
+mod overlap_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;
@@ -34,7 +37,8 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub use list::{MAX_PAGE, list_thread_page, list_threads};
+pub(crate) use list::summaries_in_tx;
+pub use list::{MAX_PAGE, list_matching_page, list_thread_page, list_threads};
 pub(crate) use projection::{OPEN, open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
@@ -244,10 +248,32 @@ pub async fn create_thread_in_context(
     input: CreateThread,
     parent: Option<Uuid>,
 ) -> AppResult<Value> {
+    let org_id = input.org_id;
+    let project_id = input.project_id;
     let mut tx = state.pool.begin().await?;
     let id = create_thread_in_tx(state, &mut tx, actor, input, parent, None).await?;
     tx.commit().await?;
+    log_thread_created(actor, org_id, project_id, id);
     project_thread(state, actor, id).await
+}
+
+pub(crate) fn log_thread_created(
+    actor: Uuid,
+    org_id: Uuid,
+    project_id: Option<Uuid>,
+    thread_id: Uuid,
+) {
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.first_work",
+        work_kind = "thread_created",
+        user_id = %actor,
+        org_id = %org_id,
+        project_id = project_id.map(|p| p.to_string()).unwrap_or_default(),
+        thread_id = %thread_id,
+        outcome = "ok",
+        "thread created"
+    );
 }
 
 pub(crate) async fn create_thread_in_tx(

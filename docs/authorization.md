@@ -140,7 +140,8 @@ sends the method, and for `ForwardTcp` the port it opens), `GetSandbox` and a
 the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay with
 the starter's own checks. Without the method or the port, that member is refused.
 Studio records each `team.suspend` and never answers it as held; the runtime asks
-once. While a preview was used in the last 10 minutes, the recorded suspension is
+once. While a preview was used in the last 2 minutes (an open tab renews its lease
+every 20 seconds, so this holds while a tab has it open), the recorded suspension is
 deferred, for at most 60 minutes from the ask, and Studio's idle pass requests it
 once the preview is idle or the 60 minutes pass. Delivering a message to the thread
 withdraws a deferred suspension, so that turn asks again and the next idle period
@@ -148,9 +149,13 @@ starts its own deferral. An ask while Studio is updating the thread's environmen
 such as sending it a message, is refused rather than waited on. A generation a
 member's preview woke has no message to run, so Studio asks for it when it becomes
 ready, deferred the same way. A thread whose runtime never asks is suspended by
-Studio 70 minutes after its last message, completion and preview use, or 60 minutes
-into a preview's hold, and in either case only 70 minutes after its generation's last
-change of checkpointed code. A running coding session takes a checkpoint about once a
+Studio once it is parked: 3 minutes after its work last changed while it waits for a
+person's answer, and 2 minutes after its work ended (completed, failed, blocked, or a
+session ready for a message), with no message queued, and as long after its last
+message, completion, preview use and change of checkpointed code. A thread still
+running waits 70 minutes after its last message, completion and preview use, or 60
+minutes into a preview's hold, and in either case only 70 minutes after its
+generation's last change of checkpointed code. A running coding session takes a checkpoint about once a
 minute, but a re-commit of unchanged code is not a change. Coding progress holds it
 too, and each Cursor report counts as progress, so a live Cursor session keeps its
 thread's slot until it exits, a member stops the thread, or the thread is archived.

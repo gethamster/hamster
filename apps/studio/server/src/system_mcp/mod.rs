@@ -31,6 +31,16 @@ macro_rules! people_decide {
 
 mod access;
 mod capabilities;
+mod delivery;
+/// `update delivery` as an agent's call runs it, without the MCP transport.
+#[cfg(test)]
+pub(crate) async fn delivery_execute_for_tests(
+    state: &crate::AppState,
+    grant: &crate::agent_access::Grant,
+    args: &serde_json::Value,
+) -> crate::error::AppResult<serde_json::Value> {
+    delivery::execute(state, grant, delivery::SAVE, args).await
+}
 pub mod events;
 pub(crate) mod feedback;
 pub(crate) mod hosted_feedback;
@@ -138,10 +148,20 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
         Ok(access) => access,
         Err(response) => return *response,
     };
+    studio_core::onboarding::record_actor(Some(grant.actor_id), Some(grant.org_id));
     if let Some(trace) = telemetry::Trace::current() {
         trace.attribute("app.organization_id", json!(grant.org_id.to_string()));
         trace.attribute("app.project_id", json!(grant.project_id.to_string()));
         trace.attribute("mcp.connection.id", json!(grant.id.to_string()));
+        let linked = studio_core::onboarding::lookup_oauth_grant(grant.id);
+        trace.set_grant_context(
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            &grant.client_id,
+            linked.as_ref().map(|l| l.client_name.clone()),
+            linked.map(|l| l.onboarding_session_id),
+        );
     }
     request.extensions_mut().insert(Access {
         grant,

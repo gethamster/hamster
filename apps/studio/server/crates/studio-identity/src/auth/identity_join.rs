@@ -41,27 +41,44 @@ pub(super) async fn hold(
     h: HeaderMap,
     Json(i): Json<JoinInput>,
 ) -> AppResult<Json<Value>> {
-    preauth(&s, &h, &i.login_token)?;
-    let subject = segment(&i.subject)?;
-    let token_hash = hash(mailed_token(&i.code)?);
-    let config = IdentityConfig::from_env()?.ok_or(AppError::InvitationLinkDead)?;
-    if !pending(&s, &config.issuer, &subject, &token_hash).await? {
-        return Err(AppError::InvitationLinkDead);
+    let result: AppResult<Json<Value>> = async {
+        preauth(&s, &h, &i.login_token)?;
+        let subject = segment(&i.subject)?;
+        let token_hash = hash(mailed_token(&i.code)?);
+        let config = IdentityConfig::from_env()?.ok_or(AppError::InvitationLinkDead)?;
+        if !pending(&s, &config.issuer, &subject, &token_hash).await? {
+            return Err(AppError::InvitationLinkDead);
+        }
+        sqlx::query("DELETE FROM identity_join_requests WHERE expires_at<=now()")
+            .execute(&s.pool)
+            .await?;
+        let held = "INSERT INTO identity_join_requests(binding_hash,issuer,subject,token_hash) \
+            VALUES($1,$2,$3,$4) ON CONFLICT(binding_hash) DO UPDATE SET issuer=excluded.issuer, \
+            subject=excluded.subject,token_hash=excluded.token_hash,expires_at=excluded.expires_at";
+        sqlx::query(held)
+            .bind(hash(&i.login_token))
+            .bind(&config.issuer)
+            .bind(&subject)
+            .bind(&token_hash)
+            .execute(&s.pool)
+            .await?;
+        Ok(Json(json!({"held": true})))
     }
-    sqlx::query("DELETE FROM identity_join_requests WHERE expires_at<=now()")
-        .execute(&s.pool)
-        .await?;
-    let held = "INSERT INTO identity_join_requests(binding_hash,issuer,subject,token_hash) \
-        VALUES($1,$2,$3,$4) ON CONFLICT(binding_hash) DO UPDATE SET issuer=excluded.issuer, \
-        subject=excluded.subject,token_hash=excluded.token_hash,expires_at=excluded.expires_at";
-    sqlx::query(held)
-        .bind(hash(&i.login_token))
-        .bind(&config.issuer)
-        .bind(&subject)
-        .bind(&token_hash)
-        .execute(&s.pool)
-        .await?;
-    Ok(Json(json!({"held": true})))
+    .await;
+    log_auth_event("join", &result);
+    if let Err(error) = &result {
+        let (outcome, error_code) = studio_core::onboarding::classify_error(error);
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.invite",
+            channel = "browser",
+            action = "rejected",
+            outcome,
+            error_code,
+            "invite join hold rejected"
+        );
+    }
+    result
 }
 
 /// Whether a live invitation of `subject` was minted with this token.

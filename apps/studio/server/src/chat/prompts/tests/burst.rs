@@ -1,5 +1,5 @@
-//! One card per sender burst: the quiet window, the 2-minute cap, follow-ups under the open
-//! card, the hold while the member's own ask runs, and "Show them here".
+//! One card per sender burst: the quiet window, the 2-minute cap, later non-burst follow-ups
+//! posting as fresh top-level cards, the hold while the member's own ask runs, and "Show them here".
 use super::*;
 
 type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
@@ -122,8 +122,8 @@ fn edits(calls: &Calls) -> Vec<Value> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_goes_under_it() -> anyhow::Result<()>
-{
+async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_is_a_fresh_top_level_card()
+-> anyhow::Result<()> {
     let (url, calls) = stub_slack().await;
     let cli = fake_secret_cli();
     // SAFETY: database smokes run one at a time, before any other thread reads the environment.
@@ -160,36 +160,77 @@ async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_goes_under_it() ->
             assert!(blocks.contains(body), "{body} missing from {blocks}");
         }
         assert!(posted[0].get("thread_ts").is_none_or(Value::is_null));
+        assert!(
+            posted[0].get("reply_broadcast").is_none(),
+            "top-level card must not set reply_broadcast: {}",
+            posted[0]
+        );
         let card = card_of(&pool, sent[0]).await?.0.expect("posted");
         for message in &sent[1..] {
             assert_eq!(card_of(&pool, *message).await?.0.as_deref(), Some(card.as_str()));
         }
-        // A fourth message while the card is open goes under it at once, and the card counts it.
+        // Later follow-up messages while the first card is still open respect the quiet window
+        // so a rapid follow-up burst groups into one fresh top-level card (no thread_ts, no
+        // reply_broadcast), leaving the earlier open card untouched.
         let fourth = send(&state, &ana, &bob, "m3", "one more thing").await?;
         record(&state, &chat_subscription(&bob), &received(fourth, &ana, "Ana")).await?;
-        assert!(post_next(&state).await?, "a follow-up skips the quiet window");
+        assert!(!post_next(&state).await?, "follow-up burst still waits for the quiet window");
+        let fifth = send(&state, &ana, &bob, "m4", "please hold the merge").await?;
+        record(&state, &chat_subscription(&bob), &received(fifth, &ana, "Ana")).await?;
+        age(&pool, Some(fourth), 50).await?;
+        age(&pool, Some(fifth), 50).await?;
+        assert!(post_next(&state).await?);
+        assert!(!post_next(&state).await?, "the fifth went with the fourth");
         let posted = posts(&calls);
         assert_eq!(posted.len(), 2);
-        assert_eq!(posted[1]["thread_ts"], card.as_str(), "{}", posted[1]);
-        let (ts, detail) = card_of(&pool, fourth).await?;
-        assert_eq!((ts.as_deref(), detail["follow"].clone()), (Some(card.as_str()), json!(true)));
-        let edited = edits(&calls);
-        assert_eq!(edited.len(), 1);
-        assert_eq!(edited[0]["ts"], card.as_str());
-        assert!(edited[0]["blocks"].to_string().contains("+1 more"), "{}", edited[0]);
-        // One message answered elsewhere: the card keeps its look while others wait.
+        assert!(
+            posted[1].get("thread_ts").is_none_or(Value::is_null),
+            "follow-up must post as a fresh top-level card: {}",
+            posted[1]
+        );
+        assert!(
+            posted[1].get("reply_broadcast").is_none(),
+            "follow-up top-level card must not set reply_broadcast: {}",
+            posted[1]
+        );
+        let follow_blocks = posted[1]["blocks"].to_string();
+        assert!(
+            follow_blocks.contains("one more thing")
+                && follow_blocks.contains("please hold the merge"),
+            "{follow_blocks}"
+        );
+        let (follow_card, detail) = card_of(&pool, fourth).await?;
+        let follow_card = follow_card.expect("follow-up card posted");
+        assert_ne!(follow_card, card, "follow-up gets its own top-level card ts");
+        assert!(detail.get("follow").is_none(), "{detail}");
+        assert_eq!(card_of(&pool, fifth).await?.0.as_deref(), Some(follow_card.as_str()));
+        // Earlier card is not edited when the follow-up posts.
+        assert_eq!(edits(&calls).len(), 0);
+        // One message on the first card answered elsewhere: the first card keeps its look while
+        // its other messages wait.
         sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Seen\"}}' WHERE target_id=$1")
             .bind(sent[0]).execute(&pool).await?;
         assert!(show_next(&state).await?);
-        assert_eq!(edits(&calls).len(), 1, "no collapse while the card has open messages");
-        // The last one settles: the card shows the outcome once.
-        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Replied\"}}' WHERE state='open' AND kind='message'")
-            .execute(&pool).await?;
+        assert_eq!(edits(&calls).len(), 0, "no collapse while the card has open messages");
+        // The rest of the first card settles: the first card shows its outcome once, while the
+        // follow-up card stays open.
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Replied\"}}' WHERE state='open' AND kind='message' AND message_ts=$1")
+            .bind(&card).execute(&pool).await?;
+        while show_next(&state).await? {}
+        let edited = edits(&calls);
+        assert_eq!(edited.len(), 1, "{edited:?}");
+        assert_eq!(edited[0]["ts"], card.as_str());
+        let shown = edited[0]["blocks"].to_string();
+        assert!(shown.contains("Ana sent you 3 messages.") && shown.contains("Replied"), "{shown}");
+        // The follow-up card settles independently and shows its own outcome once.
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Seen\"}}' WHERE state='open' AND kind='message' AND message_ts=$1")
+            .bind(&follow_card).execute(&pool).await?;
         while show_next(&state).await? {}
         let edited = edits(&calls);
         assert_eq!(edited.len(), 2, "{edited:?}");
+        assert_eq!(edited[1]["ts"], follow_card.as_str());
         let shown = edited[1]["blocks"].to_string();
-        assert!(shown.contains("Ana sent you 4 messages.") && shown.contains("Replied"), "{shown}");
+        assert!(shown.contains("Ana sent you 2 messages.") && shown.contains("Seen"), "{shown}");
         Ok(())
     })
     .await
@@ -306,20 +347,68 @@ fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
             "thread": {"threadId": thread, "title": "Login"}, "sentAt": format!("2026-11-26T00:00:{n:02}Z")})
     };
     let messages: Vec<Value> = (0..10).map(|n| read(n, "t1")).collect();
-    let (card, link) = group_card(&json!({}), &messages, "https://s", 1);
+    let (card, link) = group_card(&json!({}), &messages, "https://s");
     let quote = card["quote"].as_str().unwrap();
     assert_eq!(quote.lines().count(), CARD_MESSAGES);
     assert!(
         quote.starts_with("note 2\n") && quote.ends_with("note 9"),
         "{quote}"
     );
-    assert_eq!(card["source"], "+3 more");
+    assert_eq!(card["source"], "+2 more");
     // The card opens its newest message, on the thread they share.
     assert_eq!(link, "https://s/#thread=t1&message=m9");
-    // Messages about different threads open Supabuild itself.
-    let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s", 0);
-    assert_eq!(link, "https://s");
+    // Messages about different threads have no single deep link, so no Open in Hamster button.
+    let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s");
+    assert_eq!(link, "");
     assert!(card.get("source").is_none());
+    let blocks = crate::chat::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &link);
+    assert!(!blocks.iter().any(|b| b["type"] == "actions"), "{blocks:?}");
+    // Follow-up or loose messages without a thread also omit the button and show full text.
+    let long_body = format!(
+        "Paragraph one with plenty of context.\n\n{}",
+        "Detailed follow-up sentence. ".repeat(25)
+    );
+    let follow_up = json!({
+        "messageId": "m-follow",
+        "from": {"name": "Ana"},
+        "body": long_body,
+        "sentAt": "2026-11-26T00:05:00Z",
+    });
+    let (follow_card, follow_link) = group_card(&json!({"from": "Ana"}), &[follow_up], "https://s");
+    assert_eq!(follow_link, "");
+    assert_eq!(follow_card["quote"], long_body.trim());
+    let follow_blocks =
+        crate::chat::slack::prompt_card_blocks(&follow_card, Uuid::nil(), &[], &follow_link);
+    assert!(
+        !follow_blocks.iter().any(|b| b["type"] == "actions"),
+        "follow-up card without deep link has no actions block: {follow_blocks:?}"
+    );
+    assert!(
+        !texts(&follow_blocks).contains("…"),
+        "long follow-up renders in full without truncation"
+    );
+    assert!(
+        texts(&follow_blocks).contains("Reply to answer"),
+        "follow-up card keeps Reply to answer footer: {follow_blocks:?}"
+    );
+}
+
+#[test]
+fn message_due_keeps_quiet_window_even_when_an_earlier_card_is_open() {
+    let sql = MESSAGE_DUE.as_str();
+    assert!(
+        !sql.contains("message_ts IS NOT NULL"),
+        "later follow-ups must still respect the rapid burst quiet window: {sql}"
+    );
+    assert!(
+        sql.contains("BURST_QUIET_SECONDS")
+            || sql.contains(&format!("secs=>{BURST_QUIET_SECONDS}")),
+        "quiet window clause must remain intact: {sql}"
+    );
+    assert!(
+        sql.contains(&format!("secs=>{BURST_MAX_SECONDS}")),
+        "2-minute burst cap must remain intact: {sql}"
+    );
 }
 
 #[test]
@@ -483,6 +572,7 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
             direct: true,
             mention: false,
             mentions_other: false,
+            files: Vec::new(),
         };
         let state_of = |message: Uuid| {
             let pool = pool.clone();

@@ -8,6 +8,7 @@ import { ProjectChecks } from './components/ProjectChecks';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -125,6 +126,7 @@ export function AgentConsent() {
           writeSignInAttempt(null);
         }
         setView(data);
+        sendOnboardingEvent('agent_consent_viewed', { route: '/agent-consent' });
       } catch (failure) {
         if (!controller.signal.aborted) setError(userMessage(failure, loadFailure));
       } finally {
@@ -152,6 +154,7 @@ export function AgentConsent() {
   }
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
+    if (!approve) sendOnboardingEvent('agent_consent_cancelled', { route: '/agent-consent' });
     setBusy(true); setError('');
     try {
       const response = await fetch('/oauth/authorize', {

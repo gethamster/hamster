@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, waitingOnNames, documentThreads, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+
+test("waiting on names the viewer as you, first, and nobody as null", () => {
+  const ana = { memberId: "ana", name: "Ana Ruiz" }, ben = { memberId: "ben", name: "Ben Okafor" }, cy = { memberId: "cy", name: "Cy Lee" };
+  assert.equal(waitingOnNames([ana, ben], "ana"), "you and Ben Okafor");
+  assert.equal(waitingOnNames([ben, ana, cy], "ana"), "you, Ben Okafor and Cy Lee");
+  assert.equal(waitingOnNames([ben], "ana"), "Ben Okafor");
+  assert.equal(waitingOnNames([], "ana"), null);
+});
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -62,10 +70,8 @@ test("the Knowledge list offers no historical status, and an old link cannot ask
   assert.deepEqual(knowledgeFilters("#knowledge&standing=historical,accepted").standings, ["accepted"]);
 });
 
-test("a document reads as one kind and standing badge, and Share says what it asks", async () => {
-  const { kindAndStanding, shareWords } = await import("./knowledge.mjs");
-  assert.equal(kindAndStanding("decision", "proposed"), "Decision · Proposed");
-  assert.equal(kindAndStanding(null, "reference"), "Document · Reference");
+test("Share says what it asks", async () => {
+  const { shareWords } = await import("./knowledge.mjs");
   assert.equal(shareWords("proposed", "Ana").done, "Asked Ana to review.");
   assert.equal(shareWords("accepted", "Ana").done, "Shared with Ana.");
 });
@@ -122,4 +128,18 @@ test("the Changes proposed panel says what changed, title first", async () => {
   assert.deepEqual(reasonItems("Amended: Every webhook batches.\n\nAmended: Live run.\n\nTitle: says 8 s."),
     ["Every webhook batches.", "Live run.\n\nTitle: says 8 s."]);
   assert.deepEqual(reasonItems("Title says 8 s."), ["Title says 8 s."]);
+});
+
+test("a document names the threads it came from, with how each contributed", () => {
+  assert.deepEqual(documentThreads([
+    { threadId: "t 1", title: "Openshell storage", role: "proposed" },
+    { threadId: "t2", title: "", role: "revised" },
+    { threadId: "t3", title: "Later", role: "brought" },
+    { title: "no id" },
+  ]), [
+    { threadId: "t 1", title: "Openshell storage", href: "#thread=t%201", note: null },
+    { threadId: "t2", title: "Untitled thread", href: "#thread=t2", note: "revised" },
+    { threadId: "t3", title: "Later", href: "#thread=t3", note: "brought in" },
+  ]);
+  assert.deepEqual(documentThreads(undefined), []);
 });

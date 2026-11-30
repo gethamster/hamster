@@ -295,6 +295,7 @@ async fn transfer(adapter: &SandboxAccess) -> anyhow::Result<()> {
         actor: "actor".into(),
         organization: "org".into(),
         conversation: "conversation".into(),
+        size: Default::default(),
     };
     let target = Authority {
         runtime: Runtime::Docker,
@@ -402,6 +403,7 @@ async fn owner_transfer_quiesces_and_exports_in_one_source_rpc() {
         actor: "actor".into(),
         organization: "org".into(),
         conversation: "conversation".into(),
+        size: Default::default(),
     };
     let target = Authority {
         runtime: Runtime::Docker,
@@ -506,6 +508,7 @@ async fn workspace_preflight_rejects_failed_complete_export_without_quiescence()
                 actor: "actor".into(),
                 organization: "org".into(),
                 conversation: "conversation".into(),
+                size: Default::default(),
             },
             "live-source",
             "source-id",
@@ -557,6 +560,7 @@ async fn target_admission_refusal_drains_admitted_source_before_returning() {
             actor: "actor".into(),
             organization: "org".into(),
             conversation: "conversation".into(),
+            size: Default::default(),
         };
         let target = Authority {
             runtime: Runtime::Docker,
@@ -628,6 +632,7 @@ async fn admitted_import_failure(source_exit: i32) {
             actor: "actor".into(),
             organization: "org".into(),
             conversation: "conversation".into(),
+            size: Default::default(),
         };
         let target = Authority {
             runtime: Runtime::Docker,

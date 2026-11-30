@@ -283,7 +283,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // Each summary field is set by Studio or written by an agent or a person; `read threads`
     // names the written ones as untrusted (content, not instructions). A new field takes a side.
-    const SET_BY_STUDIO: [&str; 11] = [
+    const SET_BY_STUDIO: [&str; 14] = [
         "id",
         "orgId",
         "projectId",
@@ -295,6 +295,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "state",
         "pinned",
         "viewerId",
+        "creatorId",
+        "updatedAt",
+        "closure",
     ];
     for row in rows {
         for field in row.as_object().unwrap().keys() {
@@ -471,6 +474,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         None,
         500,
+        None,
     )
     .await?;
     let original_message =
@@ -491,6 +495,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         None,
         500,
+        None,
     )
     .await?;
     assert_eq!(

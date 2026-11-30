@@ -740,7 +740,7 @@ async function runCell(browser, cell) {
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
     }
-    // An inline card keeps a way into Studio: without Open in Studio in its actions, its title links there.
+    // An inline card keeps a way into Studio: without Open in Hamster in its actions, its title links there.
     if (cell.titleLink) {
       const titles = await frame.locator('.mcp-apps-heading a[href]').evaluateAll(links => links.map(link => link.getAttribute('href')));
       check(titles.length === 1 && titles[0].startsWith(`${origin}/`), `the title doesn't open Studio, and no action does: ${titles.join(', ')}`);
@@ -779,7 +779,7 @@ async function runCell(browser, cell) {
       await studio.first().click();
       await page.waitForFunction(() => document.getElementById('opened-links').textContent.trim().length > 0, null, { timeout: 5_000 }).catch(() => {});
       const links = (await page.locator('#opened-links').textContent()).trim().split('\n').filter(Boolean);
-      check(links.length > 0, 'Open in Studio opened nothing');
+      check(links.length > 0, 'Open in Hamster opened nothing');
       for (const link of links) check(link.startsWith(`${origin}/`), `link off Studio's origin: ${link}`);
     }
     if (cell.expand) {
@@ -857,7 +857,7 @@ function cells({ threadId, haveWorking, live }) {
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
       ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Studio could not start the model call/ },
+      { state: 'failed', result: 'capture-failed.shaped', expectText: /Hamster could not start the model call/ },
       { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [

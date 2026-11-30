@@ -233,12 +233,28 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     if let Err(error) = super::chat::ensure(state).await {
         tracing::warn!(%error, "chat prompt subscriptions not updated this sweep");
     }
+    if let Err(error) = super::thread_list_feed::ensure(state).await {
+        tracing::warn!(%error, "thread-list feed subscriptions not updated this sweep");
+    }
+    crate::chat::thread_list::retry_pending(state).await;
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
         match sweep_grant(state, grant, group, now).await {
             Ok(outgoing) => {
                 for event in outgoing {
+                    // The thread-list mirror has its own subscription (`chat-thread-list`).
+                    // Routing only it to `thread_list::project` stops per-member DM/webhook
+                    // subscriptions from re-projecting actor-personalized copies of the same
+                    // event (e.g. both "Asked a teammate" and "Needs your answer").
+                    if event.subscription.origin == super::thread_list_feed::ORIGIN {
+                        if let Err(error) =
+                            crate::chat::thread_list::project(state, &event.body).await
+                        {
+                            tracing::warn!(%error, "thread list did not get the bridge event");
+                        }
+                        continue;
+                    }
                     if let Err(error) =
                         crate::chat::worker::post_bridge_event(state, &event.body).await
                     {
@@ -256,12 +272,18 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
                         continue;
                     }
                     // Chat already recorded. Every other origin is masked by this connection's profile.
-                    match super::updates::allows(&state.pool, event.subscription.grant_id, &event.body).await {
+                    match super::updates::allows(
+                        &state.pool,
+                        event.subscription.grant_id,
+                        &event.body,
+                    )
+                    .await
+                    {
                         Ok(true) => {}
                         Ok(false) => continue,
+                        // A profile that cannot be read never drops an event: it is sent.
                         Err(error) => {
-                            tracing::warn!(%error, "notification profile not applied");
-                            continue;
+                            tracing::warn!(%error, "notification profile not read; event sent unfiltered");
                         }
                     }
                     // A receiver that takes batches hears a burst as one call (`super::batch`).
@@ -500,10 +522,25 @@ pub(super) async fn observe<K: Observed>(
             .await?,
             now,
         ),
-        THREAD_UPDATED => paged(
-            store::changed_threads(&pool, &scopes.home, &projects, only, since).await?,
-            now,
-        ),
+        THREAD_UPDATED => {
+            let mut changed =
+                store::changed_threads(&pool, &scopes.home, &projects, only, since).await?;
+            // A rename is not team work. Only the list mirror hears it; other subscribers
+            // keep the delivery events they already had.
+            if subscription.origin == super::thread_list_feed::ORIGIN {
+                let titles = store::changed_thread_titles(
+                    &pool,
+                    &scopes.home,
+                    &projects,
+                    only,
+                    since,
+                    &subscription.id,
+                )
+                .await?;
+                changed = merge_changed(changed, titles);
+            }
+            paged(changed, now)
+        }
         // A message is for its member, not a project: the connection hears messages sent in
         // any project its member reads, and reads each through its home project.
         MESSAGE_UPDATED => paged(
@@ -519,16 +556,28 @@ pub(super) async fn observe<K: Observed>(
         ),
         // Entries on threads the member follows, or addressed to them, never their own.
         THREAD_ACTIVITY => paged(
-            crate::thread_conversation::changed(
-                &pool,
-                scopes.home.org_id,
-                scopes.home.actor_id,
-                &projects,
-                only,
-                since,
-                store::CHANGED_LIMIT as i64,
-            )
-            .await?
+            if subscription.origin == super::thread_list_feed::ORIGIN {
+                crate::thread_conversation::changed_for_mirror(
+                    &pool,
+                    scopes.home.org_id,
+                    &projects,
+                    only,
+                    since,
+                    store::CHANGED_LIMIT as i64,
+                )
+                .await?
+            } else {
+                crate::thread_conversation::changed(
+                    &pool,
+                    scopes.home.org_id,
+                    scopes.home.actor_id,
+                    &projects,
+                    only,
+                    since,
+                    store::CHANGED_LIMIT as i64,
+                )
+                .await?
+            }
             .into_iter()
             .collect(),
             now,
@@ -659,13 +708,20 @@ pub(super) async fn observe<K: Observed>(
         if progress_held(&pool, subscription, resource, &observed, &status, now).await? {
             continue;
         }
-        let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
-        let Some((previous, revision)) =
+        let list_mirror = subscription.origin == super::thread_list_feed::ORIGIN;
+        let mut key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
+        if list_mirror && offer.name == THREAD_UPDATED {
+            key = super::thread_list_feed::with_title(&key, status["title"].as_str().unwrap_or(""));
+        }
+        let Some((previous_raw, revision)) =
             store::swap(&pool, &subscription.id, resource, &key).await?
         else {
             continue;
         };
-        let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
+        let previous: Option<K> = previous_raw
+            .as_deref()
+            .and_then(|p| serde_json::from_str(p).ok());
+        let mut delivered = false;
         for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
             let id = if of.is_empty() {
                 event_id(&subscription.id, resource, revision, change)
@@ -680,30 +736,71 @@ pub(super) async fn observe<K: Observed>(
             // Every path in the payload is relative to this project: `project.path` goes
             // before it, except in the connection's home project, where no prefix is needed.
             data["project"] = scope.project.clone();
-            describe(&subscription.event, change, &mut data, grant.actor_id);
-            if cards {
+            if list_mirror {
+                super::thread_list_feed::describe_mirror(&subscription.event, change, &mut data);
+            } else {
+                describe(&subscription.event, change, &mut data, grant.actor_id);
+            }
+            if cards && !list_mirror {
                 with_card(&subscription.event, &mut data);
             }
-            if offer.name == THREAD_UPDATED {
-                data["studioUrl"] = json!(format!(
-                    "{}/#thread={resource}",
-                    public_origin.trim_end_matches('/')
-                ));
-            } else if offer.name == THREAD_ACTIVITY
-                && let Some(thread) = data["threadId"].as_str()
-            {
-                data["studioUrl"] = json!(format!(
-                    "{}/#thread={thread}",
-                    public_origin.trim_end_matches('/')
-                ));
-            } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
-                data["studioUrl"] = json!(links::document(
-                    &origin,
-                    grant.project_id,
-                    &resource.to_string()
-                ));
+            if !list_mirror {
+                if offer.name == THREAD_UPDATED {
+                    data["studioUrl"] = json!(format!(
+                        "{}/#thread={resource}",
+                        public_origin.trim_end_matches('/')
+                    ));
+                } else if offer.name == THREAD_ACTIVITY
+                    && let Some(thread) = data["threadId"].as_str()
+                {
+                    data["studioUrl"] = json!(format!(
+                        "{}/#thread={thread}",
+                        public_origin.trim_end_matches('/')
+                    ));
+                } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
+                    let thread_info = match crate::thread_conversation::document_thread_summary(
+                        &scope.state,
+                        grant.actor_id,
+                        grant.org_id,
+                        resource,
+                    )
+                    .await
+                    {
+                        Ok(info) => info,
+                        Err(error) => {
+                            tracing::debug!(%resource, %error, "decision thread lookup skipped");
+                            None
+                        }
+                    };
+                    if let Some((thread_id, thread_title)) = thread_info {
+                        let thread_id_str = thread_id.to_string();
+                        data["thread"] = json!({
+                            "threadId": thread_id_str,
+                            "title": thread_title,
+                            "studioUrl": links::thread(&origin, &thread_id_str),
+                        });
+                        if let Some(untrusted) = data["untrusted"].as_array_mut() {
+                            if !untrusted.iter().any(|field| field == "thread") {
+                                untrusted.push(json!("thread"));
+                            }
+                        } else {
+                            data["untrusted"] = json!(["thread"]);
+                        }
+                        data["studioUrl"] = json!(links::thread_document(
+                            &origin,
+                            &thread_id_str,
+                            &resource.to_string()
+                        ));
+                    } else {
+                        data["studioUrl"] = json!(links::document(
+                            &origin,
+                            grant.project_id,
+                            &resource.to_string()
+                        ));
+                    }
+                }
+                finish_summary(&mut data);
             }
-            finish_summary(&mut data);
             let body = json!({
                 "eventId": id,
                 "name": subscription.event,
@@ -722,6 +819,35 @@ pub(super) async fn observe<K: Observed>(
             } else {
                 outgoing.push(event);
             }
+            delivered = true;
+        }
+        // A title change edits the list parent and is not a delivery event. describe() would
+        // call an unknown change a failure, so this notice carries no status sentence.
+        if !delivered
+            && list_mirror
+            && offer.name == THREAD_UPDATED
+            && super::thread_list_feed::title_renamed(
+                previous_raw.as_deref(),
+                status["title"].as_str().unwrap_or(""),
+            )
+        {
+            let mut data = thread_payload("title", &status);
+            data["summary"] = json!("");
+            data["project"] = scope.project.clone();
+            let id = event_id(&subscription.id, resource, revision, "title");
+            let body = json!({
+                "eventId": id,
+                "name": subscription.event,
+                "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "data": data,
+                "cursor": null,
+            })
+            .to_string();
+            outgoing.push(Outgoing {
+                subscription: subscription.clone(),
+                id,
+                body,
+            });
         }
     }
     for (_, messages) in waited {
@@ -806,6 +932,28 @@ async fn start_from(
         .into_iter()
         .filter(|project| !waiting.contains(project))
         .collect())
+}
+
+/// One row per thread, oldest change first, at most [`store::CHANGED_LIMIT`].
+fn merge_changed(
+    mut changed: Vec<store::Changed>,
+    more: Vec<store::Changed>,
+) -> Vec<store::Changed> {
+    changed.extend(more);
+    changed.sort_by(|left, right| left.2.cmp(&right.2).then(left.1.cmp(&right.1)));
+    let mut kept: Vec<store::Changed> = Vec::new();
+    for item in changed {
+        if let Some(existing) = kept.iter_mut().find(|(_, id, _)| *id == item.1) {
+            if item.2 >= existing.2 {
+                *existing = item;
+            }
+        } else {
+            kept.push(item);
+        }
+    }
+    kept.sort_by_key(|(_, _, at)| *at);
+    kept.truncate(store::CHANGED_LIMIT);
+    kept
 }
 
 /// The changed resources, each still to be read, and where the next sweep continues: `now`,

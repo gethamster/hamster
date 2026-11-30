@@ -7,10 +7,11 @@ import { runAction } from '../run-action';
  * A value in monospace that copies on click. A `secret` shows dots until a copy fails, and then
  * shows itself so the person can select it.
  */
-export function CopyValue({ value, label, secret = false, disabled = false, toastId, displayValue }: {
+export function CopyValue({ value, label, secret = false, disabled = false, toastId, displayValue, onCopy }: {
   value: string; label: string; secret?: boolean; disabled?: boolean; toastId: string;
   /** A copy command beside an already visible preview can name its action instead of repeating the value. */
   displayValue?: string;
+  onCopy?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [shown, setShown] = useState(!secret);
@@ -22,7 +23,7 @@ export function CopyValue({ value, label, secret = false, disabled = false, toas
       toastId,
       describe: () => { setShown(true); setFallback(true); return `Studio cannot copy the ${label.toLowerCase()}. Select it and copy it.`; },
     });
-    if (outcome === 'ok') setCopied(true);
+    if (outcome === 'ok') { setCopied(true); onCopy?.(); }
   }
   return <><Button variant="outline" size="sm" className="w-fit min-w-0 max-w-full justify-start gap-2" disabled={disabled}
     aria-label={copied ? `${label} copied` : `Copy ${label.toLowerCase()}`} title={copied ? 'Copied' : `Copy ${label.toLowerCase()}`} onClick={() => void copy()}>

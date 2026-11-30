@@ -17,6 +17,7 @@ pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
+mod coding_turns;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
@@ -35,7 +36,11 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+pub(crate) mod sandbox_prices;
+mod sandbox_writes;
+pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
+mod stop_grace;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod spend;
@@ -104,11 +109,33 @@ pub(crate) async fn change_merged(
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
+/// The longest task a connected client's `team.start` takes.
+const START_MESSAGE_MAX: usize = 16000;
+/// The longest task Studio builds itself for a thread start (Chief's delegation, an incident's
+/// fix): the request and the accepted guidance bound to it, which grows with the project's
+/// knowledge. Its delivery is a conversation message, so it takes that bound. Chief's delegation
+/// checks its task against it before the thread exists.
+const BUILT_START_MESSAGE_MAX: usize = conversations::MESSAGE_MAX;
+
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.contains('\0'))
         .ok_or_else(|| AppError::Invalid(format!("Provide bounded {key}.")))
+}
+/// The coding agents a member or a request can name, as the delivery agent's `Harness`
+/// names them.
+pub(crate) const CODING_AGENTS: [&str; 3] = ["claude", "codex", "cursor"];
+
+/// `args.codingAgent` when given: one of `CODING_AGENTS`, else a refusal that lists them.
+pub(crate) fn coding_agent(args: &Value) -> AppResult<Option<&str>> {
+    match args.get("codingAgent").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(Value::String(name)) if CODING_AGENTS.contains(&name.as_str()) => Ok(Some(name)),
+        Some(_) => Err(AppError::Invalid(
+            "codingAgent must be claude, codex or cursor.".into(),
+        )),
+    }
 }
 async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) -> AppResult<()> {
     let live = agent_access::active_grant(state, grant.id, grant.project_id).await?;
@@ -265,6 +292,19 @@ fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
     }
     view
 }
+/// The newest sandbox allocation's size and Docker state, with the words people read
+/// ("Large, with Docker"); null when no owner reported them.
+async fn sandbox_shape(state: &AppState, thread: Uuid) -> AppResult<Option<Value>> {
+    let row: Option<(Option<String>, Option<bool>)> = sqlx::query_as("SELECT sandbox_size,sandbox_docker FROM team_delivery_bindings WHERE thread_id=$1 AND (sandbox_size IS NOT NULL OR sandbox_docker IS NOT NULL) ORDER BY generation DESC,created_at DESC LIMIT 1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|(size, docker)| {
+        json!({"size": size, "docker": docker,
+            "words": crate::delivery_settings::sandbox_words(size.as_deref(), docker)})
+    }))
+}
+
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -286,13 +326,14 @@ pub(crate) async fn status_with(
     // previewHeld: a member's preview use defers the runtime's asked suspension, so a
     // "suspending" observation is not yet pausing.
     let work = sqlx::query(&format!(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract FROM team_work WHERE thread_id=$1 AND org_id=$2",
         minion::preview_held()
     ))
     .bind(thread)
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
+    let sandbox = sandbox_shape(state, thread).await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
@@ -412,9 +453,10 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
-    )
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    // On a billed instance, what the thread's models and sandbox time cost so far.
+    add_spend(state, thread, &mut status).await;
+    Ok(status)
 }
 /// The knowledge documents on the thread that `actor` can read, oldest first: what it
 /// published and what members put on it (`knowledge_files/thread.rs`).
@@ -544,7 +586,10 @@ fn mark_named_reviewer(
             change["forReviewer"] = json!(true);
         }
     };
-    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+    if let Some(change) = status
+        .get_mut("sourceChange")
+        .filter(|change| change.is_object())
+    {
         mark(change);
     }
     if let Some(changes) = status
@@ -589,6 +634,8 @@ fn show_changes(
 /// One review request on a thread's branch: its head commit, who asked for the review and
 /// who approved it.
 struct Submitter {
+    /// The submission, which a change names as `submission:<id>`.
+    id: Uuid,
     head: String,
     requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
@@ -606,13 +653,14 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.id,s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
     Ok(rows
         .into_iter()
         .map(|row| Submitter {
+            id: row.get("id"),
             head: row.get("head_sha"),
             requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
@@ -639,10 +687,18 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
 /// "no edits" beside a merged change and cannot tell where the merge came from.
 fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
     for change in changes {
-        let Some(submission) = change["headSha"]
+        // A frozen change is its own submission; two changes can share a commit. The thread's
+        // live branch names none, and reads as its newest submission of that head.
+        let own = change["id"]
             .as_str()
-            .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
-        else {
+            .and_then(|id| id.strip_prefix("submission:"))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .and_then(|id| submissions.iter().find(|s| s.id == id));
+        let Some(submission) = own.or_else(|| {
+            change["headSha"]
+                .as_str()
+                .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
+        }) else {
             continue;
         };
         if let Some(id) = submission.requested_by_id {
@@ -686,7 +742,15 @@ pub(crate) async fn external(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    admit_external(state, grant, operation, args)
+    admit_external(state, grant, operation, args, START_MESSAGE_MAX)
+        .await
+        .map_err(busy)
+}
+
+/// Starts a thread's work with a task Studio built from accepted guidance, as `external` does
+/// for a client's `team.start`, under [`BUILT_START_MESSAGE_MAX`].
+async fn start_built(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    admit_external(state, grant, "team.start", args, BUILT_START_MESSAGE_MAX)
         .await
         .map_err(busy)
 }
@@ -696,6 +760,7 @@ async fn admit_external(
     grant: &Grant,
     operation: &str,
     args: &Value,
+    start_message_max: usize,
 ) -> AppResult<Value> {
     let thread = id(args, "threadId")?;
     let permission = match operation {
@@ -791,7 +856,7 @@ async fn admit_external(
     // Conversation creation owns a separate transaction. Never invoke it while
     // holding the organization's authorization lock in this admission transaction.
     let conversation = if operation == "team.start" {
-        text(args, "message", 16000)?;
+        text(args, "message", start_message_max)?;
         state
             .authz
             .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -839,7 +904,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        let message = text(args, "message", 16000)?;
+        let message = text(args, "message", start_message_max)?;
         let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
         if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
@@ -1179,6 +1244,7 @@ pub(crate) async fn member_stop(
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     // The organization's authorization lock comes before the thread's, as for a client.
@@ -1190,7 +1256,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread, None).await?;
+    stop_in_tx(&mut tx, actor, thread, reason).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1207,12 +1273,14 @@ async fn stop_in_tx(
     thread: Uuid,
     reason: Option<&str>,
 ) -> AppResult<()> {
-    let lifecycle: String =
+    let lifecycle: Option<String> =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
             .bind(thread)
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+            .await?;
+    let Some(lifecycle) = lifecycle else {
+        return stop_workless(tx, actor, thread, reason).await;
+    };
     match lifecycle.as_str() {
         "stopped" => return Ok(()),
         "completed" => {
@@ -1225,6 +1293,26 @@ async fn stop_in_tx(
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
     let ending = Ending::Stopped { by: actor, reason };
     end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Stops a thread that was created but never given a work record: no delivery sandbox, no
+/// conversation, no work. There is nothing to end, so the stop closes the thread as dropped
+/// (`workspace::lifecycle::close_workless_in_tx`), with who stopped it and why. The same stop
+/// twice records it once. A thread with a legacy Run keeps its own stop.
+async fn stop_workless(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+    reason: Option<&str>,
+) -> AppResult<()> {
+    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1) OR NOT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND kind='thread')")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    if legacy {
+        return Err(AppError::NotFound);
+    }
+    crate::workspace::lifecycle::close_workless_in_tx(tx, actor, thread, reason).await
 }
 
 /// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
@@ -1375,6 +1463,7 @@ async fn end_in_tx(
     .bind(thread)
     .execute(&mut **tx)
     .await?;
+    coding_turns::interrupt(&mut **tx, thread, coding_turns::Ended::All).await?;
     sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='stopped' WHERE thread_id=$1 AND state='active'")
         .bind(thread)
         .execute(&mut **tx)
@@ -1600,6 +1689,11 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.submit"
                     | "team.delivery_screenshot"
                     | "team.media"
+                    | "team.comment"
+                    | "team.knowledge"
+                    | "team.knowledge.used"
+                    | "team.knowledge.read"
+                    | "team.knowledge.search"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1648,6 +1742,11 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.delivery_screenshot"
                 | "team.media"
                 | "team.pickup"
+                | "team.comment"
+                | "team.knowledge"
+                | "team.knowledge.used"
+                | "team.knowledge.read"
+                | "team.knowledge.search"
                 | "terminology.check"
         )
     });
@@ -1716,6 +1815,29 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
     }
+    // The coding session's own words on its thread: outside the thread lock, under the
+    // member's live rights (`sandbox_writes`).
+    if operation == "team.comment" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::comment(state, &current, thread, &args).await;
+    }
+    if operation == "team.knowledge.used" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::used(state, binding, &args).await;
+    }
+    // Knowledge on demand, at the thread's bound revision under its permissions.
+    if operation == "team.knowledge.read" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::read(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge.search" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::search(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::knowledge(state, &current, thread, &args).await;
+    }
     // Parts run outside the thread lock: they touch only the delivery's own media items.
     if operation == "team.media" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -1767,6 +1889,19 @@ pub(crate) async fn native(
             owner.unwrap_or(Err(AppError::Forbidden)),
         )
         .await?;
+        // The delivery left work for a person (studio-agent-api level 17): the thread closes
+        // out as "More coming, because ..." instead of Done.
+        if let Some(reason) = args["moreComing"].as_str() {
+            crate::workspace::join::finish_in_tx(
+                &mut tx,
+                context.organization_id,
+                context.actor_id,
+                thread,
+                args["operationId"].as_str().unwrap_or("complete"),
+                Some(reason),
+            )
+            .await?;
+        }
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
@@ -2045,7 +2180,7 @@ pub(crate) async fn stop_native(
             operation_id: format!("chief:{conversation}:{op}"),
             expected_version: None,
             action: "stop".into(),
-            payload: json!({}),
+            payload: json!({"reason": stop_reason(args)?}),
         },
     )
     .await?;
@@ -2145,6 +2280,36 @@ pub(crate) async fn delegate(
         ),
         None => None,
     };
+    // Before a new thread opens, a strong overlap pauses the call (decision 144ffc24, rule 4):
+    // nothing is created, and the receipt names the existing thread to join. Chief calls again
+    // with `separate: true` only when the member confirms the work is separate. A replay of an
+    // ask that already started its thread, and new work for a Closed thread, are not paused.
+    let separate = args["separate"].as_bool().unwrap_or(false);
+    if !separate
+        && follows_from.is_none()
+        && let (Some(project), Some(conversation)) = (context.project_id, context.conversation_id)
+        && started_by(&state.pool, context.organization_id, conversation)
+            .await?
+            .is_empty()
+    {
+        let idea = [args["title"].as_str(), args["message"].as_str()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let found = Box::pin(crate::workspace::overlap::check(
+            state,
+            context.actor_id,
+            context.organization_id,
+            project,
+            &idea,
+            None,
+        ))
+        .await;
+        if let Some(paused) = crate::workspace::overlap::paused_receipt(&found) {
+            return Ok(paused);
+        }
+    }
     let mut receipt = delegate_thread(state, context, args).await?;
     if let (Some(from), Some(thread)) = (
         follows_from,
@@ -2175,6 +2340,20 @@ pub(crate) async fn delegate(
             Err(error) => json!({"recorded": false, "reason": error.to_string()}),
         };
     }
+    // The overlap check (decision 144ffc24): the receipt names other threads on the same idea,
+    // and both threads record a first-found overlap so their owners hear of it.
+    if let Some(thread) = receipt["threadId"]
+        .as_str()
+        .and_then(|t| t.parse::<Uuid>().ok())
+    {
+        receipt["overlap"] = Box::pin(crate::workspace::overlap::check_thread(
+            state,
+            context.actor_id,
+            context.organization_id,
+            thread,
+        ))
+        .await;
+    }
     Ok(receipt)
 }
 
@@ -2184,8 +2363,11 @@ async fn delegate_thread(
     args: &Value,
 ) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let op = text(args, "operationId", 128)?;
-    crate::integrations::operations::validate_operation(op)?;
+    // The invocation is the conversation, and Studio owns its operation identity. A key the
+    // model chose varied with its wording and with every retry (a title-derived key, an
+    // incrementing suffix), so each call created a thread; whatever `operationId` it sends
+    // is not read.
+    let op = &invocation_operation(conversation);
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
     // Without scopeId, System drafts the scope from this request (see below).
@@ -2210,6 +2392,7 @@ async fn delegate_thread(
         }
         None => true,
     };
+    let requested_agent = coding_agent(args)?;
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
@@ -2261,25 +2444,50 @@ async fn delegate_thread(
         // Thread work (a minion's conversation) cannot fan out new threads.
         return Err(AppError::Forbidden);
     }
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(
-            json!([title, message, scope, references, start_delivery])
-                .to_string()
-                .as_bytes()
-        )
-    );
-    if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
-        .bind(conversation).bind(op).fetch_optional(&state.pool).await?
-    {
-        if row.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("This delegation operation already started other work.".into()));
+    // Extended only when named, so a request without it keeps its earlier fingerprint.
+    let mut identity = json!([title, message, scope, references, start_delivery]);
+    if let (Some(agent), Some(parts)) = (requested_agent, identity.as_array_mut()) {
+        parts.push(json!(agent));
+    }
+    let fingerprint = format!("{:x}", Sha256::digest(identity.to_string().as_bytes()));
+    // One thread per invocation: a retry, a reworded call or a second dispatch resumes the
+    // thread the invocation already created, whatever it now says. `started_by` also finds a
+    // thread whose create committed but whose start did not finish.
+    let existing = started_by(&state.pool, grant.org_id, conversation)
+        .await?
+        .first()
+        .copied();
+    if let Some(thread) = existing {
+        let delegated = delegated_by(&state.pool, grant.org_id, conversation)
+            .await?
+            .contains(&thread);
+        let has_work = has_work(&state.pool, thread).await?;
+        if delegated || has_work || observed_state(&state.pool, thread).await? == "closed" {
+            return receipt(state, thread, true).await;
         }
-        return receipt(state, row.get("thread_id"), true).await;
+        if !start_delivery {
+            return record_origin(state, &grant, conversation, thread, true).await;
+        }
     }
     if !start_delivery {
-        return record_only(state, &grant, conversation, op, title).await;
+        // A record-only thread has no team_work row, so a named coding agent has nowhere to
+        // live here; it is accepted and not stored, and the receipt omits it.
+        let thread = match existing {
+            Some(thread) => thread,
+            None => create_or_existing(state, &grant, conversation, op, title).await?,
+        };
+        return record_origin(state, &grant, conversation, thread, existing.is_some()).await;
     }
+    // Chief's own value wins; otherwise the one the member's ask carried (`chief.start`).
+    let coding_agent: Option<String> = match requested_agent {
+        Some(agent) => Some(agent.to_owned()),
+        None => {
+            sqlx::query_scalar("SELECT coding_agent FROM agent_conversations WHERE id=$1")
+                .bind(conversation)
+                .fetch_one(&state.pool)
+                .await?
+        }
+    };
     let (binding, work) = scoped_work(
         state,
         &grant,
@@ -2291,6 +2499,70 @@ async fn delegate_thread(
         Channel::Studio,
     )
     .await?;
+    // A start refused after the thread exists leaves a thread with no work and no link to this
+    // conversation: the retry finds it by the invocation's key and starts it (`started_by`).
+    if work.len() > BUILT_START_MESSAGE_MAX {
+        return Err(AppError::Invalid(format!(
+            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
+            work.len()
+        )));
+    }
+    let thread = match existing {
+        Some(thread) => thread,
+        None => create_or_existing(state, &grant, conversation, op, title).await?,
+    };
+    // The thread row is locked by the start, so of two racing starts one writes the work and the
+    // other finds it. A start refused for another request's work is that race, not a failure.
+    if !has_work(&state.pool, thread).await? {
+        let started = start_built(
+            state,
+            &grant,
+            &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        )
+        .await;
+        match started {
+            Ok(_) => {}
+            Err(AppError::Conflict(_)) if has_work(&state.pool, thread).await? => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE team_work SET scope_binding=$2,coding_agent=$3 WHERE thread_id=$1 AND scope_binding IS NULL",
+    )
+    .bind(thread)
+    .bind(&binding)
+    .bind(&coding_agent)
+    .execute(&mut *tx)
+    .await?;
+    // The primary key (conversation_id, operation_id) is the last guard: the call that inserts it
+    // started the thread, any other call is a replay.
+    let recorded = sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?.rows_affected() == 1;
+    tx.commit().await?;
+    receipt(state, thread, !recorded || existing.is_some()).await
+}
+
+async fn has_work(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Creates the invocation's thread under its own key. `commands` is keyed by (organization,
+/// member, operation) and the create commits with the thread in one transaction, so of two
+/// racing calls the second waits on that key and then finds the first's thread; a different title
+/// then makes its claim a Conflict, which returns the thread that exists rather than an error.
+async fn create_or_existing(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    conversation: Uuid,
+    op: &str,
+    title: &str,
+) -> AppResult<Uuid> {
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -2303,27 +2575,82 @@ async fn delegate_thread(
         },
         Some(grant.project_id),
     )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
-    external(
-        state,
-        &grant,
-        "team.start",
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
-    )
-    .await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
-        .bind(thread)
-        .bind(&binding)
-        .execute(&mut *tx)
+    .await;
+    match created {
+        Ok(created) => serde_json::from_value(created["id"].clone()).map_err(|_| {
+            AppError::Unavailable("Studio could not create the thread. Try again.".into())
+        }),
+        Err(AppError::Conflict(message)) => {
+            match started_by(&state.pool, grant.org_id, conversation)
+                .await?
+                .first()
+            {
+                Some(thread) => Ok(*thread),
+                None => Err(AppError::Conflict(message)),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The operation identity of everything one Discovery invocation delegates. It is built from
+/// the invocation alone, so a retry, a reworded call and a re-dispatch share it.
+pub(crate) fn invocation_operation(conversation: Uuid) -> String {
+    format!("invocation-{conversation}")
+}
+
+/// The threads a Discovery invocation (its conversation) delegated to completion, oldest
+/// first: delivery work names it in `team_delegations`, a record-only thread in its
+/// `thread.origin` event. A delegation that returns one of these is a replay.
+async fn delegated_by(pool: &sqlx::PgPool, org: Uuid, conversation: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT thread_id FROM (SELECT thread_id,created_at FROM team_delegations WHERE conversation_id=$1 UNION ALL SELECT resource_id,created_at FROM audit_events WHERE org_id=$2 AND action='thread.origin' AND data->>'conversationId'=$1::text AND resource_id IS NOT NULL) o ORDER BY created_at,thread_id")
+        .bind(conversation).bind(org).fetch_all(pool).await?)
+}
+
+/// Every thread the invocation started, oldest first: those it delegated to completion and
+/// a thread it created whose start did not finish (its create operation is the invocation's
+/// own key). A retry resumes that thread's start rather than creating another.
+pub(crate) async fn started_by(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    let mut threads = Vec::new();
+    for thread in delegated_by(pool, org, conversation).await? {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    let created: Vec<Uuid> = sqlx::query_scalar("SELECT (result->>'id')::uuid FROM commands WHERE org_id=$1 AND operation_id=$2 AND kind='thread_create' AND state='complete' AND result->>'id' IS NOT NULL")
+        .bind(org)
+        .bind(format!("delegate-thread:{}", invocation_operation(conversation)))
+        .fetch_all(pool)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
-    receipt(state, thread, false).await
+    for thread in created {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    Ok(threads)
+}
+
+/// The state Studio observes for a thread the invocation started: `closed` once the thread is
+/// Closed (a stopped delivery or a stop of a thread without work included), else its delivery
+/// work's state, and `record` for a thread that is only the record of its idea.
+pub(crate) async fn observed_state(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<String> {
+    let mut conn = pool.acquire().await?;
+    if crate::workspace::lifecycle::closed_as(&mut conn, thread)
+        .await?
+        .is_some()
+    {
+        return Ok("closed".into());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE((SELECT state FROM team_work WHERE thread_id=$1),'record')",
+    )
+    .bind(thread)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// The accepted scope's knowledge binding and the delivery task bound to it: the steps
@@ -2387,10 +2714,9 @@ async fn scoped_work(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let lessons = lessons_block(&binding["lessons"]);
-    let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+    let mut work = format!(
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there. Every other published document at this revision is listed in INDEX.md there and is not on disk: read or search it with `system-agent knowledge`. Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -2404,6 +2730,11 @@ async fn scoped_work(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
+    // The vocabulary is counted inside the start limit: it takes only the room left.
+    work.push_str(&vocabulary_block(
+        &binding["vocabulary"],
+        START_MESSAGE_MAX.saturating_sub(work.len()),
+    ));
     Ok((binding, work))
 }
 
@@ -2480,10 +2811,9 @@ pub(crate) async fn start_in_thread(
     )
     .await?;
     if !unbound {
-        external(
+        start_built(
             state,
             grant,
-            "team.start",
             &json!({"threadId":thread,"operationId":operation,"message":work}),
         )
         .await?;
@@ -2502,57 +2832,64 @@ pub(crate) async fn start_in_thread(
 /// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
 /// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
 /// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
-async fn record_only(
+async fn record_origin(
     state: &AppState,
     grant: &agent_access::Grant,
     conversation: Uuid,
-    op: &str,
-    title: &str,
+    thread: Uuid,
+    replayed: bool,
 ) -> AppResult<Value> {
-    let created = crate::workspace::create_thread_in_context(
-        state,
-        grant.actor_id,
-        crate::workspace::CreateThread {
-            org_id: grant.org_id,
-            project_id: Some(grant.project_id),
-            idea: title.into(),
-            operation_id: format!("delegate-thread:{op}"),
-            attachment_ids: vec![],
-        },
-        Some(grant.project_id),
-    )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
-    // Once per thread: a retry returns the same thread and records nothing more.
+    // Serialize concurrent record-only calls so they cannot both record the origin.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(thread)
         .bind(json!({"conversationId": conversation}))
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
-    receipt(state, thread, false).await
+    tx.commit().await?;
+    receipt(state, thread, replayed).await
 }
+
+/// What a replayed receipt tells Chief, so the person hears of it and a second, different request
+/// in the same ask is not dropped without a word.
+const REPLAY_NOTE: &str = "This ask already started this thread, so this call started nothing new. Tell the person this thread already covers their ask and give them its link; if this call carried a different request, say it was not started and that a different request needs its own ask.";
 
 /// A delegation receipt names the thread, its Studio link and its binding; the thread's
 /// progress is read separately with team.get and is not a source of this conversation.
 /// The link is here so Chief cites a real one: without it a model composes its own.
 async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
-    let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await?;
+    let row =
+        sqlx::query("SELECT state,scope_binding,coding_agent FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?;
+    let record_state = observed_state(&state.pool, thread).await?;
     let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
-    Ok(match row {
-        Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
-            "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
-            "startDelivery":true,"replayed":replayed}),
+    let mut receipt = match row {
+        Some(row) => {
+            let mut receipt = json!({"threadId":thread,"state":row.get::<String,_>("state"),
+                "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
+                "startDelivery":true,"replayed":replayed});
+            // Echoed so a caller can tell an older Studio that ignored the argument.
+            if let Some(agent) = row.get::<Option<String>, _>("coding_agent") {
+                receipt["codingAgent"] = json!(agent);
+            }
+            receipt
+        }
         // A thread opened as a record only has no delivery work.
-        None => json!({"threadId":thread,"state":"record","studioUrl":studio_url,
+        None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
-    })
+    };
+    if replayed {
+        receipt["note"] = json!(REPLAY_NOTE);
+    }
+    Ok(receipt)
 }
 
 /// Only System inserts this argument after verifying the binding header.
@@ -3069,6 +3406,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     if let Err(error) = minion::reconcile_one(state).await {
         tracing::warn!(%error, "Thread minion quiescence pending");
     }
+    // A sandbox asked to stop long ago that is still allocated is stopped now.
+    if let Err(error) = stop_grace::sweep(state).await {
+        tracing::warn!(%error, "Overdue delivery sandbox stops could not be swept");
+    }
     // A sleeping thread environment is not contacted; its stored state is authoritative.
     let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
@@ -3322,6 +3663,19 @@ pub(crate) fn observed_failure(history: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The delegation identity comes from the invocation alone: no wording, retry or
+    /// model-chosen key changes it, and two invocations never share one.
+    #[test]
+    fn delegation_operation_is_stable_per_invocation() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(invocation_operation(first), invocation_operation(first));
+        assert_ne!(invocation_operation(first), invocation_operation(second));
+        assert!(
+            crate::integrations::operations::validate_operation(&invocation_operation(first))
+                .is_ok()
+        );
+    }
+
     /// Foundry, 11 November 2026: a member pushed commits to a thread's branch and approved
     /// their own review. The thread said "no edits" and its status showed a merged change
     /// with no name on it.
@@ -3332,6 +3686,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let submissions = [
             Submitter {
+                id: Uuid::nil(),
                 head: "542a63f8".into(),
                 requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
@@ -3345,6 +3700,7 @@ mod tests {
                 rejected_by: None,
             },
             Submitter {
+                id: Uuid::nil(),
                 head: "6f795290".into(),
                 requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
@@ -3373,6 +3729,44 @@ mod tests {
         assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
+    /// Local run, 30 November 2026: two changes raised on one thread at the same commit, one
+    /// approved and the other recorded merged by itself, both read as the newer one on the
+    /// thread page: its title, description and approver. Each change reads as its own submission.
+    #[test]
+    fn two_changes_at_one_commit_keep_their_own_names() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-30T09:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let submitter = |id: Uuid, subject: &str, approved_by: Option<&str>| Submitter {
+            id,
+            head: "35c83cb6".into(),
+            requested_by_id: None,
+            requested_by: Some("Priya".into()),
+            approved_by: approved_by.map(str::to_owned),
+            approved_at: approved_by.map(|_| at),
+            subject: Some(subject.into()),
+            description: Some(format!("{subject}.")),
+            raised_at: at,
+            updated_at: at,
+            rejected_at: None,
+            rejected_by: None,
+        };
+        let (first, again) = (Uuid::new_v4(), Uuid::new_v4());
+        let submissions = [
+            submitter(first, "Count items in a saved cart", None),
+            submitter(again, "Count items in a saved cart (again)", Some("Lena")),
+        ];
+        let mut changes = vec![
+            json!({"id":format!("submission:{first}"),"headSha":"35c83cb6","state":"merged"}),
+            json!({"id":format!("submission:{again}"),"headSha":"35c83cb6","state":"merged"}),
+        ];
+        attribute(&mut changes, &submissions);
+        assert_eq!(changes[0]["subject"], "Count items in a saved cart");
+        assert_eq!(changes[0]["description"], "Count items in a saved cart.");
+        assert!(changes[0].get("approvedBy").is_none(), "{}", changes[0]);
+        assert_eq!(changes[1]["subject"], "Count items in a saved cart (again)");
+        assert_eq!(changes[1]["approvedBy"], "Lena");
     }
     /// Grok Run, 13 November 2026: a thread's delivery opened pull request #109 and never
     /// completed, so no summary linked it. For fifteen minutes the thread's `pullRequest` was
@@ -3619,7 +4013,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
@@ -3733,6 +4127,7 @@ mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;
+pub mod knowledge_fetches;
 #[cfg(test)]
 mod merge_race_tests;
 pub mod minion;
@@ -3772,8 +4167,55 @@ pub(crate) fn lessons_block(lessons: &Value) -> String {
     )
 }
 
-fn vocabulary_block(terms: &Value) -> String {
-    let lines: Vec<String> = terms
+/// How much of each term a vocabulary block line says, most first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermDetail {
+    Full,
+    NoInstruction,
+    Names,
+}
+
+/// The delegation's vocabulary block in at most `budget` bytes: it drops instructions, then
+/// relations, then the last terms (saying how many) before it would pass the budget.
+fn vocabulary_block(terms: &Value, budget: usize) -> String {
+    const HEADER: &str = "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n";
+    let mut lines = Vec::new();
+    for detail in [
+        TermDetail::Full,
+        TermDetail::NoInstruction,
+        TermDetail::Names,
+    ] {
+        lines = vocabulary_lines(terms, detail);
+        if lines.is_empty() {
+            return String::new();
+        }
+        let size = HEADER.len() + lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        if size <= budget {
+            return format!("{HEADER}{}", lines.join("\n"));
+        }
+    }
+    let total = lines.len();
+    let mut kept = Vec::new();
+    let mut size = HEADER.len() + 120;
+    for line in lines {
+        if size + line.len() + 1 > budget {
+            break;
+        }
+        size += line.len() + 1;
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    let more = total - kept.len();
+    format!(
+        "{HEADER}{}\n- and {more} more terms: read them in the vocabulary folder of the knowledge tree.",
+        kept.join("\n")
+    )
+}
+
+fn vocabulary_lines(terms: &Value, detail: TermDetail) -> Vec<String> {
+    terms
         .as_array()
         .into_iter()
         .flatten()
@@ -3812,25 +4254,75 @@ fn vocabulary_block(terms: &Value) -> String {
                     anchors.join(", ").replace('"', "")
                 ));
             }
+            // Relations within the project only; they never carry rules.
+            let relations = match detail {
+                TermDetail::Names => None,
+                _ => term["relations"].as_array(),
+            };
+            for relation in relations.into_iter().flatten() {
+                if let (Some(says), Some(other)) =
+                    (relation["says"].as_str(), relation["preferred"].as_str())
+                {
+                    line.push_str(&format!("; {says} {other}"));
+                }
+            }
+            if let Some(instruction) = term["instruction"]
+                .as_str()
+                .filter(|_| detail == TermDetail::Full)
+            {
+                line.push_str(&format!("; when writing about it: {instruction}"));
+            }
             Some(line)
         })
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
-        lines.join("\n")
-    )
+        .collect()
 }
 
 #[cfg(test)]
 #[test]
 fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
-    let block = vocabulary_block(&serde_json::json!([{
-        "path":"vocabulary/pitch.md","fileId":"f1",
-        "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
-    }]));
+    let block = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/pitch.md","fileId":"f1",
+            "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
+        }]),
+        START_MESSAGE_MAX,
+    );
     assert!(block.contains("- Pitch (vocabulary/pitch.md, file \"f1\"); also called \"spec\"; never say \"brief\"; lives in table:pitches"));
-    assert_eq!(vocabulary_block(&serde_json::Value::Null), "");
+    assert_eq!(
+        vocabulary_block(&serde_json::Value::Null, START_MESSAGE_MAX),
+        ""
+    );
+    let related = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/release.md","fileId":"f2",
+            "term":{"preferred":"Release","relations":[
+                {"rel":"part_of","says":"part of","termId":"t1","preferred":"Release lane"},
+                {"rel":"same_as_in","says":"the same as","termId":"t2","project":"p2"}],
+                "instruction":"Name the version it ships."}
+        }]),
+        START_MESSAGE_MAX,
+    );
+    assert!(related.contains("- Release (vocabulary/release.md, file \"f2\"); part of Release lane; when writing about it: Name the version it ships."), "{related}");
+    // 32 terms with long instructions never push the task past its limit: instructions go
+    // first, then relations, then the last terms.
+    let many = serde_json::Value::Array(
+        (0..32)
+            .map(|i| {
+                serde_json::json!({"path":format!("vocabulary/t{i}.md"),"fileId":format!("f{i}"),
+                "term":{"preferred":format!("Term {i}"),"aliases":["one","two"],
+                    "relations":[{"says":"part of","preferred":"Release lane"}],
+                    "instruction":"x".repeat(300)}})
+            })
+            .collect(),
+    );
+    let roomy = vocabulary_block(&many, START_MESSAGE_MAX);
+    assert!(roomy.len() <= START_MESSAGE_MAX && roomy.contains("when writing about it"));
+    let tight = vocabulary_block(&many, 3000);
+    assert!(tight.len() <= 3000, "{}", tight.len());
+    assert!(!tight.contains("when writing about it") && !tight.contains("part of"));
+    let tiny = vocabulary_block(&many, 1200);
+    assert!(
+        tiny.len() <= 1200 && tiny.contains("more terms: read them"),
+        "{tiny}"
+    );
 }

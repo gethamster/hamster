@@ -68,6 +68,32 @@ async fn member(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> anyh
     Ok(Member { context, grant })
 }
 
+/// Another Discovery invocation of the same member: its own Chief conversation.
+async fn invocation(state: &AppState, who: &Member, key: &str) -> anyhow::Result<Member> {
+    let mut context = who.context.clone();
+    context.conversation_id = Some(
+        conversations::ensure_isolated(
+            state,
+            who.grant.actor_id,
+            who.grant.org_id,
+            None,
+            Some(who.grant.project_id),
+            &format!("{key}:{}", who.grant.actor_id),
+        )
+        .await?,
+    );
+    Ok(Member {
+        context,
+        grant: Grant {
+            id: who.grant.id,
+            actor_id: who.grant.actor_id,
+            org_id: who.grant.org_id,
+            project_id: who.grant.project_id,
+            client_id: who.grant.client_id.clone(),
+        },
+    })
+}
+
 /// A member's Chief conversation started in Studio's browser: no session grant.
 async fn browser_chief(
     state: &AppState,
@@ -330,11 +356,80 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let after = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(after.revision, snapshot.revision);
     assert_eq!(scopes(&after.files), 1);
-    // The same operation with another request is refused, not a second thread.
-    let mut changed = request.clone();
-    changed["message"] = json!("Something else entirely.");
-    let reused = delegate_as(&state, &approver, changed).await;
-    assert!(matches!(reused, Err(AppError::Conflict(_))), "{reused:?}");
+    // One thread per invocation: a retry that rewords the request and carries another
+    // operation ID (what a model does) returns the thread again and starts nothing.
+    let conversation = approver
+        .context
+        .conversation_id
+        .expect("Chief conversation");
+    let mut reworded = request.clone();
+    reworded["operationId"] = json!("readme-section-2");
+    reworded["title"] = json!("Add a README paragraph about the project");
+    reworded["message"] = json!("Something else entirely.");
+    let thread_count = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resources WHERE kind='thread'")
+            .fetch_one(&pool)
+            .await
+    };
+    let threads_before = thread_count(pool.clone()).await?;
+    let again = delegate_as(&state, &approver, reworded).await?;
+    assert_eq!(again["threadId"], json!(thread), "{again}");
+    assert_eq!(again["studioUrl"], started["studioUrl"], "{again}");
+    assert_eq!(again["replayed"], json!(true));
+    // Delivery work keeps the thread's own conversation, not Chief's: count the threads
+    // and the delegations the invocation recorded instead.
+    assert_eq!(thread_count(pool.clone()).await?, threads_before);
+    let delegations: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM team_delegations WHERE conversation_id=$1")
+            .bind(conversation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(delegations, 1);
+    let after = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
+    assert_eq!(after.revision, snapshot.revision);
+    // The invocation's receipt lists what it started, with its link and observed state.
+    let listed = crate::integrations::external_agents::observed_threads(
+        &state,
+        org,
+        conversation,
+        &[],
+        state.config.origin(),
+    )
+    .await?;
+    let work_state: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        listed,
+        vec![json!({
+            "threadId": thread,
+            "state": work_state,
+            "studioUrl": format!("{}/#thread={thread}", state.config.origin()),
+        })]
+    );
+
+    // A coding agent: an unknown name is refused; a thread without one stores none and
+    // reports the member's preference separately.
+    let mut bad = request.clone();
+    bad["operationId"] = json!("bad-agent");
+    bad["codingAgent"] = json!("native");
+    let refused = delegate_as(&state, &approver, bad).await;
+    assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+    assert!(started.get("codingAgent").is_none(), "{started}");
+    let plain = status(&state, owner, org, thread).await?;
+    assert_eq!(plain["codingAgent"], Value::Null, "{plain}");
+    assert_eq!(plain["preferredCodingAgent"], Value::Null, "{plain}");
+    sqlx::query("UPDATE users SET preferred_coding_agent='claude' WHERE id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    let preferred = status(&state, owner, org, thread).await?;
+    assert_eq!(
+        preferred["preferredCodingAgent"],
+        json!("claude"),
+        "{preferred}"
+    );
 
     // A member without approve: the scope stays proposed and no thread starts.
     let threads = |pool: PgPool| async move {
@@ -375,7 +470,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Deliver it.",
         "scopeId": drafted.0,
     });
-    let refused = delegate_as(&state, &approver, others).await;
+    let other_request = invocation(&state, &approver, "other-scope").await?;
+    let refused = delegate_as(&state, &other_request, others).await;
     let Err(AppError::Conflict(message)) = refused else {
         anyhow::bail!("expected an unaccepted-scope conflict, got {refused:?}");
     };
@@ -413,13 +509,47 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         &storage,
     )
     .await?;
-    let deliver = json!({
+    // Chief's explicit coding agent is stored, echoed, replays on the same invocation and
+    // beats the one its conversation carries from the ask.
+    let second = invocation(&state, &approver, "second-invocation").await?;
+    let second_conversation = second.context.conversation_id.expect("Chief conversation");
+    sqlx::query("UPDATE agent_conversations SET coding_agent='cursor' WHERE id=$1")
+        .bind(second_conversation)
+        .execute(&pool)
+        .await?;
+    let mut deliver = json!({
         "operationId": "deliver-own-scope",
         "title": "Document the release steps",
         "message": "Deliver the scope.",
         "scopeId": own_scope,
+        "codingAgent": "codex",
     });
-    let started = delegate_as(&state, &approver, deliver).await?;
+    // A new invocation (its own conversation) starts its own thread.
+    let started = delegate_as(&state, &second, deliver.clone()).await?;
+    assert_ne!(started["threadId"], json!(thread), "{started}");
+    assert_eq!(started["codingAgent"], json!("codex"), "{started}");
+    let chosen: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let seen = super::status(&state, owner, org, chosen).await?;
+    assert_eq!(seen["codingAgent"], json!("codex"), "{seen}");
+    assert_eq!(seen["preferredCodingAgent"], json!("claude"), "{seen}");
+    let again = delegate_as(&state, &second, deliver.clone()).await?;
+    assert_eq!(again["threadId"], json!(chosen), "{again}");
+    assert_eq!(again["replayed"], json!(true));
+    assert_eq!(again["codingAgent"], json!("codex"), "{again}");
+    // Without Chief's own value, a new invocation inherits its conversation's coding agent.
+    let third = invocation(&state, &approver, "third-invocation").await?;
+    let third_conversation = third.context.conversation_id.expect("Chief conversation");
+    sqlx::query("UPDATE agent_conversations SET coding_agent='cursor' WHERE id=$1")
+        .bind(third_conversation)
+        .execute(&pool)
+        .await?;
+    deliver["operationId"] = json!("inherit-agent");
+    deliver
+        .as_object_mut()
+        .expect("object")
+        .remove("codingAgent");
+    let inherited = delegate_as(&state, &third, deliver).await?;
+    assert_eq!(inherited["codingAgent"], json!("cursor"), "{inherited}");
     assert_eq!(
         started["scopeBinding"]["scope"]["fileId"],
         json!(own_scope),
@@ -435,6 +565,148 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         receipts[0]["channel"],
         knowledge_files::acceptance::Channel::Studio.as_str(),
         "{receipts}"
+    );
+
+    // A task Studio built past a client's 16,000-byte bound starts its thread, the ask's replay
+    // returns that same thread, and the dispatcher sends the task to the thread's agent. One
+    // longer than a conversation message is refused before any thread exists.
+    let read = knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.read",
+        &json!({}),
+        &storage,
+    )
+    .await?;
+    let long_scope = Uuid::new_v4();
+    let references: Vec<Uuid> = (0..knowledge_bundle::MAX_REFERENCES)
+        .map(|_| Uuid::new_v4())
+        .collect();
+    let longer_scope = Uuid::new_v4();
+    let long_references: Vec<Uuid> = (0..knowledge_bundle::MAX_REFERENCES)
+        .map(|_| Uuid::new_v4())
+        .collect();
+    let mut files: Vec<Value> = read["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| json!({"id":f["id"],"path":f["path"],"content":f["content"]}))
+        .collect();
+    files.push(json!({
+        "id": long_scope,
+        "path": "scopes/run-the-studio-tests-in-a-sandbox.md",
+        "content": "---\ntype: Scope\ntitle: Run the Studio tests in a sandbox\nsupabuild:\n  status: proposed\n---\nThe Studio tests run in a delivery sandbox.\n",
+    }));
+    for (n, id) in references.iter().enumerate() {
+        files.push(json!({
+            "id": id,
+            "path": format!("notes/{}-{n}.md", "studio-test-evidence".repeat(10)),
+            "content": format!("---\ntype: Note\ntitle: Studio test evidence {n}\n---\nEvidence {n}.\n"),
+        }));
+    }
+    files.push(json!({
+        "id": longer_scope,
+        "path": "scopes/run-the-studio-tests-in-a-sandbox-again.md",
+        "content": format!("---\ntype: Scope\ntitle: {}\nsupabuild:\n  status: proposed\n---\nThe Studio tests run in a delivery sandbox.\n", "Run the Studio tests in a sandbox ".repeat(500)),
+    }));
+    for (n, id) in long_references.iter().enumerate() {
+        files.push(json!({
+            "id": id,
+            "path": format!("notes/{}-{n}.md", "long-studio-evidence".repeat(24)),
+            "content": format!("---\ntype: Note\ntitle: {} {n}\n---\nEvidence {n}.\n", "Long studio evidence".repeat(50)),
+        }));
+    }
+    knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.publish",
+        &json!({"operationId":"long-scope","expectedRevision":read["revision"],"files":files}),
+        &storage,
+    )
+    .await?;
+    let ask_with = |operation: &str, message: String, scope: Uuid, references: &[Uuid]| {
+        json!({
+            "operationId": operation,
+            "title": "Run the Studio tests in a sandbox",
+            "message": message,
+            "scopeId": scope,
+            "references": references,
+        })
+    };
+    let ask =
+        |operation: &str, message: String| ask_with(operation, message, long_scope, &references);
+    let all_threads = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resources WHERE kind='thread'")
+            .fetch_one(&pool)
+            .await
+    };
+    let before = all_threads(pool.clone()).await?;
+    let long = ask("studio-tests", "m".repeat(12000));
+    let long_request = invocation(&state, &approver, "long-request").await?;
+    let started = delegate_as(&state, &long_request, long.clone()).await?;
+    let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let task: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(task.len() > START_MESSAGE_MAX, "{}", task.len());
+    let replay = delegate_as(&state, &long_request, long).await?;
+    assert_eq!(replay["threadId"], started["threadId"], "{replay}");
+    assert_eq!(replay["replayed"], json!(true));
+    assert_eq!(all_threads(pool.clone()).await?, before + 1);
+    let over_request = invocation(&state, &approver, "over-request").await?;
+    let over = delegate_as(
+        &state,
+        &over_request,
+        ask_with(
+            "studio-tests-over",
+            "m".repeat(12000),
+            longer_scope,
+            &long_references,
+        ),
+    )
+    .await;
+    let Err(AppError::Invalid(message)) = over else {
+        anyhow::bail!("expected a task too long to start, got {over:?}");
+    };
+    assert!(message.contains("No thread was started"), "{message}");
+    assert_eq!(all_threads(pool.clone()).await?, before + 1);
+
+    let harness = crate::integrations::conversations::fake_harness::Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let sandbox = Uuid::new_v4().to_string();
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=1,sandbox_id=$2,sandbox_name='test' WHERE thread_id=$1")
+        .bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'test',$4)")
+        .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    let held: Vec<Uuid> = sqlx::query_scalar("UPDATE team_deliveries SET next_attempt_at=next_attempt_at+interval '1 day' WHERE state='queued' AND thread_id<>$1 RETURNING id")
+        .bind(thread).fetch_all(&pool).await?;
+    let dispatched = dispatch_one(&state).await;
+    sqlx::query("UPDATE team_deliveries SET next_attempt_at=next_attempt_at-interval '1 day' WHERE id=ANY($1)")
+        .bind(&held).execute(&pool).await?;
+    server.abort();
+    drop(environment);
+    assert!(dispatched?);
+    let sent: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(sent, "delivered");
+    assert!(
+        harness
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body["message"] == json!(task)),
+        "the agent never received the task"
     );
 
     // Who wrote a scope's current text comes from the project's latest 100 publications.
@@ -493,7 +765,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Deliver the scope.",
         "scopeId": old_scope,
     });
-    let declined = delegate_as(&state, &approver, deliver_old).await;
+    let old_request = invocation(&state, &approver, "old-request").await?;
+    let declined = delegate_as(&state, &old_request, deliver_old).await;
     let Err(AppError::Conflict(message)) = declined else {
         anyhow::bail!("expected the window-edge scope to stay proposed, got {declined:?}");
     };
@@ -591,7 +864,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // back to it; a value that is not a thread id is refused before any thread starts.
     let bad = delegate_as(&state, &approver, json!({"operationId":"follow-bad","title":"Follow up","message":"More work.","startDelivery":false,"followsFrom":"not-a-thread"})).await;
     assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");
-    let followed = delegate_as(&state, &approver, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
+    let follow_request = invocation(&state, &approver, "follow-request").await?;
+    let followed = delegate_as(&state, &follow_request, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
     assert_eq!(followed["followsFrom"]["id"], json!(thread), "{followed}");
     let linked: Option<Uuid> =
         sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
@@ -602,7 +876,189 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await?;
     assert_eq!(linked, Some(thread));
     // A second new thread can follow from the same thread: each link is its own request.
-    let again = delegate_as(&state, &approver, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
+    let another_follow = invocation(&state, &approver, "another-follow").await?;
+    let again = delegate_as(&state, &another_follow, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
     assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_record_only_delegation_is_one_thread_and_can_be_stopped() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("team_workless_stop", move |pool| workless(pool, url)).await
+}
+
+/// A burst of record-only delegations in one invocation, each with another operation ID and
+/// wording, makes one thread; that thread has no work record and is stopped for good.
+async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    identity.enable_management();
+    let state = state(
+        &pool,
+        url,
+        crate::authz::Authorization::new(pool.clone()).await?,
+    );
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Approver')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Product','product')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    tx.commit().await?;
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var(
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            json!({org.to_string():{"tenantId":"auto-scope","projectId":"chief","runtimeUrl":"http://127.0.0.1:1/","applicationId":"system-agent","revision":"auto-scope"}}).to_string(),
+        );
+    }
+    let chief = member(&state, owner, org, project).await?;
+    let conversation = chief.context.conversation_id.expect("Chief conversation");
+
+    let mut threads = Vec::new();
+    for (operation, title) in [
+        (
+            "delegate-nudge-idle-through-thread-conversation-20261126",
+            "Nudge idle threads",
+        ),
+        (
+            "delegate-nudge-idle-asking-sets-20261126b",
+            "Nudge idle asking sets",
+        ),
+        (
+            "delegate-nudge-idle-asking-sets-20261126c",
+            "Nudge idle asking sets, again",
+        ),
+    ] {
+        let receipt = delegate_as(
+            &state,
+            &chief,
+            json!({"operationId":operation,"title":title,"message":title,"startDelivery":false}),
+        )
+        .await?;
+        threads.push(receipt["threadId"].clone());
+    }
+    assert!(threads.iter().all(|t| *t == threads[0]), "{threads:?}");
+    let created: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_threads")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(created, 1);
+    let thread: Uuid = serde_json::from_value(threads[0].clone())?;
+    assert_eq!(started_by(&pool, org, conversation).await?, vec![thread]);
+    // A replay cannot turn a deliberately record-only thread into delivery work.
+    let replay = delegate_as(
+        &state,
+        &chief,
+        json!({"title":"Another request","message":"Start work"}),
+    )
+    .await?;
+    assert_eq!(replay["threadId"], json!(thread));
+    assert_eq!(replay["replayed"], json!(true));
+    assert_eq!(replay["startDelivery"], json!(false));
+    let listed = crate::integrations::external_agents::observed_threads(
+        &state,
+        org,
+        conversation,
+        &[],
+        state.config.origin(),
+    )
+    .await?;
+    assert_eq!(
+        listed,
+        vec![json!({
+            "threadId": thread,
+            "state": "record",
+            "studioUrl": format!("{}/#thread={thread}", state.config.origin()),
+        })]
+    );
+
+    // It has no delivery sandbox, conversation or work record, and a stop still works.
+    let work: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(work, 0);
+    let scoped = AppState {
+        authz: Arc::new(state.authz.within_project(org, project, chief.grant.id)),
+        ..state.clone()
+    };
+    let args =
+        json!({"threadId":thread,"operationId":"stop-1","reason":"Duplicate of the first thread."});
+    let stopped = stop_native(&scoped, &chief.context, &args).await?;
+    assert_eq!(stopped["attention"]["status"]["key"], "closed", "{stopped}");
+    assert_eq!(
+        stopped["attention"]["status"]["closed"]["reason"], "dropped",
+        "{stopped}"
+    );
+    // The stop closes the thread as dropped, recorded with who and why, once.
+    let outcome = sqlx::query_as::<_, (Option<Uuid>, Value)>(
+        "SELECT actor_id,data FROM thread_activity WHERE thread_id=$1 AND kind='outcome'",
+    )
+    .bind(thread)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        outcome,
+        vec![(
+            Some(owner),
+            json!({"state":"closed","closedAs":"dropped","replacedBy":null,"reason":"Duplicate of the first thread."})
+        )]
+    );
+    stop_native(
+        &scoped,
+        &chief.context,
+        &json!({"threadId":thread,"operationId":"stop-2"}),
+    )
+    .await?;
+    let outcomes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='outcome'",
+    )
+    .bind(thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(outcomes, 1);
+    assert_eq!(observed_state(&pool, thread).await?, "closed");
+
+    // A call that created its thread and ended before the start finished: the thread is
+    // listed as started, and the retry returns it whatever model key it now carries.
+    let retried = invocation(&state, &chief, "retried-invocation").await?;
+    let retried_conversation = retried.context.conversation_id.expect("Chief conversation");
+    let orphan = crate::workspace::create_thread_in_context(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Nudge idle threads".into(),
+            operation_id: format!(
+                "delegate-thread:{}",
+                invocation_operation(retried_conversation)
+            ),
+            attachment_ids: vec![],
+        },
+        Some(project),
+    )
+    .await?;
+    let orphan: Uuid = serde_json::from_value(orphan["id"].clone())?;
+    assert_eq!(
+        started_by(&pool, org, retried_conversation).await?,
+        vec![orphan]
+    );
+    let again = delegate_as(
+        &state,
+        &retried,
+        json!({"operationId":"another-key","title":"Nudge idle threads","message":"Nudge idle threads","startDelivery":false}),
+    )
+    .await?;
+    assert_eq!(again["threadId"], json!(orphan), "{again}");
     Ok(())
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session hooks for the hamster-oss skill (Claude Code and Codex).
+"""Session hooks for the hamster-oss skill (Claude Code, Codex, Cursor and Antigravity).
 
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Hamster instance first and to check for overlapping
@@ -17,6 +17,10 @@ branch for design-choice signals (design.py: a new dependency, migration, agent-
 MCP route or ontology section, top-level area, or many removed files) and asks once per new
 set for a decision proposal on the thread; a published proposal, or a revision of a document,
 is recorded as `proposed:`.
+`hooks.py pre --client claude|codex|cursor|antigravity` runs before a file edit (decision
+144ffc24, rule 6) and refuses an edit to any file outside the work folder until the work
+file says `joined: yes` or `scale: small`, with a reason that says how to get there: run the
+overlap check and join the idea's thread, or mark the work small.
 `hooks.py stop --client claude|codex` runs when the agent ends a turn and asks it,
 once per reason and session, to join larger work's thread, to share progress when nothing
 reached the thread since the last commit, to propose a decision when the branch shows
@@ -151,6 +155,15 @@ def repo_root(cwd):
 
 def current_branch(root):
     return git(root, "branch", "--show-current") or ""
+
+
+def workspace_of(payload):
+    """The workspace folder a client names instead of `cwd` (Cursor, Antigravity)."""
+    for key in ("workspace_roots", "workspacePaths"):
+        roots = payload.get(key)
+        if isinstance(roots, list) and roots and isinstance(roots[0], str):
+            return roots[0]
+    return None
 
 
 def in_delivery(environ, exists):
@@ -290,8 +303,24 @@ def _toml_servers(text):
     return found
 
 
+def json_servers(*configs):
+    """HTTP MCP servers in `mcpServers` of JSON configs (Cursor, Antigravity)."""
+    found = []
+    for config in configs:
+        if config.is_file():
+            found += _servers_in(_load_json(config).get("mcpServers"))
+    return found
+
+
 def client_servers(client, root, home):
-    return claude_servers(root, home) if client == "claude" else codex_servers(root, home)
+    if client == "codex":
+        return codex_servers(root, home)
+    if client == "cursor":
+        return json_servers(root / ".cursor" / "mcp.json", Path(home) / ".cursor" / "mcp.json")
+    if client == "antigravity":
+        return json_servers(Path(home) / ".gemini" / "antigravity" / "mcp_config.json",
+                            Path(home) / ".gemini" / "settings.json")
+    return claude_servers(root, home)
 
 
 def instance_matcher(known):
@@ -539,6 +568,37 @@ def evidence_attached(work):
     return any(
         done and is_evidence_item(text)
         for done, text in work["sections"].get("close-out", [])
+    )
+
+
+def studio_web_files(names):
+    """Changed files under the Studio web app."""
+    return [name for name in names if name.startswith("apps/studio/web/")]
+
+
+def is_web_build_item(text):
+    return text.lower().startswith("web build passed")
+
+
+def web_build_passed(work):
+    return any(
+        done and is_web_build_item(text)
+        for done, text in work["sections"].get("close-out", [])
+    )
+
+
+def missing_web_build(work, names):
+    """A raised change touches the Studio web app and does not record its build."""
+    return bool(raised(work) and studio_web_files(names) and not web_build_passed(work))
+
+
+def web_build_reason(work):
+    change = work["fields"].get("change", "").strip()
+    return (
+        "no-web-build:" + digest([change or "raised"]),
+        "This branch changes apps/studio/web and was raised as a change, but "
+        "`npm run build` in apps/studio/web did not pass. `node --test` is not enough. "
+        "Run that build, then mark 'Web build passed' done in the work file.",
     )
 
 
@@ -929,7 +989,7 @@ def progress_context(work):
         "When you act on a teammate's comment or message on the thread, mark it picked up: "
         f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
         "(no body); its author hears of it.",
-        "If the planned work is itself a design choice (a new library, a migration, a new "
+        "If the work itself is a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
         ", front matter type: decision and supabuild: status: proposed, so people can "
@@ -1152,7 +1212,7 @@ def marker_age_minutes(folder, now):
 
 def idle_due(cwd, now):
     """The quiet path's check, without git: is the checkout's idle marker due?"""
-    age = marker_age_minutes(Path(cwd) / WORK_DIR, now)
+    age = marker_age_minutes(work_dir(Path(cwd)), now)
     return age is not None and age >= idle_minutes()
 
 
@@ -1244,7 +1304,110 @@ def media_nudge(root, work, thread, now, state, candidates, cwd):
 
 
 def client_label(client):
-    return "Codex" if client == "codex" else "Claude Code"
+    return CLIENT_LABELS.get(client, "Claude Code")
+
+
+CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
+                 "antigravity": "Antigravity"}
+
+
+# --------------------------------------------------------------------- pre-edit gate
+
+# The tools that edit files, per client. The gate reads their target paths only.
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_to_file",
+              "replace_file_content", "multi_replace_file_content"}
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE)
+
+
+def edit_call(payload):
+    """(tool name, arguments) of the hook's tool call, in any client's shape."""
+    call = payload.get("toolCall")
+    if isinstance(call, dict):  # Antigravity
+        return str(call.get("name") or ""), call.get("args") or {}
+    return str(payload.get("tool_name") or ""), payload.get("tool_input") or {}
+
+
+def edited_paths(payload, client="claude"):
+    """The files a tool call edits, as given; None when it edits no file. Cursor routes only
+    its Write calls here, so a Cursor call whose path the gate cannot find still counts as an
+    edit of this checkout."""
+    name, args = edit_call(payload)
+    if not isinstance(args, dict):
+        args = {}
+    if name == "apply_patch" or (not name and "command" in args):
+        patch = args.get("command") or args.get("input") or ""
+        if isinstance(patch, list):
+            patch = "\n".join(str(part) for part in patch)
+        return PATCH_FILE.findall(str(patch)) or None
+    for key in ("file_path", "notebook_path", "path", "target_file", "TargetFile",
+                "AbsolutePath"):
+        value = args.get(key) or payload.get(key)
+        if isinstance(value, str) and value:
+            return [value]
+    if name in EDIT_TOOLS or client == "cursor":
+        return ["(a file in this checkout)"]
+    return None
+
+
+def in_work_dir(root, path):
+    """Whether `path` is the work folder's, or outside this checkout."""
+    target = Path(path)
+    if not target.is_absolute():
+        target = root / target
+    try:
+        relative = Path(os.path.normpath(target)).relative_to(os.path.normpath(root))
+    except ValueError:
+        try:
+            relative = target.resolve().relative_to(root.resolve())
+        except (ValueError, OSError):
+            return True  # not this checkout's file: not the gate's business
+    return bool(relative.parts) and relative.parts[0] in (WORK_DIR, OLD_WORK_DIR)
+
+
+def gate_reason(root, branch):
+    """What the refusal tells the agent."""
+    label = work_label(root)
+    return (
+        f"Edit refused by the {SKILL} skill: this session has not joined a thread for its "
+        "work. Before any code, run the overlap check with the idea (search threads/overlaps, "
+        "with its title and what it changes as body), tell the developer who is already on "
+        "any overlapping thread, then join the idea's thread or ask Chief to open one (skill "
+        f"step 1); the join records 'joined: yes' in {label}. For a small, bounded fix, write "
+        f"'scale: small' in {label} instead, then edit again."
+        + ("" if branch and branch not in MAIN_BRANCHES else
+           " This checkout is on the main branch: suggest a branch first.")
+    )
+
+
+def edit_gate(client, root, home, payload, project_hook=False):
+    """The refusal for an edit before the session joined a thread, or None to allow it."""
+    paths = edited_paths(payload, client)
+    if not paths:
+        return None
+    if all(in_work_dir(root, path) for path in paths):
+        return None
+    on, _, _ = switched_on(root, home, project_hook)
+    if not on or (project_hook and client in installed_clients(home)):
+        return None
+    work = read_work(root)
+    fields = work["fields"] if work else {}
+    if fields.get("scale") == "small" or is_yes(fields.get("joined")):
+        return None
+    if fields.get("claim") and fields["claim"] != "none":
+        return None  # an older instance's claim note stands in for a join
+    return gate_reason(root, current_branch(root))
+
+
+def pre_output(client, reason):
+    """The refusal in the client's own hook shape."""
+    if client == "cursor":
+        return {"permission": "deny", "user_message": "Join the idea's thread first.",
+                "agent_message": reason}
+    if client == "antigravity":
+        return {"decision": "deny", "reason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                   "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
 
 
 # --------------------------------------------------------------------- stop
@@ -1275,6 +1438,8 @@ def stop_reasons(client, root, home, now, project_hook=False):
             f"record 'scale: small' in {label}.",
         )]
     if work["fields"].get("scale") == "small":
+        if missing_web_build(work, names):
+            return [web_build_reason(work)]
         return []
     reasons = progress_reasons(root, home, work) + design_reasons(root, work)
     unsaved = open_items(work, "lessons")
@@ -1290,6 +1455,9 @@ def stop_reasons(client, root, home, now, project_hook=False):
             f"{len(unsaved)} lesson(s) are not saved yet: check for duplicates and "
             f"publish each as its own note{onto}, or drop the ones that turned out wrong.",
         ))
+    missing_build = missing_web_build(work, names)
+    if missing_build:
+        reasons.append(web_build_reason(work))
     missing_evidence = raised(work) and not evidence_attached(work) and ui_files(names)
     if missing_evidence:
         change = work["fields"].get("change", "").strip()
@@ -1306,6 +1474,7 @@ def stop_reasons(client, root, home, now, project_hook=False):
         item
         for item in open_items(work, "close-out")
         if not (missing_evidence and is_evidence_item(item))
+        and not (missing_build and is_web_build_item(item))
     ]
     if closing and pushed(root):
         reasons.append((
@@ -1447,9 +1616,10 @@ def stop_output(reasons):
 
 def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("event", choices=["start", "post", "stop", "signed-in", "repos",
+    parser.add_argument("event", choices=["start", "post", "pre", "stop", "signed-in", "repos",
                                           "install", "uninstall", "doctor"])
-    parser.add_argument("--client", choices=["claude", "codex"], default="claude")
+    parser.add_argument("--client", choices=["claude", "codex", "cursor", "antigravity"],
+                        default="claude")
     parser.add_argument("--url", help="MCP address, for signed-in and repos")
     parser.add_argument("--add", action="store_true", help="repos: keep other projects' repositories")
     parser.add_argument("--project-hook", action="store_true",
@@ -1482,13 +1652,20 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     if args.event == "post" and tool_event(payload) is None and not idle_due(
             payload.get("cwd") or os.getcwd(), now):
         return None  # most tool calls: decided without git or files
-    root = repo_root(payload.get("cwd") or os.getcwd())
+    root = repo_root(payload.get("cwd") or workspace_of(payload) or os.getcwd())
     if root is None:
         return None
+    if args.event == "pre":
+        reason = edit_gate(args.client, root, home, payload, args.project_hook)
+        return pre_output(args.client, reason) if reason else None
     if args.event == "start":
         context = start_context(args.client, root, home, now, args.project_hook, fetch)
         if context is None:
             return None
+        if args.client == "cursor":
+            return {"additional_context": context}
+        if args.client == "antigravity":
+            return {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": context}}
     if args.event == "post":
@@ -1497,12 +1674,19 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
             return None
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                        "additionalContext": context}}
-    if payload.get("stop_hook_active"):
+    if payload.get("stop_hook_active") or payload.get("loop_count"):
         return None
     reasons = stop_reasons(args.client, root, home, now, args.project_hook)
     session = str(payload.get("session_id") or "unknown")
     fresh = unseen(root, session, reasons) if reasons else []
-    return stop_output(fresh) if fresh else None
+    if not fresh:
+        return None
+    blocked = stop_output(fresh)
+    if args.client == "cursor":
+        return {"followup_message": blocked["reason"]}
+    if args.client == "antigravity":
+        return {"decision": "continue", "reason": blocked["reason"]}
+    return blocked
 
 
 GIT_COMMANDS = ("git-credential", "git-logout")

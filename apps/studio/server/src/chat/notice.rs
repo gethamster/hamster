@@ -278,7 +278,7 @@ fn fields(
     fields
 }
 
-/// "Review the change" (primary while it waits for review) and "Open in Supabuild".
+/// The change link while it waits for review, and the Studio link.
 fn buttons(change: &str, data: &Value) -> Vec<ActionsChild> {
     let link = |id: &str, url: &str, label: &str, style: Option<ButtonStyle>| {
         ActionsChild::LinkButton(LinkButtonElement {
@@ -292,10 +292,15 @@ fn buttons(change: &str, data: &Value) -> Vec<ActionsChild> {
     let mut buttons = Vec::new();
     if let Some(url) = words(&data["sourceChange"]["studioUrl"]) {
         let waiting = matches!(change, "available" | "submitted");
+        let label = if waiting {
+            super::surface::label("reviewChangeInStudio")
+        } else {
+            "Review the change"
+        };
         buttons.push(link(
             "notice_review",
             url,
-            "Review the change",
+            label,
             waiting.then_some(ButtonStyle::Primary),
         ));
     }
@@ -303,7 +308,7 @@ fn buttons(change: &str, data: &Value) -> Vec<ActionsChild> {
         buttons.push(link(
             "notice_open",
             url,
-            concat!("Open in ", studio_core::product_name!()),
+            super::surface::label("openInStudio"),
             None,
         ));
     }

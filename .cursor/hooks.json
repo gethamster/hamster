@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" start --client cursor --project-hook || true",
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" pre --client cursor --project-hook || true",
+        "matcher": "Write",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": ": hamster-oss; root=$(git rev-parse --show-toplevel 2>/dev/null) && command -v python3 >/dev/null 2>&1 && python3 \"$root/apps/studio/agent-kit/scripts/hooks.py\" stop --client cursor --project-hook || true",
+        "timeout": 10
+      }
+    ]
+  }
+}
