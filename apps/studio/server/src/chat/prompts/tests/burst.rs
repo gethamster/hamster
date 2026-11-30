@@ -160,17 +160,29 @@ async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_goes_under_it() ->
             assert!(blocks.contains(body), "{body} missing from {blocks}");
         }
         assert!(posted[0].get("thread_ts").is_none_or(Value::is_null));
+        assert!(
+            posted[0].get("reply_broadcast").is_none(),
+            "top-level card must not set reply_broadcast: {}",
+            posted[0]
+        );
         let card = card_of(&pool, sent[0]).await?.0.expect("posted");
         for message in &sent[1..] {
             assert_eq!(card_of(&pool, *message).await?.0.as_deref(), Some(card.as_str()));
         }
-        // A fourth message while the card is open goes under it at once, and the card counts it.
+        // A fourth message while the card is open goes under it at once, broadcasts to the DM
+        // timeline so Slack notifies the member, and the card counts it.
         let fourth = send(&state, &ana, &bob, "m3", "one more thing").await?;
         record(&state, &chat_subscription(&bob), &received(fourth, &ana, "Ana")).await?;
         assert!(post_next(&state).await?, "a follow-up skips the quiet window");
         let posted = posts(&calls);
         assert_eq!(posted.len(), 2);
         assert_eq!(posted[1]["thread_ts"], card.as_str(), "{}", posted[1]);
+        assert_eq!(
+            posted[1]["reply_broadcast"],
+            "true",
+            "follow-up under open card must set reply_broadcast=true: {}",
+            posted[1]
+        );
         let (ts, detail) = card_of(&pool, fourth).await?;
         assert_eq!((ts.as_deref(), detail["follow"].clone()), (Some(card.as_str()), json!(true)));
         let edited = edits(&calls);

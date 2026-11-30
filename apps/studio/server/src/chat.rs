@@ -408,13 +408,17 @@ impl Provider {
     }
 
     /// Prompt: posts to `user` in their direct conversation with the app (under `thread` when
-    /// given): `section` above a button for each of `options` when given, and `text` (the full prompt, options numbered)
-    /// where buttons do not show. Returns the conversation and the message's id there.
+    /// given; when `reply_broadcast` is true and `thread` is `Some`, also surfaces the reply in
+    /// the DM timeline so the provider notifies the member): `section` above a button for each of
+    /// `options` when given, and `text` (the full prompt, options numbered) where buttons do not
+    /// show. Returns the conversation and the message's id there.
+    #[allow(clippy::too_many_arguments)]
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         thread: Option<&str>,
+        reply_broadcast: bool,
         text: &str,
         section: &str,
         prompt: Uuid,
@@ -428,7 +432,13 @@ impl Provider {
                     .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
                     .filter(|blocks| !blocks.is_empty())
                     .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
-                slack::api::post_blocks(&install.token, user, thread, text, blocks).await
+                match (thread, reply_broadcast) {
+                    (Some(ts), true) => {
+                        slack::api::post_blocks_broadcast(&install.token, user, ts, text, blocks)
+                            .await
+                    }
+                    _ => slack::api::post_blocks(&install.token, user, thread, text, blocks).await,
+                }
             }
         }
     }
