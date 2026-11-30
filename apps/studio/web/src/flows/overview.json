@@ -443,6 +443,17 @@
           }
         },
         {
+          "id": "D103",
+          "label": "A change of any size merges",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-large-change-is-read-and-merged"
+          }
+        },
+        {
           "id": "D41",
           "label": "The review loads after main moves",
           "actor": "you",

@@ -12,13 +12,19 @@ function lineClass(line: string) {
   return undefined;
 }
 
+/** What Studio writes in place of a file's diff that is too large to show in a review. */
+const TOO_LARGE = 'Diff too large to show here. Read this file in your Git client.';
+
 /** A change's files beside the selected file's diff; in a narrow panel one row names the selected file and opens the list. */
 export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChange, 'files' | 'diff'>; file: string | null; onFile: (path: string) => void }) {
   const files = change.files ?? [];
   const selected = files.find(item => item.path === file) ?? files[0];
   const patches = useMemo(() => change.diff?.split(/(?=^diff --git )/m) ?? [], [change.diff]);
   const selectedPatch = selected ? patches.find(patch => patch.startsWith(`diff --git a/${selected.path} b/${selected.path}\n`) || patch.includes(`\n+++ b/${selected.path}\n`) || patch.includes(`\n--- a/${selected.path}\n`)) : undefined;
-  const text = selected ? selected.patch ?? selectedPatch ?? (files.length === 1 ? change.diff : undefined) : change.diff;
+  const shown = selected ? selected.patch ?? selectedPatch ?? (files.length === 1 ? change.diff : undefined) : change.diff;
+  // A section that holds only the too-large note reads as a sentence, not as code.
+  const tooLarge = !!shown && shown.split('\n').some(line => line === TOO_LARGE) && !shown.includes('\n@@');
+  const text = tooLarge ? undefined : shown;
   const lines = useMemo(() => text?.split('\n').map((line, index) => <span key={index} className={`block min-h-lh px-4 whitespace-pre ${lineClass(line) ?? ''}`}>{line}{'\n'}</span>), [text]);
   const [picking, setPicking] = useState(false);
   const picker = files.length > 1 && selected;
@@ -43,7 +49,7 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
     <div className="min-w-0">
       {selected && <h3 className={`m-0 border-b px-4 py-2.5 text-xs font-medium wrap-anywhere ${picker ? '@max-3xl/diff:hidden' : ''}`}>{selected.path}</h3>}
       {text ? <pre className="m-0 max-h-136 overflow-auto py-3 font-mono text-xs leading-relaxed [tab-size:4]" tabIndex={0} aria-label={selected ? `Diff for ${selected.path}` : 'Source diff'}><code className="block w-max min-w-full">{lines}</code></pre>
-        : <p className="m-0 p-4 text-sm text-muted-foreground">{selected ? 'No text diff is available for this file.' : 'No file diff is available for this revision.'}</p>}
+        : <p className="m-0 p-4 text-sm text-muted-foreground">{tooLarge ? TOO_LARGE : selected ? 'No text diff is available for this file.' : 'No file diff is available for this revision.'}</p>}
     </div>
   </section></div>;
 }
