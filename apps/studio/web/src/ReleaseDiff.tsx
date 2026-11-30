@@ -34,8 +34,8 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
         <span className="min-w-0 truncate" title={picker.path}><span className="font-medium">{picker.path.slice(folder.length)}</span> <span className="text-muted-foreground">{folder}</span></span>
         <span className="flex shrink-0 items-center gap-2.5 text-muted-foreground tabular-nums">+{picker.additions} −{picker.deletions}<span>{position}</span><ChevronsUpDown size={14} aria-hidden="true" /></span>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-(--anchor-width) p-0">
-        <nav aria-label="Changed files" className="grid max-h-96 content-start gap-0.5 overflow-auto p-2 [&>*]:min-w-0">{rows}</nav>
+      <PopoverContent align="start" className="max-h-(--available-height) w-(--anchor-width) p-0">
+        <nav aria-label="Changed files" className="grid max-h-96 min-h-0 content-start gap-0.5 overflow-auto p-2 [&>*]:min-w-0">{rows}</nav>
       </PopoverContent>
     </Popover>}
     <section aria-label="Changed files" className={`grid min-w-0 overflow-hidden rounded-lg border ${files.length ? '@3xl/diff:grid-cols-[minmax(--spacing(40),24%)_minmax(0,1fr)]' : ''}`}>
