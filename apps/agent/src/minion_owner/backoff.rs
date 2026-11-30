@@ -42,10 +42,28 @@ impl Default for Backoff {
     }
 }
 
+/// The owner ran out of something a retry cannot bring back: sandbox names for this
+/// thread, or attempts at a move that keeps failing the same way. The subject parks
+/// instead of looping (hosted thread 9a777758 retried a refused copy 877 times, then
+/// ran past its names 256 times, from 28 Nov 2026).
+#[derive(Debug)]
+pub(super) struct Exhausted(pub String);
+
+impl std::fmt::Display for Exhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Exhausted {}
+
 /// Whether the gateway's answer to this error will stay the same on a retry: it
 /// refused the request itself (policy or permission), or the request is malformed.
 /// Other errors, including connection loss and rate limits, are transient.
 pub(super) fn permanent(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<Exhausted>().is_some() {
+        return true;
+    }
     error.downcast_ref::<tonic::Status>().is_some_and(|status| {
         matches!(
             status.code(),
