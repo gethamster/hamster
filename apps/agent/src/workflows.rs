@@ -80,7 +80,6 @@ pub enum WorkspaceAction {
 pub enum ArtifactKind {
     Brief,
     Criteria,
-    Plan,
     Document,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
