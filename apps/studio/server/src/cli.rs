@@ -14,13 +14,31 @@ const LOG_TARGET: &str = "studio";
 
 const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
+/// Stack size of every runtime thread. Tokio's default is 2 MiB. An unoptimised build of
+/// one System MCP call (a thread comment or join) nests several large dispatch frames that
+/// come close to 2 MiB, so the first such call overflowed a debug Studio. 8 MiB leaves room
+/// in every build; the memory is reserved, and only the pages a thread touches are used.
+const THREAD_STACK_SIZE: usize = 8 << 20;
+
+/// The multi-threaded Tokio runtime Studio serves on, with [`THREAD_STACK_SIZE`] stacks.
+/// Every process that serves Studio, the local stack's fixture included, builds it here.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_SIZE)
+        .build()
+}
+
 /// Runs the `studio` command: the server, or one of its maintenance subcommands.
 ///
 /// The runtime and every task future are built here, in the library, so their generic
 /// code (Tokio tasks, Hyper and Axum serving, the spawned loops) is compiled once with
 /// the library rather than again in the binary.
-#[tokio::main]
-pub async fn main() -> anyhow::Result<()> {
+pub fn main() -> anyhow::Result<()> {
+    runtime()?.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     crate::platform_telemetry::resolve_source_revision();
     crate::logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
