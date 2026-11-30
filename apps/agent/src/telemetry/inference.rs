@@ -252,38 +252,43 @@ impl Observation {
         json!({"resourceSpans":[{"resource":{"attributes":[string("service.name", "system-agent")]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[{"name":"gen_ai.client.inference","traceId":trace,"spanId":&span[..16],"kind":3,"startTimeUnixNano":self.timestamp.to_string(),"endTimeUnixNano":(self.timestamp+self.started.elapsed().as_nanos()).to_string(),"attributes":attributes,"status":{"code":if self.outcome=="completed"{1}else{2}}}]}]}]})
     }
 }
-type CallbackSample = (crate::client::StudioClient, Value);
-fn callback_exporter() -> &'static mpsc::Sender<CallbackSample> {
-    static CALLBACK: OnceLock<mpsc::Sender<CallbackSample>> = OnceLock::new();
-    CALLBACK.get_or_init(|| {
-        let (send, mut receive) = mpsc::channel::<CallbackSample>(128);
-        tokio::spawn(async move {
-            while let Some((client, sample)) = receive.recv().await {
-                if !matches!(
-                    tokio::time::timeout(
-                        Duration::from_secs(5),
-                        client.execute("telemetry.inference", sample)
-                    )
-                    .await,
-                    Ok(Ok(_))
-                ) {
-                    eprintln!("native inference telemetry callback failed");
-                }
-            }
-        });
-        send
-    })
+use super::batch::{BatchConfig, TelemetryBatcher};
+
+const INFERENCE_QUEUE_CAPACITY: usize = 128;
+const INFERENCE_MAX_BATCH_SIZE: usize = 16;
+const INFERENCE_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+const INFERENCE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn callback_exporter() -> Option<&'static TelemetryBatcher> {
+    static CALLBACK: OnceLock<Option<TelemetryBatcher>> = OnceLock::new();
+    CALLBACK
+        .get_or_init(|| {
+            let handle = tokio::runtime::Handle::try_current().ok()?;
+            Some(TelemetryBatcher::spawn(
+                &handle,
+                BatchConfig {
+                    capability: "telemetry.inference",
+                    capacity: INFERENCE_QUEUE_CAPACITY,
+                    max_batch_size: INFERENCE_MAX_BATCH_SIZE,
+                    flush_interval: INFERENCE_FLUSH_INTERVAL,
+                    request_timeout: INFERENCE_REQUEST_TIMEOUT,
+                },
+            ))
+        })
+        .as_ref()
 }
+
 impl Drop for Observation {
     fn drop(&mut self) {
         let body = self.body();
         let sent = if let Some(client) = self.callback.take() {
-            callback_exporter()
-                .try_send((
-                    client,
-                    body["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone(),
-                ))
-                .is_ok()
+            let Some(batcher) = callback_exporter() else {
+                return;
+            };
+            batcher.enqueue(
+                client,
+                body["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone(),
+            )
         } else if let Some(export) = exporter() {
             export.try_send(body).is_ok()
         } else {
