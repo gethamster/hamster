@@ -86,12 +86,13 @@ works, not only at close-out. They speak only when the work file names a thread 
     `media: no` silences it.
   - about 30 minutes with nothing shared on the thread while the session keeps working (a
     long build or stack setup with no commits) asks once for a short comment. The clock is
-    `.hamster-oss/.shared`: the hook touches it when the session joins, shares anything on
-    the thread, starts a new session on a joined work file, or is reminded. For a call the
-    first check lets through, the hook command runs `find .hamster-oss/.shared -mmin +29`
-    in the checkout's top folder and starts Python only when the file is that old (about
-    2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at most once
-    every 30 minutes, stays quiet while the session shares, and is off until it joined.
+    `.shared` in the active work folder (`.hamster-oss`, or the older `.supabuild` only
+    when the `.hamster-oss` directory is absent): the hook touches it when the session
+    joins, shares anything on the thread, starts a new session on a joined work file, or
+    is reminded. For a call the first check lets through, the hook command checks the age
+    of `.shared` in that same folder and starts Python only when the file is that old
+    (about 2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at
+    most once every 30 minutes, stays quiet while the session shares, and is off until it joined.
     `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
 - **Stop** blocks once per session and reason when the session has not joined, or when the

@@ -767,6 +767,15 @@ class ProgressTest(Base):
         self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=5)))
         self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=30)))
 
+        self.marker(31)
+        current = self.repo / ".hamster-oss"
+        current.rename(self.repo / ".supabuild")
+        current.mkdir()
+        self.assertFalse(hooks.idle_due(self.repo, NOW))
+        self.assertIsNone(self.idle_call())
+        current.rmdir()
+        self.assertIn("about 31 minutes", self.idle_call() or "")
+
     def test_sharing_keeps_the_idle_reminder_quiet(self):
         self.work()
         self.marker(29)
@@ -1113,15 +1122,19 @@ class PostHookCommandTest(unittest.TestCase):
                          "BashOutput"):
                 self.assertFalse(pattern.search(tool), (name, tool))
 
-    def run_command(self, name, payload, marker_minutes=None):
+    def run_command(self, name, payload, marker_minutes=None,
+                    marker_dir=".hamster-oss", current_dir=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             if marker_minutes is not None:
-                marker = root / ".hamster-oss" / ".shared"
+                marker = root / marker_dir / ".shared"
                 marker.parent.mkdir()
                 marker.touch()
                 at = dt.datetime.now().timestamp() - marker_minutes * 60
                 os.utime(marker, (at, at))
+            if current_dir:
+                (root / ".hamster-oss").mkdir()
+
             script = root / "apps/studio/agent-kit/scripts/hooks.py"
             script.parent.mkdir(parents=True)
             script.write_text(FAKE_HOOKS)
@@ -1141,6 +1154,9 @@ class PostHookCommandTest(unittest.TestCase):
         for name in self.CONFIGS:
             self.assertEqual(self.run_command(name, quiet, marker_minutes=31), quiet, name)
             self.assertIsNone(self.run_command(name, quiet, marker_minutes=5), name)
+            with self.subTest(config=name):
+                self.assertIsNone(self.run_command(name, quiet, 31, ".supabuild", current_dir=True))
+                self.assertEqual(self.run_command(name, quiet, 31, ".supabuild"), quiet)
         os.environ["HAMSTER_OSS_IDLE_MINUTES"] = "2"
         try:
             for name in self.CONFIGS:
