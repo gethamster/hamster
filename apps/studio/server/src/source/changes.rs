@@ -645,7 +645,7 @@ async fn review_as(
     }
     match id {
         ChangeId::Thread(thread, repository_id) => {
-            submissions::submit_as(
+            let submitted = submissions::submit_as(
                 state,
                 actor,
                 org,
@@ -660,13 +660,17 @@ async fn review_as(
                 },
             )
             .await?;
-            let change = our_git::submission(state, org, project, input.operation_id, true).await?;
+            let submission_id = submitted["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .unwrap_or(input.operation_id);
+            let change = our_git::submission(state, org, project, submission_id, true).await?;
             let current = require_change(
                 state,
                 actor,
                 org,
                 project,
-                &ChangeId::Submission(input.operation_id),
+                &ChangeId::Submission(submission_id),
             )
             .await?;
             Ok(current.apply(change))
@@ -1199,6 +1203,12 @@ pub(crate) async fn submit_thread_head(
     let mut receipt = receipt(&change);
     receipt["evidence"] =
         json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);
+    if change.state == "held" {
+        receipt["baseBranch"] = json!(change.base_branch);
+        if let Some(merge) = &change.merge {
+            receipt["merge"] = json!(merge);
+        }
+    }
     Ok(receipt)
 }
 

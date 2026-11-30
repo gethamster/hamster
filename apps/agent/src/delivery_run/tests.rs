@@ -84,6 +84,8 @@ struct Fake {
     write_refusal: Option<(reqwest::StatusCode, &'static str)>,
     /// The arguments of each comment, publication and submission, in order.
     writes: Mutex<Vec<(&'static str, Value)>>,
+    /// Queued receipts returned by `submit`, when non-empty.
+    submit_responses: Mutex<VecDeque<Value>>,
     /// Now, in Unix seconds.
     clock: Mutex<i64>,
     /// Items the session writes to its outbox when it is first inspected.
@@ -161,6 +163,11 @@ impl Fake {
             .iter()
             .map(|passed| json!({"passed":passed,"exitCode":if *passed {0} else {1},"outputTail":"1 test failed: tabs"}))
             .collect();
+        self
+    }
+
+    fn with_submit_responses(self, responses: Vec<Value>) -> Self {
+        *self.submit_responses.lock().unwrap() = responses.into();
         self
     }
 }
@@ -476,7 +483,13 @@ impl Effects for Fake {
         if self.count("complete:") > 0 && self.refusal.is_none() {
             anyhow::bail!("Studio team.source.submit 403 Forbidden");
         }
-        self.write("submit", arguments)
+        let default = self.write("submit", arguments)?;
+        Ok(self
+            .submit_responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(default))
     }
 
     fn now(&self) -> i64 {
@@ -3893,4 +3906,135 @@ async fn an_unavailable_thread_choice_asks_the_member() {
         "{:?}",
         fake.calls()
     );
+}
+
+#[tokio::test]
+async fn a_held_conflicting_submission_asks_session_to_merge_and_completes_once_resolved() {
+    let resolved_report = Report::parse(
+        r#"{"status":"delivered","summary":"Merged main and resolved conflict.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":"249fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]}"#,
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), resolved_report])
+    .with_checks(&[true, true])
+    .with_submit_responses(vec![
+        json!({
+            "changeId": "submission:1",
+            "state": "held",
+            "baseBranch": "main",
+            "merge": {"baseSha": "b".repeat(40), "clean": false, "conflicts": ["apps/studio/src/a.rs"]}
+        }),
+        json!({
+            "changeId": "submission:1",
+            "state": "pending"
+        }),
+    ]);
+
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("complete:"),
+        1,
+        "completed exactly once: {:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.writes("submit").len(),
+        2,
+        "submitted before and after merge"
+    );
+    assert_eq!(fake.writes("submit")[0]["headSha"], "149fbd3f1d61d3a722f6");
+    assert_eq!(fake.writes("submit")[1]["headSha"], "249fbd3f1d61d3a722f6");
+    let steers: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("steer:"))
+        .collect();
+    assert_eq!(
+        steers.len(),
+        1,
+        "one follow-up conflict-resolution turn: {steers:?}"
+    );
+    assert!(
+        steers[0].contains("git fetch origin main && git merge origin/main")
+            && steers[0].contains("apps/studio/src/a.rs"),
+        "{steers:?}"
+    );
+    assert_eq!(result["changes"][0]["changeId"], "submission:1");
+    assert_eq!(result["changes"][0]["state"], "pending");
+}
+
+#[tokio::test]
+async fn a_held_clean_submission_completes_without_extra_turn() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true])
+    .with_submit_responses(vec![json!({
+        "changeId": "submission:1",
+        "state": "held",
+        "baseBranch": "main",
+        "merge": {"baseSha": "b".repeat(40), "clean": true}
+    })]);
+
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("complete:"), 1, "{:?}", fake.calls());
+    assert_eq!(
+        fake.count("steer:"),
+        0,
+        "no extra turn for clean behind-base branch: {:?}",
+        fake.calls()
+    );
+    assert_eq!(result["changes"][0]["state"], "held");
+}
+
+#[tokio::test]
+async fn a_held_conflicting_submission_falls_back_cleanly_after_merge_retry_cap() {
+    let conflict = || {
+        json!({
+            "changeId": "submission:1",
+            "state": "held",
+            "baseBranch": "main",
+            "merge": {"baseSha": "b".repeat(40), "clean": false, "conflicts": ["Cargo.lock"]}
+        })
+    };
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle", "idle"])
+    .with_reports(vec![delivered(), delivered(), delivered()])
+    .with_checks(&[true, true, true])
+    .with_submit_responses(vec![conflict(), conflict(), conflict()]);
+
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("steer:"),
+        MERGE_RETRIES as usize,
+        "bounded by MERGE_RETRIES: {:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.count("complete:"),
+        1,
+        "falls back to complete once after cap"
+    );
+    assert_eq!(fake.writes("submit").len(), (MERGE_RETRIES + 1) as usize);
+    assert_eq!(result["changes"][0]["state"], "held");
 }

@@ -52,6 +52,9 @@ const FIX_ROUNDS: u32 = 2;
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
 const REPORT_RETRIES: u32 = 1;
+/// Times a session whose raised change conflicts with its base branch is asked to merge
+/// the base, resolve the conflicts, re-validate and push before completing anyway.
+const MERGE_RETRIES: u32 = 2;
 /// Times a steer the session took is replayed when what followed it failed.
 const REPLAY_RETRIES: u32 = 2;
 const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
@@ -296,6 +299,9 @@ pub(crate) struct Progress {
     fix_rounds: u32,
     process_retries: u32,
     report_retries: u32,
+    /// Times this round asked the coding session to merge the base branch and resolve
+    /// conflicts on a held submission before completing.
+    merge_retries: u32,
     /// Harnesses whose session could not run in this round.
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
@@ -1763,6 +1769,18 @@ async fn handoff<E: Effects>(effects: &E, input: &Input, progress: &mut Progress
     }
 }
 
+struct HeldConflict {
+    repository: String,
+    path: String,
+    base_branch: String,
+    conflicts: Vec<String>,
+}
+
+struct RaiseOutcome {
+    changes: Result<Vec<Value>, String>,
+    conflicts: Vec<HeldConflict>,
+}
+
 /// Raises each Our Git repository the session pushed as the thread's change, with the
 /// report's title, the description and the turn's screenshots as evidence. A GitHub repository
 /// has its pull request already. `Err` says why a change was not raised; the delivery is
@@ -1773,14 +1791,26 @@ async fn raise<E: Effects>(
     offered: Result<Vec<Repository>, String>,
     description: &str,
     evidence: &[String],
-) -> Result<Vec<Value>, String> {
+) -> RaiseOutcome {
     let ours = ours(report);
     if ours.is_empty() {
-        return Ok(Vec::new());
+        return RaiseOutcome {
+            changes: Ok(Vec::new()),
+            conflicts: Vec::new(),
+        };
     }
-    let offered = offered?;
+    let offered = match offered {
+        Ok(offered) => offered,
+        Err(error) => {
+            return RaiseOutcome {
+                changes: Err(error),
+                conflicts: Vec::new(),
+            };
+        }
+    };
     let mut raised = Vec::new();
     let mut problems = Vec::new();
+    let mut conflicts = Vec::new();
     for delivered in ours {
         let directory = delivered
             .path
@@ -1805,8 +1835,32 @@ async fn raise<E: Effects>(
             arguments["title"] = json!(title);
         }
         match effects.submit(arguments).await {
-            Ok(change) => raised.push(json!({"repository": repository.full_name,
-                "changeId": change["changeId"], "state": change["state"]})),
+            Ok(change) => {
+                if change["state"].as_str() == Some("held")
+                    && change["merge"]["clean"].as_bool() == Some(false)
+                {
+                    let base_branch = change["baseBranch"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("main")
+                        .to_owned();
+                    let paths = change["merge"]["conflicts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                    conflicts.push(HeldConflict {
+                        repository: repository.full_name.clone(),
+                        path: delivered.path.clone(),
+                        base_branch,
+                        conflicts: paths,
+                    });
+                }
+                raised.push(json!({"repository": repository.full_name,
+                    "changeId": change["changeId"], "state": change["state"]}));
+            }
             Err(error) => problems.push(format!(
                 "{} was not raised: {}",
                 repository.full_name,
@@ -1814,10 +1868,59 @@ async fn raise<E: Effects>(
             )),
         }
     }
-    match problems.is_empty() {
+    let changes = match problems.is_empty() {
         true => Ok(raised),
         false => Err(problems.join("; ")),
+    };
+    RaiseOutcome { changes, conflicts }
+}
+
+fn conflict_status_line(conflicts: &[HeldConflict]) -> String {
+    match conflicts {
+        [only] => format!(
+            "The change in {} conflicts with {}. Merging {} and resolving the conflicts before finishing.",
+            only.repository, only.base_branch, only.base_branch
+        ),
+        many => {
+            let names = many
+                .iter()
+                .map(|c| c.repository.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Changes in {names} conflict with their base branch. Merging the base branch and resolving the conflicts before finishing."
+            )
+        }
     }
+}
+
+fn conflict_turn_prompt(conflicts: &[HeldConflict]) -> String {
+    let mut lines = vec![
+        "Your pushed change is held because it conflicts with the current base branch. Resolve the conflicts before this delivery finishes:".to_owned(),
+    ];
+    for conflict in conflicts {
+        let where_ = match conflict.conflicts.as_slice() {
+            [] => String::new(),
+            paths => {
+                let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
+                let suffix = match paths.len().saturating_sub(10) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!(" (conflicting files: {}{suffix})", shown.join(", "))
+            }
+        };
+        lines.push(format!(
+            "- {} at {}: run `git fetch origin {base} && git merge origin/{base}`{where_}, resolve all conflicts while keeping your changes intact, re-run your validation checks, commit and push.",
+            conflict.repository,
+            conflict.path,
+            base = conflict.base_branch,
+        ));
+    }
+    lines.push(format!(
+        "Then update /sandbox/.coding/{REPORT_FILE} with the new commit SHA and checks, and end your turn."
+    ));
+    lines.join("\n")
 }
 
 /// The repositories of System's own Git the session pushed: the ones the delivery raises.
@@ -2048,6 +2151,13 @@ async fn after<E: Effects>(
     // 2026: raised after completion, it was refused and the change stayed unraised.
     let offered = offered(effects, &report).await;
     let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
+    if !raised.conflicts.is_empty() && progress.merge_retries < MERGE_RETRIES {
+        progress.merge_retries += 1;
+        effects.save(progress)?;
+        effects.say(&conflict_status_line(&raised.conflicts)).await;
+        return Ok(Step::Turn(conflict_turn_prompt(&raised.conflicts)));
+    }
+    let raised = raised.changes;
     let completion = effects.complete(arguments).await;
     Ok(Step::Done(match completion {
         Ok(_) => {

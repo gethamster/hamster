@@ -42,6 +42,220 @@ async fn postgres_discovery_is_read_only_and_review_freezes_exact_source() -> an
     studio_db::test_util::isolated("changes_our_git", exercise).await
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_held_submission_updates_in_place_and_is_idempotent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_our_git_held_in_place", held_updates_in_place).await
+}
+
+async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    let _base = commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let project = Uuid::new_v4();
+    let repository = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Held in place','held-in-place')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)",
+    )
+    .bind(project)
+    .bind(org)
+    .bind(actor)
+    .execute(&pool)
+    .await?;
+    let git_role = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git contributor fixture',ARRAY['git_read','git_write','git_merge'])",
+    )
+    .bind(git_role)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(project)
+    .bind(actor)
+    .bind(git_role)
+    .execute(&pool)
+    .await?;
+    let thread = working_thread(&pool, actor, org, project, "running").await?;
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    let generation: i64 = 1;
+    let branch = format!("threads/{thread}");
+    // Create conflicting thread branch and advance main on the same file.
+    git(&repo, &["checkout", "-q", "-b", &branch])?;
+    let held_head = commit(&repo, "thread conflicting edit")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let _moved_main = commit(&repo, "main conflicting edit")?;
+    git(&repo, &["checkout", "-q", &branch])?;
+    let (remote, server, _requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    let key = repository.simple().to_string();
+    sqlx::query(
+        "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')",
+    )
+    .bind(repository)
+    .bind(format!("source-{repository}"))
+    .bind(org)
+    .bind(actor)
+    .bind(system_provider_library::connection_name(&key))
+    .bind(system_provider_library::profile_name(&key))
+    .bind(json!({"remote":remote}))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)",
+    )
+    .bind(repository)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)",
+    )
+    .bind(thread)
+    .bind(project)
+    .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}]))
+    .execute(&pool)
+    .await?;
+    let context = crate::intelligence::ExecutionContext {
+        organization_id: org,
+        actor_id: actor,
+        initiating_actor_id: actor,
+        conversation_id: Some(conversation),
+        audience: vec![actor],
+        project_id: Some(project),
+        resource_id: Some(thread),
+        policy_revision: 0,
+        external_grant_id: None,
+        capabilities: Vec::new(),
+    };
+    // 1. First submit against conflicting main -> held with merge.clean == false and conflicts.
+    let first = changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({
+            "headSha": held_head,
+            "repositoryId": repository,
+            "title": "Resolve conflict in place",
+            "description": "First attempt"
+        }),
+    )
+    .await?;
+    assert_eq!(first["state"], "held", "{first}");
+    assert_eq!(first["baseBranch"], "main", "{first}");
+    assert_eq!(first["merge"]["clean"], false, "{first}");
+    assert_eq!(
+        first["merge"]["conflicts"],
+        json!(["file with spaces.txt"]),
+        "{first}"
+    );
+    let first_change_id = first["changeId"].as_str().unwrap().to_owned();
+
+    // 2. Merge main into the thread branch, resolve the conflict, and resubmit.
+    let merge_exit = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["merge", "--no-commit", "main"])
+        .status()?;
+    assert!(!merge_exit.success(), "expected merge conflict on main");
+    std::fs::write(repo.join("file with spaces.txt"), "resolved combined edit")?;
+    git(&repo, &["add", "."])?;
+    git(
+        &repo,
+        &["commit", "--quiet", "-m", "Merge main and resolve"],
+    )?;
+    let resolved_head = git(&repo, &["rev-parse", "HEAD"])?;
+
+    let second = changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({
+            "headSha": resolved_head,
+            "repositoryId": repository,
+            "title": "Resolve conflict in place",
+            "description": "Resolved conflict"
+        }),
+    )
+    .await?;
+    assert_eq!(second["state"], "pending", "{second}");
+    assert_eq!(
+        second["changeId"], first_change_id,
+        "existing held submission must be updated in place, not orphaned"
+    );
+    assert_eq!(second["headSha"], resolved_head, "{second}");
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id,state,head_sha FROM source_submissions WHERE thread_id=$1 AND repository_id=$2",
+    )
+    .bind(thread)
+    .bind(repository)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        rows.len(),
+        1,
+        "must have exactly 1 submission row, no orphaned held row: {rows:?}"
+    );
+    assert_eq!(rows[0].1, "pending");
+    assert_eq!(rows[0].2, resolved_head);
+
+    // 3. Re-submitting the same resolved commit (with a different operationId) is an idempotent no-op.
+    let retry = changes::submit_thread_head(
+        &state,
+        &context,
+        generation,
+        thread,
+        &json!({
+            "operationId": Uuid::new_v4(),
+            "headSha": resolved_head,
+            "repositoryId": repository,
+            "title": "Resolve conflict in place"
+        }),
+    )
+    .await?;
+    assert_eq!(retry["changeId"], first_change_id, "{retry}");
+    assert_eq!(retry["state"], "pending", "{retry}");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM source_submissions WHERE thread_id=$1 AND repository_id=$2",
+    )
+    .bind(thread)
+    .bind(repository)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 1, "idempotent resubmit must keep exactly 1 row");
+
+    server.abort();
+    Ok(())
+}
+
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
         "STUDIO_OUR_GIT_MERGE_TOKEN",
