@@ -3909,9 +3909,15 @@ pub(super) mod tests {
             )
             .await?;
             assert!(row(&pool, install_id, public).await?.is_none());
+            upsert_row(&pool, install_id, public, "CSHARED", "7.1", "old").await?;
             calls.lock().unwrap().clear();
             show_in_list(&state, &install, "CSHARED", public, None, "Checkout",
                 "building", thread_link, &visible, &held_event).await?;
+            assert!(calls.lock().unwrap().is_empty(), "a stopped update must not post or edit");
+            let stored = row(&pool, install_id, public).await?.expect("existing mirror parent");
+            assert_eq!(stored.channel_id, "CSHARED");
+            assert_eq!(stored.parent_ts, "7.1");
+            assert_eq!(stored.parent_body_hash, "old");
             let creator = Uuid::new_v4();
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reader')")
                 .bind(creator).execute(&pool).await?;
