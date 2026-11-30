@@ -239,8 +239,11 @@ BEGIN
    AND NOT (g.tiered AND EXISTS(SELECT 1 FROM tier_floor f WHERE f.root=p.root AND f.subject_type=g.subject_type AND f.subject_id=g.subject_id AND f.depth<p.depth))
    AND NOT (g.resource_id=$1 AND g.effect=''allow'' AND g.source IN (''tenant_identity'',''invitation'',''bootstrap'') AND EXISTS(SELECT 1 FROM org_tier o WHERE o.subject_type=g.subject_type AND o.subject_id=g.subject_id))
  ),
+ linked_deny_grants AS MATERIALIZED (
+  SELECT DISTINCT id,checked_action FROM candidates WHERE effect=''deny'' AND linked
+ ),
  linked_denials AS MATERIALIZED (
-  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM candidates WHERE effect=''deny'' AND linked) d
+  SELECT d.id,d.checked_action FROM linked_deny_grants d
   WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
  ),
  refused AS MATERIALIZED (
@@ -258,8 +261,11 @@ BEGIN
    AND NOT EXISTS(SELECT 1 FROM refused x WHERE x.root=c.root)
    AND NOT EXISTS(SELECT 1 FROM plainly_allowed x WHERE x.root=c.root)
  ),
+ undecided_grants AS MATERIALIZED (
+  SELECT DISTINCT id,checked_action FROM undecided
+ ),
  linked_allows AS MATERIALIZED (
-  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM undecided) d
+  SELECT d.id,d.checked_action FROM undecided_grants d
   WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
  )
  SELECT root FROM plainly_allowed
