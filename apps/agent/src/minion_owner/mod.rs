@@ -2530,6 +2530,7 @@ impl Owner {
                     step_up: false,
                     admission_started: None,
                     refused_targets: Vec::new(),
+                    trigger: None,
                 }),
                 ..r
             })?;

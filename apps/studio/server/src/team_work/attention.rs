@@ -525,7 +525,14 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" if s.moving => "The delivery environment is moving to a sandbox that can run Docker. A move usually takes a few minutes. It has not finished.".to_owned(),
+        "lost" if s.moving => format!(
+            "The delivery environment is moving to a sandbox that can run Docker{}. A move usually takes a few minutes. It has not finished.",
+            s.lost_reason
+                .as_deref()
+                .and_then(super::recovery::trigger)
+                .map(|command| format!(", because the agent ran: {command}"))
+                .unwrap_or_default()
+        ),
         "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()

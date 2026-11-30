@@ -1122,6 +1122,17 @@ fn a_move_to_docker_waits_as_a_move_not_a_recovery() {
         !message.contains("recovering") && !message.contains("stopped serving"),
         "{message}"
     );
+    // With the command that asked for Docker, the wait names it.
+    let triggered = Signals {
+        environment: Some("lost".into()),
+        lost_reason: Some("Docker capability requested Triggered by: docker compose up -d".into()),
+        moving: true,
+        ..failed(false, true)
+    };
+    assert_eq!(
+        environment(&triggered).unwrap()["message"],
+        "The delivery environment is moving to a sandbox that can run Docker, because the agent ran: docker compose up -d. A move usually takes a few minutes. It has not finished."
+    );
 }
 
 /// An owner that stopped restarting an environment says so in its loss reason. The
