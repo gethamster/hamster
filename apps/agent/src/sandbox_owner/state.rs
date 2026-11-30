@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// One provider environment: a thread minion, or a team workspace keyed
+/// One provider environment: a delivery sandbox, or a team workspace keyed
 /// `workspace:<project>`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -220,7 +220,7 @@ impl Store {
             .mode(0o600)
             .open(root.join("owner.lock"))?;
         lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("another minion owner holds {}", root.display()))?;
+            .map_err(|_| anyhow::anyhow!("another sandbox owner holds {}", root.display()))?;
         let path = root.join("owner-state.json");
         let records = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("owner-state.json")?,

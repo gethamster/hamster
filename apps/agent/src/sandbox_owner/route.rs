@@ -1,4 +1,4 @@
-//! The owner's private ingress: Studio reaches each thread minion or team
+//! The owner's private ingress: Studio reaches each delivery sandbox or team
 //! workspace at `<ingress>/sandboxes/<name>/`. A request is forwarded only when
 //! it carries a Studio assertion valid for that environment's current
 //! generation, the same per-binding proof the in-sandbox agent verifies again.
@@ -240,7 +240,7 @@ async fn handle(
             None => "no assertion",
             Some(_) => "the assertion does not verify for the serving generation",
         };
-        eprintln!("minion owner: ingress refused a request for {name}: {reason}");
+        eprintln!("sandbox owner: ingress refused a request for {name}: {reason}");
         return refuse(StatusCode::UNAUTHORIZED);
     }
     let mut target = format!("http://127.0.0.1:{}/{forwarded}", route.port);

@@ -3506,7 +3506,7 @@ async fn a_boot_with_no_previews_places_none() {
 }
 
 #[tokio::test]
-async fn docker_request_is_seen_even_after_the_minion_process_exits() {
+async fn docker_request_is_seen_even_after_the_agent_process_exits() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner

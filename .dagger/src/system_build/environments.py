@@ -22,7 +22,7 @@ Docker promotion: the normal runtime has no Docker daemon, so the image's
 `/usr/libexec/openshell/<tool>-request`) through System's docker gate. The gate says when
 the project turned Docker off in Settings > Delivery; otherwise the wrappers answer help
 and version through the real CLI at `/usr/libexec/openshell/` and turn any other call into
-a request the owner reads (apps/agent/src/minion_owner/promotion.rs) to move the session
+a request the owner reads (apps/agent/src/sandbox_owner/promotion.rs) to move the session
 to its Kata guest. The Kata guest keeps the real CLI: a wrapper there would request the
 move again.
 """
@@ -316,7 +316,7 @@ async def check(name, image, guest, commit, plan, declared):
     protocol = await image.with_exec([WORKSPACE_HELPER, 'protocol']).stdout()
     require(protocol == 'openshell-kata-workspace/1\n', 'Environment image lacks the workspace launcher protocol')
     require((await image.file(CONTRACT).contents()) == declared, 'Environment image must declare its sandbox contract')
-    # The normal runtime's real launch (apps/agent/src/minion_owner/promotion.rs): the
+    # The normal runtime's real launch (apps/agent/src/sandbox_owner/promotion.rs): the
     # helper runs the workload, then holds the transport. hold must stay up (timeout 124).
     launch = (f"{STAND_IN} && {{ {WORKSPACE_HELPER} run {LAUNCH_ID} '[\"{LAUNCHER}\",\"--help\"]'; test $? -eq 7; }}"
               f' && {{ timeout 5 {WORKSPACE_HELPER} hold {LAUNCH_ID}; test $? -eq 124; }}')

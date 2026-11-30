@@ -1,4 +1,5 @@
-//! Host lifecycle owner for thread minions and team workspaces (ADR 0005/0006).
+//! Host lifecycle owner for every sandbox: delivery sandboxes and Chief's team workspaces
+//! (ADR 0005/0006).
 //!
 //! System records what each thread or project needs; this owner acts on it:
 //! it creates, wakes and stops the provider environment, uploads one
@@ -69,7 +70,7 @@ pub fn main(arguments: &[String]) -> i32 {
     match outcome {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("minion owner: {error:#}");
+            eprintln!("sandbox owner: {error:#}");
             1
         }
     }
@@ -552,7 +553,7 @@ impl Owner {
         let served = routes.clone();
         tokio::spawn(async move {
             if let Err(error) = route::serve(listen, served, audience).await {
-                eprintln!("minion owner: ingress stopped: {error:#}");
+                eprintln!("sandbox owner: ingress stopped: {error:#}");
                 std::process::exit(1);
             }
         });
@@ -2294,7 +2295,7 @@ impl Owner {
                 .await?;
         }
         steps.mark("previews");
-        // A thread minion starts with its knowledge at its delegation's bound revision
+        // A delivery sandbox starts with its knowledge at its delegation's bound revision
         // (ADR 0008): the thread's guidance, an index of every other document and the
         // revision. It fetches the rest on demand; there is no whole-tree copy.
         if let Some(thread) = binding.thread_id() {

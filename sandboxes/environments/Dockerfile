@@ -5,7 +5,7 @@
 #
 # The images carry the operating system, toolchains and dependency tooling, never the
 # agent: the lifecycle owner delivers the installed release's agent into each sandbox
-# at start (apps/agent/src/minion_owner/delivery.rs). What they offer it is sandbox
+# at start (apps/agent/src/sandbox_owner/delivery.rs). What they offer it is sandbox
 # contract `contract` (beside this file; apps/agent/scripts/sandbox_bundle.py describes
 # it), installed as /usr/local/share/system-sandbox/contract; /usr/local/bin/system-agent is the launcher
 # that runs the delivered agent (agent-launcher.c). A Studio or agent release therefore
@@ -257,7 +257,7 @@ FROM workspace-helper-${WORKSPACE_HELPER} AS workspace-helper
 
 # A new base here, or a new workspace helper above, reaches running team workspaces
 # only when WORKSPACE_IMAGE_REVISION is raised
-# (apps/agent/src/minion_owner/workspace_image.rs); new workspaces always get it.
+# (apps/agent/src/sandbox_owner/workspace_image.rs); new workspaces always get it.
 FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os
 
 # The files both environments share, gathered so each target installs its OS packages

@@ -69,7 +69,7 @@ impl Binding {
     pub fn generation(&self) -> i64 {
         self.generation
     }
-    /// The thread a minion binding serves; `None` for a team workspace.
+    /// The thread a delivery sandbox binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
     }
@@ -873,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn broker_minion_keeps_the_owners_model_and_context_without_credentials() {
+    fn broker_delivery_sandbox_keeps_the_owners_model_and_context_without_credentials() {
         let mut execution =
             ExecutionConfig::parse("studio", "vertex", Some("gemini-4-argon")).unwrap();
         execution.context_window_tokens = 96_000;
@@ -909,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn bindings_match_the_minion_contract() {
+    fn bindings_match_the_sandbox_binding_contract() {
         let activation = json!({"bindingId": "b", "threadId": "t", "workspaceId": "w", "key": "k"});
         let thread =
             serde_json::to_value(Binding::thread(&activation, "s", "tm-x", 2).unwrap()).unwrap();

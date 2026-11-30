@@ -16,7 +16,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 sed -n '/^# boot:begin$/,/^# boot:end$/p' "$entry" | sed "s|/sandbox|$work/sandbox|g" > "$work/block.sh"
 test -s "$work/block.sh" || fail "boot block not found in entry.sh"
 state="$work/sandbox/.system-minion"
-# binding.json as the owner serializes it (crate::minion_owner::boot::Binding).
+# binding.json as the owner serializes it (crate::sandbox_owner::boot::Binding).
 binding() { printf '{"bindingId":"b%s","kind":"thread","provider":"openshell","sandboxId":"s","sandboxName":"tm-x","generation":%s}' "$1" "$1"; }
 
 start() {

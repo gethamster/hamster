@@ -111,7 +111,7 @@ async fn bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::minion_owner::placement::{Create, Inbound, Sandbox};
+    use crate::sandbox_owner::placement::{Create, Inbound, Sandbox};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -140,7 +140,7 @@ mod tests {
             &self,
             _: &Authority,
             _: &Create<'_>,
-        ) -> Result<crate::minion_owner::placement::Admitted> {
+        ) -> Result<crate::sandbox_owner::placement::Admitted> {
             anyhow::bail!("tunnel fixture does not support sandbox admission")
         }
         async fn create(&self, _: &Authority, _: &Create<'_>) -> Result<Sandbox> {

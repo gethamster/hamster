@@ -58,7 +58,7 @@ fn transport(roots: &[reqwest::Certificate]) -> reqwest::ClientBuilder {
 /// A client for one hosted call that sets `connected` once its connection to the broker
 /// (or the sandbox relay) is made. Before that nothing was written, so a failure is a
 /// call never sent; after it the broker may have the call. The relay owner draws the
-/// same line with `is_connect` (`minion_owner::model_relay`). Adam reports both as one
+/// same line with `is_connect` (`sandbox_owner::model_relay`). Adam reports both as one
 /// network error, so the call needs its own client to tell them apart.
 fn call_client(
     roots: &[reqwest::Certificate],
@@ -492,7 +492,7 @@ const RESERVATION_UNAVAILABLE: &str =
 /// with no reply in time is a reqwest timeout, not a connect error. There the 75-second
 /// client timeout (`client_transport::scoped`) already outlasts the 45-second wait. On the
 /// relay transport the host relay turns its own 30-second upstream timeout into a 503
-/// (`minion_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
+/// (`sandbox_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
 /// (`system_relay`). Neither tells "not taken" from "taken, reply late", so a relayed late
 /// reservation is waited out and reserved again. That adds no call: every attempt sends the
 /// same request hash from the same session, and Studio replaces that session's unclaimed
@@ -1853,7 +1853,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             }
             .into()
         };
-        // The host relay answers 503 when its upstream fails (`minion_owner::relay`).
+        // The host relay answers 503 when its upstream fails (`sandbox_owner::relay`).
         for status in [502, 503, 504] {
             assert!(studio_unavailable(&refused(status)), "{status}");
             let Attempt::Unavailable(error) = reservation_error(refused(status)) else {
@@ -1981,7 +1981,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             describe_model_call_failure,
         };
         // The owner's relay answers 502 marked `OUTCOME_UNKNOWN` once the broker may have
-        // the request, and 403 for a revoked or stale binding (`minion_owner::model_relay`).
+        // the request, and 403 for a revoked or stale binding (`sandbox_owner::model_relay`).
         let unknown =
             json!({"error":{"message":"Model request outcome unknown","type":OUTCOME_UNKNOWN}});
         for (status, data) in [(502, Some(unknown.clone())), (403, None)] {
