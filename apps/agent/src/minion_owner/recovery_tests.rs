@@ -60,6 +60,8 @@ struct Scripted {
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
     /// The Docker command the sandbox recorded with its request, if any.
     docker_trigger: Mutex<Option<String>>,
+    /// Each docker gate written, as `<name> <gate>`.
+    docker_gates: Mutex<Vec<String>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
     create_requests: Mutex<Vec<Option<String>>>,
@@ -667,6 +669,16 @@ impl Placement for Scripted {
                 !*self.hosted_coding_refused.lock().unwrap(),
                 "usage: provider-environment [--codex-account ID]"
             );
+        }
+        // `place_docker_gate` writes what docker does in the sandbox.
+        if command
+            .get(2)
+            .is_some_and(|script| script.contains("/sandbox/.system-minion/docker.part"))
+        {
+            self.docker_gates
+                .lock()
+                .unwrap()
+                .push(format!("{name} {}", String::from_utf8_lossy(&stdin)));
         }
         if command == ["/bin/rm", "-rf", BOOT] {
             self.log(format!("clear boot {name}"));
@@ -3532,26 +3544,6 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
     );
 }
 
-/// Chief's workspace moving to Docker is a planned move too: its report says so and names
-/// what asked for Docker.
-#[tokio::test]
-async fn a_workspace_docker_request_is_reported_as_a_move() {
-    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
-    standard_workspace(&mut h);
-    *h.placement.exec_unauthenticated.lock().unwrap() = false;
-    h.placement
-        .docker_requests
-        .lock()
-        .unwrap()
-        .push(uuid::Uuid::new_v4().to_string());
-    *h.placement.docker_trigger.lock().unwrap() = Some("docker build .".into());
-    h.owner.converge(&active_workspace()).await.unwrap();
-    let fenced = h.sent("workspace_lost").await;
-    assert_eq!(fenced.len(), 1);
-    assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
-    assert_eq!(fenced[0]["trigger"], "docker build .");
-}
-
 #[tokio::test]
 async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
     use super::size::Size;
@@ -5096,6 +5088,35 @@ async fn activated_workspace(h: &mut Harness) -> (String, Value) {
     let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
         "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
     (key, env)
+}
+
+/// Chief's workspace is shared by every teammate and never moves to Docker: its boot
+/// writes the "off" gate, and a docker request there is never read or acted on.
+#[tokio::test]
+async fn chiefs_workspace_never_moves_to_docker() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    activated_workspace(&mut h).await;
+    h.owner
+        .boot_workspace("project-1", SANDBOX, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.placement.docker_gates.lock().unwrap().as_slice(),
+        ["tw-project1 off"]
+    );
+
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty(), "nothing moves");
+    assert!(h.owner.store.get(&key).unwrap().promotion.is_none());
+    assert!(h.placement.calls().is_empty(), "{:?}", h.placement.calls());
 }
 
 /// A boot that fails, or that the gateway declines and keeps for a later pass, holds

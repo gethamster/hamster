@@ -27,6 +27,16 @@ pub(crate) const SESSION_MISSING: &str = "harness_session_missing";
 pub(crate) const SESSION_ENDED: &str = "harness_session_ended";
 pub(crate) const SANDBOX_REPLACED: &str = "sandbox_replaced";
 
+/// The harness no longer holds this session's history: never created here (404), or ended and
+/// purged by its retention (410 `session_expired`). Studio already holds every event it copied,
+/// so either ends the generation and the conversation continues in a new session.
+fn session_gone(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
+    )
+}
+
 /// The session currently serving a conversation.
 pub(crate) struct Generation {
     pub number: i64,
@@ -141,7 +151,7 @@ pub(crate) async fn recover_workspace_session(
             );
             AppError::AgentSessionStarting
         })?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
+    if session_gone(response.status()) {
         return Ok(());
     }
     if !response.status().is_success() {
@@ -366,7 +376,7 @@ pub(crate) async fn sync(
         .send()
         .await
         .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
+    if session_gone(response.status()) {
         end(&state.pool, conversation.id, session, SESSION_MISSING).await?;
         return Ok(Sync::Lost);
     }
@@ -610,7 +620,7 @@ impl Live {
                 };
                 let response = sent
                     .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
-                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                if session_gone(response.status()) {
                     end(
                         &self.state.pool,
                         self.conversation.id,

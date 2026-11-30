@@ -308,8 +308,11 @@ impl Owner {
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
             // A project with Docker off never moves to Docker: its docker command says so.
+            // Chief's workspace has Docker off too, but is still polled: the poll is how
+            // the owner notices its commands failing (`exec_failed`).
+            let workspace = key.starts_with("workspace:");
             let docker_off = self.delivery_for(key).docker == super::size::DockerMode::Off;
-            let requests = if authority.runtime == Runtime::Standard && !docker_off {
+            let requests = if authority.runtime == Runtime::Standard && (!docker_off || workspace) {
                 match self
                     .placement
                     .docker_requests(authority, &record.name, id)
@@ -317,7 +320,8 @@ impl Owner {
                 {
                     Ok(requests) => {
                         self.exec_failing_since.remove(key);
-                        requests
+                        // A request left from before Docker was off there moves nothing.
+                        if docker_off { Vec::new() } else { requests }
                     }
                     Err(error) => {
                         let generation =
@@ -429,17 +433,8 @@ impl Owner {
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
         let body = match key.strip_prefix("workspace:") {
-            // A move to Docker is planned, not a loss; a step-up or an image refresh is
-            // reported as before.
             Some(project) => {
-                let mut body = json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"});
-                if !intent.step_up && intent.workspace_image_revision.is_none() {
-                    body["move"] = json!("docker");
-                    if let Some(trigger) = &intent.trigger {
-                        body["trigger"] = json!(trigger);
-                    }
-                }
-                body
+                json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
             }
             None if intent.step_up => {
                 let to = intent.target(authority).size;
