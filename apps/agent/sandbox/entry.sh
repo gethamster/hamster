@@ -2,7 +2,7 @@
 # Boot exactly one owner-prepared generation of a thread minion or team workspace.
 #
 # The lifecycle owner delivers this entry with the installed release's agent: the
-# sandbox command (`BOOTSTRAP` in apps/agent/src/sandbox_owner/delivery.rs) waits for the
+# sandbox command (`BOOTSTRAP` in apps/agent/src/sandbox_owner/agent_bundle.rs) waits for the
 # owner to place the agent in /sandbox/.system-agent, verifies it against its digest and
 # runs `entry.sh thread` or `entry.sh workspace` from there. Images that still carry
 # their own agent run this file baked in as /usr/local/bin/system-minion-entry, with

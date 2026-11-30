@@ -13,7 +13,7 @@
 //! - on the Kata runtime, the guest layer of `oss-openshell-kata`.
 //!
 //! It takes no toolchains (those are in the thread image) and no agent (the owner
-//! delivers the installed release's agent at every start, `delivery.rs`).
+//! delivers the installed release's agent at every start, `agent_bundle.rs`).
 //!
 //! The revision has two parts:
 //! - the sandbox contract the installed agent needs. A release that changes it
@@ -33,7 +33,7 @@
 //!
 //! A record from an owner that tracked image digests, or none, is taken to be at the
 //! installed revision: the first owner with this rule replaces nothing.
-use super::{Loss, Owner, Record, delivery::SandboxAgent};
+use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent};
 use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,7 +79,7 @@ fn due(quiet_seconds: Option<i64>, behind_seconds: u64) -> bool {
         || behind_seconds >= LIMIT.as_secs()
 }
 
-pub(super) fn now() -> u64 {
+pub(in crate::sandbox_owner) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
@@ -88,7 +88,7 @@ pub(super) fn now() -> u64 {
 impl Owner {
     /// Whether a workspace's recorded revision is not the installed one. A record with
     /// no declared revision is first taken to be at the installed one.
-    pub(super) fn workspace_image_behind(&mut self, key: &str) -> bool {
+    pub(in crate::sandbox_owner) fn workspace_image_behind(&mut self, key: &str) -> bool {
         let Some(installed) = self.config.workspace_image_revision.clone() else {
             return false;
         };
@@ -122,7 +122,7 @@ impl Owner {
     /// Ends a serving workspace whose image is behind, when that is due and no other
     /// workspace is being replaced for its image. Recovery then copies it into a
     /// sandbox from the installed image. True when the generation was ended.
-    pub(super) async fn replace_workspace_image(
+    pub(in crate::sandbox_owner) async fn replace_workspace_image(
         &mut self,
         key: &str,
         generation: i64,
@@ -257,7 +257,7 @@ mod tests {
             assert!(
                 recipe.lines().any(|found| found.trim() == line),
                 "sandboxes/environments/Dockerfile no longer has `{line}`. Update PINNED in \
-                 workspace_image.rs. If running team workspaces must receive the change, \
+                 workspace/image.rs. If running team workspaces must receive the change, \
                  also raise WORKSPACE_IMAGE_REVISION."
             );
         }

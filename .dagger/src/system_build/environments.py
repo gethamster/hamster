@@ -22,7 +22,7 @@ Docker promotion: the normal runtime has no Docker daemon, so the image's
 `/usr/libexec/openshell/<tool>-request`) through System's docker gate. The gate says when
 the project turned Docker off in Settings > Delivery; otherwise the wrappers answer help
 and version through the real CLI at `/usr/libexec/openshell/` and turn any other call into
-a request the owner reads (apps/agent/src/sandbox_owner/promotion.rs) to move the session
+a request the owner reads (apps/agent/src/sandbox_owner/delivery/docker_move.rs) to move the session
 to its Kata guest. The Kata guest keeps the real CLI: a wrapper there would request the
 move again.
 """

@@ -1,5 +1,5 @@
 //! In-flight workspace placement steps keep slow provider calls off the owner loop.
-use super::{
+use crate::sandbox_owner::{
     Owner, Record,
     placement::{Phase, Placement},
     state::workspace_key,
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Action {
+pub(in crate::sandbox_owner) enum Action {
     Reboot,
     Start,
     Wake,
@@ -24,7 +24,7 @@ enum Step {
     Start,
 }
 
-pub(super) struct Pending {
+pub(in crate::sandbox_owner) struct Pending {
     work: Value,
     record: Record,
     action: Action,
@@ -93,7 +93,11 @@ impl Pending {
 }
 
 impl Owner {
-    pub(super) fn begin_workspace_step(&mut self, work: &Value, action: Action) -> Result<()> {
+    pub(in crate::sandbox_owner) fn begin_workspace_step(
+        &mut self,
+        work: &Value,
+        action: Action,
+    ) -> Result<()> {
         let key = workspace_key(text(work, "projectId")?);
         work["generation"].as_i64().context("generation")?;
         // A remote mutation may have committed even if its local future is cancelled.
@@ -112,7 +116,10 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) async fn advance_workspace_step(&mut self, work: &Value) -> Result<()> {
+    pub(in crate::sandbox_owner) async fn advance_workspace_step(
+        &mut self,
+        work: &Value,
+    ) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
         if !self
