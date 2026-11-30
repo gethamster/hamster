@@ -3918,13 +3918,16 @@ pub(super) mod tests {
             assert_eq!(stored.channel_id, "CSHARED");
             assert_eq!(stored.parent_ts, "7.1");
             assert_eq!(stored.parent_body_hash, "old");
-            let creator = Uuid::new_v4();
-            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reader')")
-                .bind(creator).execute(&pool).await?;
+            let (reader, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UREADER").await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(reader).execute(&pool).await?;
             sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'thread',$3)")
-                .bind(public).bind(org).bind(creator).execute(&pool).await?;
+                .bind(public).bind(org).bind(reader).execute(&pool).await?;
             sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Checkout','Fixture')")
                 .bind(public).execute(&pool).await?;
+            crate::media::tests::grant(&pool, org, public, reader, &["read"]).await;
+            state.authz.check(reader, org, public, "read").await?;
             upsert_row(&pool, install_id, public, "CREAD", "7.1", "old").await?;
             assert!(reopen_parent(&state, &install, "CREAD", "7.1").await?.is_some());
             calls.lock().unwrap().clear();
