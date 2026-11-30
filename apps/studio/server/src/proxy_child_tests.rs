@@ -347,3 +347,35 @@ async fn workers_left_by_a_stopped_nginx_are_stopped_before_it_starts_again() {
         "the first worker was stopped"
     );
 }
+
+#[test]
+fn access_log_strips_query_strings_and_suppresses_2xx_probes() {
+    let config = proxy(FULL)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET);
+    assert!(
+        config.contains("\"$request_method $uri $server_protocol\""),
+        "log_format must log $uri without query strings"
+    );
+    assert!(
+        !config.contains("\"$request\""),
+        "log_format must not log raw $request (which leaks query strings)"
+    );
+    assert!(
+        !config.contains("$http_referer"),
+        "log_format must not log $http_referer (which can carry callback tokens)"
+    );
+    for path in [
+        "/readyz 1;",
+        "/healthz 1;",
+        "/health 1;",
+        "/oauth/v2/introspect 1;",
+        "/internal/sandbox/authorize 1;",
+    ] {
+        assert!(config.contains(path), "missing quiet probe rule {path}");
+    }
+    assert!(config.contains("map \"$quiet_probe_path:$status\" $log_access"));
+    assert!(config.contains("~^1:2[0-9][0-9]$ 0;"));
+    assert!(config.contains("access_log /dev/stdout main if=$log_access;"));
+}

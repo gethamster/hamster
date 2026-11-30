@@ -1943,6 +1943,12 @@ impl ServerHandler for SystemMcp {
         let observation = super::telemetry::Trace::from_context(&context);
         let future = Box::pin(async {
             let arguments = Value::Object(request.arguments.unwrap_or_default());
+            if let Some(obs) = &observation
+                && let Some(path) = arguments.get("path").and_then(Value::as_str)
+            {
+                let base = path.split('?').next().unwrap_or(path);
+                obs.set_route(format!("{} {base}", request.name));
+            }
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {
                 Some(verb) => {

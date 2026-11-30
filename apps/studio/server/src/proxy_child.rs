@@ -193,6 +193,11 @@ impl Proxy {
                 &to_studio,
             ));
         }
+        let quiet_identity = if self.identity.is_some() {
+            "\n    /oauth/v2/introspect 1;"
+        } else {
+            ""
+        };
         // ponytail: one worker. The sidecar image's `auto` counts the node's cores, not
         // the pod's CPU limit; raise it only if one worker measurably falls short.
         // The log format and keepalive match that image's defaults.
@@ -203,10 +208,20 @@ pid {directory}/nginx.pid;
 error_log stderr warn;
 events {{ worker_connections 1024; }}
 http {{
-  log_format main '$remote_addr - $remote_user [$time_local] "$request" '
-                  '$status $body_bytes_sent "$http_referer" '
-                  '"$http_user_agent" "$http_x_forwarded_for"';
-  access_log /dev/stdout main;
+  log_format main '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+                  '$status $body_bytes_sent "$http_user_agent" "$http_x_forwarded_for"';
+  map $uri $quiet_probe_path {{
+    default 0;
+    /readyz 1;
+    /healthz 1;
+    /health 1;{quiet_identity}
+    /internal/sandbox/authorize 1;
+  }}
+  map "$quiet_probe_path:$status" $log_access {{
+    default 1;
+    ~^1:2[0-9][0-9]$ 0;
+  }}
+  access_log /dev/stdout main if=$log_access;
   keepalive_timeout 65;
   server_tokens off;
   client_body_temp_path {directory}/client;

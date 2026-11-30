@@ -611,7 +611,38 @@ pub(super) async fn create_in(
             }
         }
     }
-    our_git::activate(state, user, org, project, enrollment, prepared).await
+    let activated = our_git::activate(state, user, org, project, enrollment, prepared).await;
+    match &activated {
+        Ok(_) => {
+            tracing::info!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.source_connected",
+                provider = "our_git",
+                stage = "repo_create",
+                user_id = %user.user_id,
+                org_id = %org,
+                project_id = %project,
+                outcome = "ok",
+                "Our Git repository created"
+            );
+        }
+        Err(error) => {
+            let (outcome, error_code) = studio_core::onboarding::classify_error(error);
+            tracing::warn!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.source_connected",
+                provider = "our_git",
+                stage = "repo_create",
+                user_id = %user.user_id,
+                org_id = %org,
+                project_id = %project,
+                outcome,
+                error_code,
+                "Our Git repository creation failed"
+            );
+        }
+    }
+    activated
 }
 
 #[cfg(test)]

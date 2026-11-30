@@ -47,8 +47,22 @@ pub struct CurrentUser {
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> AppResult<Self> {
-        authenticated(state, &parts.headers, &parts.method).await
+        let user = authenticated(state, &parts.headers, &parts.method).await?;
+        studio_core::onboarding::record_actor(Some(user.user_id), None);
+        Ok(user)
     }
+}
+
+/// Identifies the signed-in user from the browser session cookie without requiring
+/// a CSRF header (for read-only telemetry sinks like `navigator.sendBeacon`).
+pub async fn identify_session(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
+    authenticated(state, headers, &Method::GET)
+        .await
+        .ok()
+        .map(|u| {
+            studio_core::onboarding::record_actor(Some(u.user_id), None);
+            u.user_id
+        })
 }
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))

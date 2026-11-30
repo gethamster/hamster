@@ -18,9 +18,11 @@ pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
 mod log_redact;
+pub mod logging;
 pub mod managed_releases;
 pub mod media;
 pub mod model_access;
+pub mod onboarding_events;
 pub mod our_git_child;
 pub mod platform_telemetry;
 pub mod project_cutover;
@@ -182,12 +184,14 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
 }
 
 /// The web app. The identity provider's hosted login sends people to
-/// `{origin}/login?authRequest=`, so that path answers as the app with 200;
-/// other unknown paths still serve the app shell with 404.
+/// `{origin}/login?authRequest=`, and OAuth consent lands on `/agent-consent`,
+/// so those paths answer as the app with 200; other unknown paths still serve
+/// the app shell with 404.
 fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Router<S> {
     let index = ServeFile::new(web_dir.join("index.html"));
     Router::new()
         .route_service("/login", index.clone())
+        .route_service("/agent-consent", index.clone())
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
 }
 
@@ -209,6 +213,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
         .merge(agent_kit::router())
+        .merge(onboarding_events::router())
         .merge(system_mcp::hosted_feedback::router())
         .merge(chat::router())
         .merge(system_mcp::events::settings::router())
@@ -242,9 +247,8 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
-        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<axum::body::Body>| {
-            tracing::info_span!("http", method = %request.method(), path = request.uri().path())
-        }))
+        .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(studio_core::onboarding::middleware))
         .layer(axum::middleware::from_fn_with_state(counters, release_health::observe))
         .with_state(state)
 }
@@ -272,6 +276,7 @@ mod web_routes_tests {
         std::fs::write(dir.path().join("index.html"), "<!doctype html>app").expect("index");
         for (uri, status) in [
             ("/login?authRequest=V2_1", StatusCode::OK),
+            ("/agent-consent?request=abc", StatusCode::OK),
             ("/assets/missing.js", StatusCode::NOT_FOUND),
         ] {
             let response = super::web_routes::<()>(dir.path())

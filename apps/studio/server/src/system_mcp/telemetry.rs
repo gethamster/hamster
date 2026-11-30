@@ -31,6 +31,13 @@ struct Observation {
     parent_span_id: Option<String>,
     method: String,
     tool: Option<String>,
+    route: Option<String>,
+    user_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    client_id: Option<String>,
+    client_name: Option<String>,
+    onboarding_session_id: Option<String>,
     direction: &'static str,
     outcome: &'static str,
     error_code: String,
@@ -82,6 +89,13 @@ impl Trace {
             parent_span_id: inherited.map(|p| p.1),
             method: identifier(method),
             tool: None,
+            route: None,
+            user_id: None,
+            org_id: None,
+            project_id: None,
+            client_id: None,
+            client_name: None,
+            onboarding_session_id: studio_core::onboarding::current_session_id(),
             direction,
             outcome: "success",
             error_code: String::new(),
@@ -158,6 +172,33 @@ impl Trace {
         self.attribute(key, json!(elapsed.as_secs_f64() * 1000.0));
     }
 
+    pub(crate) fn set_grant_context(
+        &self,
+        user_id: Uuid,
+        org_id: Uuid,
+        project_id: Uuid,
+        client_id: &str,
+        client_name: Option<String>,
+        onboarding_session_id: Option<String>,
+    ) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.user_id = Some(user_id.to_string());
+        state.org_id = Some(org_id.to_string());
+        state.project_id = Some(project_id.to_string());
+        state.client_id = Some(client_id.to_owned());
+        if let Some(name) = client_name.filter(|n| !n.is_empty()) {
+            state.client_name = Some(name);
+        }
+        if let Some(osid) = onboarding_session_id.filter(|s| !s.is_empty()) {
+            state.onboarding_session_id = Some(osid);
+        }
+    }
+
+    pub(crate) fn set_route(&self, route: String) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.route = Some(route.chars().take(128).collect());
+    }
+
     pub(crate) fn failure(
         &self,
         outcome: &'static str,
@@ -190,6 +231,18 @@ impl Trace {
             .map(identifier)
             .unwrap_or_else(|| "invalid_request".into());
         state.tool = value["params"]["name"].as_str().map(identifier);
+        if let (Some(tool), Some(path)) = (
+            state.tool.as_deref(),
+            value["params"]["arguments"]["path"].as_str(),
+        ) {
+            let base = path.split('?').next().unwrap_or(path);
+            let sanitized: String = base
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(100)
+                .collect();
+            state.route = Some(format!("{tool} {sanitized}"));
+        }
         let version = value["params"]["protocolVersion"].as_str().or_else(|| {
             value["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str()
         });
@@ -328,6 +381,91 @@ impl Trace {
             state.message = "MCP response ended before completion".into();
         }
         let elapsed = state.started.elapsed();
+        let latency_ms = elapsed.as_millis() as u64;
+        let is_error = !state.error_code.is_empty();
+        let log_outcome = match state.outcome {
+            "success" => "ok",
+            "platform_error" => "error",
+            _ => "rejected",
+        };
+        let client_name = state
+            .client_name
+            .as_deref()
+            .or_else(|| {
+                state
+                    .attributes
+                    .get("mcp.client.name")
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        let onboarding_session_id = state.onboarding_session_id.as_deref().unwrap_or("");
+        let user_id = state.user_id.as_deref().unwrap_or("");
+        let org_id = state.org_id.as_deref().unwrap_or("");
+        let project_id = state.project_id.as_deref().unwrap_or("");
+        let client_id = state.client_id.as_deref().unwrap_or("");
+        let tool = state.tool.as_deref().unwrap_or("");
+        let route = state.route.as_deref().unwrap_or("");
+        if state.direction == "inbound" {
+            match log_outcome {
+                "ok" => tracing::info!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.mcp_call",
+                    channel = "agent",
+                    onboarding_session_id,
+                    user_id,
+                    org_id,
+                    project_id,
+                    client_id,
+                    client_name,
+                    rpc_method = %state.method,
+                    tool,
+                    route,
+                    outcome = log_outcome,
+                    is_error,
+                    error_code = %state.error_code,
+                    latency_ms,
+                    "MCP call completed"
+                ),
+                "error" => tracing::error!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.mcp_call",
+                    channel = "agent",
+                    onboarding_session_id,
+                    user_id,
+                    org_id,
+                    project_id,
+                    client_id,
+                    client_name,
+                    rpc_method = %state.method,
+                    tool,
+                    route,
+                    outcome = log_outcome,
+                    is_error,
+                    error_code = %state.error_code,
+                    latency_ms,
+                    "MCP call failed"
+                ),
+                _ => tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.mcp_call",
+                    channel = "agent",
+                    onboarding_session_id,
+                    user_id,
+                    org_id,
+                    project_id,
+                    client_id,
+                    client_name,
+                    rpc_method = %state.method,
+                    tool,
+                    route,
+                    outcome = log_outcome,
+                    is_error,
+                    error_code = %state.error_code,
+                    latency_ms,
+                    "MCP call rejected"
+                ),
+            }
+        }
         let operation = state
             .tool
             .as_ref()

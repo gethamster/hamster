@@ -337,9 +337,27 @@ pub(super) async fn register(
     body: axum::body::Bytes,
 ) -> AppResult<Response> {
     if !open() {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "register",
+            channel = "agent",
+            outcome = "rejected",
+            error_code = "registration_disabled",
+            "MCP OAuth dynamic client registration disabled"
+        );
         return Err(AppError::Forbidden);
     }
     let Ok(input) = serde_json::from_slice::<Metadata>(&body) else {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "register",
+            channel = "agent",
+            outcome = "rejected",
+            error_code = "invalid_client_metadata",
+            "MCP OAuth client registration rejected"
+        );
         return Ok(refuse(
             "invalid_client_metadata",
             "Send client metadata as a JSON object.",
@@ -347,7 +365,18 @@ pub(super) async fn register(
     };
     let redirect_uris = match redirects(input.redirect_uris) {
         Ok(uris) => uris,
-        Err(description) => return Ok(refuse("invalid_redirect_uri", description)),
+        Err(description) => {
+            tracing::warn!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.mcp_oauth",
+                stage = "register",
+                channel = "agent",
+                outcome = "rejected",
+                error_code = "invalid_redirect_uri",
+                "MCP OAuth client registration rejected"
+            );
+            return Ok(refuse("invalid_redirect_uri", description));
+        }
     };
     let name = name(input.client_name.as_deref(), &redirect_uris[0]);
     let client_id = format!("{PREFIX}{}", random()?);
@@ -361,6 +390,16 @@ pub(super) async fn register(
     .fetch_one(&mut *tx)
     .await?;
     if unused >= MAX_UNUSED {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "register",
+            channel = "agent",
+            client_name = %name,
+            outcome = "rejected",
+            error_code = "registration_capacity_exceeded",
+            "MCP OAuth client registration capacity exceeded"
+        );
         return Err(AppError::Unavailable(
             "Client registration is busy. Try again later.".into(),
         ));
@@ -372,6 +411,16 @@ pub(super) async fn register(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.mcp_oauth",
+        stage = "register",
+        channel = "agent",
+        client_id = %client_id,
+        client_name = %name,
+        outcome = "ok",
+        "MCP OAuth client registered"
+    );
     Ok((
         StatusCode::CREATED,
         Json(registered(&client_id, &name, &redirect_uris, issued)),
