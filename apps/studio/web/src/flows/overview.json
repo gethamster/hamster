@@ -575,7 +575,7 @@
           }
         },
         {
-          "id": "D98",
+          "id": "D99",
           "label": "An admin reads every Signals tab",
           "actor": "system",
           "built": true,
@@ -586,7 +586,7 @@
           }
         },
         {
-          "id": "D99",
+          "id": "D100",
           "label": "Signals offers only the sources a project can read",
           "actor": "system",
           "built": true,
@@ -597,7 +597,7 @@
           }
         },
         {
-          "id": "D100",
+          "id": "D101",
           "label": "Another source says why, not no access",
           "actor": "system",
           "built": true,
