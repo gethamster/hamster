@@ -575,6 +575,39 @@
           }
         },
         {
+          "id": "D99",
+          "label": "An admin reads every Signals tab",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "an-admin-reads-every-signals-tab"
+          }
+        },
+        {
+          "id": "D100",
+          "label": "Signals offers only the sources a project can read",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "only-readable-sources-are-offered"
+          }
+        },
+        {
+          "id": "D101",
+          "label": "Another source says why, not no access",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "another-source-says-why"
+          }
+        },
+        {
           "id": "D17",
           "label": "Your coding agent shares a screenshot on the thread",
           "actor": "bot",
