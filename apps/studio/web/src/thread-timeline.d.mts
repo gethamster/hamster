@@ -7,7 +7,7 @@ export type TimelineEvent =
   | (Base & { kind: 'result'; at: string; text: string; details: string | null; checks: { command: string; passed: boolean }[]; repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[] })
   | (Base & { kind: 'change'; id: string; at: string; since: string | null; text: string; status: string | null; state: string | null; change: string; description: string | null; href: string | null; raisedBy: string | null; branch: string | null; heads: string[]; results: ChangeResult[] })
   | (Base & { kind: 'knowledge'; at: string; text: string; change: string; artifactId: string | null; href: string | null; quiet?: boolean; detail?: string | null })
-  | (Base & { kind: 'conversation'; at: string; text: string; entry: string; quote: string | null; detail: string | null; artifactId?: string | null })
+  | (Base & { kind: 'conversation'; at: string; text: string; entry: string; quote: string | null; detail: string | null; artifactId?: string | null; href?: string | null })
   | (Base & { kind: 'question'; question: string; answer: string | null; answeredBy?: string; waitingFor?: string | null; questionId?: string | null; respondentId?: string });
 
 /** A result note shown on its change's line. */

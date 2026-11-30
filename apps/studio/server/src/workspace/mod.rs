@@ -9,6 +9,9 @@ mod join_smoke;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod lifecycle_smoke;
+pub(crate) mod overlap;
+#[cfg(test)]
+mod overlap_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;

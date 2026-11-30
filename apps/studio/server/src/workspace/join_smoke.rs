@@ -17,7 +17,7 @@ async fn postgres_a_reader_joins_a_thread_record_and_gains_nothing() -> anyhow::
     result
 }
 
-async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
+pub(super) async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
     Ok(AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool).await?),

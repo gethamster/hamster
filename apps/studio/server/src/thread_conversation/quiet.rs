@@ -1,6 +1,6 @@
 //! A thread's conversation as the timeline tells it, the same in Studio and over MCP: one entry
 //! per change that updates in place, result notes about a change on its entry, a person's
-//! local-session join merged into their first action, back-to-back revisions of one document and
+//! local-session join told at once as its own entry (decision 144ffc24, rule 7), back-to-back revisions of one document and
 //! a burst of media each told as one entry (`super::runs`), two levels (`full` for people's words,
 //! proposals, decisions, media and outcomes; `system` for raised, merged, dropped, joined and
 //! people added or removed), and each run of [`FOLD_AT`] or more system entries between two
@@ -17,16 +17,11 @@ pub const FOLD_AT: usize = 4;
 pub fn quieter(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) -> Vec<Value> {
     let entries = super::runs::together(entries);
     let entries = one_per_change(entries, results);
-    let entries = joins_into_first_action(entries);
     fold(entries.into_iter().map(with_level).collect())
 }
 
 fn at(entry: &Value) -> Option<DateTime<Utc>> {
     entry["at"].as_str()?.parse().ok()
-}
-
-fn by(entry: &Value) -> Option<&str> {
-    entry["by"]["memberId"].as_str()
 }
 
 /// Each change once, where its latest entry was: "merged", "dropped" (rejected) or "awaiting
@@ -104,52 +99,6 @@ fn change_summary(entry: &Value) -> String {
         Some("rejected") => format!("{who} dropped the change{title}"),
         _ => format!("{who} raised the change{title}: awaiting review"),
     }
-}
-
-/// A person's join is told with their first action after it; it stays an entry only while they
-/// have done nothing else on the thread.
-fn joins_into_first_action(entries: Vec<Value>) -> Vec<Value> {
-    let mut joined_into: HashMap<usize, Vec<String>> = HashMap::new();
-    let mut merged: Vec<usize> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if entry["kind"] != "joined" {
-            continue;
-        }
-        let Some(member) = by(entry) else { continue };
-        let first = entries
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find(|(_, later)| later["kind"] != "joined" && by(later) == Some(member));
-        if let Some((target, _)) = first {
-            let place = [
-                entry["data"]["repository"].as_str(),
-                entry["data"]["branch"].as_str(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
-            let said = if place.is_empty() {
-                "Joined the thread".to_owned()
-            } else {
-                format!("Joined from a local session on {place}")
-            };
-            joined_into.entry(target).or_default().push(said);
-            merged.push(index);
-        }
-    }
-    entries
-        .into_iter()
-        .enumerate()
-        .filter(|(index, _)| !merged.contains(index))
-        .map(|(index, mut entry)| {
-            if let Some(said) = joined_into.get(&index) {
-                entry["joined"] = json!(said.join(" · "));
-            }
-            entry
-        })
-        .collect()
 }
 
 fn with_level(mut entry: Value) -> Value {
@@ -362,19 +311,17 @@ mod tests {
         )]);
         let quiet = quieter(entries, &results);
         let kinds: Vec<&str> = quiet.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["change", "proposal", "folded"]);
-        // The join rides on Edwin's first action, the change he raised next.
-        assert_eq!(quiet[0]["entryId"], "a1");
+        assert_eq!(kinds, ["joined", "change", "proposal", "folded"]);
+        // The join is told at once, as its own line, not on Edwin's first action.
+        assert_eq!(quiet[0]["level"], "system");
+        assert!(quiet[1]["joined"].is_null());
+        assert_eq!(quiet[1]["entryId"], "a1");
         assert_eq!(
-            quiet[0]["joined"],
-            "Joined from a local session on oss-system chowed/rabbitfish"
-        );
-        assert_eq!(
-            quiet[0]["summary"],
+            quiet[1]["summary"],
             "Edwin raised the change “s:a”: awaiting review"
         );
-        assert_eq!(quiet[1]["level"], "full");
-        let folded = quiet[2]["entries"].as_array().unwrap();
+        assert_eq!(quiet[2]["level"], "full");
+        let folded = quiet[3]["entries"].as_array().unwrap();
         assert_eq!(folded.len(), 4);
         let merged = folded.iter().find(|e| e["about"]["id"] == "s:b").unwrap();
         assert_eq!(merged["entryIds"], json!(["b1", "b2", "b3"]));
@@ -382,7 +329,7 @@ mod tests {
         assert_eq!(merged["summary"], "Edwin merged the change “s:b”");
         assert_eq!(merged["results"][0]["title"], "Cooldown result");
         assert_eq!(
-            quiet[2]["summary"],
+            quiet[3]["summary"],
             "Edwin: 2 changes merged, 1 dropped, 1 awaiting review, 1 result · Nov 24 01:11 – 01:13 UTC"
         );
     }

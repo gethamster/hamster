@@ -585,7 +585,37 @@ async fn execute_observed(
                 },
             )
             .await?;
-            workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
+            let mut joined =
+                workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await?;
+            // The overlap check (decision 144ffc24) runs on every join, with what the session
+            // said it works on, before any code.
+            joined["overlap"] = Box::pin(workspace::overlap::check_thread(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                thread,
+            ))
+            .await;
+            Ok(joined)
+        }
+        // The overlap check on demand, before a thread is opened or joined.
+        "threads.overlaps" => {
+            let idea = args["idea"].as_str().map(str::trim).unwrap_or_default();
+            if idea.is_empty() || idea.chars().count() > 4000 {
+                return Err(AppError::Invalid(
+                    "Describe the idea in body: its title and what it changes, up to 4000 characters.".into(),
+                ));
+            }
+            Ok(Box::pin(workspace::overlap::check(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                idea,
+                None,
+            ))
+            .await
+            .json())
         }
         // The session that built a record thread says its work is finished.
         "threads.finish" => {

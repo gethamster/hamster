@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
+import { Box, CircleCheck, Copy, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -20,6 +20,7 @@ const ICONS = {
 /** A conversation entry's own icon, by what happened. */
 const ENTRY_ICONS: Record<string, typeof Box> = {
   participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, shared: Share2, decision: FileText,
+  overlap: Copy,
 };
 
 /**
@@ -43,6 +44,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
           {event.kind === "conversation" && event.artifactId && <> · {link("View changes", event.artifactId)}</>}
+          {event.kind === "conversation" && !event.artifactId && event.href && <> · {link("Open thread", null, event.href)}</>}
           {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
         {/* A join merged into this, their first action on the thread. */}

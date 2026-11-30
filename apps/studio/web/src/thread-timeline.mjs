@@ -266,6 +266,7 @@ export function entryVisibility(entry) {
     case 'revision':
     case 'review_requested':
     case 'shared':
+    case 'overlap':
       return 'primary';
     case 'outcome':
       return PRIMARY_OUTCOME_STATES.has(entry.data?.state) ? 'primary' : 'hidden';
@@ -319,6 +320,9 @@ function conversation(thread) {
       // Delivery endings and results are rendered by `ending` and `results`.
       case 'outcome':
         return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
+      // An overlap names the other thread; the line opens it when its id was given.
+      case 'overlap':
+        return [{ ...base, href: /^[0-9a-f-]{36}$/i.test(entry.data?.threadId ?? '') ? `#thread=${entry.data.threadId}` : null }];
       default:
         return [{ ...base, quote: entry.body ?? null }];
     }
@@ -466,34 +470,12 @@ export function timelineEvents(thread) {
 }
 
 /**
- * A person's local-session join merges into their first action on the thread after it: a line
- * they did, or a message they wrote, says "Joined from a local session on …". A join stays its
- * own line only while they have done nothing else yet. Returns both lists, the inputs unchanged.
+ * A person's local-session join is told at once, as its own line at the time they joined
+ * (decision 144ffc24, rule 7): it no longer waits for their first action to carry it. Kept as
+ * the timeline's one step between events and messages; returns both lists unchanged.
  */
 export function mergeJoins(events, messages) {
-  const joins = events.filter(event => event.join && event.actor);
-  // A change's line stands at its latest move, but it was the person's action when it was raised.
-  const began = item => Date.parse(item.since ?? item.at);
-  const after = join => item => began(item) >= Date.parse(join.at);
-  const firsts = joins.map(join => {
-    const line = events.filter(event => !event.join && (event.kind === 'change' ? event.raisedBy : event.actor) === join.actor && event.at && after(join)(event))
-      .sort((a, b) => began(a) - began(b))[0];
-    const message = messages.find(item => item.author === join.actor && item.at && after(join)(item));
-    const first = [line, message].filter(Boolean).sort((a, b) => began(a) - began(b))[0];
-    return { join, first };
-  }).filter(pair => pair.first);
-  const noteFor = item => firsts.filter(pair => pair.first === item).map(pair => pair.join.joined);
-  const merged = new Set(firsts.map(pair => pair.join.key));
-  return {
-    events: events.filter(event => !merged.has(event.key)).map(event => {
-      const notes = noteFor(event);
-      return notes.length ? { ...event, joined: notes.join(' · ') } : event;
-    }),
-    messages: messages.map(message => {
-      const notes = noteFor(message);
-      return notes.length ? { ...message, metadata: [message.metadata, ...notes].filter(Boolean).join(' · ') } : message;
-    }),
-  };
+  return { events, messages };
 }
 
 /**

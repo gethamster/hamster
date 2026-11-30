@@ -1406,6 +1406,10 @@ pub struct Delegate {
     /// Cursor. Omit it otherwise: the thread then uses the member's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coding_agent: Option<CodingAgent>,
+    /// Set it to true only after the member confirmed that this work is separate from the
+    /// existing thread a paused call named. Omit it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separate: Option<bool>,
 }
 
 /// The coding agents a member can name for a thread. The built-in coding session is not one.

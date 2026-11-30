@@ -255,6 +255,50 @@
           "proof": "unproven"
         },
         {
+          "id": "D93",
+          "label": "Overlapping work is named before code",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "check-for-overlapping-work"
+          }
+        },
+        {
+          "id": "D94",
+          "label": "Chief names the thread to join, opens no duplicate",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "chief-names-the-thread-to-join"
+          }
+        },
+        {
+          "id": "D95",
+          "label": "Both owners hear of an overlap",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "both-owners-hear-of-an-overlap"
+          }
+        },
+        {
+          "id": "D96",
+          "label": "No code edits before a join",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "edits-wait-for-a-join"
+          }
+        },
+        {
           "id": "D9",
           "label": "Your coding agent joins the idea's thread",
           "actor": "bot",
@@ -265,6 +309,17 @@
             "step": "find-and-join-the-ideas-thread"
           },
           "breakBefore": true
+        },
+        {
+          "id": "D97",
+          "label": "Your join shows on the thread at once",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-join-shows-at-once"
+          }
         },
         {
           "id": "D10",

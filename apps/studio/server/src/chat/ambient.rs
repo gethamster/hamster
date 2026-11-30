@@ -44,6 +44,31 @@ use sqlx::Row;
 use std::time::Instant;
 use uuid::Uuid;
 
+/// Asks the instance's Decisions model (the provider and key Slack decisions use) `questions`
+/// about `state`, for a check outside chat such as the overlap check. `Err` starts with
+/// `not_configured` when no model is set up.
+pub(crate) async fn ask_decision_model(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Option<Uuid>,
+    state: &str,
+    questions: &[decide::Question],
+    attribution: Value,
+) -> Result<decide::Answers, String> {
+    let resolved = settings::resolve(pool, org, project)
+        .await
+        .map_err(|failure| failure.message)?;
+    provider::decide(
+        resolved.provider.as_ref(),
+        resolved.key.as_ref().map(|k| k.as_str()),
+        state,
+        questions,
+        attribution,
+    )
+    .await
+    .map(|decision| decision.answers)
+}
+
 /// A burst is decided after this long without a new message in its thread…
 const QUIET_SECS: i32 = 45;
 /// …or once it holds this many messages.

@@ -95,14 +95,14 @@ impl Verb {
                 concat!(
                     "Search ",
                     studio_core::product_name!(),
-                    " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
+                    " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), other threads on the same idea before work starts (threads/overlaps, with the idea as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
                 )
             }
             Verb::Read => {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code, Codex, Cursor or Antigravity on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|cursor|antigravity|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -547,6 +547,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.overlaps",
+            object(json!({"idea":{"type":"string","minLength":1,"maxLength":4000}}), &["idea"]),
+        ),
+        (
             "threads.join",
             object(
                 json!({"threadId":uuid(),"operationId":key(),"repository":{"type":"string","maxLength":200},"branch":{"type":"string","maxLength":255},"note":{"type":"string","maxLength":4000}}),
@@ -744,7 +748,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::agent_kit::READ,
             object(
-                json!({"client":{"type":"string","enum":["claude-code","codex","grok-bot"]}}),
+                json!({"client":{"type":"string","enum":["claude-code","codex","cursor","antigravity","grok-bot"]}}),
                 &[],
             ),
         ),
@@ -2124,10 +2128,13 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "historical",
             "openQuestions",
             "relatedWork",
+            "overlap",
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
         // Members' names and what their local sessions said they work on.
-        "threads.join" => &["record", "involved"],
+        "threads.join" => &["record", "involved", "overlap"],
+        // Titles, notes and decisions other people wrote on the overlapping threads.
+        "threads.overlaps" => &["overlaps", "notice"],
         // Telemetry carries what the project's own software and its users sent.
         o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
             "items",

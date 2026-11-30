@@ -328,6 +328,7 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.get"
         | "knowledge.neighbors"
         | "knowledge.context"
+        | "threads.overlaps"
         | "vocabulary.terms"
         | "vocabulary.glossary"
         | "vocabulary.term"
@@ -514,6 +515,7 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Search),
         [
+            "threads.overlaps",
             "knowledge.search",
             "knowledge.context",
             "vocabulary.glossary",
@@ -1486,6 +1488,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("Fixing the retry copy."),
             "threads.join",
             json!({"threadId":T,"operationId":"join-1","repository":"oss-system","branch":"ada/checkout","note":"Fixing the retry copy."}),
+        ),
+        (
+            Verb::Search,
+            "threads/overlaps".to_owned(),
+            Some("Slack decision cards link to the decision's thread"),
+            "threads.overlaps",
+            json!({"idea":"Slack decision cards link to the decision's thread"}),
         ),
         (
             Verb::Create,

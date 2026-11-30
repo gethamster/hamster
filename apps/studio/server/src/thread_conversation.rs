@@ -759,9 +759,9 @@ pub async fn entry(
     Ok(Some((value, thread, project)))
 }
 
-/// How long a raised change or a join waits before its followers hear of it, so a change merged
-/// or rejected soon after is one notice ("X merged <change>") and a join is told with the
-/// person's next action.
+/// How long a raised change waits before its followers hear of it, so a change merged or
+/// rejected soon after is one notice ("X merged <change>"). A join is told at once (decision
+/// 144ffc24, rule 7).
 pub const SETTLE_SECONDS: i64 = 300;
 
 /// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
@@ -778,8 +778,8 @@ pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
 ///
 /// Like the thread's timeline (`quiet`), a change is one notice: a raised change is heard of
 /// once it has waited [`SETTLE_SECONDS`] without being merged or rejected, and never again when
-/// it is raised again; a merge or rejection is heard of at once. A join waits the same time and
-/// is not heard of when the person did something else on the thread meanwhile.
+/// it is raised again; a merge or rejection is heard of at once. A join is heard of at once, so
+/// people see right away that a session started on the thread.
 pub async fn changed(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -792,13 +792,11 @@ pub async fn changed(
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
         WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
-        AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
+        AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
         AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
             AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
-        AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
-            AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
         AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
@@ -828,10 +826,11 @@ pub enum ActivityKind {
     PickedUp,
     Nudge,
     Idle,
+    Overlap,
 }
 
 /// All known `thread_activity` kinds, in canonical order.
-pub const KINDS: [&str; 17] = [
+pub const KINDS: [&str; 18] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -849,6 +848,7 @@ pub const KINDS: [&str; 17] = [
     "picked_up",
     "nudge",
     "idle",
+    "overlap",
 ];
 
 /// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
@@ -890,7 +890,7 @@ impl Visibility {
 }
 
 impl ActivityKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Joined,
         Self::ParticipantAdded,
         Self::ParticipantRemoved,
@@ -908,6 +908,7 @@ impl ActivityKind {
         Self::PickedUp,
         Self::Nudge,
         Self::Idle,
+        Self::Overlap,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -929,6 +930,7 @@ impl ActivityKind {
             Self::PickedUp => "picked_up",
             Self::Nudge => "nudge",
             Self::Idle => "idle",
+            Self::Overlap => "overlap",
         }
     }
 
@@ -951,6 +953,7 @@ impl ActivityKind {
             "picked_up" => Some(Self::PickedUp),
             "nudge" => Some(Self::Nudge),
             "idle" => Some(Self::Idle),
+            "overlap" => Some(Self::Overlap),
             _ => None,
         }
     }
@@ -963,7 +966,8 @@ impl ActivityKind {
             | Self::Change
             | Self::Revision
             | Self::ReviewRequested
-            | Self::Shared => Visibility::Primary,
+            | Self::Shared
+            | Self::Overlap => Visibility::Primary,
             Self::Outcome => match data["state"].as_str() {
                 Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
                 _ => Visibility::Hidden,
@@ -989,6 +993,7 @@ impl ActivityKind {
             | Self::Revision
             | Self::ReviewRequested
             | Self::Shared
+            | Self::Overlap
             | Self::Outcome => true,
             Self::Joined
             | Self::ParticipantAdded
@@ -1328,6 +1333,13 @@ pub fn summary(entry: &Value) -> String {
         }
         "nudge" => format!("{by} nudged {}", names(&entry["to"])),
         "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
+        "overlap" => match data["title"].as_str() {
+            Some(title) => format!(
+                "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            None => "This thread overlaps a private thread: the people on both threads were told"
+                .to_owned(),
+        },
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
             let agent = data["agent"].as_str().unwrap_or("agent");
@@ -1616,6 +1628,19 @@ mod tests {
         );
         assert_eq!(
             line(
+                "overlap",
+                json!(null),
+                json!([]),
+                json!({"title": "Slack decision cards show the thread"})
+            ),
+            "This thread overlaps “Slack decision cards show the thread”: the people on both threads were told, so they can work together or drop one"
+        );
+        assert_eq!(
+            line("overlap", json!(null), json!([]), json!({"private": true})),
+            "This thread overlaps a private thread: the people on both threads were told"
+        );
+        assert_eq!(
+            line(
                 "shared",
                 json!({"kind": "document", "title": "Retry notes"}),
                 json!([{"name": "Ana"}]),
@@ -1667,6 +1692,7 @@ mod tests {
             "revision",
             "review_requested",
             "shared",
+            "overlap",
         ] {
             assert_eq!(
                 super::entry_visibility(kind, &json!({})),
@@ -1738,7 +1764,7 @@ mod tests {
         assert!(!super::mirrors_kind("brand_new_internal_kind"));
         assert!(!super::mirrors_entry("brand_new_internal_kind", &json!({})));
 
-        // Allowlist contains only the 7 primary kinds.
+        // Allowlist contains only the 8 primary kinds.
         assert_eq!(
             super::mirror_kinds(),
             vec![
@@ -1749,6 +1775,7 @@ mod tests {
                 "change",
                 "outcome",
                 "media",
+                "overlap",
             ]
         );
     }

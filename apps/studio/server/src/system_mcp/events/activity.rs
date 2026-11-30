@@ -656,16 +656,20 @@ mod postgres {
             .iter()
             .map(|e| e["summary"].as_str().unwrap())
             .collect();
-        // Bob's join is told with his first action, the message (`quiet`).
-        assert_eq!(lines, ["Bob messaged Ana", "Ana replied to Bob"], "{seen}");
+        // Bob's join is told at once, as its own line (decision 144ffc24, rule 7).
         assert_eq!(
-            seen["conversation"][0]["joined"],
-            "Joined from a local session on oss-system bob/retries",
+            lines,
+            [
+                "Bob joined from a local session on oss-system bob/retries",
+                "Bob messaged Ana",
+                "Ana replied to Bob"
+            ],
             "{seen}"
         );
-        assert_eq!(seen["conversation"][0]["level"], "full", "{seen}");
+        assert_eq!(seen["conversation"][0]["level"], "system", "{seen}");
+        assert_eq!(seen["conversation"][1]["level"], "full", "{seen}");
         assert_eq!(
-            seen["conversation"][0]["body"], "Why retry twice, not three times?",
+            seen["conversation"][1]["body"], "Why retry twice, not three times?",
             "{seen}"
         );
         assert_eq!(
@@ -675,7 +679,7 @@ mod postgres {
         let thread_read = run(&state, &cara, "team.get", json!({"threadId": thread})).await;
         assert_eq!(
             thread_read["conversation"].as_array().unwrap().len(),
-            2,
+            3,
             "{thread_read}"
         );
 
@@ -688,13 +692,16 @@ mod postgres {
         )
         .await;
         tests::sweep_and_settle(&state).await?;
-        // Bob's join is not news of its own: he messaged Ana soon after, and that message comes
-        // to her as message.updated, which names the thread, not twice. She never hears of her
-        // own reply.
-        assert!(
-            wait(&ana_hears, 0).await.is_empty(),
-            "{:?}",
-            heard(&ana_hears)
+        // Bob's join is news at once (decision 144ffc24, rule 7); his message comes to her as
+        // message.updated, which names the thread, not twice. She never hears of her own reply.
+        assert_eq!(
+            wait(&ana_hears, 1).await,
+            [(
+                "joined".to_owned(),
+                format!(
+                    "Bob joined from a local session on oss-system bob/retries (on a thread you follow). Open in Hamster: http://localhost/#thread={thread}"
+                )
+            )],
         );
         let ana_messages = messages(&ana_hears);
         assert_eq!(ana_messages.len(), 1, "{ana_messages:?}");
@@ -722,7 +729,8 @@ mod postgres {
         .await;
         run(&state, &bob, "messages.send", json!({"operationId": "fyi", "memberId": cara.actor_id, "threadId": thread, "body": "FYI the retry count is open."})).await;
         tests::sweep_and_settle(&state).await?;
-        assert!(heard(&ana_hears).is_empty(), "{:?}", heard(&ana_hears));
+        // Nothing beyond the join she heard of before.
+        assert_eq!(heard(&ana_hears).len(), 1, "{:?}", heard(&ana_hears));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(
             messages(&cara_hears).len(),
