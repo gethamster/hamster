@@ -29,6 +29,9 @@ pub(crate) struct Harness {
     pub messages: Arc<Mutex<Vec<Value>>>,
     /// Sessions that refuse messages as no longer active.
     pub ended: Arc<Mutex<HashSet<String>>>,
+    /// Sessions the harness ended and its retention purged: history reads answer 410
+    /// `session_expired` and messages are refused as no longer active, as Adam does.
+    pub expired: Arc<Mutex<HashSet<String>>>,
     /// When set, a message only records `message.received`; the test emits the rest of the
     /// turn with `emit`. Otherwise every message is answered at once with an echo.
     pub scripted: Arc<AtomicBool>,
@@ -59,6 +62,12 @@ impl Harness {
             .extend(self.sessions.lock().unwrap().keys().cloned());
     }
 
+    /// Every current session idles past its timeout, ends, and has its history purged.
+    pub(crate) fn expire_sessions(&self) {
+        let sessions: Vec<String> = self.sessions.lock().unwrap().keys().cloned().collect();
+        self.ended.lock().unwrap().extend(sessions.iter().cloned());
+        self.expired.lock().unwrap().extend(sessions);
+    }
     /// The agent emits an event mid-turn.
     pub(crate) fn emit(&self, session: &str, event: Value) {
         if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {
@@ -225,6 +234,13 @@ async fn stream(
     }
     if let Some(status) = *harness.stream_status.lock().unwrap() {
         return status.into_response();
+    }
+    if harness.expired.lock().unwrap().contains(&session) {
+        return (
+            StatusCode::GONE,
+            Json(json!({"ok":false,"code":"session_expired","error":"Session history is no longer available."})),
+        )
+            .into_response();
     }
     let sessions = harness.sessions.lock().unwrap();
     let Some(events) = sessions.get(&session) else {

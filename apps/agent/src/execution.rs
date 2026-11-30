@@ -525,9 +525,12 @@ mod tests {
     #[test]
     fn chief_sessions_end_after_a_week_idle_and_delivery_sessions_do_not_expire() {
         let config = ExecutionConfig::parse("studio", "chatgpt", None).unwrap();
-        let chief = with_idle_session_timeout(with_loop_limits(
-            crate::model_selection::definition(config.clone(), "chief", Some(chief_model_options())),
-        ));
+        let chief =
+            with_idle_session_timeout(with_loop_limits(crate::model_selection::definition(
+                config.clone(),
+                "chief",
+                Some(chief_model_options()),
+            )));
         assert!(chief.validate().is_ok());
         assert_eq!(
             chief.limits.unwrap().session_timeout_ms,
