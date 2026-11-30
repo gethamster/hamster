@@ -95,14 +95,7 @@ async fn the_watchdog_stops_the_child_and_everything_it_started() {
         2,
         "one child and one grandchild while memory is low"
     );
-    let alive = |pid: &str| {
-        std::process::Command::new("kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
+    let alive = |pid: &str| crate::process_fixture::running(pid.parse().unwrap());
     assert!(first.iter().all(|pid| alive(pid)));
     std::fs::write(cgroup.join("memory.current"), "850").unwrap();
     for _ in 0..100 {
@@ -148,12 +141,7 @@ async fn a_child_that_exits_leaves_no_process_it_started() {
         .next()
         .unwrap()
         .to_owned();
-    let alive = std::process::Command::new("kill")
-        .args(["-0", &first])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success();
+    let alive = crate::process_fixture::running(first.parse().unwrap());
     task.abort();
     assert!(!alive, "the orphaned process is stopped with its group");
 }
