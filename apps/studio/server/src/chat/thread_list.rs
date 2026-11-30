@@ -912,43 +912,9 @@ fn find_quoted_title(line: &str, title: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
-/// the quoted change title hyperlinked to its Hamster Releases URL (`<url|title>`).
-///
-/// Returns `None` when the event is not a linkable change activity (different activity kind,
-/// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
-/// the line does not contain the quoted title), so callers fall back to plain unlinked text.
-pub(crate) fn change_activity_mrkdwn(
-    data: &Value,
-    public_origin: &str,
-    project_id: Option<Uuid>,
-) -> Option<String> {
-    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
-    if kind != Some("change") {
-        return None;
-    }
-    if let Some(about_kind) = data["about"]["kind"].as_str()
-        && about_kind != "change"
-    {
-        return None;
-    }
-    let change_id = data["about"]["id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())?;
-    let project_id = data["projectId"]
-        .as_str()
-        .or_else(|| data["project"].as_str())
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .or(project_id)?;
-    let origin = public_origin.trim().trim_end_matches('/');
-    if !is_valid_studio_url(origin) {
-        return None;
-    }
-    let url = crate::system_mcp::links::change(origin, project_id, change_id);
-    if !is_valid_studio_url(&url) {
-        return None;
-    }
+/// Formats a `thread.activity` payload as raw Slack mrkdwn with its quoted subject title
+/// hyperlinked to `url` (`<url|escaped_title>`), optionally followed by a blockquoted body.
+fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
     let line = data["line"]
         .as_str()
         .map(str::trim)
@@ -988,6 +954,89 @@ pub(crate) fn change_activity_mrkdwn(
         }
         None => Some(linked),
     }
+}
+
+/// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
+/// the quoted change title hyperlinked to its Hamster Releases URL (`<url|title>`).
+///
+/// Returns `None` when the event is not a linkable change activity (different activity kind,
+/// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
+/// the line does not contain the quoted title), so callers fall back to plain unlinked text.
+pub(crate) fn change_activity_mrkdwn(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if kind != Some("change") {
+        return None;
+    }
+    if let Some(about_kind) = data["about"]["kind"].as_str()
+        && about_kind != "change"
+    {
+        return None;
+    }
+    let change_id = data["about"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let project_id = data["projectId"]
+        .as_str()
+        .or_else(|| data["project"].as_str())
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .or(project_id)?;
+    let origin = public_origin.trim().trim_end_matches('/');
+    if !is_valid_studio_url(origin) {
+        return None;
+    }
+    let url = crate::system_mcp::links::change(origin, project_id, change_id);
+    if !is_valid_studio_url(&url) {
+        return None;
+    }
+    format_linked_activity_mrkdwn(data, &url)
+}
+
+/// Formats a `thread.activity` proposal or decision event (`change` in `"proposal" | "decision"`)
+/// as raw Slack mrkdwn with the quoted document title hyperlinked to its Hamster Knowledge URL
+/// (`<url|title>`).
+///
+/// Returns `None` when the event is not a linkable proposal/decision activity (different activity
+/// kind, non-document `about.kind`, missing/non-UUID `about.id`, missing or invalid
+/// `public_origin`, missing `project_id`, missing title, or the line does not contain the quoted
+/// title), so callers fall back to plain unlinked text.
+pub(crate) fn proposal_decision_activity_mrkdwn(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if !matches!(kind, Some("proposal" | "decision")) {
+        return None;
+    }
+    if let Some(about_kind) = data["about"]["kind"].as_str()
+        && about_kind != "document"
+    {
+        return None;
+    }
+    let doc_id = data["about"]["id"]
+        .as_str()
+        .map(str::trim)
+        .and_then(|id| Uuid::parse_str(id).ok())?
+        .to_string();
+    let project_id = data["projectId"]
+        .as_str()
+        .or_else(|| data["project"].as_str())
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .or(project_id)?;
+    let origin = public_origin.trim().trim_end_matches('/');
+    if !is_valid_studio_url(origin) {
+        return None;
+    }
+    let url = crate::system_mcp::links::document(origin, project_id, &doc_id);
+    if !is_valid_studio_url(&url) {
+        return None;
+    }
+    format_linked_activity_mrkdwn(data, &url)
 }
 
 /// Closed and released threads do not gain a parent until they are open again.
@@ -1570,6 +1619,7 @@ async fn show_in_list(
         } else if images.is_empty()
             && other.is_empty()
             && let Some(formatted) = change_activity_mrkdwn(&event["data"], &public, project_id)
+                .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], &public, project_id))
         {
             replies.push(Reply {
                 fallback_text: formatted.clone(),
@@ -2835,7 +2885,14 @@ pub(super) mod tests {
         assert!(mirrors_timeline_kind("revision"));
         assert!(mirrors_timeline_kind("review_requested"));
         assert!(mirrors_timeline_kind("shared"));
+        assert!(mirrors_timeline_kind("proposal"));
+        assert!(mirrors_timeline_kind("decision"));
         assert!(mirrors_timeline_kind("outcome"));
+        assert!(mirrors_timeline_event("proposal", &json!({})));
+        assert!(mirrors_timeline_event(
+            "decision",
+            &json!({"action": "accept"})
+        ));
         for excluded in [
             "idle",
             "review_withdrawn",
@@ -2844,8 +2901,6 @@ pub(super) mod tests {
             "participant_removed",
             "nudge",
             "message",
-            "proposal",
-            "decision",
             "picked_up",
             "unknown_kind",
         ] {
@@ -4345,6 +4400,239 @@ pub(super) mod tests {
         assert_eq!(
             transcript_line(&no_id).as_deref(),
             Some("Edwin Chow merged the change “Fix retries”")
+        );
+    }
+
+    #[test]
+    fn proposal_decision_activity_mrkdwn_hyperlinks_knowledge_urls() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
+        let origin = "https://foundry.tryhamster.dev/";
+        let expected_url = "https://foundry.tryhamster.dev/#knowledge&project=6347876f-a50f-4660-8610-786d3694b582&doc=24848b0a-7c3e-4d1a-9f12-111122223333";
+        let title = "In a Slack DM, a teammate's messages are grouped per sender";
+
+        let cases = [
+            (
+                "proposal",
+                format!("Edwin Chow brought the proposal “{title}” to the thread"),
+                format!("Edwin Chow brought the proposal “<{expected_url}|{title}>” to the thread"),
+                None,
+            ),
+            (
+                "proposal",
+                format!("Edwin Chow brought the proposal “{title}” to the thread, waiting on Max"),
+                format!(
+                    "Edwin Chow brought the proposal “<{expected_url}|{title}>” to the thread, waiting on Max"
+                ),
+                None,
+            ),
+            (
+                "decision",
+                format!("Max Tuzzolino accepted the proposal “{title}”"),
+                format!("Max Tuzzolino accepted the proposal “<{expected_url}|{title}>”"),
+                None,
+            ),
+            (
+                "decision",
+                format!("Max Tuzzolino rejected the proposal “{title}”"),
+                format!(
+                    "_Max Tuzzolino rejected the proposal “<{expected_url}|{title}>”_\n> Keep one card per sender only for open prompts."
+                ),
+                Some("Keep one card per sender only for open prompts."),
+            ),
+            (
+                "decision",
+                format!("Max Tuzzolino retired the proposal “{title}”"),
+                format!("Max Tuzzolino retired the proposal “<{expected_url}|{title}>”"),
+                None,
+            ),
+            (
+                "decision",
+                format!("Max Tuzzolino accepted the proposal \"{title}\""),
+                format!("Max Tuzzolino accepted the proposal \"<{expected_url}|{title}>\""),
+                None,
+            ),
+        ];
+
+        for (kind, line, expected, body) in cases {
+            let mut data = json!({
+                "change": kind,
+                "line": line,
+                "about": {
+                    "kind": "document",
+                    "id": doc_id,
+                    "title": title,
+                },
+                "data": {
+                    "title": title,
+                }
+            });
+            if let Some(body) = body {
+                data["body"] = json!(body);
+            }
+            assert_eq!(
+                proposal_decision_activity_mrkdwn(&data, origin, Some(project)).as_deref(),
+                Some(expected.as_str()),
+                "kind {kind} should hyperlink the document title to Hamster Knowledge"
+            );
+        }
+
+        // Resolves projectId directly from payload when caller passes None, and falls back to data.title.
+        let from_payload = json!({
+            "change": "proposal",
+            "projectId": project.to_string(),
+            "line": "Edwin Chow brought the proposal “Retry twice” to the thread",
+            "about": {
+                "kind": "document",
+                "id": doc_id,
+            },
+            "data": {
+                "title": "Retry twice",
+            }
+        });
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(
+                &from_payload,
+                "https://foundry.tryhamster.dev",
+                None
+            )
+            .as_deref(),
+            Some(
+                format!(
+                    "Edwin Chow brought the proposal “<{expected_url}|Retry twice>” to the thread"
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn proposal_decision_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
+        let origin = "https://foundry.tryhamster.dev";
+        let expected_url = "https://foundry.tryhamster.dev/#knowledge&project=6347876f-a50f-4660-8610-786d3694b582&doc=24848b0a-7c3e-4d1a-9f12-111122223333";
+        let tricky_title = "Use <foo> & bar | baz @channel";
+        let data = json!({
+            "change": "decision",
+            "line": format!("A & B <dev> @here accepted the proposal “{tricky_title}”"),
+            "body": "Reason: <ok> & @everyone",
+            "about": {
+                "kind": "document",
+                "id": doc_id,
+                "title": tricky_title,
+            },
+            "data": { "action": "accept" }
+        });
+        let rendered = proposal_decision_activity_mrkdwn(&data, origin, Some(project))
+            .expect("tricky title should still hyperlink safely");
+        assert_eq!(
+            rendered,
+            format!(
+                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal “<{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>”_\n> Reason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
+            )
+        );
+
+        // Very long title truncates inside the label without breaking `<url|label>` or suffix.
+        let long_title = "y".repeat(SLACK_FIT + 500);
+        let long_data = json!({
+            "change": "proposal",
+            "line": format!("Edwin Chow brought the proposal “{long_title}” to the thread, waiting on Max"),
+            "about": {
+                "kind": "document",
+                "id": doc_id,
+                "title": long_title,
+            },
+            "data": {}
+        });
+        let long_rendered = proposal_decision_activity_mrkdwn(&long_data, origin, Some(project))
+            .expect("long title should fit");
+        assert!(long_rendered.chars().count() <= SLACK_FIT);
+        assert!(long_rendered.starts_with(&format!(
+            "Edwin Chow brought the proposal “<{expected_url}|"
+        )));
+        assert!(long_rendered.ends_with("…>” to the thread, waiting on Max"));
+    }
+
+    #[test]
+    fn proposal_decision_activity_mrkdwn_falls_back_when_required_fields_missing() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let origin = "https://foundry.tryhamster.dev";
+        let base = json!({
+            "change": "proposal",
+            "line": "Edwin Chow brought the proposal “Retry twice” to the thread",
+            "about": {
+                "kind": "document",
+                "id": "24848b0a-7c3e-4d1a-9f12-111122223333",
+                "title": "Retry twice",
+            },
+            "data": { "title": "Retry twice" }
+        });
+
+        // Non-proposal/decision activity kind.
+        let mut comment = base.clone();
+        comment["change"] = json!("comment");
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&comment, origin, Some(project)),
+            None
+        );
+
+        // Wrong about.kind.
+        let mut wrong_about = base.clone();
+        wrong_about["about"]["kind"] = json!("change");
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&wrong_about, origin, Some(project)),
+            None
+        );
+
+        // Missing or non-UUID about.id.
+        let mut no_id = base.clone();
+        no_id["about"]["id"] = json!("");
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&no_id, origin, Some(project)),
+            None
+        );
+        let mut bad_id = base.clone();
+        bad_id["about"]["id"] = json!("not-a-uuid|inject");
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&bad_id, origin, Some(project)),
+            None
+        );
+
+        // Missing title in both about.title and data.title.
+        let mut no_title = base.clone();
+        no_title["about"]["title"] = json!(null);
+        no_title["data"]["title"] = json!(null);
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&no_title, origin, Some(project)),
+            None
+        );
+
+        // Missing project_id (both arg and payload).
+        assert_eq!(proposal_decision_activity_mrkdwn(&base, origin, None), None);
+
+        // Invalid public_origin.
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&base, "", Some(project)),
+            None
+        );
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&base, "not-a-url", Some(project)),
+            None
+        );
+
+        // Line does not contain the quoted title.
+        let mut unquoted = base.clone();
+        unquoted["line"] = json!("Edwin Chow brought a proposal to the thread");
+        assert_eq!(
+            proposal_decision_activity_mrkdwn(&unquoted, origin, Some(project)),
+            None
+        );
+
+        // Plain fallback still produces the expected unlinked text.
+        assert_eq!(
+            transcript_line(&no_id).as_deref(),
+            Some("Edwin Chow brought the proposal “Retry twice” to the thread")
         );
     }
 
