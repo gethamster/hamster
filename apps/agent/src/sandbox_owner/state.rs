@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// One provider environment: a thread minion, or a team workspace keyed
+/// One provider environment: a delivery sandbox, or a team workspace keyed
 /// `workspace:<project>`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -63,7 +63,7 @@ pub struct Record {
     pub execution_scope_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_revision: Option<String>,
-    /// The workspace image revision this sandbox was created for (`workspace_image.rs`).
+    /// The workspace image revision this sandbox was created for (`workspace/image.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
     /// When the owner first saw this serving workspace behind the installed
@@ -141,7 +141,7 @@ pub struct Promotion {
     pub create: Option<PromotionCreate>,
     /// The target's size. Older intents keep the source's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<super::size::Size>,
+    pub size: Option<super::delivery::size::Size>,
     /// A step-up after the sandbox ran out of memory: the runtime stays, the size grows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_up: bool,
@@ -220,7 +220,7 @@ impl Store {
             .mode(0o600)
             .open(root.join("owner.lock"))?;
         lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("another minion owner holds {}", root.display()))?;
+            .map_err(|_| anyhow::anyhow!("another sandbox owner holds {}", root.display()))?;
         let path = root.join("owner-state.json");
         let records = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("owner-state.json")?,

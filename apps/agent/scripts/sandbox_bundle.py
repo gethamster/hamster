@@ -2,7 +2,7 @@
 """Assemble the sandbox agent the lifecycle owner delivers into thread and team sandboxes.
 
 Images carry only the operating system, toolchains and dependency caches. The owner
-places this bundle in each sandbox at start (`apps/agent/src/minion_owner/delivery.rs`),
+places this bundle in each sandbox at start (`apps/agent/src/sandbox_owner/agent_bundle.rs`),
 so a sandbox always runs the agent of the installed release. The archive's
 SHA256SUMS lists every file; its own SHA-256 is the bundle digest the sandbox
 verifies before it runs anything from the bundle.

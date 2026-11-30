@@ -121,7 +121,7 @@ impl Publication {
             Ready::Thread {
                 thread, generation, ..
             } => {
-                let preparation = super::preparation::observe(
+                let preparation = super::delivery::preparation::observe(
                     self.placement.as_ref(),
                     authority,
                     &record.name,

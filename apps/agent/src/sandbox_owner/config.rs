@@ -17,11 +17,11 @@ pub struct Config {
     pub standard_workspace_policy: Option<SandboxPolicy>,
     /// Installation model credential attached to placements without a model broker.
     pub model_provider: Option<String>,
-    /// The revision every team workspace is wanted at (`workspace_image.rs`). None
+    /// The revision every team workspace is wanted at (`workspace/image.rs`). None
     /// only in an owner built without `parse`, which then replaces none for its image.
     pub workspace_image_revision: Option<String>,
     /// The installed release's agent, delivered into each sandbox at start.
-    pub sandbox_agent: Option<super::delivery::SandboxAgent>,
+    pub sandbox_agent: Option<super::agent_bundle::SandboxAgent>,
     pub retain_replaced_workspaces: bool,
     /// Runtimes whose thread sandboxes step up one size after running out of
     /// memory. Their operator declared the larger sizes in sandbox access.
@@ -29,7 +29,7 @@ pub struct Config {
     /// The thread sandbox sizes this host may place on its sized runtimes
     /// (`step_up_runtimes`), smallest first. Studio offers only these in Settings >
     /// Delivery. Without `--thread-sizes`: Standard, plus Large where step-up is on.
-    pub thread_sizes: Vec<super::size::Size>,
+    pub thread_sizes: Vec<super::delivery::size::Size>,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -78,8 +78,11 @@ fn step_up_runtimes(value: &str) -> Result<Vec<crate::openshell::runtime::Runtim
 
 /// The sizes a host offers: the operator's list with the Standard base always in it, or
 /// without one, Standard and (where step-up is on, as phase 1 hosts declare) Large.
-fn thread_sizes(listed: Vec<super::size::Size>, step_up: bool) -> Vec<super::size::Size> {
-    use super::size::Size;
+fn thread_sizes(
+    listed: Vec<super::delivery::size::Size>,
+    step_up: bool,
+) -> Vec<super::delivery::size::Size> {
+    use super::delivery::size::Size;
     let mut sizes = if listed.is_empty() && step_up {
         vec![Size::Standard, Size::Large]
     } else {
@@ -147,7 +150,7 @@ impl Config {
                 .transpose()?,
             model_provider: values.remove("model-provider"),
             workspace_image_revision: None,
-            sandbox_agent: super::delivery::SandboxAgent::locate(
+            sandbox_agent: super::agent_bundle::SandboxAgent::locate(
                 values
                     .remove("sandbox-agent")
                     .map(|p| absolute(p, "--sandbox-agent"))
@@ -165,7 +168,7 @@ impl Config {
                 .unwrap_or_default(),
             thread_sizes: values
                 .remove("thread-sizes")
-                .map(|value| super::size::Size::parse_list(&value))
+                .map(|value| super::delivery::size::Size::parse_list(&value))
                 .transpose()?
                 .unwrap_or_default(),
             first_port: values
@@ -187,7 +190,7 @@ impl Config {
         // Installers that still name the team-workspace image digest are accepted. The
         // digest changes on every image build, so it no longer decides a replacement.
         values.remove("workspace-image-revision");
-        config.workspace_image_revision = Some(super::workspace_image::installed(
+        config.workspace_image_revision = Some(super::workspace::image::installed(
             config.sandbox_agent.as_ref(),
         ));
         if let Some(path) = values.remove("vault-dir") {

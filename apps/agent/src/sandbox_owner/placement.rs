@@ -22,8 +22,11 @@ pub struct Authority {
     /// The thread's conversation, or the project for a team workspace.
     pub conversation: String,
     /// The named size; the base template is Standard. A step-up changes it.
-    #[serde(default, skip_serializing_if = "super::size::Size::is_standard")]
-    pub size: super::size::Size,
+    #[serde(
+        default,
+        skip_serializing_if = "super::delivery::size::Size::is_standard"
+    )]
+    pub size: super::delivery::size::Size,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

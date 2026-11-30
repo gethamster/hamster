@@ -2,7 +2,7 @@
 # `docker` and `docker-compose` in a delivery sandbox, in front of the real CLI (or, in
 # the normal-runtime image, the Kata layer's request wrapper). The lifecycle owner
 # writes what the project's Settings > Delivery allows here at each start
-# (apps/agent/src/minion_owner/size.rs `docker_gate`):
+# (apps/agent/src/sandbox_owner/delivery/size.rs `docker_gate`):
 #   off      Docker is off for the project: say so plainly and fail, so the work carries
 #            on without it. Help and version still answer.
 #   on       this sandbox runs Docker: the real CLI.

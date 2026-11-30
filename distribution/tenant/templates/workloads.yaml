@@ -211,7 +211,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       # On SIGTERM the owner finishes the hosted model calls it relays, for at most 45
-      # seconds (apps/agent/src/minion_owner/drain.rs). Keep this longer than that.
+      # seconds (apps/agent/src/sandbox_owner/drain.rs). Keep this longer than that.
       terminationGracePeriodSeconds: 60
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       initContainers:

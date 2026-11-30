@@ -1,4 +1,4 @@
-//! When a serving team workspace is ended for its image (`workspace_image.rs`).
+//! When a serving team workspace is ended for its image (`workspace/image.rs`).
 use super::*;
 
 const REASON: &str = "workspace image revision changed";
@@ -186,7 +186,7 @@ async fn a_workspace_ended_moments_ago_holds_back_the_next_until_its_copy_is_rec
 async fn a_new_agent_waits_for_the_image_replacement_of_a_behind_workspace() {
     let (mut h, key) = behind().await;
     let installed = "b".repeat(64);
-    h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
+    h.owner.config.sandbox_agent = Some(super::agent_bundle::SandboxAgent::fixture(&installed));
     h.owner
         .store
         .update(&key, |record| Record {
