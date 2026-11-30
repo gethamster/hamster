@@ -447,19 +447,22 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
           const current = selected(project.id);
           if (data.repositoriesUnavailable && !current.length) return null;
           if (data.linkToListRepositories && !current.length) return null;
+          const canChoose = choices(project.id).length > 0;
+          const reconnect = !data.linkToListRepositories && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
+            const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+            void act(async () => { await flow; }, 'github-installations:reconnect');
+          }}>Reconnect GitHub</Button> to refresh what you can choose.</p>;
           return <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
             meta={editing === project.id ? undefined : current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
-            actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Select repositories</Button>}>
+            actions={editing !== project.id && !data.repositoriesUnavailable && canChoose && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Select repositories</Button>}>
+            {editing !== project.id && !canChoose && data.installations.length > 0 && reconnect}
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
               compatible={(chosen, next) => owner(project.id, chosen) === owner(project.id, next)}
               notes={<>
                 <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
-                {!data.linkToListRepositories && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
-                  const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
-                  void act(async () => { await flow; }, 'github-installations:reconnect');
-                }}>Reconnect GitHub</Button> to refresh this list.</p>}
+                {reconnect}
               </>}
               onSave={chosen => void act(() => save(project.id, chosen))}
               onCancel={() => { setEditing(null); setFormError(''); }} />}

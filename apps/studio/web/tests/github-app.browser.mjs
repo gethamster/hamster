@@ -364,6 +364,11 @@ async function run(theme) {
       await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
       assert.equal(await projectSource.getByRole('link', { name: 'Install on GitHub', exact: true }).count(), 1);
     }
+    projectRepositories = [];
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+    await projectSource.getByText('No repositories available', { exact: true }).waitFor();
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'With nothing to choose, the reconnect hint stays on the row');
     mixedInstallations = true;
     projectRepositories = [];
     await page.goto(`${base}#settings/projects/project-1/source`);
