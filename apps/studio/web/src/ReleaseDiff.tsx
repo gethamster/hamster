@@ -18,8 +18,8 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
   const selectedPatch = selected ? patches.find(patch => patch.startsWith(`diff --git a/${selected.path} b/${selected.path}\n`) || patch.includes(`\n+++ b/${selected.path}\n`) || patch.includes(`\n--- a/${selected.path}\n`)) : undefined;
   const text = selected ? selected.patch ?? selectedPatch ?? (files.length === 1 ? change.diff : undefined) : change.diff;
   const lines = useMemo(() => text?.split('\n').map((line, index) => <span key={index} className={`block min-h-lh px-4 whitespace-pre ${lineClass(line) ?? ''}`}>{line}{'\n'}</span>), [text]);
-  return <section aria-label="Changed files" className={`grid min-w-0 overflow-hidden rounded-lg border ${files.length ? 'md:grid-cols-[minmax(--spacing(40),24%)_minmax(0,1fr)]' : ''}`}>
-    {files.length > 0 && <nav aria-label="Changed files" className="grid content-start gap-0.5 overflow-auto border-b p-2 [&>*]:min-w-0 max-md:max-h-40 md:max-h-136 md:border-r md:border-b-0">
+  return <div className="@container/diff min-w-0"><section aria-label="Changed files" className={`grid min-w-0 overflow-hidden rounded-lg border ${files.length ? '@3xl/diff:grid-cols-[minmax(--spacing(40),24%)_minmax(0,1fr)]' : ''}`}>
+    {files.length > 0 && <nav aria-label="Changed files" className="grid content-start gap-0.5 overflow-auto border-b p-2 [&>*]:min-w-0 @max-3xl/diff:max-h-40 @3xl/diff:max-h-136 @3xl/diff:border-r @3xl/diff:border-b-0">
       {files.map(item => <Button key={item.path} variant="ghost" size="sm" aria-pressed={item.path === selected?.path} onClick={() => onFile(item.path)}
         className="h-auto w-full justify-between gap-2.5 py-1.5 font-normal aria-pressed:bg-secondary">
         <span className="min-w-0 truncate" title={item.path}>{item.path}</span><span className="shrink-0 text-muted-foreground tabular-nums">+{item.additions} −{item.deletions}</span>
@@ -30,5 +30,5 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
       {text ? <pre className="m-0 max-h-136 overflow-auto py-3 font-mono text-xs leading-relaxed [tab-size:4]" tabIndex={0} aria-label={selected ? `Diff for ${selected.path}` : 'Source diff'}><code className="block w-max min-w-full">{lines}</code></pre>
         : <p className="m-0 p-4 text-sm text-muted-foreground">{selected ? 'No text diff is available for this file.' : 'No file diff is available for this revision.'}</p>}
     </div>
-  </section>;
+  </section></div>;
 }
