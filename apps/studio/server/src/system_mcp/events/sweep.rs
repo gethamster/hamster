@@ -201,6 +201,23 @@ pub(super) struct Outgoing {
     pub(super) body: String,
 }
 
+/// One observed state change waiting to be delivered, paired with the observation row(s)
+/// to commit in Postgres only after delivery succeeds.
+pub(super) struct PendingDelivery {
+    pub(super) subscription_id: String,
+    pub(super) observations: Vec<(Uuid, String)>,
+    pub(super) events: Vec<Outgoing>,
+}
+
+/// One subscription's pending deliveries and optional cursor advance from an observation pass.
+pub(super) struct SubscriptionSweep {
+    pub(super) subscription_id: String,
+    pub(super) deliveries: Vec<PendingDelivery>,
+    /// `Some(through)` when the observation pass was complete; committed only after every
+    /// delivery in `deliveries` succeeds.
+    pub(super) observed_through: Option<DateTime<Utc>>,
+}
+
 /// Runs forever, one sweep per interval.
 pub async fn run(state: AppState) {
     let sender = Sender::for_config(&state.config);
@@ -236,74 +253,114 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     if let Err(error) = super::thread_list_feed::ensure(state).await {
         tracing::warn!(%error, "thread-list feed subscriptions not updated this sweep");
     }
-    crate::chat::thread_list::retry_pending(state).await;
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
         match sweep_grant(state, grant, group, now).await {
-            Ok(outgoing) => {
-                for event in outgoing {
-                    // The thread-list mirror has its own subscription (`chat-thread-list`).
-                    // Routing only it to `thread_list::project` stops per-member DM/webhook
-                    // subscriptions from re-projecting actor-personalized copies of the same
-                    // event (e.g. both "Asked a teammate" and "Needs your answer").
-                    if event.subscription.origin == super::thread_list_feed::ORIGIN {
-                        if let Err(error) =
-                            crate::chat::thread_list::project(state, &event.body).await
-                        {
-                            tracing::warn!(%error, "thread list did not get the bridge event");
-                        }
-                        continue;
-                    }
-                    if let Err(error) =
-                        crate::chat::worker::post_bridge_event(state, &event.body).await
-                    {
-                        tracing::warn!(%error, "origin thread did not get the bridge event");
-                    }
-                    // A chat subscription has no webhook: the chat core records a prompt and
-                    // its worker posts it.
-                    if event.subscription.origin == super::chat::ORIGIN {
-                        if let Err(error) =
-                            crate::chat::prompts::record(state, &event.subscription, &event.body)
-                                .await
-                        {
-                            tracing::warn!(%error, "chat prompt not recorded");
-                        }
-                        continue;
-                    }
-                    // Chat already recorded. Every other origin is masked by this connection's profile.
-                    match super::updates::allows(
-                        &state.pool,
-                        event.subscription.grant_id,
-                        &event.body,
-                    )
-                    .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        // A profile that cannot be read never drops an event: it is sent.
-                        Err(error) => {
-                            tracing::warn!(%error, "notification profile not read; event sent unfiltered");
-                        }
-                    }
-                    // A receiver that takes batches hears a burst as one call (`super::batch`).
-                    if event.subscription.batch {
-                        super::batch::hold(state.pool.clone(), sender.clone(), event);
-                        continue;
-                    }
-                    tokio::spawn(send(
-                        state.pool.clone(),
-                        sender.clone(),
-                        vec![event.subscription],
-                        event.id,
-                        event.body,
-                    ));
-                }
-            }
+            Ok(sweeps) => deliver_and_commit(state, sender, sweeps).await,
             Err(error) => tracing::warn!(%grant, %error, "MCP Events sweep for a grant pending"),
         }
     }
     Ok(())
+}
+
+/// Delivers each observed batch first, then commits its `mcp_event_observations` rows and
+/// advances `observed_through` only when every delivery in the subscription succeeded. A crash
+/// or transient delivery failure leaves the uncommitted observation and cursor in Postgres so
+/// the next sweep retries without dropping events.
+async fn deliver_and_commit(state: &AppState, sender: &Sender, sweeps: Vec<SubscriptionSweep>) {
+    for sub_sweep in sweeps {
+        let mut all_delivered = true;
+        for delivery in sub_sweep.deliveries {
+            let mut delivery_ok = true;
+            for event in delivery.events {
+                if !deliver_event(state, sender, event).await {
+                    delivery_ok = false;
+                }
+            }
+            if delivery_ok {
+                for (resource, key) in delivery.observations {
+                    if let Err(error) =
+                        store::swap(&state.pool, &delivery.subscription_id, resource, &key).await
+                    {
+                        tracing::warn!(
+                            subscription = %delivery.subscription_id,
+                            %resource,
+                            %error,
+                            "MCP Events observation commit pending"
+                        );
+                        all_delivered = false;
+                    }
+                }
+            } else {
+                all_delivered = false;
+            }
+        }
+        if all_delivered && let Some(through) = sub_sweep.observed_through {
+            if let Err(error) =
+                store::observed_through(&state.pool, &sub_sweep.subscription_id, through).await
+            {
+                tracing::warn!(
+                    subscription = %sub_sweep.subscription_id,
+                    %error,
+                    "MCP Events cursor advance pending"
+                );
+            }
+        }
+    }
+}
+
+/// Delivers one outgoing event. Returns `false` when a synchronous durable target (such as
+/// the Slack thread list or chat prompts) failed transiently so its observation and cursor
+/// stay uncommitted for the next sweep.
+async fn deliver_event(state: &AppState, sender: &Sender, event: Outgoing) -> bool {
+    // The thread-list mirror has its own subscription (`chat-thread-list`).
+    // Routing only it to `thread_list::project` stops per-member DM/webhook
+    // subscriptions from re-projecting actor-personalized copies of the same
+    // event (e.g. both "Asked a teammate" and "Needs your answer").
+    if event.subscription.origin == super::thread_list_feed::ORIGIN {
+        if let Err(error) = crate::chat::thread_list::project(state, &event.body).await {
+            tracing::warn!(%error, "thread list did not get the bridge event; will retry next sweep");
+            return false;
+        }
+        return true;
+    }
+    if let Err(error) = crate::chat::worker::post_bridge_event(state, &event.body).await {
+        tracing::warn!(%error, "origin thread did not get the bridge event");
+    }
+    // A chat subscription has no webhook: the chat core records a prompt and
+    // its worker posts it.
+    if event.subscription.origin == super::chat::ORIGIN {
+        if let Err(error) =
+            crate::chat::prompts::record(state, &event.subscription, &event.body).await
+        {
+            tracing::warn!(%error, "chat prompt not recorded; will retry next sweep");
+            return false;
+        }
+        return true;
+    }
+    // Chat already recorded. Every other origin is masked by this connection's profile.
+    match super::updates::allows(&state.pool, event.subscription.grant_id, &event.body).await {
+        Ok(true) => {}
+        Ok(false) => return true,
+        // A profile that cannot be read never drops an event: it is sent.
+        Err(error) => {
+            tracing::warn!(%error, "notification profile not read; event sent unfiltered");
+        }
+    }
+    // A receiver that takes batches hears a burst as one call (`super::batch`).
+    if event.subscription.batch {
+        super::batch::hold(state.pool.clone(), sender.clone(), event);
+        return true;
+    }
+    tokio::spawn(send(
+        state.pool.clone(),
+        sender.clone(),
+        vec![event.subscription],
+        event.id,
+        event.body,
+    ));
+    true
 }
 
 /// Observe one grant's subscriptions under its revocation guard, as a tool call would run.
@@ -312,7 +369,7 @@ async fn sweep_grant(
     grant_id: Uuid,
     subscriptions: &[Subscription],
     now: DateTime<Utc>,
-) -> AppResult<Vec<Outgoing>> {
+) -> AppResult<Vec<SubscriptionSweep>> {
     let guard = agent_access::operation_guard(state, grant_id).await?;
     let grant = match agent_access::home_grant(state, grant_id).await {
         Ok(grant) => grant,
@@ -326,32 +383,25 @@ async fn sweep_grant(
     };
     let covered = agent_access::covering(&state.pool, grant_id).await?;
     let mut scopes = Scopes::new(state, &grant, covered);
-    let mut outgoing = Vec::new();
+    let mut sweeps = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
         let observed = match subscription.event.as_str() {
-            DISCOVERY_UPDATED => {
-                observe::<InvocationKey>(&mut scopes, subscription, now, &mut outgoing).await
-            }
-            THREAD_UPDATED => {
-                observe::<ThreadKey>(&mut scopes, subscription, now, &mut outgoing).await
-            }
-            DECISION_REQUESTED => {
-                observe::<DecisionKey>(&mut scopes, subscription, now, &mut outgoing).await
-            }
-            MESSAGE_UPDATED => {
-                observe::<MessageKey>(&mut scopes, subscription, now, &mut outgoing).await
-            }
-            THREAD_ACTIVITY => {
-                observe::<ActivityKey>(&mut scopes, subscription, now, &mut outgoing).await
-            }
-            _ => Ok(()),
+            DISCOVERY_UPDATED => observe::<InvocationKey>(&mut scopes, subscription, now).await,
+            THREAD_UPDATED => observe::<ThreadKey>(&mut scopes, subscription, now).await,
+            DECISION_REQUESTED => observe::<DecisionKey>(&mut scopes, subscription, now).await,
+            MESSAGE_UPDATED => observe::<MessageKey>(&mut scopes, subscription, now).await,
+            THREAD_ACTIVITY => observe::<ActivityKey>(&mut scopes, subscription, now).await,
+            _ => continue,
         };
-        if let Err(error) = observed {
-            tracing::warn!(subscription = %subscription.id, %error, "MCP Events observation pending");
+        match observed {
+            Ok(sub_sweep) => sweeps.push(sub_sweep),
+            Err(error) => {
+                tracing::warn!(subscription = %subscription.id, %error, "MCP Events observation pending");
+            }
         }
     }
     guard.commit().await?;
-    Ok(outgoing)
+    Ok(sweeps)
 }
 
 /// One covered project a sweep observes in.
@@ -497,10 +547,13 @@ pub(super) async fn observe<K: Observed>(
     scopes: &mut Scopes,
     subscription: &Subscription,
     now: DateTime<Utc>,
-    outgoing: &mut Vec<Outgoing>,
-) -> AppResult<()> {
+) -> AppResult<SubscriptionSweep> {
     let Some(offer) = OFFERS.iter().find(|o| o.name == subscription.event) else {
-        return Ok(());
+        return Ok(SubscriptionSweep {
+            subscription_id: subscription.id.clone(),
+            deliveries: Vec::new(),
+            observed_through: None,
+        });
     };
     let only = subscription.arguments[offer.argument]
         .as_str()
@@ -607,7 +660,13 @@ pub(super) async fn observe<K: Observed>(
             }
             (changed, now)
         }
-        _ => return Ok(()),
+        _ => {
+            return Ok(SubscriptionSweep {
+                subscription_id: subscription.id.clone(),
+                deliveries: Vec::new(),
+                observed_through: None,
+            });
+        }
     };
     let cards = matches!(offer.name, DECISION_REQUESTED | MESSAGE_UPDATED)
         && !changed.is_empty()
@@ -616,9 +675,10 @@ pub(super) async fn observe<K: Observed>(
             .is_some_and(|host| mcp_apps::cards(&host));
     let origin = scopes.state.config.origin().to_owned();
     let public_origin = scopes.state.config.public_origin.clone();
+    let mut deliveries = Vec::new();
     // Messages that waited for the member before this subscription existed, per project:
     // one goes out as itself, several as one catch-up event.
-    let mut waited: BTreeMap<Uuid, Vec<(Outgoing, Value)>> = BTreeMap::new();
+    let mut waited: BTreeMap<Uuid, Vec<(Uuid, String, Outgoing, Value)>> = BTreeMap::new();
     for (project, resource, at, read) in changed {
         let scope = match scopes.scope(project).await {
             Ok(Some(scope)) => scope,
@@ -713,15 +773,23 @@ pub(super) async fn observe<K: Observed>(
         if list_mirror && offer.name == THREAD_UPDATED {
             key = super::thread_list_feed::with_title(&key, status["title"].as_str().unwrap_or(""));
         }
-        let Some((previous_raw, revision)) =
-            store::swap(&pool, &subscription.id, resource, &key).await?
-        else {
+        let previous_row = store::peek(&pool, &subscription.id, resource).await?;
+        if previous_row
+            .as_ref()
+            .is_some_and(|(stored, _)| stored == &key)
+        {
             continue;
+        }
+        let (previous_raw, revision) = match previous_row {
+            Some((stored, rev)) => (Some(stored), rev + 1),
+            None => (None, 1),
         };
         let previous: Option<K> = previous_raw
             .as_deref()
             .and_then(|p| serde_json::from_str(p).ok());
         let mut delivered = false;
+        let mut deferred_to_waited = false;
+        let mut events = Vec::new();
         for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
             let id = if of.is_empty() {
                 event_id(&subscription.id, resource, revision, change)
@@ -815,9 +883,13 @@ pub(super) async fn observe<K: Observed>(
                 body,
             };
             if offer.name == MESSAGE_UPDATED && at < subscription.created_at {
-                waited.entry(project).or_default().push((event, data));
+                waited
+                    .entry(project)
+                    .or_default()
+                    .push((resource, key.clone(), event, data));
+                deferred_to_waited = true;
             } else {
-                outgoing.push(event);
+                events.push(event);
             }
             delivered = true;
         }
@@ -843,10 +915,17 @@ pub(super) async fn observe<K: Observed>(
                 "cursor": null,
             })
             .to_string();
-            outgoing.push(Outgoing {
+            events.push(Outgoing {
                 subscription: subscription.clone(),
                 id,
                 body,
+            });
+        }
+        if !deferred_to_waited {
+            deliveries.push(PendingDelivery {
+                subscription_id: subscription.id.clone(),
+                observations: vec![(resource, key)],
+                events,
             });
         }
     }
@@ -854,12 +933,25 @@ pub(super) async fn observe<K: Observed>(
         // One message is told as itself. Several are one event, for a chat subscription too: the
         // member's direct message gets one summary (`chat::prompts`), not one post per old message.
         if messages.len() == 1 {
-            outgoing.extend(messages.into_iter().map(|(event, _)| event));
+            if let Some((resource, key, event, _)) = messages.into_iter().next() {
+                deliveries.push(PendingDelivery {
+                    subscription_id: subscription.id.clone(),
+                    observations: vec![(resource, key)],
+                    events: vec![event],
+                });
+            }
             continue;
         }
-        let first = &messages[0].0.id;
+        let first = &messages[0].2.id;
         let id = event_id(&subscription.id, Uuid::nil(), 1, first);
-        let items: Vec<Value> = messages.iter().map(|(_, data)| data.clone()).collect();
+        let items: Vec<Value> = messages
+            .iter()
+            .map(|(_, _, _, data)| data.clone())
+            .collect();
+        let observations: Vec<(Uuid, String)> = messages
+            .into_iter()
+            .map(|(resource, key, _, _)| (resource, key))
+            .collect();
         let mut data = message::digest(&items, now);
         data["project"] = items[0]["project"].clone();
         let body = json!({
@@ -870,16 +962,21 @@ pub(super) async fn observe<K: Observed>(
             "cursor": null,
         })
         .to_string();
-        outgoing.push(Outgoing {
-            subscription: subscription.clone(),
-            id,
-            body,
+        deliveries.push(PendingDelivery {
+            subscription_id: subscription.id.clone(),
+            observations,
+            events: vec![Outgoing {
+                subscription: subscription.clone(),
+                id,
+                body,
+            }],
         });
     }
-    if complete {
-        store::observed_through(&pool, &subscription.id, through).await?;
-    }
-    Ok(())
+    Ok(SubscriptionSweep {
+        subscription_id: subscription.id.clone(),
+        deliveries,
+        observed_through: complete.then_some(through),
+    })
 }
 
 /// The projects a `decision.requested` subscription observes this sweep, once each one it has
