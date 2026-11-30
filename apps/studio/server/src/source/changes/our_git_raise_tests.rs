@@ -480,12 +480,18 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
         pushed.blockers
     );
 
-    // A change over 1 MiB keeps nothing, and its review says to read it elsewhere.
-    git(&repo, &["checkout", "-q", "-b", "max/large", &moved])?;
-    std::fs::write(
-        repo.join("large.txt"),
-        "line of a large change\n".repeat(60_000),
-    )?;
+    // A change whose patch is over 1 MiB, as removing a large folder makes, is read with
+    // every file listed and its diff cut short and marked, and it is approved and merged
+    // as the MCP approves it: approval never depends on the patch's size.
+    git(&repo, &["checkout", "-q", "-b", "max/large", "main"])?;
+    std::fs::create_dir_all(repo.join("vendor"))?;
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(
+            repo.join("vendor").join(name),
+            "line of a large change\n".repeat(30_000),
+        )?;
+    }
+    std::fs::write(repo.join("small.txt"), "a small edit\n")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "--quiet", "-m", "large change"])?;
     let large = git(&repo, &["rev-parse", "HEAD"])?;
@@ -506,17 +512,53 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
         },
     )
     .await?;
-    let refused = submission(&state, org, project, large_id, true).await;
+    let review = submission(&state, org, project, large_id, true).await?;
+    assert_eq!(review.state, "pending", "{:?}", review.blockers);
+    assert!(review.can_approve, "{:?}", review.blockers);
+    let files = review.files.clone().unwrap_or_default();
+    assert_eq!(files.len(), 4, "{files:?}");
+    let diff = review.diff.clone().unwrap_or_default();
+    assert!(diff.len() <= crate::source::patch_budget::PATCH_BUDGET + 4096);
     assert!(
-        matches!(&refused, Err(AppError::Invalid(message)) if message.contains("1 MiB")),
-        "{refused:?}"
+        diff.contains(crate::source::patch_budget::TOO_LARGE),
+        "a cut patch says so"
     );
+    for file in &files {
+        let path = file["path"].as_str().unwrap_or_default();
+        assert!(
+            diff.contains(&format!("diff --git a/{path} b/{path}\n")),
+            "every listed file has a section: {path}"
+        );
+    }
     let kept: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_change_patches WHERE head_sha=$1")
             .bind(&large)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(kept, 0);
+    assert_eq!(kept, 1, "the cut review is kept like any other");
+    let approved = super::super::approve_as(
+        &state,
+        actor,
+        org,
+        project,
+        &format!("submission:{large_id}"),
+        super::super::ApprovalInput {
+            operation_id: Uuid::new_v4(),
+            head_sha: large.clone(),
+            base_sha: review.base_sha.clone(),
+            merge_method: None,
+        },
+    )
+    .await?;
+    assert_eq!(approved.head_sha, large);
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    let merged: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(large_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(merged, "merged");
+    git(&repo, &["merge-base", "--is-ancestor", &large, "main"])?;
     server.abort();
     Ok(())
 }

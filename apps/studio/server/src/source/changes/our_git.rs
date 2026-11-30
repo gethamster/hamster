@@ -1053,14 +1053,24 @@ async fn read_patch(
 }
 
 /// The files and patch of `head` against `merge_base`, with `files` when they were counted.
+/// A patch over the review's budget shows the files that fit and marks the rest as too large
+/// to show here, so a change of any size can be read.
 async fn patch_from(
     checkout: &Checkout,
     merge_base: &str,
     head: &str,
     files: Option<Vec<Value>>,
 ) -> AppResult<(Vec<Value>, String)> {
+    let files = match files {
+        Some(files) => files,
+        None => numstat(checkout, merge_base, head).await?,
+    };
+    let paths: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file["path"].as_str())
+        .collect();
     let diff = checkout
-        .run(
+        .patch(
             &[
                 "diff",
                 "--no-ext-diff",
@@ -1069,14 +1079,9 @@ async fn patch_from(
                 head,
                 "--",
             ],
-            None,
-            None,
+            &paths,
         )
         .await?;
-    let files = match files {
-        Some(files) => files,
-        None => numstat(checkout, merge_base, head).await?,
-    };
     Ok((files, diff))
 }
 
@@ -1220,21 +1225,17 @@ fn subjects(log: &str) -> Vec<String> {
 
 async fn numstat(checkout: &Checkout, from: &str, head: &str) -> AppResult<Vec<Value>> {
     let stats = checkout
-        .run(
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--numstat",
-                "--no-renames",
-                "-z",
-                from,
-                head,
-                "--",
-            ],
-            None,
-            None,
-        )
+        .listing(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            from,
+            head,
+            "--",
+        ])
         .await?;
     Ok(parse_stats(&stats))
 }

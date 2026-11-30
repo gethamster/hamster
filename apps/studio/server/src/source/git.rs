@@ -1,7 +1,10 @@
 //! Source-side Git operations never execute repository hooks or source code.
 use crate::error::{AppError, AppResult};
 use std::{collections::HashMap, path::Path, process::Stdio, time::Duration};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 pub(super) struct Checkout {
     directory: tempfile::TempDir,
@@ -191,11 +194,6 @@ impl Checkout {
                 tracing::debug!(command, code, stderr = %said, "A Git step answered no");
             }
         }
-        if output.stdout.len() > 1024 * 1024 {
-            return Err(AppError::Invalid(
-                "Source review exceeds 1 MiB. Review this commit in your Git client.".into(),
-            ));
-        }
         if code != 0 {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             return Ok((code, text));
@@ -203,6 +201,69 @@ impl Checkout {
         String::from_utf8(output.stdout)
             .map(|value| (0, value.trim().to_owned()))
             .map_err(|e| AppError::Internal(e.into()))
+    }
+}
+
+impl Checkout {
+    /// Run `git` and read at most `budget` bytes of what it writes, with whether it wrote
+    /// more. Git is stopped once the budget is read, so a large patch costs no more than the
+    /// budget. Output that is not UTF-8 is read with replacement characters.
+    pub async fn read_bounded(&self, args: &[&str], budget: usize) -> AppResult<(String, bool)> {
+        let mut command = hardened(self.path(), Some(&format!("Bearer {}", self.token)));
+        command
+            .args(args)
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(|e| AppError::Internal(e.into()))?;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let limit = u64::try_from(budget).unwrap_or(u64::MAX).saturating_add(1);
+        let read = async {
+            let mut bytes = Vec::new();
+            (&mut stdout).take(limit).read_to_end(&mut bytes).await?;
+            let cut = bytes.len() > budget;
+            if cut {
+                bytes.truncate(budget);
+                drop(stdout);
+                child.kill().await?;
+                return Ok::<_, std::io::Error>((bytes, true, true));
+            }
+            let status = child.wait().await?;
+            Ok((bytes, false, status.success()))
+        };
+        let (bytes, cut, success) = tokio::time::timeout(Duration::from_secs(60), read)
+            .await
+            .map_err(|_| {
+                AppError::Unavailable("Our Git operation timed out; retry the same read.".into())
+            })?
+            .map_err(|e| AppError::Internal(e.into()))?;
+        if !success {
+            return Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            ));
+        }
+        Ok((String::from_utf8_lossy(&bytes).into_owned(), cut))
+    }
+
+    /// A patch from `git <args>` as a review shows it: whole when it fits the budget, else
+    /// its whole files that fit and a note for each of `paths` whose diff is too large to show.
+    pub async fn patch(&self, args: &[&str], paths: &[&str]) -> AppResult<String> {
+        let (read, cut) = self
+            .read_bounded(args, super::patch_budget::PATCH_BUDGET)
+            .await?;
+        Ok(super::patch_budget::shown(&read, cut, paths)
+            .trim()
+            .to_owned())
+    }
+
+    /// A NUL-separated listing from `git <args>`, such as per-file counts: its whole entries
+    /// within the budget.
+    pub async fn listing(&self, args: &[&str]) -> AppResult<String> {
+        let (read, cut) = self
+            .read_bounded(args, super::patch_budget::STATS_BUDGET)
+            .await?;
+        Ok(super::patch_budget::whole_entries(&read, cut).to_owned())
     }
 }
 
