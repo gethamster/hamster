@@ -102,7 +102,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       {item.trace_id && <Button className="self-start" size="sm" variant="outline" onClick={() => onInference(signalKey(item), item)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
     </> : <>
       {summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>}
-      {incident && <IncidentMilestones item={item} work={work} />}
+      {incident && <IncidentMilestones item={item} status={status} work={work} />}
       {item.evidence && ("product" in item.evidence
         ? <ProductIncident evidence={item.evidence} onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
         : <IncidentMetric evidence={item.evidence} project={project} />)}
@@ -156,10 +156,10 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   </section>;
 }
 
-function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
+function IncidentMilestones({ item, status, work }: { item: SignalRecord; status?: string; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
-  const route = item.evidence && "product" in item.evidence && item.evidence.product.route;
+  const route = item.kind === "service.http_5xx" && item.evidence && "product" in item.evidence && item.evidence.product.route?.trim();
   return <section aria-label="Incident activity">
     <h3>Activity</h3>
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
@@ -192,7 +192,7 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
         <strong className="font-medium">Closed by operator</strong>{item.closure_reason && <p className="m-0">{item.closure_reason}</p>}
       </TimelineRow>}
     </TimelineRun>
-    {item.status === "open" && <p className="signal-evidence">Recovery is recorded after enough successful observations {route ? "on this route" : "in the affected scope"}.</p>}
+    {status === "open" && <p className="signal-evidence">Recovery is recorded after enough successful observations {route ? "on this route" : "in the affected scope"}.</p>}
     {loading && <p className="signal-evidence" role="status">Loading linked work…</p>}
     {(error || data?.status === "unavailable") && <div className="flex flex-wrap items-center gap-2">
       <p className="signal-evidence" role={error ? "alert" : "status"}>{error || "Release verification is temporarily unavailable."}</p>
