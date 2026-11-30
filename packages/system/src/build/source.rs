@@ -30,6 +30,7 @@ pub(crate) fn revision(value: &str) -> Result<()> {
     );
     Ok(())
 }
+#[cfg(test)]
 pub(crate) fn command(
     program: &str,
     args: &[String],
