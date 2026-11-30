@@ -307,6 +307,30 @@ fn previews_are_offered_only_where_a_preview_runtime_serves_them() {
     assert_eq!(offered(true), (true, true));
 }
 
+#[cfg(test)]
+#[test]
+fn only_offered_reads_retry_and_only_on_an_access_rule_change() {
+    let catalog = capability_catalog(false);
+    for read in RETRIED_READS {
+        assert!(catalog.iter().any(|c| c == read), "{read} is not offered");
+    }
+    for write in [
+        "knowledge.publish",
+        "knowledge.decide",
+        "memory.remember",
+        "team.message",
+    ] {
+        assert!(!RETRIED_READS.contains(&write), "{write} must not retry");
+    }
+    assert!(knowledge::access_rules_changed(&AppError::Conflict(
+        knowledge::ACCESS_RULES_CHANGED.into()
+    )));
+    assert!(!knowledge::access_rules_changed(&AppError::Conflict(
+        "The resource changed. Read its current version first.".into()
+    )));
+    assert!(!knowledge::access_rules_changed(&AppError::Forbidden));
+}
+
 fn native_assertion(
     headers: &HeaderMap,
     id: Uuid,
@@ -332,6 +356,39 @@ fn native_assertion(
     }
     Ok(claims)
 }
+
+/// Attempts a read gets when the access rules change while it runs.
+const READ_ATTEMPTS: u32 = 3;
+/// Agent capabilities that only read, so running one again changes nothing. A read whose
+/// access check finds the rules changed since its context was built runs again with a
+/// context built under the current rules. Writes are never retried this way.
+const RETRIED_READS: &[&str] = &[
+    "collaboration.decisions",
+    "collaboration.feature",
+    "knowledge.read",
+    "knowledge.search",
+    "knowledge.list",
+    "knowledge.get",
+    "knowledge.neighbors",
+    "knowledge.context",
+    "knowledge.accepted",
+    "goals.list",
+    "goals.get",
+    "organization.list",
+    "organization.directory",
+    "research.list",
+    "research.read",
+    "research.search",
+    "memory.recall",
+    "memory.search",
+    "guidance.list",
+    "guidance.get",
+    "people.list",
+    "vocabulary.glossary",
+    "vocabulary.terms",
+    "vocabulary.term",
+    "vocabulary.coverage",
+];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
 /// and was verified against the binding key of its thread's current generation, so it
@@ -778,15 +835,10 @@ async fn native_operation_inner(
     } else {
         state
     };
-    let mut context = native_context(
-        &state,
-        &claims,
-        runtime,
-        // The thread binding `native_claims` verified as current. Workspace sessions
-        // keep `recover_workspace_session`, with its execution revision guard.
-        minion.as_ref().map(|binding| binding.id),
-    )
-    .await?;
+    // The thread binding `native_claims` verified as current. Workspace sessions
+    // keep `recover_workspace_session`, with its execution revision guard.
+    let binding = minion.as_ref().map(|binding| binding.id);
+    let mut context = native_context(&state, &claims, runtime, binding).await?;
     crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
     if input.capability == "model.selection" {
         return Ok(Json(
@@ -849,7 +901,40 @@ async fn native_operation_inner(
             );
     }
     slow.prepared();
-    let result = execute(&state, &context, &input.capability, arguments).await?;
+    let mut attempt = 1;
+    let result = loop {
+        // Boxed: a retry keeps this handler's own future the size it was before retries.
+        match Box::pin(execute(
+            &state,
+            &context,
+            &input.capability,
+            arguments.clone(),
+        ))
+        .await
+        {
+            // A read that met an access-rule change runs again under the current rules, so
+            // the agent does not spend a model round on it (decision 5915c1e7).
+            Err(error)
+                if attempt < READ_ATTEMPTS
+                    && knowledge::access_rules_changed(&error)
+                    && RETRIED_READS.contains(&input.capability.as_str()) =>
+            {
+                attempt += 1;
+                tracing::info!(
+                    capability = %input.capability,
+                    conversation = %claims.conversation_id,
+                    attempt,
+                    "access rules changed during a read; reading again under the current rules"
+                );
+                context = Box::pin(native_context(&state, &claims, runtime, binding)).await?;
+                crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
+                if !context.capabilities.contains(&input.capability) {
+                    return Err(AppError::Forbidden);
+                }
+            }
+            result => break result?,
+        }
+    };
     // A delegation receipt references only the thread this call created. A vocabulary
     // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
     // linked artifact; the isolated run conversation cites nothing, so it records no

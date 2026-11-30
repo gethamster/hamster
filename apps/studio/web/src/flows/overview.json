@@ -1869,6 +1869,17 @@
             "file": "25-chief.json",
             "step": "a-busy-workspace-takes-the-new-agent-between-turns"
           }
+        },
+        {
+          "id": "E50",
+          "label": "A catch-up stays fast for a busy admin",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-catch-up-stays-fast-for-a-busy-admin"
+          }
         }
       ]
     }
