@@ -431,6 +431,8 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
 }
 
 /// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
+/// Omits an image block's optional `title` when `text` already contains the caption, avoiding
+/// duplicate text right above the inline preview while keeping Slack's required `alt_text`.
 pub(crate) fn transcript_image_blocks(
     text: &str,
     images: &[super::media::Image],
@@ -456,7 +458,10 @@ pub(crate) fn transcript_image_blocks(
             "image_url": image.url,
             "alt_text": alt_text,
         });
-        if !caption.is_empty() {
+        if !caption.is_empty()
+            && !text.contains(&caption)
+            && !text.contains(&super::thread_list::slack_safe(&caption))
+        {
             block["title"] = json!({"type": "plain_text", "text": caption});
         }
         block
@@ -1322,6 +1327,24 @@ mod tests {
         let blocks = image_blocks("Edwin commented", &captioned).unwrap();
         assert_eq!(blocks[1]["alt_text"], "The minutes field");
         assert_eq!(blocks[1]["title"]["text"], "The minutes field");
+    }
+
+    #[test]
+    fn transcript_image_blocks_omits_title_when_caption_is_already_in_text() {
+        let images = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "A & B < C".into(),
+        }];
+        let safe_text =
+            super::super::thread_list::slack_safe("Max added an image to the thread: “A & B < C”");
+        let blocks = transcript_image_blocks(&safe_text, &images).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "A & B < C");
+        assert!(blocks[1].get("title").is_none());
+
+        let distinct =
+            transcript_image_blocks("Max added 2 images to the thread", &images).unwrap();
+        assert_eq!(distinct[1]["alt_text"], "A & B < C");
+        assert_eq!(distinct[1]["title"]["text"], "A & B < C");
     }
 
     #[test]

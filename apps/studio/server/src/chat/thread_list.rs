@@ -1341,8 +1341,14 @@ async fn show_in_list(
         }
     };
 
-    // Replies: each entry is (text, images, dedup_key, raw_mrkdwn).
-    let mut replies: Vec<(String, Vec<super::media::Image>, String, bool)> = Vec::new();
+    struct Reply {
+        text: String,
+        fallback_text: String,
+        images: Vec<super::media::Image>,
+        key: String,
+        raw_mrkdwn: bool,
+    }
+    let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
         let Some(line) = transcript_line(&event["data"]) else {
             return Ok(());
@@ -1355,10 +1361,17 @@ async fn show_in_list(
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        // The permanent Hamster media link stays in the text while the 24h preview URL
-        // goes only on Slack's inline image block.
-        let line = reply_text(&line, &images, &other);
-        replies.push((line, images, activity_key(event), false));
+        // Inline images render as Slack image blocks without a duplicate hyperlink in the text;
+        // `fallback_text` keeps permanent links if Slack refuses the blocks or text is too long.
+        let inline_text = reply_text(&line, &other);
+        let fallback_text = fallback_reply_text(&public, &line, &images, &other);
+        replies.push(Reply {
+            text: inline_text,
+            fallback_text,
+            images,
+            key: activity_key(event),
+            raw_mrkdwn: false,
+        });
     } else if event["data"]["change"].as_str() == Some("question") {
         let Some(questions) = event["data"]["questions"].as_array() else {
             return Ok(());
@@ -1401,7 +1414,13 @@ async fn show_in_list(
                 continue;
             };
             let key = question_reply_key(question, thread_id);
-            replies.push((formatted, Vec::new(), key, true));
+            replies.push(Reply {
+                fallback_text: formatted.clone(),
+                text: formatted,
+                images: Vec::new(),
+                key,
+                raw_mrkdwn: true,
+            });
         }
     } else if let Some(status) = status_reply_line(title, &event["data"]) {
         let key = status_reply_key(&status);
@@ -1409,7 +1428,13 @@ async fn show_in_list(
             &format_mrkdwn_with_links(&status, self_url, thread_id),
             SLACK_FIT,
         );
-        replies.push((line, Vec::new(), key, true));
+        replies.push(Reply {
+            fallback_text: line.clone(),
+            text: line,
+            images: Vec::new(),
+            key,
+            raw_mrkdwn: true,
+        });
     }
 
     if replies.is_empty() {
@@ -1441,45 +1466,61 @@ async fn show_in_list(
     {
         return Ok(());
     }
-    for (line, images, key, raw_mrkdwn) in replies {
+    for reply in replies {
         let already: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM slack_thread_list_events \
              WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
         )
         .bind(install.id)
         .bind(thread_id)
-        .bind(&key)
+        .bind(&reply.key)
         .fetch_optional(&state.pool)
         .await?;
         if already.is_some() {
             continue;
         }
-        let send = if raw_mrkdwn {
+        let send = if reply.raw_mrkdwn {
             super::slack::api::post_in_thread_raw_mrkdwn(
                 &install.token,
                 list_channel,
                 &parent_ts,
-                &line,
+                &reply.text,
             )
             .await
         } else {
-            post_reply(install, list_channel, &parent_ts, &line, &images).await
+            post_reply(
+                install,
+                list_channel,
+                &parent_ts,
+                &reply.text,
+                &reply.fallback_text,
+                &reply.images,
+            )
+            .await
         };
         if let Err(error) = send {
             if super::slack::api::lost_thread(&error) {
                 // The parent is gone. One new parent, then the reply under it. Not again.
                 parent_ts =
                     fresh_parent(state, install, list_channel, thread_id, text, &hash).await?;
-                if raw_mrkdwn {
+                if reply.raw_mrkdwn {
                     super::slack::api::post_in_thread_raw_mrkdwn(
                         &install.token,
                         list_channel,
                         &parent_ts,
-                        &line,
+                        &reply.text,
                     )
                     .await?;
                 } else {
-                    post_reply(install, list_channel, &parent_ts, &line, &images).await?;
+                    post_reply(
+                        install,
+                        list_channel,
+                        &parent_ts,
+                        &reply.text,
+                        &reply.fallback_text,
+                        &reply.images,
+                    )
+                    .await?;
                 }
             } else if posting_problem(&error.to_string()).is_some() {
                 tracing::warn!(%error, "thread list stopped posting");
@@ -1488,7 +1529,7 @@ async fn show_in_list(
                 return Err(error);
             }
         }
-        remember_event(&state.pool, install.id, thread_id, &key).await?;
+        remember_event(&state.pool, install.id, thread_id, &reply.key).await?;
     }
     Ok(())
 }
@@ -1498,6 +1539,7 @@ async fn post_reply(
     channel: &str,
     parent_ts: &str,
     text: &str,
+    fallback_text: &str,
     images: &[super::media::Image],
 ) -> AppResult<()> {
     if let Some(blocks) = super::slack::transcript_image_blocks(text, images) {
@@ -1517,8 +1559,14 @@ async fn post_reply(
             Err(error) => return Err(error),
         }
     }
-    super::slack::api::post_in_thread_mrkdwn(&install.token, channel, parent_ts, text, Vec::new())
-        .await
+    super::slack::api::post_in_thread_mrkdwn(
+        &install.token,
+        channel,
+        parent_ts,
+        fallback_text,
+        Vec::new(),
+    )
+    .await
 }
 
 /// `Some` when the channel is public, archived, or the app is not in it. Posting stops.
@@ -1547,18 +1595,17 @@ fn channel_stop(channel: &Value) -> Option<&'static str> {
 
 pub(crate) const LIST_FEED_CLIENT: &str = "slack-thread-list";
 
-/// Extracts `<id>` from a member-scoped media URL (`/m/<id>/...`).
+/// Extracts `<id>` from a member-scoped media URL (`/m/<id>/...`) when `<id>` is a UUID.
 fn media_id_from_member_url(url: &str) -> Option<&str> {
     let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
     let path_start = after_scheme.find('/')?;
     let rest = after_scheme[path_start..].strip_prefix("/m/")?;
     let id = rest.split('/').next()?;
-    (!id.is_empty()).then_some(id)
+    Uuid::parse_str(id).is_ok().then_some(id)
 }
 
-fn has_studio_media_link(other: &str, member_url: &str) -> bool {
-    media_id_from_member_url(member_url)
-        .is_some_and(|id| other.contains(&format!("/api/v1/media/{id})")))
+fn has_studio_media_link(other: &str, id: &str) -> bool {
+    other.contains(&format!("/api/v1/media/{id})"))
 }
 
 fn media_fallback_label(kind: &str) -> &'static str {
@@ -1569,23 +1616,36 @@ fn media_fallback_label(kind: &str) -> &'static str {
     }
 }
 
-/// The reply under the parent: the words, permanent Hamster media links (or a fallback
-/// preview link when no `/api/v1/media/<id>` link is present), then videos and other files.
-/// Slack shows an image from its inline `image` block; the permanent link stays in the text
-/// so the reply still links to the full file even when the block is refused or the 24h
-/// preview expires.
-pub(crate) fn reply_text(line: &str, images: &[super::media::Image], other: &str) -> String {
+/// The reply under the parent for normal inline-image posts: the words plus links for
+/// non-inline attachments (videos, files). Inline images are shown in Slack `image` blocks,
+/// so they do not repeat as hyperlinks in the text.
+pub(crate) fn reply_text(line: &str, other: &str) -> String {
+    format!("{line}{other}")
+}
+
+/// Fallback text used only when Slack refuses the inline `image` blocks or the text is too
+/// long to send with blocks. Links each inline image via its permanent `/api/v1/media/<id>`
+/// URL (falling back to `image.url` if no media UUID is present), followed by `other`.
+pub(crate) fn fallback_reply_text(
+    origin: &str,
+    line: &str,
+    images: &[super::media::Image],
+    other: &str,
+) -> String {
     let mut text = line.to_owned();
     for image in images {
-        if has_studio_media_link(other, &image.url) {
-            continue;
-        }
         let label = if image.caption.trim().is_empty() {
             "Image"
         } else {
             image.caption.trim()
         };
-        text.push_str(&format!("\n[{label}]({})", image.url));
+        if let Some(id) = media_id_from_member_url(&image.url) {
+            if !has_studio_media_link(other, id) {
+                text.push_str(&studio_media_line(origin, id, label));
+            }
+        } else {
+            text.push_str(&format!("\n[{label}]({})", image.url));
+        }
     }
     text.push_str(other);
     text
@@ -1689,8 +1749,9 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
     (images, other)
 }
 
-/// Inline images and permanent Hamster links collected directly from an activity payload's
-/// `media` array (before DB expansion of `unexpanded_media_ids`).
+/// Inline images and permanent Hamster links for non-inline media (videos/files) collected
+/// directly from an activity payload's `media` array (before DB expansion of
+/// `unexpanded_media_ids`).
 fn activity_media_from_payload(
     origin: &str,
     data: &Value,
@@ -1715,6 +1776,10 @@ fn activity_media_from_payload(
                 .is_some_and(|url| !url.is_empty())
                 || item["url"].as_str().is_some_and(|url| !url.is_empty());
             if !has_link {
+                continue;
+            }
+            // Inline images render as Slack image blocks, so omit their hyperlink from `other`.
+            if item["kind"] != "video" {
                 continue;
             }
             if let Some(id) = item["id"]
@@ -1800,11 +1865,12 @@ async fn activity_images(
                 url,
                 caption: caption.to_owned(),
             });
-        }
-        let id_str = id.to_string();
-        if !studio_ids.iter().any(|kept| kept == &id_str) {
-            studio_ids.push(id_str.clone());
-            other.push_str(&studio_media_line(&origin, &id_str, label));
+        } else {
+            let id_str = id.to_string();
+            if !studio_ids.iter().any(|kept| kept == &id_str) {
+                studio_ids.push(id_str.clone());
+                other.push_str(&studio_media_line(&origin, &id_str, label));
+            }
         }
     }
     (images, other)
@@ -2563,13 +2629,21 @@ pub(super) mod tests {
             caption: String::new(),
         };
         assert_eq!(
-            reply_text("Edwin commented on the thread with an image", &[image], ""),
+            reply_text("Edwin commented on the thread with an image", ""),
+            "Edwin commented on the thread with an image"
+        );
+        assert_eq!(
+            fallback_reply_text(
+                "https://studio.example",
+                "Edwin commented on the thread with an image",
+                &[image],
+                ""
+            ),
             "Edwin commented on the thread with an image\n[Image](https://studio.example/m/preview)"
         );
         assert_eq!(
             reply_text(
                 "Edwin commented",
-                &[],
                 "\n[Saving it](https://studio.example/m/video)"
             ),
             "Edwin commented\n[Saving it](https://studio.example/m/video)"
@@ -3233,13 +3307,70 @@ pub(super) mod tests {
         );
     }
     #[test]
-    fn image_and_video_replies_emit_one_permanent_link_and_keep_preview_on_block() {
+    fn inline_image_replies_omit_duplicate_caption_and_hyperlink_while_keeping_fallbacks() {
         let origin = "https://foundry.tryhamster.dev";
         let image_id = "11111111-1111-1111-1111-111111111111";
+        let image2_id = "33333333-3333-3333-3333-333333333333";
         let video_id = "22222222-2222-2222-2222-222222222222";
         let preview_url = format!("http://localhost:31765/m/{image_id}/preview/999/sig");
         let public_preview_url = format!("{origin}/m/{image_id}/preview/999/sig");
-        let data = json!({
+
+        // 1. Single image added to thread: caption is in lead-in text -> no hyperlink, no block title.
+        let caption = "One click on the first thread link opens the thread the decision came from, with the decision on its timeline.";
+        let single_data = json!({
+            "line": format!("Max Tuzzolino added an image to the thread: “{caption}”"),
+            "media": [{
+                "id": image_id,
+                "kind": "image",
+                "caption": caption,
+                "access": true,
+                "url": format!("http://localhost:31765/m/{image_id}/original/999/sig"),
+                "previewUrl": preview_url,
+            }]
+        });
+        let single_line = fit_slack(
+            &slack_safe(&transcript_line(&single_data).unwrap()),
+            SLACK_FIT,
+        );
+        let (mut single_images, single_other, _) =
+            activity_media_from_payload(origin, &single_data);
+        for image in &mut single_images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let single_other = slack_member_urls(origin, &single_other);
+        let single_text = reply_text(&single_line, &single_other);
+        assert_eq!(
+            single_text,
+            format!("Max Tuzzolino added an image to the thread: “{caption}”")
+        );
+        assert!(!single_text.contains("/api/v1/media/"));
+        assert!(!single_text.contains("/m/"));
+
+        let single_blocks =
+            super::super::slack::transcript_image_blocks(&single_text, &single_images)
+                .expect("inline image blocks");
+        assert_eq!(single_blocks.len(), 2);
+        assert_eq!(single_blocks[0]["type"], "section");
+        assert_eq!(single_blocks[0]["text"]["text"], single_text);
+        assert_eq!(single_blocks[1]["type"], "image");
+        assert_eq!(single_blocks[1]["image_url"], public_preview_url);
+        assert_eq!(single_blocks[1]["alt_text"], caption);
+        assert!(
+            single_blocks[1].get("title").is_none(),
+            "image block title must be omitted when caption is already in the lead-in text"
+        );
+
+        // Fallback text (used only if Slack refuses blocks) still links the permanent media URL.
+        let image_perm = format!("{origin}/api/v1/media/{image_id}");
+        let single_fallback =
+            fallback_reply_text(origin, &single_line, &single_images, &single_other);
+        assert_eq!(
+            single_fallback,
+            format!("{single_line}\n[{caption}]({image_perm})")
+        );
+
+        // 2. Mixed media (image + video): inline image omits hyperlink, video keeps its permanent link.
+        let mixed_data = json!({
             "media": [
                 {
                     "id": image_id,
@@ -3258,62 +3389,89 @@ pub(super) mod tests {
                 }
             ]
         });
-
-        let (mut images, other, _) = activity_media_from_payload(origin, &data);
-        for image in &mut images {
+        let (mut mixed_images, mixed_other, _) = activity_media_from_payload(origin, &mixed_data);
+        for image in &mut mixed_images {
             image.url = for_slack(origin, &image.url);
         }
-        let other = slack_member_urls(origin, &other);
-        let text = reply_text("Max added an image to the thread:", &images, &other);
-
-        // Exactly one link for the image (permanent /api/v1/media/<id>) and one for the video.
-        let image_perm = format!("{origin}/api/v1/media/{image_id}");
+        let mixed_other = slack_member_urls(origin, &mixed_other);
+        let mixed_text = reply_text("Max added an image and a video to the thread", &mixed_other);
         let video_perm = format!("{origin}/api/v1/media/{video_id}");
-        assert_eq!(text.matches(&image_perm).count(), 1);
-        assert_eq!(text.matches(&video_perm).count(), 1);
-        assert!(
-            !text.contains("/m/"),
-            "expiring /m/ URLs must not duplicate permanent links in reply text: {text}"
+        assert_eq!(mixed_text.matches(&image_perm).count(), 0);
+        assert_eq!(mixed_text.matches(&video_perm).count(), 1);
+        assert_eq!(
+            mixed_text,
+            format!("Max added an image and a video to the thread\n[Walkthrough]({video_perm})")
+        );
+        // Lead-in does not contain the image caption, so image block keeps title once (no duplication).
+        let mixed_blocks = super::super::slack::transcript_image_blocks(&mixed_text, &mixed_images)
+            .expect("inline image blocks");
+        assert_eq!(
+            mixed_blocks[1]["alt_text"],
+            "Before: held change stays held"
         );
         assert_eq!(
-            text,
+            mixed_blocks[1]["title"]["text"],
+            "Before: held change stays held"
+        );
+        // Fallback text includes both permanent links.
+        let mixed_fallback = fallback_reply_text(
+            origin,
+            "Max added an image and a video to the thread",
+            &mixed_images,
+            &mixed_other,
+        );
+        assert_eq!(
+            mixed_fallback,
             format!(
-                "Max added an image to the thread:\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
+                "Max added an image and a video to the thread\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
             )
         );
 
-        // Inline image block still uses the 24h /m/<id>/preview/... URL.
-        let blocks = super::super::slack::transcript_image_blocks(&text, &images)
-            .expect("inline image blocks");
-        assert_eq!(blocks.len(), 2);
-        assert_eq!(blocks[0]["type"], "section");
-        assert_eq!(
-            blocks[0]["text"]["text"]
-                .as_str()
-                .unwrap_or("")
-                .matches(&image_perm)
-                .count(),
-            1
-        );
-        assert!(
-            !blocks[0]["text"]["text"]
-                .as_str()
-                .unwrap_or("")
-                .contains("/m/")
-        );
-        assert_eq!(blocks[1]["type"], "image");
-        assert_eq!(blocks[1]["image_url"], public_preview_url);
-        assert_eq!(blocks[1]["alt_text"], "Before: held change stays held");
+        // 3. Multi-image burst: no hyperlinks in inline text, distinct titles on each block.
+        let multi_images = vec![
+            super::super::media::Image {
+                url: public_preview_url.clone(),
+                caption: "Before".into(),
+            },
+            super::super::media::Image {
+                url: format!("{origin}/m/{image2_id}/preview/999/sig"),
+                caption: "After".into(),
+            },
+        ];
+        let multi_text = reply_text("Max added 2 images to the thread", "");
+        let multi_blocks = super::super::slack::transcript_image_blocks(&multi_text, &multi_images)
+            .expect("multi-image blocks");
+        assert_eq!(multi_blocks.len(), 3);
+        assert_eq!(multi_blocks[1]["title"]["text"], "Before");
+        assert_eq!(multi_blocks[1]["alt_text"], "Before");
+        assert_eq!(multi_blocks[2]["title"]["text"], "After");
+        assert_eq!(multi_blocks[2]["alt_text"], "After");
 
-        // Legacy/fallback image without an id still falls back to linking image.url in text.
-        let fallback_img = super::super::media::Image {
-            url: format!("{origin}/m/33333333-3333-3333-3333-333333333333/preview/999/sig"),
+        // 4. Empty caption: alt_text falls back to "Image", title omitted.
+        let empty_img = vec![super::super::media::Image {
+            url: public_preview_url,
+            caption: "  ".into(),
+        }];
+        let empty_blocks = super::super::slack::transcript_image_blocks(
+            "Max added an image to the thread",
+            &empty_img,
+        )
+        .expect("empty caption blocks");
+        assert_eq!(empty_blocks[1]["alt_text"], "Image");
+        assert!(empty_blocks[1].get("title").is_none());
+        assert_eq!(
+            fallback_reply_text(origin, "Max added an image to the thread", &empty_img, ""),
+            format!("Max added an image to the thread\n[Image]({image_perm})")
+        );
+
+        // 5. Legacy/fallback image without a UUID still falls back to linking image.url in fallback text.
+        let legacy_img = super::super::media::Image {
+            url: format!("{origin}/images/legacy.png"),
             caption: "Legacy shot".into(),
         };
-        let fallback_text = reply_text("Posted", &[fallback_img.clone()], "");
         assert_eq!(
-            fallback_text,
-            format!("Posted\n[Legacy shot]({})", fallback_img.url)
+            fallback_reply_text(origin, "Posted", &[legacy_img.clone()], ""),
+            format!("Posted\n[Legacy shot]({})", legacy_img.url)
         );
     }
 
