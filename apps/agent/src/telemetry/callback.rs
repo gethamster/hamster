@@ -1,4 +1,5 @@
 //! Metadata-only Adam spans sent through the sandbox's signed Studio callback.
+use super::batch::{BatchConfig, TelemetryBatcher};
 use crate::client::StudioClient;
 use adam::context::{ContextReaderExt, keys::SESSION_KEY};
 use opentelemetry::{
@@ -9,16 +10,18 @@ use opentelemetry_sdk::{
     error::{OTelSdkError, OTelSdkResult},
     trace::{Span, SpanData, SpanProcessor},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
+
+const AGENT_QUEUE_CAPACITY: usize = 1024;
+const AGENT_MAX_BATCH_SIZE: usize = 32;
+const AGENT_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+const AGENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const AGENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn client() -> Option<StudioClient> {
     let context = adam::context::load_context().ok()?;
@@ -41,8 +44,7 @@ struct TraceClients {
 
 pub(super) struct CallbackProcessor {
     clients: Mutex<TraceClients>,
-    sender: mpsc::Sender<(StudioClient, Value)>,
-    pending: Arc<AtomicUsize>,
+    batcher: TelemetryBatcher,
 }
 
 impl std::fmt::Debug for CallbackProcessor {
@@ -56,28 +58,19 @@ impl std::fmt::Debug for CallbackProcessor {
 impl CallbackProcessor {
     pub(super) fn new() -> anyhow::Result<Self> {
         let handle = tokio::runtime::Handle::try_current()?;
-        let (sender, mut receiver) = mpsc::channel::<(StudioClient, Value)>(1024);
-        let pending = Arc::new(AtomicUsize::new(0));
-        let outstanding = pending.clone();
-        handle.spawn(async move {
-            while let Some((client, span)) = receiver.recv().await {
-                if !matches!(
-                    tokio::time::timeout(
-                        Duration::from_secs(5),
-                        client.execute("telemetry.agent", span)
-                    )
-                    .await,
-                    Ok(Ok(_))
-                ) {
-                    tracing::warn!("Native agent telemetry callback failed");
-                }
-                outstanding.fetch_sub(1, Ordering::AcqRel);
-            }
-        });
+        let batcher = TelemetryBatcher::spawn(
+            &handle,
+            BatchConfig {
+                capability: "telemetry.agent",
+                capacity: AGENT_QUEUE_CAPACITY,
+                max_batch_size: AGENT_MAX_BATCH_SIZE,
+                flush_interval: AGENT_FLUSH_INTERVAL,
+                request_timeout: AGENT_REQUEST_TIMEOUT,
+            },
+        );
         Ok(Self {
             clients: Mutex::new(TraceClients::default()),
-            sender,
-            pending,
+            batcher,
         })
     }
 }
@@ -190,15 +183,11 @@ impl SpanProcessor for CallbackProcessor {
             "startTimeUnixNano":span.start_time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string(),
             "endTimeUnixNano":span.end_time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string(),
             "attributes":attributes,"status":{"code":code}});
-        self.pending.fetch_add(1, Ordering::AcqRel);
-        if self.sender.try_send((client, sample)).is_err() {
-            self.pending.fetch_sub(1, Ordering::AcqRel);
-            tracing::warn!("Native agent telemetry queue full; span dropped");
-        }
+        self.batcher.enqueue(client, sample);
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        if self.pending.load(Ordering::Acquire) == 0 {
+        if self.batcher.flush_blocking(AGENT_FLUSH_TIMEOUT) {
             Ok(())
         } else {
             Err(OTelSdkError::InternalFailure(
@@ -207,8 +196,14 @@ impl SpanProcessor for CallbackProcessor {
         }
     }
 
-    fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
-        self.force_flush()
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        if self.batcher.flush_blocking(timeout) {
+            Ok(())
+        } else {
+            Err(OTelSdkError::InternalFailure(
+                "Agent telemetry is still draining".into(),
+            ))
+        }
     }
 }
 
