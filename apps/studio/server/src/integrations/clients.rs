@@ -339,7 +339,7 @@ impl Clients {
             // enforces it in the same transaction as the diagnostic operation.
             let fields = body.as_object_mut().ok_or(AppError::Forbidden)?;
             if fields.get("scope").is_some_and(|scope| scope != "product") {
-                return Err(AppError::Forbidden);
+                return Err(AppError::Invalid(signals_scope::PRODUCT_ONLY.into()));
             }
             fields.insert("scope".into(), Value::String("product".into()));
         }

@@ -1,4 +1,5 @@
 use super::{AppError, AppResult, AppState, Clients, CurrentUser, private, scope, signal_releases};
+use crate::integrations::clients::signals_scope;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -112,8 +113,13 @@ pub(crate) async fn sources_for(
     project: Uuid,
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
-    let data = Clients::configured(org)?
-        .within_signals_project(project)
+    let clients = Clients::configured(org)?.within_signals_project(project);
+    let scopes: &[&str] = if clients.product_telemetry(&backend, &tenant)? {
+        &signals_scope::PRODUCT_SCOPES
+    } else {
+        &signals_scope::PLATFORM_SCOPES
+    };
+    let data = clients
         .signals_read(&backend, &tenant, &["v1", "telemetry", "sources"])
         .await?;
     let items = data["items"]
@@ -123,7 +129,7 @@ pub(crate) async fn sources_for(
         .filter(|item| item["tenant_id"] == tenant && item["project_id"] == backend)
         .map(|item| json!({"scope":item["scope"],"environment":item["environment"]}))
         .collect::<Vec<_>>();
-    Ok(json!({"items":items}))
+    Ok(json!({"items":items,"scopes":scopes}))
 }
 
 /// Traces, metrics or errors under the member's project read, with only the filters the
@@ -392,7 +398,7 @@ async fn investigate(
         .product_telemetry(&backend, &tenant)?
     {
         if query.get("scope").is_some_and(|value| value != "product") {
-            return Err(AppError::Forbidden);
+            return Err(AppError::Invalid(signals_scope::PRODUCT_ONLY.into()));
         }
         query.insert("scope".into(), "product".into());
     }

@@ -1,12 +1,21 @@
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
 
+/// The telemetry sources a project on the private platform Signals can filter by.
+pub(crate) const PLATFORM_SCOPES: [&str; 4] = ["system", "inference", "delivery", "product"];
+/// The one source a project on shared Signals can filter by: its own Product telemetry.
+pub(crate) const PRODUCT_SCOPES: [&str; 1] = ["product"];
+/// Why a shared-Signals read with another source is refused. It is not a missing permission:
+/// the project holds no other telemetry, whoever asks.
+pub(crate) const PRODUCT_ONLY: &str =
+    "This project's Signals hold only its Product telemetry. Choose All sources or Product.";
+
 pub(super) fn query<'a>(query: &[(&'a str, &'a str)]) -> AppResult<Vec<(&'a str, &'a str)>> {
     if query
         .iter()
         .any(|(key, value)| *key == "scope" && *value != "product")
     {
-        return Err(AppError::Forbidden);
+        return Err(AppError::Invalid(PRODUCT_ONLY.into()));
     }
     let mut scoped = query.to_vec();
     if !scoped.iter().any(|(key, _)| *key == "scope") {
@@ -175,7 +184,7 @@ mod tests {
         for scope in ["system", "inference", "delivery", ""] {
             assert!(matches!(
                 query(&[("scope", scope)]),
-                Err(AppError::Forbidden)
+                Err(AppError::Invalid(message)) if message == PRODUCT_ONLY
             ));
         }
     }
