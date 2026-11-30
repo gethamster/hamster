@@ -106,7 +106,9 @@ fn weights(texts: &[BTreeSet<String>]) -> HashMap<String, f64> {
     let total = texts.len() as f64;
     frequency
         .into_iter()
-        .map(|(word, df)| (word, ((total + 1.0) / (df as f64 + 0.5)).ln().max(0.0)))
+        // Smoothed: a word in every thread still counts a little, so a project with few
+        // threads still recalls a candidate that shares many of the idea's words.
+        .map(|(word, df)| (word, (1.0 + (total + 1.0) / (df as f64 + 0.5)).ln()))
         .collect()
 }
 
@@ -741,6 +743,18 @@ mod tests {
             ),
             "{line}"
         );
+    }
+
+    #[test]
+    fn a_project_with_one_other_thread_still_recalls_it() {
+        // Live on a fresh stack, 30 Nov: Max's thread was the only other one, so every word was
+        // in "every thread" and the unsmoothed weights recalled nothing from Edwin's title.
+        let all = vec![tonights_thread()];
+        let recalled = recall(
+            "Slack decision cards and Knowledge show the decision's thread and link to the decision in thread context",
+            &all,
+        );
+        assert_eq!(recalled.len(), 1, "{recalled:?}");
     }
 
     #[test]
