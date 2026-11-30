@@ -506,13 +506,61 @@
       "who": "Lena",
       "screens": [
         {
-          "missing": "The thread's recovery note says the sandbox was lost and replaced on one that can run Docker, with the reason, and the work continues from its last code checkpoint."
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "running",
+              "progress": "Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z.",
+              "attention": {
+                "stage": "In progress",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": null,
+              "previews": [],
+              "recovery": {
+                "generation": 2,
+                "lostGeneration": 1,
+                "lostSandboxId": "sb-1",
+                "sandboxId": "sb-2",
+                "restarted": false,
+                "moved": true,
+                "lostReason": "Docker requested; this sandbox cannot copy its workspace, so it is replaced on Docker from its last checkpoint",
+                "lostAt": "2026-12-01T19:29:50Z",
+                "recoveredAt": "2026-12-01T19:31:00Z",
+                "replaces": [],
+                "filesLost": false,
+                "checkpointId": "c-1",
+                "checkpointSavedAt": "2026-12-01T19:29:10Z",
+                "restoreLostAt": "2026-12-01T19:29:50Z",
+                "captureWindowSeconds": 40,
+                "captureBoundSeconds": 120,
+                "withinBound": true,
+                "reconciledAt": null
+              }
+            }
+          }
         }
       ],
       "given": "Lena's delivery needs Docker, and its sandbox either cannot copy itself to a Docker-capable sandbox (its image is older than a copy fix) or is a Docker-capable sandbox the provider will not start again",
       "when": "the copy is refused three times in a row, or the start is refused for longer than the startup window",
-      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had, the thread says why, and the code continues from the last checkpoint",
-      "falsifier": "The thread waits 15 minutes and asks a person what to do, the owner retries the copy or the start forever, the replacement starts without Docker, or a sandbox still starting is deleted"
+      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had; while it moves the thread says it is moving to a sandbox that can run Docker, then shows “Moved to Docker” in a plain line, and the code continues from the last checkpoint",
+      "falsifier": "The thread waits 15 minutes and asks a person what to do, the owner retries the copy or the start forever, the replacement starts without Docker, a sandbox still starting is deleted, or the planned move is shown or counted as a lost sandbox (a loss warning, “stopped serving”, or the provider-lost end reason)"
     },
     {
       "id": "the-sandbox-starts-with-guidance-and-an-index",
