@@ -303,6 +303,7 @@ pub(crate) async fn attach(
     let targets = with_change_thread(state, actor, &item, target).await?;
     let mut tx = state.pool.begin().await?;
     let mut made = Vec::with_capacity(targets.len());
+    // Take the thread quota lock before the media row, as a direct thread attach does, then restore the requested order.
     for target in targets.iter().rev() {
         made.push(attach_in_tx(&mut tx, &item, actor, target).await?);
     }
