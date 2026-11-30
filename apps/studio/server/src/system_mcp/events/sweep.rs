@@ -243,6 +243,18 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
         match sweep_grant(state, grant, group, now).await {
             Ok(outgoing) => {
                 for event in outgoing {
+                    // The thread-list mirror has its own subscription (`chat-thread-list`).
+                    // Routing only it to `thread_list::project` stops per-member DM/webhook
+                    // subscriptions from re-projecting actor-personalized copies of the same
+                    // event (e.g. both "Asked a teammate" and "Needs your answer").
+                    if event.subscription.origin == super::thread_list_feed::ORIGIN {
+                        if let Err(error) =
+                            crate::chat::thread_list::project(state, &event.body).await
+                        {
+                            tracing::warn!(%error, "thread list did not get the bridge event");
+                        }
+                        continue;
+                    }
                     if let Err(error) =
                         crate::chat::worker::post_bridge_event(state, &event.body).await
                     {
