@@ -166,6 +166,35 @@ pub trait Placement: Send + Sync {
         Ok(ids)
     }
 
+    /// The Docker command that made request `request`, as the sandbox recorded it
+    /// (redacted and bounded there), or `None`: an image older than that record has
+    /// no such helper operation, and the move never waits on it.
+    async fn docker_trigger(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        request: &str,
+    ) -> Option<String> {
+        let bytes = self
+            .capture(
+                authority,
+                name,
+                id,
+                vec![
+                    "/usr/local/bin/kata-workspace".into(),
+                    "capability-command".into(),
+                    request.into(),
+                ],
+            )
+            .await
+            .ok()?;
+        let command: Option<String> = serde_json::from_slice(&bytes).ok()?;
+        command
+            .map(|command| bounded_trigger(&command))
+            .filter(|c| !c.is_empty())
+    }
+
     /// Processes the memory limit has killed in this environment so far, from its
     /// memory cgroup. A new sandbox starts at zero, so a step-up resets it.
     async fn oom_kills(&self, authority: &Authority, name: &str, id: &str) -> Result<u64> {
@@ -463,6 +492,20 @@ pub async fn start(
         }
         started => started,
     }
+}
+
+/// Studio takes a move's trigger of at most this many characters.
+const TRIGGER_CHARS: usize = 160;
+
+/// A recorded Docker command as one bounded line; the sandbox already redacted it.
+pub(super) fn bounded_trigger(command: &str) -> String {
+    let line = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= TRIGGER_CHARS {
+        return line;
+    }
+    let mut short: String = line.chars().take(TRIGGER_CHARS - 1).collect();
+    short.push('…');
+    short
 }
 
 #[cfg(test)]

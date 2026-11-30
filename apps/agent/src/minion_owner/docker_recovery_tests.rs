@@ -98,6 +98,7 @@ async fn a_move_the_sandbox_helper_keeps_refusing_is_made_by_a_replacement_on_do
         .unwrap()
         .push(uuid::Uuid::new_v4().to_string());
     *h.placement.preflight_refused.lock().unwrap() = true;
+    *h.placement.docker_trigger.lock().unwrap() = Some("docker run -e TOKEN=… alpine".into());
     let serving = with_docker("automatic", "ready");
     for refusal in 1..MOVE_REFUSALS {
         h.owner.next_check.remove(THREAD);
@@ -110,6 +111,7 @@ async fn a_move_the_sandbox_helper_keeps_refusing_is_made_by_a_replacement_on_do
     let lost = h.sent("lost").await;
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0]["move"], "docker", "a planned move, not a loss");
+    assert_eq!(lost[0]["trigger"], "docker run -e TOKEN=… alpine");
     let reason = lost[0]["reason"].as_str().unwrap();
     assert!(
         reason.contains("cannot copy its workspace")
@@ -245,6 +247,7 @@ fn plan_docker_move(h: &mut Harness, target_name: &str) {
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -331,4 +334,16 @@ fn a_name_past_the_provider_bound_parks_instead_of_looping() {
         cleanup::next_name("tm-75660cb6abdd-99", 4).unwrap(),
         "tm-75660cb6abdd-100"
     );
+}
+
+#[test]
+fn a_recorded_trigger_is_one_bounded_line() {
+    use super::placement::bounded_trigger;
+    assert_eq!(
+        bounded_trigger("docker  compose\nup -d"),
+        "docker compose up -d"
+    );
+    let long = bounded_trigger(&format!("docker run {}", "a".repeat(400)));
+    assert_eq!(long.chars().count(), 160);
+    assert!(long.ends_with('…'));
 }

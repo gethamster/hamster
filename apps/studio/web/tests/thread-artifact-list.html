@@ -30,7 +30,7 @@
     h('div', { 'data-case': 'failed' }, h(Case, { teamWork: work('failed', failed) })),
     // Ended work with nothing else to show still shows its estimated model cost (`team_work/spend.rs`), on its sandbox.
     // A planned move to Docker by replacement reads as a move; a real loss beside it keeps its warning.
-    h('div', { 'data-case': 'moved' }, h(Case, { teamWork: { ...work('running', working), questions: [], recovery: recovery(true),
+    h('div', { 'data-case': 'moved' }, h(Case, { teamWork: { ...work('running', working), questions: [], recovery: { ...recovery(true), trigger: 'docker compose up -d' },
       progress: 'Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z.' } })),
     h('div', { 'data-case': 'lost' }, h(Case, { teamWork: { ...work('running', working), questions: [], recovery: recovery(false),
       progress: 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-12-01T19:29:10Z, and work after it was not recovered. Capture window: 40s of work could have been lost, within the agreed 120s bound.' } })),
