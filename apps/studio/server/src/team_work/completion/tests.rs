@@ -164,7 +164,7 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         &commit,
     )
     .await?;
-    let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],
+    let args = json!({"operationId":"complete-result","title":"Compute 137 times 29","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],
         "newTerms":[{"name":"Stale task","meaning":"An open task untouched for 90 days."}],
         "moreComing":"The new database test was not run here. Run it locally.","_minionBinding":binding});
     // A queued steer message or failed work must never be overwritten as completed.
@@ -280,13 +280,37 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     assert_eq!(learned, 1);
     let replay = super::super::native(state, &context, "team.complete", args.clone()).await?;
     assert_eq!(first["results"], replay["results"]);
+    let file: Uuid = serde_json::from_value(receipt["fileId"].clone())?;
+    let outcomes: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT operation_id,data FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='completed'",
+    )
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await?;
+    assert_eq!(
+        outcomes.len(),
+        1,
+        "replaying team.complete must not emit duplicate outcome rows: {outcomes:?}"
+    );
+    assert_eq!(outcomes[0].0, format!("outcome:{thread}:completed:{file}"));
+    assert_eq!(outcomes[0].1["reason"], "Compute 137 times 29");
+    let mut mirrored = json!({
+        "change": "outcome",
+        "by": null,
+        "data": outcomes[0].1,
+    });
+    crate::system_mcp::events::thread_list_feed::describe_mirror(
+        crate::thread_conversation::EVENT,
+        "outcome",
+        &mut mirrored,
+    );
+    assert_eq!(mirrored["line"], "Delivery finished: Compute 137 times 29");
     let mut changed = args.clone();
     changed["summary"] = json!("different");
     assert!(matches!(
         super::super::native(state, &context, "team.complete", changed).await,
         Err(AppError::Conflict(_))
     ));
-    let file: Uuid = serde_json::from_value(receipt["fileId"].clone())?;
     assert!(state.authz.check(reader, org, file, "read").await.is_ok());
     sqlx::query("UPDATE resources SET private=true WHERE id=$1")
         .bind(thread)

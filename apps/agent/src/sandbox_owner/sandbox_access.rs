@@ -1809,7 +1809,7 @@ impl SandboxAccess {
         stdin: Vec<u8>,
         timeout_seconds: i64,
         stdout: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
-    ) -> Result<crate::minion_owner::placement::Run> {
+    ) -> Result<crate::sandbox_owner::placement::Run> {
         let operation = uuid::Uuid::new_v4().to_string();
         let rpc = self.rpc(authority, Some(id));
         let (sender, mut events) = rpc
@@ -1837,7 +1837,7 @@ impl SandboxAccess {
                     stderr.extend(bytes.data);
                 }
                 Some(wire::event::Payload::Exit(exit)) => {
-                    return Ok(crate::minion_owner::placement::Run {
+                    return Ok(crate::sandbox_owner::placement::Run {
                         exit_code: exit.exit_code,
                         stderr,
                     });

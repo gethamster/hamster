@@ -39,6 +39,7 @@ pub(crate) async fn set_channel(
     .bind(channel)
     .execute(pool)
     .await?;
+    clear_all_stop_notices(pool, install).await?;
     Ok(())
 }
 
@@ -246,6 +247,11 @@ pub(crate) fn parent_title(title: &str) -> &str {
 
 pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
     format!("{}/#thread={thread_id}", origin.trim_end_matches('/'))
+}
+
+pub(crate) fn agents_settings_url_for_origin(origin: &str) -> Option<String> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    is_valid_studio_url(trimmed).then(|| format!("{trimmed}/#settings/organization-agents"))
 }
 
 /// Escapes text for Slack mrkdwn without breaking intentional `<url|label>` links added by callers.
@@ -1194,18 +1200,68 @@ pub(crate) fn slack_member_urls(public_origin: &str, text: &str) -> String {
     out
 }
 
-/// A Studio link that still opens after a member link expires.
-pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
-    let origin = origin.trim_end_matches('/');
-    let label: String = label
+/// Neutralizes Slack mention, broadcast, and autolink tokens without HTML-entity-encoding
+/// `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that flow through
+/// `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()` already
+/// escapes `&`, `<`, and `>` once.
+fn slack_safe_link_label(label: &str, fallback: &str) -> String {
+    let cleaned: String = label
         .chars()
-        .filter(|c| !"[]()".contains(*c))
+        .filter(|c| !"[]()`".contains(*c))
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let label = if label.is_empty() { "File" } else { &label };
-    format!("\n[{}]({origin}/api/v1/media/{id})", slack_safe(label))
+    if cleaned.is_empty() {
+        return fallback.to_owned();
+    }
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '@' {
+            let rest: String = chars[i + 1..]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let word = ["channel", "here", "everyone"]
+                .into_iter()
+                .find(|word| rest.starts_with(word));
+            if let Some(word) = word {
+                let after = chars.get(i + 1 + word.len()).copied();
+                if after.is_none_or(|ch| !ch.is_ascii_alphanumeric()) {
+                    out.push('@');
+                    out.push('\u{200b}');
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if c == ':' && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/') {
+            out.push(':');
+            out.push('\u{200b}');
+            i += 1;
+            continue;
+        }
+        match c {
+            '<' => {
+                out.push('<');
+                out.push('\u{200b}');
+            }
+            '|' => out.push('¦'),
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A Studio link that still opens after a member link expires.
+pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    let label = slack_safe_link_label(label, "File");
+    format!("\n[{label}]({origin}/api/v1/media/{id})")
 }
 
 const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. In Slack, invite it with /invite, then save the channel again.";
@@ -1218,10 +1274,14 @@ const SAVE_OUTSIDE: &str = "Choose a channel in this workspace. Direct messages 
 /// Why posting to this channel should stop, from a Slack error. `None` for a limit or any
 /// other refusal, which is retried or reported, not treated as a dead channel.
 pub(crate) fn posting_problem(error: &str) -> Option<&'static str> {
+    posting_stop_reason(error).map(StopReason::settings_problem)
+}
+
+fn posting_stop_reason(error: &str) -> Option<StopReason> {
     if error.contains("not_in_channel") || error.contains("channel_not_found") {
-        Some(STOP_NOT_IN)
+        Some(StopReason::NotInChannel)
     } else if error.contains("is_archived") {
-        Some(STOP_ARCHIVED)
+        Some(StopReason::Archived)
     } else {
         None
     }
@@ -1563,11 +1623,21 @@ enum ReplyKind {
     },
 }
 
+/// A thread video item that can be uploaded natively to Slack (`files:write`, manifest v9+).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VideoRef {
+    id: Uuid,
+    caption: String,
+}
+
 #[derive(Debug)]
 struct Reply {
     text: String,
     fallback_text: String,
     images: Vec<super::media::Image>,
+    videos: Vec<VideoRef>,
+    actor_name: String,
+    video_only: bool,
     key: String,
     kind: ReplyKind,
 }
@@ -1579,12 +1649,26 @@ fn build_activity_reply(
     images: Vec<super::media::Image>,
     other: &str,
 ) -> Option<Reply> {
-    if is_image_only_upload(&event["data"], &images, other) {
-        let (actor_key, actor_name) = activity_actor(&event["data"]);
+    build_activity_reply_with_videos(event, public, project_id, images, Vec::new(), other)
+}
+
+fn build_activity_reply_with_videos(
+    event: &Value,
+    public: &str,
+    project_id: Option<Uuid>,
+    images: Vec<super::media::Image>,
+    videos: Vec<VideoRef>,
+    other: &str,
+) -> Option<Reply> {
+    let (actor_key, actor_name) = activity_actor(&event["data"]);
+    if videos.is_empty() && is_image_only_upload(&event["data"], &images, other) {
         return Some(Reply {
             text: String::new(),
             fallback_text: String::new(),
             images,
+            videos: Vec::new(),
+            actor_name: actor_name.clone(),
+            video_only: false,
             key: activity_key(event),
             kind: ReplyKind::GroupedImages {
                 actor_key,
@@ -1593,6 +1677,7 @@ fn build_activity_reply(
         });
     }
     if images.is_empty()
+        && videos.is_empty()
         && other.is_empty()
         && let Some(formatted) = change_activity_mrkdwn(&event["data"], public, project_id)
             .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], public, project_id))
@@ -1602,10 +1687,14 @@ fn build_activity_reply(
             fallback_text: formatted.clone(),
             text: formatted,
             images: Vec::new(),
+            videos: Vec::new(),
+            actor_name,
+            video_only: false,
             key: activity_key(event),
             kind: ReplyKind::RawMrkdwn,
         });
     }
+    let video_only = is_video_only_upload(&event["data"], &images, &videos, other);
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
@@ -1620,6 +1709,9 @@ fn build_activity_reply(
         text: inline_text,
         fallback_text,
         images,
+        videos,
+        actor_name,
+        video_only,
         key: activity_key(event),
         kind: ReplyKind::Standard,
     })
@@ -1644,10 +1736,16 @@ async fn show_in_list(
             return Ok(());
         }
     }
-    if let Some(problem) = channel_stopped(&install.token, list_channel).await? {
-        tracing::info!(problem, "thread list is not posting");
+    if let Some(stop) = channel_stopped(&install.token, list_channel).await? {
+        tracing::info!(
+            problem = stop.reason.settings_problem(),
+            reason = stop.reason.key(),
+            "thread list is not posting"
+        );
+        notify_admins_channel_stopped(state, install, list_channel, &stop).await;
         return Ok(());
     }
+    clear_stop_notices(&state.pool, install.id, list_channel).await?;
     // The private channel is the audience. Read access matters when someone replies,
     // not when this parent is posted. A public channel already stopped above.
     let existing = row(&state.pool, install.id, thread_id).await?;
@@ -1688,13 +1786,15 @@ async fn show_in_list(
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
-        let (mut images, other) = activity_images(state, install, &event["data"]).await;
+        let (mut images, videos, other) = activity_images(state, install, &event["data"]).await;
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
         for image in &mut images {
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        let Some(reply) = build_activity_reply(event, &public, project_id, images, &other) else {
+        let Some(reply) =
+            build_activity_reply_with_videos(event, &public, project_id, images, videos, &other)
+        else {
             return Ok(());
         };
         replies.push(reply);
@@ -1744,6 +1844,9 @@ async fn show_in_list(
                 fallback_text: formatted.clone(),
                 text: formatted,
                 images: Vec::new(),
+                videos: Vec::new(),
+                actor_name: String::new(),
+                video_only: false,
                 key,
                 kind: ReplyKind::RawMrkdwn,
             });
@@ -1758,6 +1861,9 @@ async fn show_in_list(
             fallback_text: line.clone(),
             text: line,
             images: Vec::new(),
+            videos: Vec::new(),
+            actor_name: String::new(),
+            video_only: false,
             key,
             kind: ReplyKind::RawMrkdwn,
         });
@@ -1831,55 +1937,142 @@ async fn show_in_list(
             }
             ReplyKind::RawMrkdwn | ReplyKind::Standard => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
-                let send = if raw_mrkdwn {
-                    super::slack::api::post_in_thread_raw_mrkdwn(
-                        &install.token,
-                        list_channel,
-                        &parent_ts,
-                        &reply.text,
-                    )
-                    .await
-                } else {
-                    post_reply(
-                        install,
-                        list_channel,
-                        &parent_ts,
-                        &reply.text,
-                        &reply.fallback_text,
-                        &reply.images,
-                    )
-                    .await
-                };
-                if let Err(error) = send {
-                    if super::slack::api::lost_thread(&error) {
-                        // The parent is gone. One new parent, then the reply under it. Not again.
-                        parent_ts =
-                            fresh_parent(state, install, list_channel, thread_id, card, &hash)
-                                .await?;
-                        if raw_mrkdwn {
-                            super::slack::api::post_in_thread_raw_mrkdwn(
-                                &install.token,
-                                list_channel,
-                                &parent_ts,
-                                &reply.text,
-                            )
-                            .await?;
-                        } else {
-                            post_reply(
-                                install,
-                                list_channel,
-                                &parent_ts,
-                                &reply.text,
-                                &reply.fallback_text,
-                                &reply.images,
-                            )
-                            .await?;
-                        }
-                    } else if posting_problem(&error.to_string()).is_some() {
-                        tracing::warn!(%error, "thread list stopped posting");
-                        return Ok(());
+                if !(reply.video_only && !reply.videos.is_empty()) {
+                    let send = if raw_mrkdwn {
+                        super::slack::api::post_in_thread_raw_mrkdwn(
+                            &install.token,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                        )
+                        .await
                     } else {
-                        return Err(error);
+                        post_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                            &reply.fallback_text,
+                            &reply.images,
+                        )
+                        .await
+                    };
+                    if let Err(error) = send {
+                        if super::slack::api::lost_thread(&error) {
+                            // The parent is gone. One new parent, then the reply under it. Not again.
+                            parent_ts =
+                                fresh_parent(state, install, list_channel, thread_id, card, &hash)
+                                    .await?;
+                            if raw_mrkdwn {
+                                super::slack::api::post_in_thread_raw_mrkdwn(
+                                    &install.token,
+                                    list_channel,
+                                    &parent_ts,
+                                    &reply.text,
+                                )
+                                .await?;
+                            } else {
+                                post_reply(
+                                    install,
+                                    list_channel,
+                                    &parent_ts,
+                                    &reply.text,
+                                    &reply.fallback_text,
+                                    &reply.images,
+                                )
+                                .await?;
+                            }
+                        } else if posting_problem(&error.to_string()).is_some() {
+                            tracing::warn!(%error, "thread list stopped posting");
+                            return Ok(());
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+                if !reply.videos.is_empty() {
+                    let mut failed_videos = Vec::new();
+                    for video in &reply.videos {
+                        match upload_video_to_thread(
+                            state,
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &public,
+                            &reply.actor_name,
+                            video,
+                        )
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                                tracing::warn!(%error, "thread list stopped posting");
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    media = %video.id,
+                                    "thread list video upload failed; falling back to link"
+                                );
+                                failed_videos.push(video.clone());
+                            }
+                        }
+                    }
+                    if !failed_videos.is_empty() {
+                        let links = video_fallback_links(&public, &failed_videos);
+                        let fallback = if reply.video_only {
+                            reply_text(&reply.fallback_text, &links)
+                        } else {
+                            let actor = fit_slack(&slack_safe(reply.actor_name.trim()), 120);
+                            let actor = if actor.is_empty() {
+                                "Someone"
+                            } else {
+                                actor.as_str()
+                            };
+                            let header = if failed_videos.len() == 1 {
+                                format!("{actor} shared a video")
+                            } else {
+                                format!("{actor} shared {} videos", failed_videos.len())
+                            };
+                            reply_text(&header, &links)
+                        };
+                        let send_fallback = post_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &fallback,
+                            &fallback,
+                            &[],
+                        )
+                        .await;
+                        if let Err(error) = send_fallback {
+                            if super::slack::api::lost_thread(&error) {
+                                parent_ts = fresh_parent(
+                                    state,
+                                    install,
+                                    list_channel,
+                                    thread_id,
+                                    card,
+                                    &hash,
+                                )
+                                .await?;
+                                post_reply(
+                                    install,
+                                    list_channel,
+                                    &parent_ts,
+                                    &fallback,
+                                    &fallback,
+                                    &[],
+                                )
+                                .await?;
+                            } else if posting_problem(&error.to_string()).is_some() {
+                                tracing::warn!(%error, "thread list stopped posting");
+                                return Ok(());
+                            } else {
+                                return Err(error);
+                            }
+                        }
                     }
                 }
                 clear_last_media_group(&state.pool, install.id, thread_id).await?;
@@ -1912,6 +2105,150 @@ pub(crate) fn is_image_only_upload(
         "comment" | "" => data["about"].is_null(),
         _ => false,
     }
+}
+
+/// Whether a `thread.activity` event is a video-only upload (no body text, no inline images,
+/// no other non-video links, and at least one video to upload natively).
+fn is_video_only_upload(
+    data: &Value,
+    images: &[super::media::Image],
+    videos: &[VideoRef],
+    other: &str,
+) -> bool {
+    if videos.is_empty() || !images.is_empty() || !other.is_empty() {
+        return false;
+    }
+    let has_body = data["body"]
+        .as_str()
+        .is_some_and(|body| !body.trim().is_empty());
+    if has_body {
+        return false;
+    }
+    match data["change"].as_str().unwrap_or("") {
+        "media" => true,
+        "comment" | "" => data["about"].is_null(),
+        _ => false,
+    }
+}
+
+/// Builds a Slack-safe filename with the video's extension (`.mp4` or `.webm`) so Slack enables
+/// its native inline video player.
+fn video_filename(caption: &str, id: Uuid, extension: &str) -> String {
+    let first_line = caption.lines().next().unwrap_or("").trim();
+    let stem = first_line
+        .strip_suffix(&format!(".{extension}"))
+        .or_else(|| first_line.strip_suffix(&format!(".{}", extension.to_ascii_uppercase())))
+        .unwrap_or(first_line);
+    let mut slug = String::with_capacity(48);
+    let mut last_dash = false;
+    for ch in stem.chars() {
+        if slug.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        let short = &id.simple().to_string()[..8];
+        format!("video-{short}.{extension}")
+    } else {
+        format!("{slug}.{extension}")
+    }
+}
+
+/// Single-line title for Slack's `files.completeUploadExternal` payload.
+fn video_title(caption: &str) -> String {
+    let line: String = caption
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let line = line.trim();
+    if line.is_empty() {
+        "Video".to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
+/// Slack mrkdwn `initial_comment` for a natively uploaded thread video: attribution, caption,
+/// and permanent Hamster sign-in link fallback.
+fn video_initial_comment(origin: &str, actor_name: &str, id: Uuid, caption: &str) -> String {
+    let actor = fit_slack(&mrkdwn_escape_text(actor_name.trim()), 120);
+    let actor = if actor.is_empty() {
+        "Someone"
+    } else {
+        actor.as_str()
+    };
+    let caption_line = caption.lines().next().unwrap_or("").trim();
+    let header = if caption_line.is_empty() {
+        format!("{actor} shared a video")
+    } else {
+        let safe_caption = fit_slack(&mrkdwn_escape_text(caption_line), 200);
+        format!("{actor} shared a video: “{safe_caption}”")
+    };
+    let url = format!("{}/api/v1/media/{id}", origin.trim_end_matches('/'));
+    format!("{header}\n<{url}|Open in {}>", studio_core::PRODUCT_NAME)
+}
+
+/// Sign-in link lines for videos that could not be uploaded natively (identical to v8 fallback).
+fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
+    let mut out = String::new();
+    for video in videos {
+        let label = video.caption.trim();
+        let label = if label.is_empty() { "Video" } else { label };
+        out.push_str(&studio_media_line(origin, &video.id.to_string(), label));
+    }
+    out
+}
+
+/// Streams a ready thread video from object storage directly into the Slack thread via
+/// `files.getUploadURLExternal` + external upload POST + `files.completeUploadExternal`.
+async fn upload_video_to_thread(
+    state: &AppState,
+    install: &super::Install,
+    channel: &str,
+    parent_ts: &str,
+    public_origin: &str,
+    actor_name: &str,
+    video: &VideoRef,
+) -> AppResult<()> {
+    let item = crate::media::item(state, video.id).await?;
+    if item.state != crate::media::State::Ready || item.kind != crate::media::Kind::Video {
+        return Err(AppError::NotFound);
+    }
+    let streamed = crate::media::stream_original(&item).await?;
+    if streamed.size == 0 {
+        return Err(AppError::Unavailable("Video file is empty.".into()));
+    }
+    let caption = if video.caption.trim().is_empty() {
+        item.caption.as_str()
+    } else {
+        video.caption.as_str()
+    };
+    let filename = video_filename(caption, video.id, streamed.media_type.extension());
+    let title = video_title(caption);
+    let initial_comment = video_initial_comment(public_origin, actor_name, video.id, caption);
+    let upload = super::slack::api::ExternalUpload {
+        channel_id: channel,
+        thread_ts: parent_ts,
+        filename: &filename,
+        title: &title,
+        content_type: streamed.media_type.as_str(),
+        length: streamed.size,
+        initial_comment: &initial_comment,
+    };
+    super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await?;
+    Ok(())
 }
 
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
@@ -2214,29 +2551,315 @@ async fn post_reply(
     Ok(())
 }
 
-/// The reason a channel can no longer receive list updates.
-async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<&'static str>> {
-    match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
-    {
-        Err(error) => match posting_problem(&error.to_string()) {
-            Some(problem) => Ok(Some(problem)),
-            None => Err(error),
-        },
-        Ok(info) => Ok(channel_stop(&info["channel"])),
+/// Structured reason a saved thread-list channel stopped accepting updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    OutsideWorkspace,
+    Public,
+    Archived,
+    NotInChannel,
+}
+
+impl StopReason {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::OutsideWorkspace => "outside_workspace",
+            Self::Public => "public",
+            Self::Archived => "archived",
+            Self::NotInChannel => "not_in_channel",
+        }
+    }
+
+    pub(crate) fn settings_problem(self) -> &'static str {
+        match self {
+            Self::OutsideWorkspace => SAVE_OUTSIDE,
+            Self::Public => STOP_PUBLIC,
+            Self::Archived => STOP_ARCHIVED,
+            Self::NotInChannel => STOP_NOT_IN,
+        }
     }
 }
 
-fn channel_stop(channel: &Value) -> Option<&'static str> {
-    if channel["is_private"] != json!(true) && channel["is_mpim"] != json!(true) {
-        Some(STOP_PUBLIC)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelStop {
+    pub reason: StopReason,
+    pub channel_name: Option<String>,
+}
+
+/// The reason a channel can no longer receive list updates, plus its name when Slack returned it.
+async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
+    match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
+    {
+        Err(error) => match posting_stop_reason(&error.to_string()) {
+            Some(reason) => Ok(Some(ChannelStop {
+                reason,
+                channel_name: None,
+            })),
+            None => Err(error),
+        },
+        Ok(info) => Ok(channel_stop_detail(&info["channel"])),
+    }
+}
+
+fn channel_stop_detail(channel: &Value) -> Option<ChannelStop> {
+    let reason = if channel["is_private"] != json!(true) && channel["is_mpim"] != json!(true) {
+        StopReason::Public
     } else if channel["is_archived"] == json!(true) {
-        Some(STOP_ARCHIVED)
+        StopReason::Archived
     } else if channel["is_member"] == json!(false) {
-        Some(STOP_NOT_IN)
+        StopReason::NotInChannel
     } else if !super::slack::in_this_workspace(channel) {
-        Some(SAVE_OUTSIDE)
+        StopReason::OutsideWorkspace
     } else {
-        None
+        return None;
+    };
+    let channel_name = channel["name"]
+        .as_str()
+        .map(|name| name.trim().trim_start_matches('#'))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    Some(ChannelStop {
+        reason,
+        channel_name,
+    })
+}
+
+fn channel_stop(channel: &Value) -> Option<&'static str> {
+    channel_stop_detail(channel).map(|stop| stop.reason.settings_problem())
+}
+
+/// Formats the Slack mrkdwn DM sent once to each linked Hamster org admin when two-way sync
+/// pauses for the saved channel.
+pub(crate) fn stop_admin_dm_text(stop: &ChannelStop, public_origin: Option<&str>) -> String {
+    let channel_label = stop
+        .channel_name
+        .as_deref()
+        .map(|name| name.trim().trim_start_matches('#'))
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("#{}", mrkdwn_escape_text(name)));
+    let header = match &channel_label {
+        Some(label) => format!("*Two-way sync paused for {label}*"),
+        None => "*Two-way sync paused for your saved Slack channel*".to_owned(),
+    };
+    let subject = channel_label
+        .as_deref()
+        .unwrap_or("your saved Slack channel");
+    let (reason_sentence, resume_step) = match stop.reason {
+        StopReason::OutsideWorkspace => (
+            format!("Sync stopped because {subject} is shared outside this workspace."),
+            "Unshare it in Slack to resume sync automatically",
+        ),
+        StopReason::Public => (
+            format!("Sync stopped because {subject} is now a public channel."),
+            "Make it private again in Slack to resume sync automatically",
+        ),
+        StopReason::Archived => (
+            format!("Sync stopped because {subject} was archived."),
+            "Unarchive it in Slack to resume sync automatically",
+        ),
+        StopReason::NotInChannel => (
+            "Sync stopped because the app was removed from the channel.".to_owned(),
+            "Re-invite the app in Slack with `/invite` to resume sync automatically",
+        ),
+    };
+    let settings_ref = public_origin
+        .and_then(agents_settings_url_for_origin)
+        .map(|url| format!("<{url}|Settings → Organization → Agents>"))
+        .unwrap_or_else(|| "Settings → Organization → Agents".to_owned());
+    let product = super::surface::PRODUCT_NAME;
+    format!(
+        "{header}\n{reason_sentence} {resume_step}, or pick another private channel in {product} ({settings_ref})."
+    )
+}
+
+async fn claim_stop_notice(
+    pool: &PgPool,
+    install_id: Uuid,
+    channel_id: &str,
+    reason: StopReason,
+    external_user_id: &str,
+) -> AppResult<bool> {
+    let inserted: Option<i32> = sqlx::query_scalar(
+        "INSERT INTO slack_thread_list_stop_notices(install_id, channel_id, reason, external_user_id) \
+         VALUES($1, $2, $3, $4) \
+         ON CONFLICT DO NOTHING RETURNING 1",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(reason.key())
+    .bind(external_user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(inserted.is_some())
+}
+
+async fn release_stop_notice(
+    pool: &PgPool,
+    install_id: Uuid,
+    channel_id: &str,
+    reason: StopReason,
+    external_user_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM slack_thread_list_stop_notices \
+         WHERE install_id=$1 AND channel_id=$2 AND reason=$3 AND external_user_id=$4",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(reason.key())
+    .bind(external_user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn clear_stop_notices(pool: &PgPool, install_id: Uuid, channel_id: &str) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1 AND channel_id=$2",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn clear_all_stop_notices(pool: &PgPool, install_id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1")
+        .bind(install_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn linked_org_admin_slack_ids(
+    state: &AppState,
+    install_id: Uuid,
+) -> AppResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT i.org_id, l.actor_id, l.external_user_id \
+         FROM chat_installs i \
+         JOIN chat_links l ON l.install_id = i.id \
+         WHERE i.id=$1 AND i.revoked_at IS NULL AND l.revoked_at IS NULL \
+         ORDER BY l.created_at ASC, l.external_user_id ASC",
+    )
+    .bind(install_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut admins = Vec::new();
+    for row in rows {
+        let org_id: Uuid = row.get("org_id");
+        let actor_id: Uuid = row.get("actor_id");
+        let external_user_id: String = row.get("external_user_id");
+        if !seen.insert(external_user_id.clone()) {
+            continue;
+        }
+        match state
+            .authz
+            .permissions(actor_id, org_id, org_id, &["manage_org"])
+            .await
+        {
+            Ok(perms) if perms.allows("manage_org") => admins.push(external_user_id),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %install_id,
+                    actor = %actor_id,
+                    "could not check org admin permission for Slack stop notice"
+                );
+            }
+        }
+    }
+    Ok(admins)
+}
+
+/// DMs each linked Hamster org admin at most once for this `(install, channel, reason)` stop
+/// incident. Never posts into the stopped channel and never fails the caller if a DM fails.
+async fn notify_admins_channel_stopped(
+    state: &AppState,
+    install: &super::Install,
+    channel_id: &str,
+    stop: &ChannelStop,
+) {
+    if install.provider != super::Provider::Slack {
+        return;
+    }
+    let admins = match linked_org_admin_slack_ids(state, install.id).await {
+        Ok(admins) => admins,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                install = %install.id,
+                channel = channel_id,
+                reason = stop.reason.key(),
+                "could not load linked org admins for Slack stop notice"
+            );
+            return;
+        }
+    };
+    if admins.is_empty() {
+        return;
+    }
+    let public = super::public_origin(state);
+    let dm_text = stop_admin_dm_text(stop, Some(public.as_str()));
+    for external_user_id in admins {
+        let claimed = match claim_stop_notice(
+            &state.pool,
+            install.id,
+            channel_id,
+            stop.reason,
+            &external_user_id,
+        )
+        .await
+        {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %install.id,
+                    channel = channel_id,
+                    reason = stop.reason.key(),
+                    user = %external_user_id,
+                    "could not record Slack stop notice claim"
+                );
+                continue;
+            }
+        };
+        if !claimed {
+            continue;
+        }
+        if let Err(error) =
+            super::slack::api::post_mrkdwn(&install.token, &external_user_id, None, &dm_text).await
+        {
+            tracing::warn!(
+                %error,
+                install = %install.id,
+                channel = channel_id,
+                reason = stop.reason.key(),
+                user = %external_user_id,
+                "failed to DM org admin about stopped thread-list channel"
+            );
+            if let Err(release_error) = release_stop_notice(
+                &state.pool,
+                install.id,
+                channel_id,
+                stop.reason,
+                &external_user_id,
+            )
+            .await
+            {
+                tracing::warn!(
+                    %release_error,
+                    install = %install.id,
+                    channel = channel_id,
+                    reason = stop.reason.key(),
+                    user = %external_user_id,
+                    "could not release failed Slack stop notice claim"
+                );
+            }
+        }
     }
 }
 
@@ -2291,7 +2914,8 @@ pub(crate) fn fallback_reply_text(
                 text.push_str(&studio_media_line(origin, id, label));
             }
         } else {
-            text.push_str(&format!("\n[{label}]({})", image.url));
+            let safe_label = slack_safe_link_label(label, "Image");
+            text.push_str(&format!("\n[{safe_label}]({})", image.url));
         }
     }
     text.push_str(other);
@@ -2386,11 +3010,8 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let Some(url) = url.or(preview) else {
             continue;
         };
-        let label = if caption.is_empty() {
-            if video { "Video" } else { "File" }
-        } else {
-            caption
-        };
+        let fallback = if video { "Video" } else { "File" };
+        let label = slack_safe_link_label(caption, fallback);
         other.push_str(&format!("\n[{label}]({url})"));
     }
     (images, other)
@@ -2399,19 +3020,24 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
 /// Inline images and permanent Hamster links for non-inline media (videos/files) collected
 /// directly from an activity payload's `media` array (before DB expansion of
 /// `unexpanded_media_ids`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn activity_media_from_payload(
     origin: &str,
     data: &Value,
 ) -> (Vec<super::media::Image>, String, Vec<String>) {
+    let (images, _videos, other, studio_ids) =
+        activity_media_from_payload_with_videos(origin, data, false);
+    (images, other, studio_ids)
+}
+
+fn activity_media_from_payload_with_videos(
+    origin: &str,
+    data: &Value,
+    upload_videos: bool,
+) -> (Vec<super::media::Image>, Vec<VideoRef>, String, Vec<String>) {
     let (images, mut other) = timeline_media(data);
+    let mut videos = Vec::new();
     let mut studio_ids = Vec::new();
-    let mut push_studio = |other: &mut String, id: &str, label: &str| {
-        if id.is_empty() || studio_ids.iter().any(|kept: &String| kept == id) {
-            return;
-        }
-        studio_ids.push(id.to_owned());
-        other.push_str(&studio_media_line(origin, id, label));
-    };
     if let Some(items) = data["media"].as_array() {
         for item in items {
             if item["access"] == json!(false) {
@@ -2435,47 +3061,61 @@ fn activity_media_from_payload(
                 .filter(|id| !id.is_empty())
             {
                 let caption = item["caption"].as_str().unwrap_or("").trim();
+                if studio_ids.iter().any(|kept: &String| kept == id) {
+                    continue;
+                }
+                if upload_videos && let Ok(uuid) = Uuid::parse_str(id) {
+                    studio_ids.push(id.to_owned());
+                    videos.push(VideoRef {
+                        id: uuid,
+                        caption: caption.to_owned(),
+                    });
+                    continue;
+                }
                 let label = if caption.is_empty() {
                     media_fallback_label(item["kind"].as_str().unwrap_or(""))
                 } else {
                     caption
                 };
-                push_studio(&mut other, id, label);
+                studio_ids.push(id.to_owned());
+                other.push_str(&studio_media_line(origin, id, label));
             }
         }
     }
-    drop(push_studio);
-    (images, other, studio_ids)
+    (images, videos, other, studio_ids)
 }
 
-/// Inline images and other-file links for one timeline entry.
+/// Inline images, native-uploadable videos (when `files:write` is available), and other-file
+/// links for one timeline entry.
 async fn activity_images(
     state: &AppState,
     install: &super::Install,
     data: &Value,
-) -> (Vec<super::media::Image>, String) {
+) -> (Vec<super::media::Image>, Vec<VideoRef>, String) {
     let origin = super::public_origin(state);
-    let (mut images, mut other, mut studio_ids) = activity_media_from_payload(&origin, data);
+    let upload_videos = super::slack::writes_files(install.app_version);
+    let (mut images, mut videos, mut other, mut studio_ids) =
+        activity_media_from_payload_with_videos(&origin, data, upload_videos);
     let ids: Vec<Uuid> = unexpanded_media_ids(data)
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
     if ids.is_empty() {
-        return (images, other);
+        return (images, videos, other);
     }
     let Some(connection) = list_connection(&state.pool, install.id)
         .await
         .ok()
         .flatten()
     else {
-        return (images, other);
+        return (images, videos, other);
     };
     let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
-        return (images, other);
+        return (images, videos, other);
     };
     let Ok(links) = crate::media::issue_member_links(state, grant.id, &ids).await else {
         tracing::warn!(install = %install.id, "thread-list media links not issued");
-        return (images, other);
+        return (images, videos, other);
     };
     let rows: Vec<(Uuid, String, String, String)> = match sqlx::query_as(
         "SELECT id, kind, media_type, caption FROM media WHERE id=ANY($1) AND state='ready'",
@@ -2487,7 +3127,7 @@ async fn activity_images(
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, install = %install.id, "thread-list media not read");
-            return (images, other);
+            return (images, videos, other);
         }
     };
     let inline_types = ["image/png", "image/jpeg", "image/gif"];
@@ -2512,6 +3152,15 @@ async fn activity_images(
                 url,
                 caption: caption.to_owned(),
             });
+        } else if kind == "video" && upload_videos {
+            let id_str = id.to_string();
+            if !studio_ids.iter().any(|kept| kept == &id_str) {
+                studio_ids.push(id_str);
+                videos.push(VideoRef {
+                    id,
+                    caption: caption.to_owned(),
+                });
+            }
         } else {
             let id_str = id.to_string();
             if !studio_ids.iter().any(|kept| kept == &id_str) {
@@ -2520,7 +3169,7 @@ async fn activity_images(
             }
         }
     }
-    (images, other)
+    (images, videos, other)
 }
 
 async fn list_connection(pool: &PgPool, install: Uuid) -> AppResult<Option<Uuid>> {
@@ -2717,8 +3366,8 @@ async fn channel_notice(
     let Some(channel_id) = channel_id else {
         return Ok((None, 0));
     };
-    if let Some(problem) = channel_stopped(&install.token, channel_id).await? {
-        return Ok((Some(problem.to_owned()), 0));
+    if let Some(stop) = channel_stopped(&install.token, channel_id).await? {
+        return Ok((Some(stop.reason.settings_problem().to_owned()), 0));
     }
     Ok((None, unlinked_humans(state, install, channel_id).await?))
 }
@@ -2778,9 +3427,11 @@ pub(crate) async fn reopen_parent(
     else {
         return Ok(None);
     };
-    if channel_stopped(&install.token, channel_id).await?.is_some() {
+    if let Some(stop) = channel_stopped(&install.token, channel_id).await? {
+        notify_admins_channel_stopped(state, install, channel_id, &stop).await;
         return Ok(None);
     }
+    clear_stop_notices(&state.pool, install.id, channel_id).await?;
     let Some(record) = sqlx::query(
         "SELECT t.title, t.phase, \
                 cu.name AS creator_name, \
@@ -3464,7 +4115,13 @@ pub(super) mod tests {
             studio_media_line("https://studio.example/", "abc", "The minutes"),
             "\n[The minutes](https://studio.example/api/v1/media/abc)"
         );
-        assert!(studio_media_line("https://studio.example", "abc", "<!channel>").contains("&lt;"));
+        let channel_line = studio_media_line("https://studio.example", "abc", "<!channel>");
+        assert!(!channel_line.contains("<!channel>"));
+        assert!(!channel_line.contains("&lt;"));
+        assert_eq!(
+            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&channel_line),
+            "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
+        );
         let public = "https://chat.example";
         assert_eq!(
             for_slack(public, "http://localhost:31765/m/abc/preview/1/sig"),
@@ -5739,5 +6396,660 @@ pub(super) mod tests {
         }
         server.abort();
         result
+    }
+
+    #[test]
+    fn stop_admin_dm_text_covers_all_reasons_and_fallbacks() {
+        let origin = Some("https://foundry.tryhamster.dev/");
+        let cases = [
+            (
+                StopReason::OutsideWorkspace,
+                Some("product-sync"),
+                "*Two-way sync paused for #product-sync*",
+                "shared outside this workspace",
+                "Unshare it in Slack",
+            ),
+            (
+                StopReason::Public,
+                Some("eng-threads"),
+                "*Two-way sync paused for #eng-threads*",
+                "now a public channel",
+                "Make it private again in Slack",
+            ),
+            (
+                StopReason::Archived,
+                Some("eng-threads"),
+                "*Two-way sync paused for #eng-threads*",
+                "was archived",
+                "Unarchive it in Slack",
+            ),
+            (
+                StopReason::NotInChannel,
+                None,
+                "*Two-way sync paused for your saved Slack channel*",
+                "app was removed from the channel",
+                "Re-invite the app in Slack with `/invite`",
+            ),
+        ];
+        for (reason, name, expected_header, expected_reason, expected_resume) in cases {
+            let stop = ChannelStop {
+                reason,
+                channel_name: name.map(str::to_owned),
+            };
+            let dm = stop_admin_dm_text(&stop, origin);
+            assert!(dm.contains(expected_header), "{reason:?}: {dm}");
+            assert!(dm.contains(expected_reason), "{reason:?}: {dm}");
+            assert!(dm.contains(expected_resume), "{reason:?}: {dm}");
+            assert!(
+                dm.contains("<https://foundry.tryhamster.dev/#settings/organization-agents|Settings → Organization → Agents>"),
+                "{reason:?}: {dm}"
+            );
+            assert!(dm.contains("Hamster"), "{reason:?}: {dm}");
+            assert!(!dm.contains("Studio"), "{reason:?}: {dm}");
+            assert!(!dm.contains("Supabuild"), "{reason:?}: {dm}");
+        }
+
+        // Plain-text fallback when public_origin is unavailable or invalid.
+        let stop = ChannelStop {
+            reason: StopReason::OutsideWorkspace,
+            channel_name: Some("ops&eng".to_owned()),
+        };
+        let dm_no_origin = stop_admin_dm_text(&stop, None);
+        assert!(dm_no_origin.contains("#ops&amp;eng"));
+        assert!(dm_no_origin.contains("(Settings → Organization → Agents)"));
+        assert!(!dm_no_origin.contains("<http"));
+        assert_eq!(agents_settings_url_for_origin(""), None);
+        assert_eq!(agents_settings_url_for_origin("not-a-url"), None);
+        assert_eq!(
+            agents_settings_url_for_origin("https://hamster.example/"),
+            Some("https://hamster.example/#settings/organization-agents".to_owned())
+        );
+
+        // channel_stop_detail extracts channel name and classifies all 4 external-share flags.
+        for flag in [
+            "is_shared",
+            "is_ext_shared",
+            "is_org_shared",
+            "is_pending_ext_shared",
+        ] {
+            let mut ch = json!({
+                "name": "product-sync",
+                "is_channel": true,
+                "is_private": true,
+                "is_member": true,
+                "is_archived": false
+            });
+            ch[flag] = json!(true);
+            assert_eq!(
+                channel_stop_detail(&ch),
+                Some(ChannelStop {
+                    reason: StopReason::OutsideWorkspace,
+                    channel_name: Some("product-sync".to_owned()),
+                })
+            );
+        }
+    }
+
+    /// Full stop -> 1 DM to each linked org admin (not non-admin, skipping unlinked admins)
+    /// -> retry after transient DM failure -> 0 duplicate DMs on repeat updates -> reset on
+    /// channel recovery -> DM again on new stop -> reset on channel change -> all 4 stop reasons.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_stop_notifies_linked_org_admins_once() -> anyhow::Result<()>
+    {
+        use axum::{Router, extract::Path, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let channel_state: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({
+            "ok": true,
+            "channel": {
+                "id": "CSYNC",
+                "name": "product-sync",
+                "is_private": true,
+                "is_member": true,
+                "is_archived": false,
+                "is_ext_shared": true
+            }
+        })));
+        let fail_dm_for: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some("UADMIN2".into())));
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let state_ref = channel_state.clone();
+        let fail_ref = fail_dm_for.clone();
+        let calls_ref = calls.clone();
+
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let state_ref = state_ref.clone();
+                let fail_ref = fail_ref.clone();
+                let calls_ref = calls_ref.clone();
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                        serde_json::to_value(
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect::<std::collections::HashMap<String, String>>(),
+                        )
+                        .unwrap()
+                    });
+                    if method == "conversations.info" {
+                        return axum::Json(state_ref.lock().unwrap().clone());
+                    }
+                    calls_ref.lock().unwrap().push((method.clone(), parsed.clone()));
+                    if method == "chat.postMessage" {
+                        let target = parsed["channel"].as_str().unwrap_or("");
+                        if fail_ref.lock().unwrap().as_deref() == Some(target) {
+                            return axum::Json(json!({ "ok": false, "error": "ratelimited" }));
+                        }
+                        return axum::Json(json!({
+                            "ok": true,
+                            "channel": target,
+                            "ts": "1700000000.000100"
+                        }));
+                    }
+                    axum::Json(json!({ "ok": true, "ts": "1700000000.000100" }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: ignored test runs single-threaded against its own mock Slack server.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+
+        let result = studio_db::test_util::isolated("slack_thread_list_stop_dm", |pool| async move {
+            let (org, install_id) = super::super::worker::tests::install(&pool).await?;
+            let state = test_state(pool.clone()).await;
+            let install = Install {
+                id: install_id,
+                provider: Provider::Slack,
+                app_user_id: "UBOT".into(),
+                token: "xoxb-test".into(),
+                project_id: None,
+                app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            };
+
+            // Create 2 linked org admins, 1 unlinked org admin, and 1 linked non-admin member.
+            let (admin1, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UADMIN1")
+                    .await?;
+            let (admin2, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UADMIN2")
+                    .await?;
+            let (member, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UMEMBER")
+                    .await?;
+            let unlinked_admin = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Unlinked Admin')")
+                .bind(unlinked_admin)
+                .execute(&pool)
+                .await?;
+
+            for user in [admin1, admin2, member, unlinked_admin] {
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(org)
+                    .bind(user)
+                    .execute(&pool)
+                    .await?;
+            }
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING",
+            )
+            .bind(org)
+            .bind(admin1)
+            .execute(&pool)
+            .await?;
+            for admin in [admin1, admin2, unlinked_admin] {
+                crate::media::tests::grant(&pool, org, org, admin, &["manage_org"]).await;
+            }
+            crate::media::tests::grant(&pool, org, org, member, &["read"]).await;
+
+            set_channel(&pool, install_id, Some("CSYNC")).await?;
+
+            let origin = "https://foundry.tryhamster.dev";
+            let thread_id = Uuid::new_v4();
+            let thread_link = thread_url_for_origin(origin, thread_id);
+            let card = channel_parent_card(
+                "Checkout",
+                "building",
+                &thread_link,
+                &ParentMeta::default(),
+                Some(origin),
+            );
+            let event = json!({
+                "eventId": "evt-stop-1",
+                "name": "thread.updated",
+                "data": { "change": "progress", "summary": "Working" }
+            });
+
+            // 1. Externally shared: UADMIN1 gets 1 DM; UADMIN2 fails transiently (claim released);
+            //    UMEMBER gets 0 DMs; nothing is posted to CSYNC.
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+                let dm_text = posted[0].1["text"].as_str().unwrap_or("");
+                assert!(dm_text.contains("#product-sync"), "dm: {dm_text}");
+                assert!(dm_text.contains("shared outside this workspace"), "dm: {dm_text}");
+                assert!(dm_text.contains("Settings → Organization → Agents"), "dm: {dm_text}");
+                assert!(dm_text.contains("Hamster"), "dm: {dm_text}");
+                assert!(!dm_text.contains("Studio"), "dm: {dm_text}");
+                assert!(!dm_text.contains("Supabuild"), "dm: {dm_text}");
+            }
+
+            // 2. Second update while still stopped (UADMIN2's DM now succeeds):
+            //    UADMIN1 is deduped (0 DMs); UADMIN2 is retried and gets 1 DM.
+            *fail_dm_for.lock().unwrap() = None;
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN2"]);
+            }
+
+            // 3. Third update while still stopped: 0 DMs to anyone.
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            assert!(calls.lock().unwrap().is_empty(), "must not spam DMs on repeat updates");
+
+            // 4. Channel unshared -> sync resumes and stop-notice state resets.
+            *channel_state.lock().unwrap() = json!({
+                "ok": true,
+                "channel": {
+                    "id": "CSYNC",
+                    "name": "product-sync",
+                    "is_private": true,
+                    "is_member": true,
+                    "is_archived": false,
+                    "is_ext_shared": false
+                }
+            });
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert!(
+                    posted.iter().any(|(m, b)| m == "chat.postMessage" && b["channel"] == "CSYNC"),
+                    "sync must resume posting to CSYNC: {posted:?}"
+                );
+            }
+
+            // 5. Channel stops again -> both linked admins receive 1 fresh DM each.
+            *channel_state.lock().unwrap() = json!({
+                "ok": true,
+                "channel": {
+                    "id": "CSYNC",
+                    "name": "product-sync",
+                    "is_private": true,
+                    "is_member": true,
+                    "is_archived": false,
+                    "is_ext_shared": true
+                }
+            });
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+            }
+
+            // 6. Changing saved channel in Settings resets stop-notice state.
+            set_channel(&pool, install_id, Some("COTHER")).await?;
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM slack_thread_list_stop_notices WHERE install_id=$1",
+            )
+            .bind(install_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(remaining, 0, "changing channel must clear stop notices");
+
+            // 7. Verify remaining 3 stop reasons (public, archived, not_in_channel).
+            let other_reasons = [
+                (
+                    json!({
+                        "ok": true,
+                        "channel": {
+                            "id": "COTHER",
+                            "name": "eng-threads",
+                            "is_private": false,
+                            "is_member": true,
+                            "is_archived": false
+                        }
+                    }),
+                    "now a public channel",
+                ),
+                (
+                    json!({
+                        "ok": true,
+                        "channel": {
+                            "id": "COTHER",
+                            "name": "eng-threads",
+                            "is_private": true,
+                            "is_member": true,
+                            "is_archived": true
+                        }
+                    }),
+                    "was archived",
+                ),
+                (
+                    json!({ "ok": false, "error": "not_in_channel" }),
+                    "app was removed from the channel",
+                ),
+            ];
+            for (mock_info, expected_phrase) in other_reasons {
+                *channel_state.lock().unwrap() = mock_info;
+                calls.lock().unwrap().clear();
+                show_in_list(
+                    &state,
+                    &install,
+                    "COTHER",
+                    thread_id,
+                    None,
+                    "Checkout",
+                    "building",
+                    &thread_link,
+                    &card,
+                    &event,
+                )
+                .await?;
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+                let dm_text = posted[0].1["text"].as_str().unwrap_or("");
+                assert!(dm_text.contains(expected_phrase), "dm: {dm_text}");
+            }
+
+            Ok(())
+        })
+        .await;
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+        result
+    }
+
+    #[test]
+    fn studio_media_line_avoids_double_escaping_through_gfm_to_slack_mrkdwn() {
+        let origin = "https://studio.example";
+        let id = "media-123";
+        let url = format!("{origin}/api/v1/media/{id}");
+
+        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`.
+        let id_line = studio_media_line(origin, id, "Fix <id> rendering");
+        let id_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&id_line);
+        assert_eq!(
+            id_mrkdwn,
+            format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>")
+        );
+        assert!(!id_mrkdwn.contains("&amp;lt;"));
+        assert!(!id_mrkdwn.contains("&amp;gt;"));
+
+        // `&`, `>`, `]`, `[`, `|`, and backticks stay single-escaped and keep link syntax intact.
+        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) | `<id>`");
+        let special_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&special_line);
+        assert_eq!(
+            special_mrkdwn,
+            format!("\n<{url}|A &amp; B &gt; C xy ¦ &lt;\u{200b}id&gt;>")
+        );
+        assert!(!special_mrkdwn.contains("&amp;amp;"));
+        assert!(!special_mrkdwn.contains("&amp;gt;"));
+        assert_eq!(special_mrkdwn.matches('|').count(), 1);
+
+        // Slack mentions, broadcasts, and autolinks remain neutralized in both mrkdwn and plain fallback.
+        let mention_line = studio_media_line(
+            origin,
+            id,
+            "Ping <@U123> <!here> <!channel> <#C123> @here @channel https://evil.test",
+        );
+        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
+        assert_eq!(
+            mention_mrkdwn,
+            format!(
+                "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
+            )
+        );
+        let mention_plain = crate::chat::slack::api::plain(&mention_line);
+        assert!(!mention_plain.contains("<@U123>"));
+        assert!(!mention_plain.contains("<!here>"));
+        assert!(!mention_plain.contains("<!channel>"));
+        assert!(!mention_plain.contains("<#C123>"));
+        assert!(!mention_plain.contains("@here"));
+        assert!(!mention_plain.contains("@channel"));
+        assert!(!mention_plain.contains("https://"));
+
+        // Adjacent `slack_safe()` callers outside Markdown links do not double-escape either.
+        let plain_reply = reply_text(
+            &fit_slack(
+                &slack_safe("Show <id> & > [x](https://evil.test)"),
+                SLACK_FIT,
+            ),
+            &id_line,
+        );
+        let rendered = crate::chat::slack::api::bounded_section(&plain_reply);
+        assert_eq!(
+            rendered,
+            format!(
+                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test)\n<{url}|Fix &lt;\u{200b}id&gt; rendering>"
+            )
+        );
+        assert!(!rendered.contains("&amp;lt;"));
+        assert!(!rendered.contains("&amp;amp;"));
+        assert!(!rendered.contains("&amp;gt;"));
+    }
+
+    #[test]
+    fn video_filename_and_initial_comment_use_hamster_copy_and_safe_extension() {
+        let id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        assert_eq!(
+            video_filename("Demo recording", id, "mp4"),
+            "demo-recording.mp4"
+        );
+        assert_eq!(video_filename("clip.webm", id, "webm"), "clip.webm");
+        assert_eq!(video_filename("   ", id, "mp4"), "video-22222222.mp4");
+        assert_eq!(
+            video_title("  Saving settings  \nsecond line"),
+            "Saving settings"
+        );
+        assert_eq!(video_title(""), "Video");
+
+        let comment = video_initial_comment(
+            "https://foundry.tryhamster.dev/",
+            "Edwin Chow",
+            id,
+            "Demo <@channel>",
+        );
+        assert!(comment.contains("Edwin Chow shared a video:"));
+        assert!(comment.contains("Open in Hamster>"), "{comment}");
+        assert!(!comment.contains("Studio"), "{comment}");
+        assert!(!comment.contains("Supabuild"), "{comment}");
+        assert!(comment.contains("/api/v1/media/22222222-2222-2222-2222-222222222222"));
+        assert!(
+            comment.contains("&lt;"),
+            "must escape angle brackets: {comment}"
+        );
+    }
+
+    #[test]
+    fn video_mirroring_gates_on_manifest_v9_and_preserves_v8_link_fallback() {
+        let origin = "https://foundry.tryhamster.dev";
+        let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let event = json!({
+            "eventId": "evt-vid-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "v1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "media",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow added a video to the thread: “Demo clip”",
+                "media": [{
+                    "id": video_id.to_string(),
+                    "kind": "video",
+                    "caption": "Demo clip",
+                    "access": true,
+                    "url": format!("http://localhost/m/{video_id}/original/999/sig"),
+                }]
+            }
+        });
+
+        // v8 install (`writes_files(8) == false`): video stays a sign-in link in `other`.
+        assert!(!super::super::slack::writes_files(8));
+        let (v8_images, v8_videos, v8_other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], false);
+        assert!(v8_images.is_empty());
+        assert!(v8_videos.is_empty());
+        assert!(
+            v8_other.contains(&format!("{origin}/api/v1/media/{video_id}")),
+            "v8 must keep sign-in link: {v8_other}"
+        );
+        let v8_reply =
+            build_activity_reply_with_videos(&event, origin, None, v8_images, v8_videos, &v8_other)
+                .expect("v8 reply");
+        assert!(!v8_reply.video_only);
+        assert!(v8_reply.videos.is_empty());
+
+        // v9 install (`writes_files(9) == true`): video is queued for native external upload.
+        assert!(super::super::slack::writes_files(9));
+        let (v9_images, v9_videos, v9_other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        assert!(v9_images.is_empty());
+        assert!(v9_other.is_empty());
+        assert_eq!(
+            v9_videos,
+            vec![VideoRef {
+                id: video_id,
+                caption: "Demo clip".into(),
+            }]
+        );
+        let v9_reply =
+            build_activity_reply_with_videos(&event, origin, None, v9_images, v9_videos, &v9_other)
+                .expect("v9 reply");
+        assert!(v9_reply.video_only);
+        assert_eq!(v9_reply.videos.len(), 1);
+        assert_eq!(v9_reply.actor_name, "Edwin Chow");
+
+        // Fallback link formatting for failed v9 uploads matches v8 sign-in links.
+        let fallback_links = video_fallback_links(origin, &v9_reply.videos);
+        assert_eq!(fallback_links, v8_other);
+    }
+
+    #[test]
+    fn mixed_comment_with_body_and_video_is_not_video_only() {
+        let origin = "https://foundry.tryhamster.dev";
+        let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let event = json!({
+            "eventId": "evt-vid-2",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "v2",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow commented on the thread",
+                "body": "Here is the repro recording",
+                "media": [{
+                    "id": video_id.to_string(),
+                    "kind": "video",
+                    "caption": "Repro",
+                    "access": true,
+                    "url": format!("http://localhost/m/{video_id}/original/999/sig"),
+                }]
+            }
+        });
+        let (images, videos, other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        let reply = build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
+            .expect("mixed reply");
+        assert!(!reply.video_only);
+        assert_eq!(reply.videos.len(), 1);
+        assert!(reply.text.contains("Here is the repro recording"));
     }
 }

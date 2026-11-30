@@ -256,6 +256,19 @@ pub fn delivery_definition(description: &str) -> AgentDefinition {
     ))
 }
 
+/// How long a Chief conversation's harness session may stay parked after its latest settled
+/// turn. Studio keeps the transcript and continues a later message in a new session, so an idle
+/// session only holds sandbox storage: every model step journals the whole session history.
+/// Without a deadline a parked session never reaches a terminal state, so its retention never
+/// starts (team workspace sandbox f5393977 held 758 parked sessions in a 6.2 GB store).
+pub const CHIEF_IDLE_SESSION_TIMEOUT_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+fn with_idle_session_timeout(mut definition: AgentDefinition) -> AgentDefinition {
+    definition.limits.get_or_insert_default().session_timeout_ms =
+        Some(Limit::Value(CHIEF_IDLE_SESSION_TIMEOUT_MS));
+    definition
+}
+
 fn with_loop_limits(mut definition: AgentDefinition) -> AgentDefinition {
     let limits = definition.limits.get_or_insert_default();
     limits.max_input_tokens_per_session = Some(Limit::Value(LOOP_MAX_INPUT_TOKENS_PER_SESSION));
@@ -277,11 +290,11 @@ pub fn chief_model_options() -> ModelOptions {
 pub fn chief_definition(description: &str) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
-    with_loop_limits(crate::model_selection::definition(
+    with_idle_session_timeout(with_loop_limits(crate::model_selection::definition(
         config,
         description,
         Some(chief_model_options()),
-    ))
+    )))
 }
 
 pub fn sandbox() -> Export {
@@ -505,6 +518,28 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(limits.session_timeout_ms).unwrap(),
+            serde_json::json!(false)
+        );
+    }
+
+    #[test]
+    fn chief_sessions_end_after_a_week_idle_and_delivery_sessions_do_not_expire() {
+        let config = ExecutionConfig::parse("studio", "chatgpt", None).unwrap();
+        let chief =
+            with_idle_session_timeout(with_loop_limits(crate::model_selection::definition(
+                config.clone(),
+                "chief",
+                Some(chief_model_options()),
+            )));
+        assert!(chief.validate().is_ok());
+        assert_eq!(
+            chief.limits.unwrap().session_timeout_ms,
+            Some(Limit::Value(CHIEF_IDLE_SESSION_TIMEOUT_MS))
+        );
+        let delivery =
+            with_loop_limits(crate::model_selection::definition(config, "delivery", None));
+        assert_eq!(
+            serde_json::to_value(delivery.limits.unwrap().session_timeout_ms).unwrap(),
             serde_json::json!(false)
         );
     }

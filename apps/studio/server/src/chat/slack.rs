@@ -13,7 +13,10 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 8;
+pub(crate) const MANIFEST_VERSION: i64 = 9;
+/// The first manifest that can upload thread videos into private 2-way sync channels
+/// (`files:write`). Older apps keep sign-in links.
+pub(crate) const MANIFEST_VERSION_FILES_WRITE: i64 = 9;
 /// The first manifest that can read a file shared in a channel (`files:read`).
 /// An older app is told to add the file on the thread in Studio.
 pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
@@ -21,7 +24,7 @@ pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 14] = [
+const BOT_SCOPES: [&str; 15] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -40,11 +43,19 @@ const BOT_SCOPES: [&str; 14] = [
     // Since version 8: read a file shared under a thread-list parent and add it
     // to the thread. An older app is refused `files.info` and keeps the private note.
     "files:read",
+    // Since version 9: upload thread videos directly into private 2-way sync channels for
+    // native inline playback. Older apps keep sign-in links.
+    "files:write",
 ];
 
 /// Whether this install's app was made from a manifest that includes `files:read`.
 pub(crate) fn reads_files(app_version: i64) -> bool {
     app_version >= MANIFEST_VERSION_FILES
+}
+
+/// Whether this install's app was made from a manifest that includes `files:write`.
+pub(crate) fn writes_files(app_version: i64) -> bool {
+    app_version >= MANIFEST_VERSION_FILES_WRITE
 }
 
 /// What an admin sees before updating a Studio-made Slack app (`chat::setup` → Settings).
@@ -61,6 +72,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     }
     if installed < MANIFEST_VERSION_FILES && latest >= MANIFEST_VERSION_FILES {
         notes.push("Image and file replies under a thread list parent become Hamster comments.");
+    }
+    if installed < MANIFEST_VERSION_FILES_WRITE && latest >= MANIFEST_VERSION_FILES_WRITE {
+        notes.push("Videos shared on Hamster threads play inline in the synced Slack channel.");
     }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
@@ -887,26 +901,48 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
-/// Shared top blocks for a decision card (both pending and resolved): divider, context header
-/// ("Decision for you · proposed by …"), full bold title + optional `>Why:` quote shown once
-/// without truncating and restating, and optional source line.
-fn decision_card_blocks(card: &Value) -> Vec<Value> {
+/// Shared top blocks for any prompt card (pending, in-progress, and resolved): divider, context
+/// header (with clickable thread link and timestamp when present), full bold statement (preferring
+/// `body` over truncated `title` so it is shown once without truncation), optional quoted message
+/// or reviewer note (`>`), optional `>Why:` rationale, and optional grey source/stats line.
+fn card_top_blocks(card: &Value) -> Vec<Value> {
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
     let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
         .chain(card_context(card))
         .collect();
-    // Legacy rows stored a truncated `title` alongside the full `body`; prefer `body` when
-    // present so the full statement is shown once and never duplicated.
+    // Prefer `body` over `title` when both exist (e.g. `headline()` truncated `title` at 80 chars
+    // and kept the full text in `body`), so the full statement is shown once and never duplicated.
     let statement = words("body").or_else(|| words("title"));
+    let quote = words("quote");
     let why = words("why");
     let mut lines = Vec::new();
     if let Some(statement) = statement {
-        let cap = if why.is_some() { 2400 } else { 2900 };
-        lines.push(format!("*{}*", escaped(&cut(statement, cap))));
+        let cap = match (quote.is_some(), why.is_some()) {
+            (true, _) => 1800,
+            (false, true) => 2400,
+            (false, false) => 2900,
+        };
+        let esc = escaped(&cut(statement, cap));
+        // Keep closing `*` intact even if `&`/`<`/`>` escaping expanded the string.
+        let bounded = cut(&esc, cap);
+        lines.push(format!("*{bounded}*"));
+    }
+    if let Some(quote) = quote {
+        let quote_lines: Vec<String> = escaped(quote)
+            .lines()
+            .map(|line| format!(">{line}"))
+            .collect();
+        let used: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
+        let reserve = if why.is_some() { 470 } else { 0 };
+        let remaining = 3000usize.saturating_sub(used).saturating_sub(reserve);
+        if remaining > 0 {
+            lines.push(cut(&quote_lines.join("\n"), remaining));
+        }
     }
     if let Some(why) = why {
         let why_text = why.replace('\n', " ");
-        lines.push(format!(">Why: {}", escaped(&cut(&why_text, 450))));
+        let esc = escaped(&cut(&why_text, 450));
+        lines.push(format!(">Why: {}", cut(&esc, 450)));
     }
     if !lines.is_empty() {
         blocks
@@ -918,11 +954,10 @@ fn decision_card_blocks(card: &Value) -> Vec<Value> {
     blocks
 }
 
-/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
-/// quoted reason, a grey source line, then the bold title on the option buttons and a button
-/// that opens `link`, and a grey hint on how to reply. Decision cards show the full title once
-/// above the reason so it is never truncated and restated. Every word a person or an agent wrote
-/// is escaped.
+/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the full statement
+/// (or quoted message/note), a quoted reason, a grey source line, then the option buttons and a
+/// button that opens `link`, and a grey hint on how to reply. Every word a person or an agent
+/// wrote is escaped.
 /// Empty when Slack cannot show the options, so the caller posts the text instead.
 pub(crate) fn prompt_card_blocks(
     card: &Value,
@@ -934,40 +969,7 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    let mut blocks = if card["kind"] == "decision" {
-        decision_card_blocks(card)
-    } else {
-        // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
-        // apart from the one above it. The title is the line on the buttons, so they read as this
-        // card's.
-        let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
-            .chain(card_context(card))
-            .collect();
-        let mut lines = Vec::new();
-        if let Some(body) = words("body") {
-            lines.push(escaped(body));
-        }
-        if let Some(quote) = words("quote") {
-            lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
-        }
-        if let Some(why) = words("why") {
-            lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
-        }
-        if !lines.is_empty() {
-            let text = cut(&lines.join("\n"), 3000);
-            blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
-        }
-        if let Some(source) = words("source") {
-            blocks.push(context(escaped(source)));
-        }
-        if let Some(title) = words("title") {
-            blocks.push(json!({
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
-            }));
-        }
-        blocks
-    };
+    let mut blocks = card_top_blocks(card);
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
@@ -991,16 +993,26 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Plain-text decision summary (full title once + optional `Why:`) for Slack notification fallback.
-fn decision_fallback_text(question: &str, card: &Value) -> String {
+/// Plain-text card summary (full statement + optional quote and `Why:`) for Slack notification
+/// fallback text.
+fn card_fallback_text(question: &str, card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    let statement = words("body").or_else(|| words("title")).unwrap_or(question);
-    let mut lines = vec![cut(statement, 2400)];
+    let mut lines = Vec::new();
+    if let Some(statement) = words("body").or_else(|| words("title")) {
+        lines.push(cut(statement, 2400));
+    }
+    if let Some(quote) = words("quote") {
+        lines.push(cut(quote, 2400));
+    }
     if let Some(why) = words("why") {
         let why_text = why.replace('\n', " ");
         lines.push(format!("Why: {}", cut(&why_text, 450)));
     }
-    lines.join("\n")
+    if lines.is_empty() {
+        question.to_owned()
+    } else {
+        lines.join("\n")
+    }
 }
 
 /// Transient progress state shown on a prompt card immediately after a button click, while
@@ -1012,9 +1024,9 @@ pub(crate) enum PromptProgress<'a> {
     LoadingItems,
 }
 
-/// Prompt: an in-progress prompt card, as (fallback text, blocks): keeps the card's context and
-/// question/title, removes all action buttons so the person cannot double-click, and shows a
-/// transient status line.
+/// Prompt: an in-progress prompt card, as (fallback text, blocks): keeps the card's full top
+/// content (context, statement/body, quote, rationale, source), removes all action buttons so the
+/// person cannot double-click, and shows a transient status line.
 pub(crate) fn progress_blocks(
     question: &str,
     detail: &Value,
@@ -1040,26 +1052,27 @@ pub(crate) fn progress_blocks(
         }
     };
     let card = &detail["card"];
-    if detail["decide"] == true {
+    if card.is_object() {
         let text = format!(
             "{}\n{}",
-            decision_fallback_text(question, card),
+            card_fallback_text(question, card),
             api::plain(&status)
         );
-        let mut blocks = decision_card_blocks(card);
+        let mut blocks = card_top_blocks(card);
         blocks.push(context(status));
         return (text, blocks);
     }
-    let text = format!("{question}\n{}", api::plain(&status));
+    let plain_status = api::plain(&status);
     let mut blocks = vec![json!({"type": "divider"})];
-    if let Some(ctx) = card_context(card) {
-        blocks.push(ctx);
-    }
-    let title = card["title"]
-        .as_str()
-        .map(|title| format!("*{}*", escaped(title)))
-        .unwrap_or_else(|| api::bounded_section(question));
-    blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}));
+    let text = if question.trim().is_empty() {
+        plain_status
+    } else {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(question)},
+        }));
+        format!("{question}\n{plain_status}")
+    };
     blocks.push(context(status));
     (text, blocks)
 }
@@ -1072,10 +1085,9 @@ pub(crate) fn note_progress_blocks(text: &str, status: &str) -> Vec<Value> {
     ]
 }
 
-/// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
-/// with the answer, who gave it and when. Decision cards keep their description (`body`, `why`,
-/// `source`) so readers can still see what the decision was about. No actions block, so buttons
-/// are gone.
+/// Prompt: a settled prompt's message, as (fallback text, blocks): keeps the card's full top
+/// content (context header, full statement/body, quoted message/note, rationale, source), then one
+/// line with the answer, who gave it and when. No actions block, so buttons are gone.
 pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
     let outcome = &detail["outcome"];
     let answer = outcome["answer"]
@@ -1156,26 +1168,23 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         }
     };
     let card = &detail["card"];
-    if detail["decide"] == true {
+    if card.is_object() {
         let text = format!(
             "{}\n{}",
-            decision_fallback_text(question, card),
+            card_fallback_text(question, card),
             api::plain(&line)
         );
-        let mut blocks = decision_card_blocks(card);
-        blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}));
+        let mut blocks = card_top_blocks(card);
+        blocks.push(context(line));
         return (text, blocks);
     }
     let text = format!("{question}\n{}", api::plain(&line));
-    // A card collapses to its title; an older prompt keeps its question.
-    let title = card["title"]
-        .as_str()
-        .map(|title| format!("*{}*", escaped(title)))
-        .unwrap_or_else(|| api::bounded_section(question));
+    // Legacy prompt row with no card object (or teammate message fallback when unreadable):
+    // keeps its question/lead line.
     let blocks = vec![
         json!({"type": "divider"}),
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
-        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        context(line),
     ];
     (text, blocks)
 }
@@ -1718,19 +1727,34 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 8 reads a file shared in a channel. Version 6 still reads who is in it.
-        assert_eq!(BOT_SCOPES.len(), 14);
+        // Version 9 uploads thread videos (`files:write`). Version 8 reads shared files.
+        assert_eq!(MANIFEST_VERSION, 9);
+        assert_eq!(BOT_SCOPES.len(), 15);
         assert!(
             m["oauth_config"]["scopes"]["bot"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("files:read"))
         );
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("files:write"))
+        );
         assert!(reads_files(MANIFEST_VERSION));
         assert!(!reads_files(MANIFEST_VERSION_FILES - 1));
         assert!(!reads_files(0));
-        let v7_to_v8 = super::update_notes(7, MANIFEST_VERSION);
-        assert!(v7_to_v8.iter().any(|n| n.contains("thread list")));
+        assert!(writes_files(MANIFEST_VERSION));
+        assert!(writes_files(MANIFEST_VERSION_FILES_WRITE));
+        assert!(!writes_files(MANIFEST_VERSION_FILES_WRITE - 1));
+        assert!(!writes_files(0));
+        let v7_to_v9 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v9.iter().any(|n| n.contains("thread list")));
+        assert!(v7_to_v9.iter().any(|n| n.contains("Videos")));
+        let v8_to_v9 = super::update_notes(8, MANIFEST_VERSION);
+        assert_eq!(v8_to_v9.len(), 1);
+        assert!(v8_to_v9[0].contains("Videos"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");

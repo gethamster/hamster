@@ -52,7 +52,7 @@ mod knowledge_use;
 mod lookups;
 pub mod media_files;
 pub mod minion;
-pub mod minion_owner;
+pub mod sandbox_owner;
 pub mod native_coding;
 pub mod parallelism;
 pub mod preview;

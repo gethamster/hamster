@@ -3,8 +3,8 @@
 //! keeps refusing to start its sandbox (Foundry, 29 Nov 2026).
 use super::*;
 use crate::openshell::runtime::Runtime;
-use promotion::MOVE_REFUSALS;
-use size::Size;
+use delivery::docker_move::MOVE_REFUSALS;
+use delivery::size::Size;
 
 /// A host with both runtimes, where Docker sandboxes step up too.
 fn both_runtimes(h: &mut Harness) {
@@ -275,7 +275,7 @@ async fn a_move_whose_copy_keeps_failing_is_made_by_a_replacement_on_docker() {
         .count();
     assert_eq!(
         creates,
-        promotion::MOVE_COPY_FAILURES + 1,
+        delivery::docker_move::MOVE_COPY_FAILURES + 1,
         "one create per failed copy, then the replacement's"
     );
     let record = &h.owner.store.records[THREAD];

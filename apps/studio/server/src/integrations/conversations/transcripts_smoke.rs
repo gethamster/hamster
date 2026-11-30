@@ -452,6 +452,230 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_shared_conversation_continues_after_its_session_expired() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_expired", expired_session).await
+}
+
+/// A Chief session that idled past its timeout is ended and purged by the harness: its
+/// history answers 410 `session_expired` and messages are refused as no longer active.
+/// Every member of the shared conversation keeps reading the full history from Studio, and
+/// the next message from any of them continues the conversation in a new session seeded
+/// from Studio's transcript, without an error.
+async fn expired_session(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let (person_a, person_b, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let state = AppState {
+        pool: pool.clone(),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        config: Arc::new(Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "transcripts-expired-smoke".into(),
+            smoke_token: Some("synthetic-isolated-token".into()),
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A'),($2,'Person B')")
+        .bind(person_a)
+        .bind(person_b)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, person_a).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(person_b)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, person_b)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,NULL,'thread',$3)")
+        .bind(thread)
+        .bind(org)
+        .bind(person_a)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, thread, person_a)
+        .await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(&mut tx, org, thread, person_a, person_b)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Shared question','Two members ask Chief')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    // SAFETY: database smokes run one at a time; Environment restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let (token_a, token_b) = ("a".repeat(43), "b".repeat(43));
+    for (person, token) in [(person_a, &token_a), (person_b, &token_b)] {
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4())
+            .bind(person)
+            .bind(hex::encode(Sha256::digest(token.as_bytes())))
+            .execute(&pool)
+            .await?;
+    }
+    let app = crate::router(state.clone());
+    let said = |history: &Value| -> Vec<String> {
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["data"]["message"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let echo = |text: &str| format!("Echo: {text}");
+    let generations = |pool: sqlx::PgPool, conversation: Uuid| async move {
+        sqlx::query_as::<_, (i64, String, String, Option<String>)>(
+            "SELECT generation,harness_session_id,state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation",
+        )
+        .bind(conversation)
+        .fetch_all(&pool)
+        .await
+    };
+
+    // Person A asks Chief; Studio copies the turn.
+    let first = "Where does decided knowledge live on disk?";
+    let (status, view) = command(&app, &pool, thread, &token_a, first).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let conversation: Uuid = view["conversationId"].as_str().unwrap().parse()?;
+    assert!(sync_due(&state).await?);
+    assert_eq!(
+        said(&history_as(&state, person_a, conversation).await?),
+        [first.to_owned(), echo(first)]
+    );
+
+    // The session idles past its timeout; the harness ends it and purges its history.
+    harness.expire_sessions();
+
+    // Person B opens the shared conversation: the history is Studio's, not an error.
+    let history = history_as(&state, person_b, conversation).await?;
+    assert_eq!(said(&history), [first.to_owned(), echo(first)]);
+    assert_eq!(
+        generations(pool.clone(), conversation).await?,
+        [(
+            1,
+            "session-1".into(),
+            "ended".into(),
+            Some(SESSION_MISSING.into())
+        )],
+        "the expired generation ends instead of failing the read"
+    );
+
+    // Person B continues it: a new session, seeded from Studio's transcript.
+    let second = "And who may accept a decision?";
+    let (status, view) = command(&app, &pool, thread, &token_b, second).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["conversationId"].as_str(),
+        Some(conversation.to_string().as_str())
+    );
+    let created = harness.created.lock().unwrap().clone();
+    assert_eq!(created.len(), 2, "one new session generation");
+    assert_eq!(
+        created[1]["operationId"],
+        format!("studio-prewarm:{conversation}:2")
+    );
+    let continued = harness.messages.lock().unwrap().last().unwrap().clone();
+    assert_eq!(continued["message"], second);
+    let context = model_context(&continued);
+    assert!(
+        context
+            .iter()
+            .any(|c| c.starts_with("[HOST CONTEXT] Studio member: ")
+                && c.contains(&person_b.to_string())),
+        "the new session is told who is asking: {context:?}"
+    );
+    let seed = context
+        .iter()
+        .find(|c| c.starts_with("This conversation continues"))
+        .expect("the new session is seeded with the earlier turns");
+    assert!(seed.contains(&format!("User: {first}")), "{seed}");
+    assert!(
+        seed.contains(&format!("Assistant: {}", echo(first))),
+        "{seed}"
+    );
+    assert_no_operation_in_model_text(&continued);
+
+    // That session expires too, and Person A writes without reading first: the send path
+    // meets the refusal and the expired history, and still continues without an error.
+    assert!(sync_due(&state).await?);
+    harness.expire_sessions();
+    let third = "Thanks, and where are drafts kept?";
+    let (status, view) = command(&app, &pool, thread, &token_a, third).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["conversationId"].as_str(),
+        Some(conversation.to_string().as_str())
+    );
+    assert_eq!(harness.created.lock().unwrap().len(), 3);
+    let continued = harness.messages.lock().unwrap().last().unwrap().clone();
+    let seed = model_context(&continued)
+        .into_iter()
+        .find(|c| c.starts_with("This conversation continues"))
+        .expect("the third session is seeded too");
+    assert!(seed.contains(&format!("User: {second}")), "{seed}");
+
+    // Both members read the whole conversation, every turn once, across three sessions.
+    assert!(sync_due(&state).await?);
+    let whole = [
+        first.to_owned(),
+        echo(first),
+        second.to_owned(),
+        echo(second),
+        third.to_owned(),
+        echo(third),
+    ];
+    assert_eq!(
+        said(&history_as(&state, person_a, conversation).await?),
+        whole
+    );
+    assert_eq!(
+        said(&history_as(&state, person_b, conversation).await?),
+        whole
+    );
+    let states: Vec<(i64, String)> = generations(pool.clone(), conversation)
+        .await?
+        .into_iter()
+        .map(|(generation, _, state, _)| (generation, state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (1, "ended".into()),
+            (2, "ended".into()),
+            (3, "active".into())
+        ]
+    );
+    server.abort();
+    Ok(())
+}
+
 /// The durable context entries a delivery gives the model.
 fn model_context(body: &Value) -> Vec<String> {
     body["context"]

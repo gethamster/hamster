@@ -60,6 +60,8 @@ struct Scripted {
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
     /// The Docker command the sandbox recorded with its request, if any.
     docker_trigger: Mutex<Option<String>>,
+    /// Each docker gate written, as `<name> <gate>`.
+    docker_gates: Mutex<Vec<String>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
     create_requests: Mutex<Vec<Option<String>>>,
@@ -668,6 +670,16 @@ impl Placement for Scripted {
                 "usage: provider-environment [--codex-account ID]"
             );
         }
+        // `place_docker_gate` writes what docker does in the sandbox.
+        if command
+            .get(2)
+            .is_some_and(|script| script.contains("/sandbox/.system-minion/docker.part"))
+        {
+            self.docker_gates
+                .lock()
+                .unwrap()
+                .push(format!("{name} {}", String::from_utf8_lossy(&stdin)));
+        }
         if command == ["/bin/rm", "-rf", BOOT] {
             self.log(format!("clear boot {name}"));
         }
@@ -842,7 +854,10 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         sandbox_agent: None,
         retain_replaced_workspaces: false,
         step_up_runtimes: Vec::new(),
-        thread_sizes: vec![super::size::Size::Standard, super::size::Size::Large],
+        thread_sizes: vec![
+            super::delivery::size::Size::Standard,
+            super::delivery::size::Size::Large,
+        ],
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -2777,9 +2792,9 @@ async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
     ] {
         let mut h =
             Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
-        h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
+        h.owner.config.sandbox_agent = Some(super::agent_bundle::SandboxAgent::fixture(&installed));
         let key = serving_workspace(&mut h);
-        let now = super::workspace_image::now();
+        let now = super::workspace::image::now();
         h.owner
             .store
             .update(&key, |record| Record {
@@ -3494,7 +3509,7 @@ async fn a_boot_with_no_previews_places_none() {
 }
 
 #[tokio::test]
-async fn docker_request_is_seen_even_after_the_minion_process_exits() {
+async fn docker_request_is_seen_even_after_the_agent_process_exits() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner
@@ -3532,29 +3547,9 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
     );
 }
 
-/// Chief's workspace moving to Docker is a planned move too: its report says so and names
-/// what asked for Docker.
-#[tokio::test]
-async fn a_workspace_docker_request_is_reported_as_a_move() {
-    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
-    standard_workspace(&mut h);
-    *h.placement.exec_unauthenticated.lock().unwrap() = false;
-    h.placement
-        .docker_requests
-        .lock()
-        .unwrap()
-        .push(uuid::Uuid::new_v4().to_string());
-    *h.placement.docker_trigger.lock().unwrap() = Some("docker build .".into());
-    h.owner.converge(&active_workspace()).await.unwrap();
-    let fenced = h.sent("workspace_lost").await;
-    assert_eq!(fenced.len(), 1);
-    assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
-    assert_eq!(fenced[0]["trigger"], "docker build .");
-}
-
 #[tokio::test]
 async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
-    use super::size::Size;
+    use super::delivery::size::Size;
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner
@@ -3641,7 +3636,7 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
 
 #[tokio::test]
 async fn a_step_up_keeps_its_runtime_and_needs_no_docker_daemon() {
-    use super::size::Size;
+    use super::delivery::size::Size;
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner.config.step_up_runtimes = vec![Runtime::Docker];
@@ -5096,6 +5091,35 @@ async fn activated_workspace(h: &mut Harness) -> (String, Value) {
     let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
         "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
     (key, env)
+}
+
+/// Chief's workspace is shared by every teammate and never moves to Docker: its boot
+/// writes the "off" gate, and a docker request there is never read or acted on.
+#[tokio::test]
+async fn chiefs_workspace_never_moves_to_docker() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    activated_workspace(&mut h).await;
+    h.owner
+        .boot_workspace("project-1", SANDBOX, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.placement.docker_gates.lock().unwrap().as_slice(),
+        ["tw-project1 off"]
+    );
+
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty(), "nothing moves");
+    assert!(h.owner.store.get(&key).unwrap().promotion.is_none());
+    assert!(h.placement.calls().is_empty(), "{:?}", h.placement.calls());
 }
 
 /// A boot that fails, or that the gateway declines and keeps for a later pass, holds
@@ -6695,8 +6719,8 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
 #[path = "promotion_retry_tests.rs"]
 mod promotion_retry_tests;
 
-#[path = "docker_recovery_tests.rs"]
-mod docker_recovery_tests;
+#[path = "delivery/docker_move_tests.rs"]
+mod docker_move_tests;
 
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {
@@ -7162,7 +7186,7 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
     }
 }
 
-#[path = "workspace_image_tests.rs"]
+#[path = "workspace/image_tests.rs"]
 mod workspace_image_tests;
 
 /// The docker gate in the sandbox only words the refusal; something in the sandbox can call
@@ -7195,7 +7219,10 @@ async fn a_step_up_stops_at_the_projects_largest_size() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner.config.step_up_runtimes = vec![Runtime::Docker];
-    h.owner.config.thread_sizes = vec![super::size::Size::Standard, super::size::Size::Large];
+    h.owner.config.thread_sizes = vec![
+        super::delivery::size::Size::Standard,
+        super::delivery::size::Size::Large,
+    ];
     *h.placement.oom_kills.lock().unwrap() = Some(1);
     let mut work = desired("run", "ready");
     work["delivery"] = json!({"docker":"automatic","size":"standard","largestSize":"standard"});
@@ -7205,7 +7232,7 @@ async fn a_step_up_stops_at_the_projects_largest_size() {
         "Standard is this project's largest size"
     );
     // A largest size the host does not offer does not move it either.
-    h.owner.config.thread_sizes = vec![super::size::Size::Standard];
+    h.owner.config.thread_sizes = vec![super::delivery::size::Size::Standard];
     work["delivery"]["largestSize"] = "large".into();
     h.owner.next_check.clear();
     h.owner.converge(&work).await.unwrap();
@@ -7217,7 +7244,7 @@ async fn a_step_up_stops_at_the_projects_largest_size() {
 
 #[tokio::test]
 async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_on() {
-    use super::size::Size;
+    use super::delivery::size::Size;
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(None, vec![]).await;
     let mut work = desired("run", "requested");
