@@ -278,8 +278,8 @@ try {
       const box = element.getBoundingClientRect();
       return { width: box.width, height: box.height };
     }));
-    assert.equal(await page.locator(ownActivity).getByRole('status').filter({ hasText: 'Working on it…' }).count(), 1, 'The generic working label remains exposed to assistive technology.');
-    assert.ok(genericLabels.length > 0 && genericLabels.every(box => box.width > 0 && box.width <= 1 && box.height > 0 && box.height <= 1), 'Working on it is visually hidden, not removed from layout.');
+    assert.equal(await page.locator(ownActivity).getByRole('status').filter({ hasText: 'Working on it…' }).count(), 1, 'The working label remains exposed to assistive technology.');
+    assert.ok(genericLabels.length > 0 && genericLabels.every(box => box.width > 1 && box.height > 1), 'Working on it is visibly rendered beside the mark.');
     if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-active.png');
     await consumed(fixture, event(terminal, terminal.startsWith('session.') ? undefined : 'own-turn'));
     await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
@@ -366,10 +366,11 @@ try {
   await assertOwnMark(false, 'No mark promises work after all successful contact is stale.');
   outage.events = [
     event('turn.started', 'outage-turn'),
+    { ...event('message.received', 'outage-turn', { message: 'Retained local pending' }), meta: { id: 'own-received-retained', deliveryIds: ['recovery-user:retained-local'] } },
     event('turn.completed', 'outage-turn'),
     event('message.completed', 'snapshot-barrier', { message: 'Terminal recovery snapshot consumed' }),
   ];
-  outage.pendingMessages = [{ operationId: 'retained-local', text: 'Retained local pending', state: 'pending' }];
+  outage.pendingMessages = [{ operationId: 'retained-local', deliveryId: 'recovery-user:retained-local', text: 'Retained local pending', state: 'pending' }];
   outage.hold = {};
   for (const { kind, response } of outage.held.splice(0)) {
     if (kind === 'snapshot') json(response, { id: 'old', agentSessionId: 'active-session', events: outage.events, pendingMessages: outage.pendingMessages });
