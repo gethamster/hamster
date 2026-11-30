@@ -10,8 +10,13 @@
 //! stricter word score decides, and the result says it matched on words only. The check never
 //! fails the call it runs in.
 //!
-//! The first time two threads are found to overlap, each thread gets one `overlap` entry in its
-//! conversation, addressed to both owners and the members whose sessions joined either thread.
+//! Each match is sorted by the matched thread's state (decision 144ffc24, revised 1 Dec 2026): a
+//! match with active work is an overlap, a match with finished work (Done, or every change on it
+//! settled, and nothing reopened it since) is related work. Only the first time two threads are
+//! found to overlap does each thread get one `overlap` entry in its conversation, addressed to both
+//! owners and the members whose sessions joined either thread. Related work is context for the
+//! session or Chief: no entry, no alert. Either way the answer steers to joining the matched thread
+//! (joining a finished one reopens it) instead of opening a new one.
 use crate::{AppState, error::AppResult, knowledge_files::graph};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -62,6 +67,8 @@ pub(crate) struct Candidate {
     pub sessions: Vec<Session>,
     /// Titles of decisions proposed or accepted on the thread recently.
     pub decisions: Vec<String>,
+    /// The thread's work is finished ([`FINISHED`]): a match with it is related work, not an overlap.
+    pub finished: bool,
 }
 
 impl Candidate {
@@ -261,18 +268,16 @@ pub(crate) fn overlap_json(
         "state": candidate.state,
         "sessions": candidate.sessions.iter().map(|s| json!({"memberId": s.member, "name": s.name, "branch": s.branch, "note": s.note})).collect::<Vec<_>>(),
         "decisions": candidate.decisions,
+        "finished": candidate.finished,
         "matchedBy": matched.as_str(),
         "p": p,
         "why": why(matched, p, shared),
     })
 }
 
-/// The sentence a person reads first: "This overlaps thread X (owner, state)".
-pub(crate) fn notice(overlaps: &[Value]) -> Option<String> {
-    if overlaps.is_empty() {
-        return None;
-    }
-    let named: Vec<String> = overlaps
+/// "“Title” (owner, state; local sessions: …)" for each match.
+fn named(matches: &[Value]) -> String {
+    matches
         .iter()
         .map(|o| {
             let owner = o["owner"]["name"].as_str().unwrap_or("no owner");
@@ -298,23 +303,68 @@ pub(crate) fn notice(overlaps: &[Value]) -> Option<String> {
                 o["state"].as_str().unwrap_or_default()
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The sentence a person reads first about active work: "This overlaps thread X (owner, state)".
+pub(crate) fn notice(overlaps: &[Value]) -> Option<String> {
+    if overlaps.is_empty() {
+        return None;
+    }
     Some(format!(
-        "This overlaps {}. Tell the person who is on it and wait for them to say go ahead together or drop it before any work starts.",
-        named.join("; ")
+        "This overlaps {}. Tell the person who is on it, and offer to join that thread and work on it together instead of opening a new one; open a new thread only if they say the work is separate, or drop the idea. Wait for their answer before any work starts.",
+        named(overlaps)
+    ))
+}
+
+/// The sentence about finished work on the same idea: context, and the thread follow-up work joins.
+pub(crate) fn related_notice(related: &[Value]) -> Option<String> {
+    if related.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Related finished work: {}. This is not an overlap and nobody was alerted. If this work follows up on it, it belongs on that thread: offer to join it, which reopens it, instead of opening a new one. Open a new thread only if the person says the work is separate.",
+        named(related)
     ))
 }
 
 /// A thread's state in plain words.
-fn state_label(work: Option<&str>, closeout: Option<&str>, sessions: usize) -> String {
+fn state_label(
+    work: Option<&str>,
+    closeout: Option<&str>,
+    sessions: usize,
+    finished: bool,
+) -> String {
     match (closeout, work) {
         (Some("done"), _) => "Done".into(),
+        _ if finished => "finished: every change on it is settled".into(),
         (_, Some("failed")) => "delivery failed".into(),
         (_, Some("completed")) => "delivered".into(),
         (_, Some(_)) => "in progress in a delivery sandbox".into(),
         (_, None) if sessions > 0 => "in progress in a local session".into(),
         _ => "open".into(),
     }
+}
+
+/// Whether thread `t` (with its delivery `w` and close-out `c` joined) is finished: no open
+/// proposal or question, no "more coming", no delivery under way and no change pending, held or
+/// merging; it is Done, its delivery completed, or a change on it settled; and since it settled
+/// no live session joined (`LIVE_JOIN`: one that raised no change since joining, which settled)
+/// and nobody reopened it. The same facts the Threads list reads Done from (`team_work::status`),
+/// with every change settled counting as finished too.
+fn finished_sql() -> String {
+    format!(
+        "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' AND (w.state IS NULL OR w.state='completed') \
+         AND NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id AND s.state NOT IN ('merged','rejected')) \
+         AND (c.kind='done' OR w.state='completed' OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
+         AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=t.id \
+           AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) \
+           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,CASE WHEN w.state='completed' THEN w.updated_at END,\
+             (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id)))),false)",
+        open_work = crate::team_work::attention::open_work("t.id"),
+        live = crate::team_work::attention::LIVE_JOIN,
+    )
 }
 
 /// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude`.
@@ -324,8 +374,8 @@ pub(crate) async fn candidates(
     project: Uuid,
     exclude: Option<Uuid>,
 ) -> AppResult<Vec<Candidate>> {
-    let rows = sqlx::query(
-        "SELECT t.id,t.title,t.brief,r.private,w.state AS work,c.kind AS closeout,o.user_id AS owner_id,u.name AS owner \
+    let rows = sqlx::query(&format!(
+        "SELECT t.id,t.title,t.brief,r.private,w.state AS work,c.kind AS closeout,o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
          LEFT JOIN thread_closures k ON k.thread_id=t.id \
@@ -336,7 +386,8 @@ pub(crate) async fn candidates(
          AND k.state IS DISTINCT FROM 'closed' AND w.state IS DISTINCT FROM 'stopped' \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
-    )
+        finished = finished_sql(),
+    ))
     .bind(org)
     .bind(project)
     .bind(exclude)
@@ -370,6 +421,7 @@ pub(crate) async fn candidates(
         .map(|row| {
             let thread: Uuid = row.get("id");
             let sessions = sessions.remove(&thread).unwrap_or_default();
+            let finished: bool = row.get("finished");
             Candidate {
                 thread,
                 title: row.get("title"),
@@ -382,9 +434,11 @@ pub(crate) async fn candidates(
                     row.get::<Option<String>, _>("work").as_deref(),
                     row.get::<Option<String>, _>("closeout").as_deref(),
                     sessions.len(),
+                    finished,
                 ),
                 decisions: decisions.remove(&thread).unwrap_or_default(),
                 sessions,
+                finished,
             }
         })
         .collect())
@@ -393,7 +447,10 @@ pub(crate) async fn candidates(
 /// What a check found.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
+    /// Matches with active work: recorded on both threads, both owners alerted.
     pub overlaps: Vec<(Candidate, Value)>,
+    /// Matches with finished work: context only, nothing recorded.
+    pub related: Vec<(Candidate, Value)>,
     /// `meaning` when the model judged, else `words`.
     pub matched_by: Option<MatchedBy>,
     pub compared: usize,
@@ -402,34 +459,60 @@ pub(crate) struct Found {
 impl Found {
     pub(crate) fn json(&self) -> Value {
         let overlaps: Vec<Value> = self.overlaps.iter().map(|(_, v)| v.clone()).collect();
+        let related: Vec<Value> = self.related.iter().map(|(_, v)| v.clone()).collect();
         json!({
             "overlaps": overlaps,
+            "related": related,
+            "join": self.join().map(join_json),
             "matchedBy": self.matched_by.map(MatchedBy::as_str),
             "compared": self.compared,
             "notice": notice(&overlaps),
+            "relatedNotice": related_notice(&related),
         })
+    }
+
+    /// The thread to steer the session to: the first overlap, else the best related work.
+    pub(crate) fn join(&self) -> Option<&Candidate> {
+        self.overlaps
+            .first()
+            .or_else(|| self.related.first())
+            .map(|(c, _)| c)
     }
 }
 
-/// What Chief's thread open returns instead of a new thread when the check found an overlap:
-/// nothing was created, and `existingThread` is the thread to join. `None` when nothing overlaps.
+/// The thread to join, as answers name it.
+fn join_json(c: &Candidate) -> Value {
+    json!({
+        "threadId": c.thread,
+        "title": c.title,
+        "owner": c.owner.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
+        "state": c.state,
+        "finished": c.finished,
+    })
+}
+
+/// What Chief's thread open returns instead of a new thread when the check found a match, active
+/// or finished: nothing was created, and `existingThread` is the thread to join (decision 144ffc24
+/// rule 6). `None` when nothing matches.
 pub(crate) fn paused_receipt(found: &Found) -> Option<Value> {
-    let (first, _) = found.overlaps.first()?;
+    let first = found.join()?;
+    let note = if first.finished {
+        "No thread was opened: this work follows up on a finished thread. Offer the member to join it, which reopens it, so the follow-up stays on the same thread. Call again with separate true only when the member says the work is separate."
+    } else {
+        "No thread was opened: this work overlaps a thread that exists. Tell the member who is on it and its state, and offer to join it. Call again with separate true only when the member confirms the work is separate."
+    };
+    let overlap = found.json();
     let mut receipt = json!({
         "threadId": null,
         "paused": true,
-        "existingThread": {"threadId": first.thread, "title": first.title, "owner": first.owner.as_ref().map(|(id, name)| json!({"id": id, "name": name})), "state": first.state},
-        "overlap": found.json(),
-        "note": "No thread was opened: this work overlaps a thread that exists. Tell the member who is on it and its state, and offer to join it. Call again with separate true only when the member confirms the work is separate.",
+        "existingThread": join_json(first),
+        "overlap": overlap,
+        "note": note,
     });
-    if let Some(notice) = notice(
-        &found
-            .overlaps
-            .iter()
-            .map(|(_, v)| v.clone())
-            .collect::<Vec<_>>(),
-    ) {
-        receipt["notice"] = json!(notice);
+    for key in ["notice", "relatedNotice"] {
+        if !receipt["overlap"][key].is_null() {
+            receipt[key] = receipt["overlap"][key].clone();
+        }
     }
     Some(receipt)
 }
@@ -474,7 +557,7 @@ pub(crate) async fn judge(
     } else {
         MatchedBy::Words
     };
-    let overlaps = recalled
+    let (overlaps, related): (Vec<_>, Vec<_>) = recalled
         .iter()
         .enumerate()
         .filter_map(|(i, r)| {
@@ -496,9 +579,10 @@ pub(crate) async fn judge(
                 )
             })
         })
-        .collect();
+        .partition(|(candidate, _)| !candidate.finished);
     Found {
         overlaps,
+        related,
         matched_by: Some(matched_by),
         compared,
     }
@@ -590,7 +674,7 @@ fn pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Records each overlap once per pair: one `overlap` entry on each thread, addressed to both
+/// Records each overlap (active match) once per pair, and nothing for related work: one `overlap` entry on each thread, addressed to both
 /// owners and the members whose sessions joined either thread. A private thread is not named on
 /// the other thread.
 pub(crate) async fn record_pairs(
@@ -662,6 +746,7 @@ mod tests {
             state: "open".into(),
             sessions: vec![],
             decisions: vec![],
+            finished: false,
         }
     }
 
@@ -817,6 +902,7 @@ mod tests {
                 ours.clone(),
                 overlap_json(&ours, MatchedBy::Meaning, Some(0.9), &["slack".into()]),
             )],
+            related: vec![],
             matched_by: Some(MatchedBy::Meaning),
             compared: 7,
         };
@@ -827,6 +913,72 @@ mod tests {
         assert_eq!(paused["existingThread"]["owner"]["name"], "Max Tuzzolino");
         assert!(paused["note"].as_str().unwrap().contains("separate true"));
         assert_eq!(paused_receipt(&Found::default()), None);
+    }
+
+    /// Jeremiah's follow-up fix on 30 Nov against Max's finished media thread: related work, not
+    /// an overlap. The receipt still steers to joining that thread, which reopens it.
+    #[test]
+    fn a_finished_match_is_related_work_and_still_the_thread_to_join() {
+        let finished = Candidate {
+            owner: Some((Uuid::new_v4(), "Max Tuzzolino".into())),
+            state: "Done".into(),
+            finished: true,
+            ..thread("Images and short videos on threads, changes and releases")
+        };
+        let found = Found {
+            overlaps: vec![],
+            related: vec![(
+                finished.clone(),
+                overlap_json(&finished, MatchedBy::Meaning, Some(0.8), &["media".into()]),
+            )],
+            matched_by: Some(MatchedBy::Meaning),
+            compared: 40,
+        };
+        let answer = found.json();
+        assert_eq!(answer["overlaps"], json!([]));
+        assert!(answer["notice"].is_null(), "no overlap notice: {answer}");
+        assert_eq!(answer["related"][0]["finished"], true);
+        assert_eq!(answer["join"]["threadId"], json!(finished.thread));
+        let related = answer["relatedNotice"].as_str().unwrap();
+        assert!(related.starts_with("Related finished work: “Images and short videos on threads, changes and releases” (Max Tuzzolino, Done)"), "{related}");
+        assert!(related.contains("which reopens it"), "{related}");
+        let paused = paused_receipt(&found).unwrap();
+        assert_eq!(paused["existingThread"]["threadId"], json!(finished.thread));
+        assert_eq!(paused["existingThread"]["finished"], true);
+        assert!(paused["note"].as_str().unwrap().contains("reopens it"));
+        assert!(paused.get("notice").is_none());
+        assert!(paused["relatedNotice"].is_string());
+    }
+
+    #[test]
+    fn an_active_match_comes_before_related_work_as_the_thread_to_join() {
+        let active = tonights_thread();
+        let done = Candidate {
+            finished: true,
+            ..thread("Every knowledge document links to the thread it came from, first cut")
+        };
+        let found = Found {
+            overlaps: vec![(
+                active.clone(),
+                overlap_json(&active, MatchedBy::Words, None, &[]),
+            )],
+            related: vec![(
+                done.clone(),
+                overlap_json(&done, MatchedBy::Words, None, &[]),
+            )],
+            matched_by: Some(MatchedBy::Words),
+            compared: 9,
+        };
+        assert_eq!(found.join().map(|c| c.thread), Some(active.thread));
+        let answer = found.json();
+        assert_eq!(answer["overlaps"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["related"].as_array().unwrap().len(), 1);
+        assert!(
+            answer["notice"]
+                .as_str()
+                .unwrap()
+                .contains("offer to join that thread")
+        );
     }
 
     #[test]
@@ -867,13 +1019,20 @@ mod tests {
 
     #[test]
     fn a_state_reads_in_plain_words() {
-        assert_eq!(state_label(None, Some("done"), 1), "Done");
+        assert_eq!(state_label(None, Some("done"), 1, true), "Done");
         assert_eq!(
-            state_label(Some("running"), None, 0),
+            state_label(None, None, 1, true),
+            "finished: every change on it is settled"
+        );
+        assert_eq!(
+            state_label(Some("running"), None, 0, false),
             "in progress in a delivery sandbox"
         );
-        assert_eq!(state_label(None, None, 1), "in progress in a local session");
-        assert_eq!(state_label(None, None, 0), "open");
+        assert_eq!(
+            state_label(None, None, 1, false),
+            "in progress in a local session"
+        );
+        assert_eq!(state_label(None, None, 0, false), "open");
     }
 
     #[test]
