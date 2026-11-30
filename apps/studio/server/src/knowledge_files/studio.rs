@@ -429,6 +429,11 @@ async fn document(
         }
     }
     found["contributors"] = json!(contributors);
+    if let Some((thread_id, thread_title)) =
+        crate::thread_conversation::document_thread_summary(&state, user.user_id, org, id).await?
+    {
+        found["thread"] = json!({"id": thread_id, "title": thread_title});
+    }
     Ok(Json(found))
 }
 

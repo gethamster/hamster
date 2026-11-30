@@ -37,6 +37,27 @@ export function sortThreads(items, sort) {
  });
 }
 
+const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+/** Parses a thread hash (`#thread=<id>[&doc=<documentId>]`).
+ * @param {string} hash
+ * @returns {{ thread: string | null, doc: string | null }} */
+export function threadRoute(hash) {
+ const params = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+ const thread = params.get('thread') || null;
+ const rawDoc = params.get('doc');
+ const doc = thread && rawDoc && UUID.test(rawDoc) ? rawDoc : null;
+ return { thread, doc };
+}
+
+/** Builds a thread hash (`thread=<id>[&doc=<documentId>]`).
+ * @param {{ thread: string, doc?: string | null }} route */
+export function threadHash({ thread, doc = null }) {
+ const params = new URLSearchParams({ thread });
+ if (doc && UUID.test(doc)) params.set('doc', doc);
+ return params.toString();
+}
+
 /** A thread's update time as a short age (`5m ago`, `3d ago`, then the date) and the full local time for a tooltip.
  * @param {string | undefined} iso
  * @param {number} [now] */

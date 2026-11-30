@@ -1765,6 +1765,128 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     assert!(desc_text.ends_with('…'));
 }
 
+#[test]
+fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolved_states() {
+    use super::super::slack::{outcome_blocks, prompt_card_blocks};
+    let thread_id = Uuid::new_v4();
+    let doc_id = Uuid::new_v4();
+    let thread_url = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+    let doc_in_thread_url =
+        format!("https://foundry.tryhamster.dev/#thread={thread_id}&doc={doc_id}");
+    let event = json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": doc_id, "revision": "r1",
+        "summary": "s", "studioUrl": doc_in_thread_url, "decideWith": {"tool": "update"},
+        "title": "The OpenShell gateway sends every SQLite write through one in-process writer queue",
+        "proposedBy": {"actor": "Max"},
+        "excerpt": "Eliminates database is locked errors under load.",
+        "thread": {
+            "threadId": thread_id,
+            "title": "The OpenShell gateway never refuses work with 'database is locked'",
+            "studioUrl": thread_url,
+        },
+    }});
+    let item = &items(&event)[0];
+    let card = &item.detail["card"];
+    assert_eq!(item.detail["link"], doc_in_thread_url);
+    assert_eq!(
+        card["thread"]["title"],
+        "The OpenShell gateway never refuses work with 'database is locked'"
+    );
+    assert_eq!(card["thread"]["url"], thread_url);
+    assert!(
+        card_text(card).contains("on “The OpenShell gateway"),
+        "{}",
+        card_text(card)
+    );
+
+    // Pending card: context line has clickable thread link, button opens doc in thread context.
+    let options = item.detail["options"].as_array().unwrap().clone();
+    let pending_blocks = prompt_card_blocks(card, Uuid::nil(), &options, &doc_in_thread_url);
+    let ctx = pending_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("context block");
+    assert!(
+        ctx.starts_with(&format!("Decision for you · proposed by Max · on <{thread_url}|")),
+        "expected clickable thread link in context: {ctx}"
+    );
+    assert!(
+        ctx.contains("The OpenShell gateway never refuses work"),
+        "{ctx}"
+    );
+    let open_btn = pending_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .expect("Open in Hamster button");
+    assert_eq!(open_btn["url"], doc_in_thread_url);
+    assert_eq!(
+        open_btn["text"]["text"],
+        concat!("Open in ", studio_core::product_name!())
+    );
+
+    // Resolved card (accepted): preserves clickable thread link and thread-context URL.
+    let mut detail = item.detail.clone();
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
+    let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
+    let resolved_ctx = resolved_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("resolved context");
+    assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
+    let outcome_line = resolved_blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .expect("outcome line");
+    assert!(
+        outcome_line.contains(&format!(
+            "<{doc_in_thread_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
+        "resolved card must link to doc in thread context: {outcome_line}"
+    );
+
+    // Special characters in thread title (`|`, `<`, `>`, `&`) are escaped safely in Slack mrkdwn.
+    let mut special = card.clone();
+    special["thread"]["title"] = json!("Fix A|B & <script>");
+    let special_blocks = prompt_card_blocks(&special, Uuid::nil(), &options, &doc_in_thread_url);
+    let special_ctx = special_blocks[1]["elements"][0]["text"]
+        .as_str()
+        .expect("special context");
+    assert!(
+        special_ctx.contains(&format!("<{thread_url}|Fix A∣B &amp; &lt;script&gt;>")),
+        "escaped thread title link: {special_ctx}"
+    );
+
+    // Fallback without thread: no "on <thread>" in context, keeps standalone knowledge link.
+    let standalone_url = format!(
+        "https://foundry.tryhamster.dev/#knowledge&project={}&doc={doc_id}",
+        Uuid::new_v4()
+    );
+    let mut no_thread = decision("Standalone decision", "Applies project-wide.");
+    no_thread["data"]["studioUrl"] = json!(standalone_url);
+    let fallback_item = &items(&no_thread)[0];
+    assert!(fallback_item.detail["card"].get("thread").is_none());
+    assert_eq!(fallback_item.detail["link"], standalone_url);
+    let fallback_blocks = prompt_card_blocks(
+        &fallback_item.detail["card"],
+        Uuid::nil(),
+        &options,
+        &standalone_url,
+    );
+    assert_eq!(
+        fallback_blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
+    );
+    let fallback_btn = fallback_blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .and_then(|b| b["elements"].as_array())
+        .and_then(|els| els.iter().find(|e| e["action_id"] == "open_link"))
+        .expect("fallback button");
+    assert_eq!(fallback_btn["url"], standalone_url);
+}
+
 fn submitted() -> Value {
     json!({"name": "thread.updated", "timestamp": "2026-11-26T01:00:00Z", "data": {
         "change": "submitted", "threadId": Uuid::new_v4(), "title": "Slack DM cards",
