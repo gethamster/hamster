@@ -2214,7 +2214,7 @@ async fn post_reply(
     Ok(())
 }
 
-/// `Some` when the channel is public, archived, or the app is not in it. Posting stops.
+/// The reason a channel can no longer receive list updates.
 async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<&'static str>> {
     match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
     {
@@ -2233,6 +2233,8 @@ fn channel_stop(channel: &Value) -> Option<&'static str> {
         Some(STOP_ARCHIVED)
     } else if channel["is_member"] == json!(false) {
         Some(STOP_NOT_IN)
+    } else if !super::slack::in_this_workspace(channel) {
+        Some(SAVE_OUTSIDE)
     } else {
         None
     }
@@ -2776,6 +2778,9 @@ pub(crate) async fn reopen_parent(
     else {
         return Ok(None);
     };
+    if channel_stopped(&install.token, channel_id).await?.is_some() {
+        return Ok(None);
+    }
     let Some(record) = sqlx::query(
         "SELECT t.title, t.phase, \
                 cu.name AS creator_name, \
@@ -3381,6 +3386,17 @@ pub(super) mod tests {
             "a private channel the app is in can be saved"
         );
         assert_eq!(channel_stop(&private), None);
+        for flag in [
+            "is_shared",
+            "is_ext_shared",
+            "is_org_shared",
+            "is_pending_ext_shared",
+        ] {
+            let mut shared = private.clone();
+            shared[flag] = json!(true);
+            assert_eq!(channel_stop(&shared), save_refusal(&shared));
+            assert_eq!(channel_stop(&shared), Some(SAVE_OUTSIDE));
+        }
         let missing = json!({"is_channel": true, "is_private": true, "is_member": false});
         assert_eq!(save_refusal(&missing), Some(SAVE_NOT_IN));
         assert_eq!(channel_stop(&missing), Some(STOP_NOT_IN));
@@ -3534,6 +3550,7 @@ pub(super) mod tests {
                             "is_private": !body.contains("CPUB"),
                             "is_archived": false,
                             "is_mpim": false,
+                            "is_ext_shared": body.contains("CSHARED"),
                             "is_member": true
                         }
                     }),
@@ -3892,6 +3909,14 @@ pub(super) mod tests {
             )
             .await?;
             assert!(row(&pool, install_id, public).await?.is_none());
+            calls.lock().unwrap().clear();
+            show_in_list(&state, &install, "CSHARED", public, None, "Checkout",
+                "building", thread_link, &visible, &held_event).await?;
+            upsert_row(&pool, install_id, public, "CSHARED", "7.1", "old").await?;
+            assert!(reopen_parent(&state, &install, "CSHARED", "7.1").await?.is_none());
+            let (notice, _) = channel_notice(&state, &install, Some("CSHARED")).await?;
+            assert_eq!(notice.as_deref(), Some(SAVE_OUTSIDE));
+            assert!(calls.lock().unwrap().is_empty());
             Ok(())
         })
         .await
