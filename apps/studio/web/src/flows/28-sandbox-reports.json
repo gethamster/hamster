@@ -551,7 +551,8 @@
                 "captureWindowSeconds": 40,
                 "captureBoundSeconds": 120,
                 "withinBound": true,
-                "reconciledAt": null
+                "reconciledAt": null,
+                "trigger": "docker compose up -d"
               }
             }
           }
@@ -559,7 +560,7 @@
       ],
       "given": "Lena's delivery needs Docker, and its sandbox either cannot copy itself to a Docker-capable sandbox (its image is older than a copy fix) or is a Docker-capable sandbox the provider will not start again",
       "when": "the copy is refused three times in a row, or the start is refused for longer than the startup window",
-      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had; while it moves the thread says it is moving to a sandbox that can run Docker, then shows “Moved to Docker” in a plain line, and the code continues from the last checkpoint",
+      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had; while it moves the thread says it is moving to a sandbox that can run Docker, then shows “Moved to Docker” in a plain line with the docker command that asked for it, secrets hidden, and the code continues from the last checkpoint",
       "falsifier": "The thread waits 15 minutes and asks a person what to do, the owner retries the copy or the start forever, the replacement starts without Docker, a sandbox still starting is deleted, or the planned move is shown or counted as a lost sandbox (a loss warning, “stopped serving”, or the provider-lost end reason)"
     },
     {

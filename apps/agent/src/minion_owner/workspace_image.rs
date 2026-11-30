@@ -50,7 +50,7 @@ pub const WORKSPACE_IMAGE_REVISION: u32 = 2;
 #[cfg(test)]
 const PINNED: [&str; 2] = [
     "FROM nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378 AS os",
-    "ADD https://github.com/gethamster/oss-openshell-kata.git#4399b31a01457811076ae8fa5021945bb3c3be64 /src",
+    "ADD https://github.com/gethamster/oss-openshell-kata.git#6b620028c86e1db43ab0a7fdaeffaedb99f9c991 /src",
 ];
 
 /// How long Studio must have seen a workspace quiet before its image is replaced: the
