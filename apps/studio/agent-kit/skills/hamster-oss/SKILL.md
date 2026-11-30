@@ -236,6 +236,13 @@ works in its context. Chief cannot put documents on a thread itself: when the as
 lists documents in `published`, put each on the thread with
 `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
 
+- **No separate pre-code Plan notes.** Do not publish a separate Plan note to Hamster
+  when a Result note will follow: every published note becomes a permanent knowledge
+  document and duplicates the Result note on the thread. Keep working plans local (or in
+  chat and thread progress comments) and publish only the final Result note and genuinely
+  reusable lessons. Publish a plan document to Hamster only when it specifically needs
+  async teammate review or a decision before coding
+  ([notes](references/notes.md#no-separate-pre-code-plan-notes)).
 - **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
   Before publishing, `search knowledge?q=` for a duplicate; if one exists, revise it
   instead. Publish it as [notes](references/notes.md#lesson) shows, linked to related

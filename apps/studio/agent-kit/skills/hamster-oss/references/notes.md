@@ -10,6 +10,15 @@ throughout.
 Ask before the first write of each kind in a session; one yes covers later ones of
 the same kind.
 
+## No separate pre-code Plan notes
+
+Do not publish a separate pre-code Plan note to Hamster when a Result note will follow:
+every published note becomes a permanent knowledge document and duplicates the Result
+note on the thread. Keep working plans local (or in chat and thread progress comments)
+and publish only the final **Result** note (plus genuinely reusable lessons). Publish a
+plan document to Hamster only when it specifically needs async teammate review or a
+decision before coding.
+
 ## Lesson
 
 One lesson per document. A lesson applies as soon as it is published, with no accept:
