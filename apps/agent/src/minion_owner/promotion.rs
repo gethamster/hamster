@@ -420,8 +420,9 @@ impl Owner {
                     "reason":format!("The sandbox ran out of memory and moved up to {}; interrupted commands must not be replayed automatically", to.label()),
                     "stepUp":{"from":authority.size,"to":to,"because":"out_of_memory"}})
             }
+            // A planned move, not a loss: Studio neither counts nor shows it as one.
             None => {
-                json!({"action":"lost","threadId":key,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+                json!({"action":"lost","threadId":key,"generation":work["generation"],"move":"docker","reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
             }
         };
         self.api(body).await?;
@@ -456,7 +457,8 @@ impl Owner {
 
     /// The sandbox's own helper keeps refusing to copy its workspace, as an image older
     /// than a helper fix does after a restart in place keeps that image. Asking again
-    /// cannot succeed, so the thread's sandbox is reported lost and replaced on Docker
+    /// cannot succeed, so the thread's sandbox is ended as a move to Docker (`"move"`, never
+    /// counted as a loss) and replaced on Docker
     /// (`Record::docker_wanted`, `Owner::replacement_authority`); its code continues from
     /// the last code checkpoint, as after any loss.
     async fn move_by_replacement(
@@ -473,9 +475,10 @@ impl Owner {
         self.unforward(key).await;
         let cause = format!("{error:#}");
         let cause = cause.trim().chars().take(160).collect::<String>();
+        // A planned move, not a loss: Studio neither counts nor shows it as one.
         self.api(
             json!({"action":"lost","threadId":key,"generation":work["generation"],
-            "reason":replacement_reason(&cause)}),
+            "move":"docker","reason":replacement_reason(&cause)}),
         )
         .await?;
         self.store

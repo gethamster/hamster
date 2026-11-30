@@ -109,6 +109,7 @@ async fn a_move_the_sandbox_helper_keeps_refusing_is_made_by_a_replacement_on_do
     h.owner.converge(&serving).await.unwrap();
     let lost = h.sent("lost").await;
     assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["move"], "docker", "a planned move, not a loss");
     let reason = lost[0]["reason"].as_str().unwrap();
     assert!(
         reason.contains("cannot copy its workspace")

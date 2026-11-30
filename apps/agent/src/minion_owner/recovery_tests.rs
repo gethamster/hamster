@@ -3506,7 +3506,9 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
         .unwrap()
         .push(request.clone());
     h.owner.converge(&desired("run", "ready")).await.unwrap();
-    assert_eq!(h.sent("lost").await.len(), 1);
+    let fenced = h.sent("lost").await;
+    assert_eq!(fenced.len(), 1);
+    assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
     let source = h.owner.store.get(THREAD).unwrap();
     assert_eq!(source.sandbox_id.as_deref(), Some(SANDBOX));
     assert_eq!(
@@ -4689,7 +4691,9 @@ async fn a_stopping_owner_boots_no_workspace_after_a_step() {
     assert!(h.sent("workspace_activate").await.is_empty());
     let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
     assert!(
-        journal.lines().any(|line| line.contains("\"start_deferred\"")),
+        journal
+            .lines()
+            .any(|line| line.contains("\"start_deferred\"")),
         "{journal}"
     );
 }

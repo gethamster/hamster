@@ -12,6 +12,8 @@ mod blocked_recovery;
 mod coding_turns;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
+#[path = "minion_tests/docker_move.rs"]
+mod docker_move;
 #[path = "minion_tests/failed_recovery.rs"]
 mod failed_recovery;
 #[path = "minion_tests/idle_disk.rs"]
@@ -2224,6 +2226,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         async move {
             failed_recovery::held_until_retry(&state, &pool, (org, project, actor, grant)).await
         }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { docker_move::moved_not_lost(&state, &pool, (org, project, actor, grant)).await }
     })
     .await??;
     tokio::spawn({
