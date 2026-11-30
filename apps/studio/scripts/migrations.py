@@ -146,10 +146,14 @@ def git_changes(base, relative):
         changes[Path(path).name] = status
     for path in git("ls-files", "--others", "--exclude-standard", "--", ":(top)" + str(relative)).splitlines():
         changes[Path(path).name] = "A"
-    merged = [v for v in (version(Path(p).name)
-                          for p in git("ls-tree", "--full-tree", "--name-only", fork, str(relative) + "/").splitlines())
-              if v is not None]
-    return changes, merged
+    return changes, versions_at(fork, relative)
+
+
+def versions_at(ref, relative):
+    """Migration versions in `relative` at `ref`."""
+    return [v for v in (version(Path(p).name)
+                        for p in git("ls-tree", "--full-tree", "--name-only", ref, str(relative) + "/").splitlines())
+            if v is not None]
 
 
 def verified_rewrites(base, directory, changes):
@@ -194,7 +198,8 @@ def guard(args):
     changes = {name: status for name, status in changes.items() if name not in moved}
     problems, added = problems_for(current, changes, merged, verified_rewrites(args.base, MIGRATIONS, changes),
                                    timestamps=True)
-    warnings = late_warnings(added, merged)
+    # The base tip, not only the fork point: main may have moved past this branch's migration.
+    warnings = late_warnings(added, sorted(set(merged) | set(versions_at(args.base, relative))))
     legacy = sorted(path.name for path in LEGACY_MIGRATIONS.glob("*.sql"))
     legacy_relative = LEGACY_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     legacy_changes, legacy_merged = git_changes(args.base, legacy_relative)
