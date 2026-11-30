@@ -280,6 +280,17 @@ pub fn router() -> Router<AppState> {
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
 }
 
+fn sanitize_client(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .take(64)
+        .collect()
+}
+
 async fn manifest(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -296,7 +307,7 @@ async fn manifest(
     } else {
         StatusCode::OK
     };
-    let client = query.get("client").map(String::as_str).unwrap_or("");
+    let client = sanitize_client(query.get("client").map(String::as_str));
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -310,7 +321,7 @@ async fn manifest(
         channel = "agent",
         artifact = "manifest",
         version = %kit.version,
-        client,
+        client = %client,
         user_agent = %user_agent,
         status = status.as_u16(),
         outcome = "ok",
@@ -340,7 +351,7 @@ async fn bundle(
     axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
 ) -> Response {
     let kit = kit(&state);
-    let client = query.get("client").map(String::as_str).unwrap_or("");
+    let client = sanitize_client(query.get("client").map(String::as_str));
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -355,7 +366,7 @@ async fn bundle(
             channel = "agent",
             artifact = "bundle",
             version = %version,
-            client,
+            client = %client,
             user_agent = %user_agent,
             status = StatusCode::NOT_FOUND.as_u16(),
             outcome = "rejected",
@@ -378,7 +389,7 @@ async fn bundle(
         channel = "agent",
         artifact = "bundle",
         version = %kit.version,
-        client,
+        client = %client,
         user_agent = %user_agent,
         status = StatusCode::OK.as_u16(),
         outcome = "ok",

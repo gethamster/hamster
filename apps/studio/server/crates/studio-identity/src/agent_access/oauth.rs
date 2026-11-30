@@ -186,7 +186,7 @@ pub(super) async fn authorize(
         .bind(state.config.agent_mcp_url()).bind(&input.request.code_challenge).execute(&mut *tx).await?;
     tx.commit().await?;
     if let Some(osid) = studio_core::onboarding::current_session_id() {
-        studio_core::onboarding::link_oauth_grant(grant.id, &client.client_id, &client.name, &osid);
+        studio_core::onboarding::link_oauth_grant(grant.id, &client.name, &osid);
     }
     tracing::info!(
         target: studio_core::onboarding::LOG_TARGET,
@@ -380,7 +380,7 @@ pub(super) async fn token(
         .bind(id).bind(hash(&credential)).fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
     registration::used(&mut tx, &input.client_id).await?;
     tx.commit().await?;
-    let linked = studio_core::onboarding::lookup_oauth_grant(grant.id, &input.client_id);
+    let linked = studio_core::onboarding::lookup_oauth_grant(grant.id);
     let linked_osid = linked
         .as_ref()
         .map(|l| l.onboarding_session_id.as_str())

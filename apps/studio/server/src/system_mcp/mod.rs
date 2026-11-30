@@ -153,7 +153,7 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
         trace.attribute("app.organization_id", json!(grant.org_id.to_string()));
         trace.attribute("app.project_id", json!(grant.project_id.to_string()));
         trace.attribute("mcp.connection.id", json!(grant.id.to_string()));
-        let linked = studio_core::onboarding::lookup_oauth_grant(grant.id, &grant.client_id);
+        let linked = studio_core::onboarding::lookup_oauth_grant(grant.id);
         trace.set_grant_context(
             grant.actor_id,
             grant.org_id,

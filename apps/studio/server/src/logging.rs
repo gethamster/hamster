@@ -44,7 +44,10 @@ pub fn resolve_format(env_value: Option<&str>, is_terminal: bool) -> LogFormat {
 pub fn default_env_filter() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         // `system_identity` says why an identity call failed; `studio` does not match it.
-        EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
+        // `studio_core=info` keeps shared middleware spans enabled alongside `studio=info`.
+        EnvFilter::new(
+            "studio=info,studio_core=info,studio_db=info,tower_http=info,system_identity=warn",
+        )
     })
 }
 
@@ -336,10 +339,10 @@ mod tests {
         let user_id = uuid::Uuid::new_v4();
         let org_id = uuid::Uuid::new_v4();
         let project_id = uuid::Uuid::new_v4();
-        studio_core::onboarding::link_oauth_grant(grant_id, "dcr_demo", "Claude Code", osid);
+        studio_core::onboarding::link_oauth_grant(grant_id, "Claude Code", osid);
 
         tracing::subscriber::with_default(subscriber, || {
-            let linked = studio_core::onboarding::lookup_oauth_grant(grant_id, "dcr_demo").unwrap();
+            let linked = studio_core::onboarding::lookup_oauth_grant(grant_id).unwrap();
             let trace = crate::system_mcp::telemetry::Trace::new("inbound", "tools/call");
             trace.set_grant_context(
                 user_id,
@@ -375,5 +378,67 @@ mod tests {
         assert_eq!(line["route"], "read ontology/help");
         assert_eq!(line["is_error"], true);
         assert_eq!(line["error_code"], "forbidden");
+    }
+
+    #[tokio::test]
+    async fn default_env_filter_preserves_onboarding_middleware_span_fields() {
+        use axum::{Router, body::Body, http::Request, routing::get};
+        use tower::ServiceExt;
+        use tracing::instrument::WithSubscriber;
+
+        let buf = SharedBuf::default();
+        let writer_buf = buf.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            CloudLoggingJsonLayer::with_writer(move || writer_buf.clone())
+                .with_filter(default_env_filter()),
+        );
+
+        let osid = "33333333-4444-4555-8666-777777777777";
+        let user_id = uuid::Uuid::new_v4();
+        let org_id = uuid::Uuid::new_v4();
+        let app = Router::new()
+            .route(
+                "/api/test",
+                get(move || async move {
+                    studio_core::onboarding::record_actor(Some(user_id), Some(org_id));
+                    tracing::info!(
+                        target: studio_core::onboarding::LOG_TARGET,
+                        event = "onboarding.test_filtered",
+                        outcome = "ok",
+                        "filtered span check"
+                    );
+                    "ok"
+                }),
+            )
+            .layer(axum::middleware::from_fn(studio_core::onboarding::middleware));
+
+        let resp = app
+            .oneshot(
+                Request::get("/api/test")
+                    .header(studio_core::onboarding::HEADER_NAME, osid)
+                    .header("x-request-id", "req-filter-check")
+                    .header(
+                        "traceparent",
+                        "00-abcdef0123456789abcdef0123456789-1234567890abcdef-01",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+        let raw = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let line: Value = serde_json::from_str(raw.lines().next().expect("emitted JSON line"))
+            .expect("valid JSON");
+        assert_eq!(line["severity"], "INFO");
+        assert_eq!(line["target"], "studio::onboarding");
+        assert_eq!(line["event"], "onboarding.test_filtered");
+        assert_eq!(line["onboarding_session_id"], osid);
+        assert_eq!(line["request_id"], "req-filter-check");
+        assert_eq!(line["trace_id"], "abcdef0123456789abcdef0123456789");
+        assert_eq!(line["user_id"], user_id.to_string());
+        assert_eq!(line["org_id"], org_id.to_string());
     }
 }

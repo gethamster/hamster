@@ -2041,9 +2041,11 @@ async fn complete_at(
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
     let mut admitted = Vec::new();
+    let mut admitted_invites = Vec::new();
     for inv in invitations {
         if admit_invited(s, &mut tx, &inv, user).await? {
             admitted.push(inv.get::<Uuid, _>("id"));
+            admitted_invites.push((inv.get::<Uuid, _>("org_id"), inv.get::<Uuid, _>("invited_by")));
         }
     }
     // An invitation whose organization still holds the person suspended stays pending.
@@ -2065,6 +2067,19 @@ async fn complete_at(
         return Err(AppError::Forbidden);
     }
     tx.commit().await?;
+    for (org, sender) in admitted_invites {
+        tracing::info!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.invite",
+            channel = "browser",
+            action = "accepted",
+            org_id = %org,
+            inviter_id = %sender,
+            user_id = %user,
+            outcome = "ok",
+            "teammate invitation accepted"
+        );
+    }
     if let Some(request) = auth_request {
         return finish_auth_request(z, request, session_id, session_token).await;
     }
@@ -2135,17 +2150,6 @@ async fn admit_invited(
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    tracing::info!(
-        target: studio_core::onboarding::LOG_TARGET,
-        event = "onboarding.invite",
-        channel = "browser",
-        action = "accepted",
-        org_id = %org,
-        inviter_id = %sender,
-        user_id = %user,
-        outcome = "ok",
-        "teammate invitation accepted"
-    );
     s.authz.grant_invited_member_in_tx(tx, org, user).await?;
     let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
     Ok(sqlx::query_scalar(active)

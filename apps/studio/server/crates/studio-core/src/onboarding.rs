@@ -8,7 +8,7 @@ use axum::{
     response::Response,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     sync::{Mutex, OnceLock},
 };
@@ -117,7 +117,7 @@ pub struct GrantLink {
 
 struct GrantSessionStore {
     by_grant: HashMap<Uuid, GrantLink>,
-    by_client: HashMap<String, GrantLink>,
+    order: VecDeque<Uuid>,
 }
 
 const MAX_GRANT_LINKS: usize = 4096;
@@ -127,46 +127,39 @@ fn grant_store() -> &'static Mutex<GrantSessionStore> {
     STORE.get_or_init(|| {
         Mutex::new(GrantSessionStore {
             by_grant: HashMap::new(),
-            by_client: HashMap::new(),
+            order: VecDeque::new(),
         })
     })
 }
 
-/// Associates an OAuth grant and client with the browser's `onboarding_session_id`.
-pub fn link_oauth_grant(
-    grant_id: Uuid,
-    client_id: &str,
-    client_name: &str,
-    onboarding_session_id: &str,
-) {
+/// Associates an OAuth grant with the browser's `onboarding_session_id` and
+/// `client_name`, keyed strictly by `grant_id` so static OAuth clients never
+/// bleed session IDs across users. Evicts oldest entries FIFO once full.
+pub fn link_oauth_grant(grant_id: Uuid, client_name: &str, onboarding_session_id: &str) {
     let Ok(mut store) = grant_store().lock() else {
         return;
     };
-    if store.by_grant.len() >= MAX_GRANT_LINKS {
-        store.by_grant.clear();
-    }
-    if store.by_client.len() >= MAX_GRANT_LINKS {
-        store.by_client.clear();
-    }
     let link = GrantLink {
         onboarding_session_id: onboarding_session_id.to_owned(),
         client_name: client_name.to_owned(),
     };
-    store.by_grant.insert(grant_id, link.clone());
-    if !client_id.is_empty() {
-        store.by_client.insert(client_id.to_owned(), link);
+    if store.by_grant.insert(grant_id, link).is_none() {
+        store.order.push_back(grant_id);
+        while store.by_grant.len() > MAX_GRANT_LINKS {
+            if let Some(oldest) = store.order.pop_front() {
+                store.by_grant.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 }
 
 /// Looks up the `onboarding_session_id` and `client_name` linked to an OAuth
-/// grant (falling back to `client_id`).
-pub fn lookup_oauth_grant(grant_id: Uuid, client_id: &str) -> Option<GrantLink> {
+/// grant by its unique `grant_id`.
+pub fn lookup_oauth_grant(grant_id: Uuid) -> Option<GrantLink> {
     let store = grant_store().lock().ok()?;
-    store
-        .by_grant
-        .get(&grant_id)
-        .or_else(|| store.by_client.get(client_id))
-        .cloned()
+    store.by_grant.get(&grant_id).cloned()
 }
 
 /// Validates a UUID string and returns its canonical lowercase hyphenated form.
@@ -350,6 +343,7 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
     request.extensions_mut().insert(ctx.clone());
 
     let span = tracing::info_span!(
+        target: "studio::http",
         "http",
         method = %method,
         path = %path,
@@ -501,5 +495,23 @@ mod tests {
             .await
             .unwrap();
         assert!(!resp.headers().contains_key(header::SET_COOKIE));
+    }
+
+    #[test]
+    fn oauth_grant_links_are_isolated_by_grant_id() {
+        let grant_a = Uuid::new_v4();
+        let grant_b = Uuid::new_v4();
+        let grant_unknown = Uuid::new_v4();
+        link_oauth_grant(grant_a, "Claude", "osid-user-a");
+        link_oauth_grant(grant_b, "Claude", "osid-user-b");
+        assert_eq!(
+            lookup_oauth_grant(grant_a).map(|l| l.onboarding_session_id),
+            Some("osid-user-a".into())
+        );
+        assert_eq!(
+            lookup_oauth_grant(grant_b).map(|l| l.onboarding_session_id),
+            Some("osid-user-b".into())
+        );
+        assert!(lookup_oauth_grant(grant_unknown).is_none());
     }
 }

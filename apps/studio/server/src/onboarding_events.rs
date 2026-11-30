@@ -9,15 +9,103 @@ use crate::AppState;
 use axum::{
     Router,
     body::Bytes,
-    extract::State,
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::post,
 };
 use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const MAX_PAYLOAD_BYTES: usize = 4096;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_TRACKED_CLIENTS: usize = 4096;
+const CLIENT_LIMIT_PER_WINDOW: u32 = 60;
+const GLOBAL_LIMIT_PER_WINDOW: u32 = 600;
+
+struct Counter {
+    started: Instant,
+    requests: u32,
+}
+
+impl Counter {
+    fn fresh(now: Instant) -> Self {
+        Self {
+            started: now,
+            requests: 0,
+        }
+    }
+
+    fn reset_expired(&mut self, now: Instant) {
+        if now.duration_since(self.started) >= RATE_WINDOW {
+            *self = Self::fresh(now);
+        }
+    }
+}
+
+struct BeaconLimits {
+    global: Counter,
+    clients: HashMap<IpAddr, Counter>,
+}
+
+static LIMITS: OnceLock<Mutex<BeaconLimits>> = OnceLock::new();
+
+fn admit(client: Option<IpAddr>) -> bool {
+    let now = Instant::now();
+    let limits = LIMITS.get_or_init(|| {
+        Mutex::new(BeaconLimits {
+            global: Counter::fresh(now),
+            clients: HashMap::new(),
+        })
+    });
+    let Ok(mut state) = limits.lock() else {
+        return false;
+    };
+    state.global.reset_expired(now);
+    if state.global.requests >= GLOBAL_LIMIT_PER_WINDOW {
+        return false;
+    }
+    if let Some(ip) = client {
+        state
+            .clients
+            .retain(|_, counter| now.duration_since(counter.started) < RATE_WINDOW);
+        if state.clients.len() >= MAX_TRACKED_CLIENTS && !state.clients.contains_key(&ip) {
+            return false;
+        }
+        let counter = state
+            .clients
+            .entry(ip)
+            .or_insert_with(|| Counter::fresh(now));
+        counter.reset_expired(now);
+        if counter.requests >= CLIENT_LIMIT_PER_WINDOW {
+            return false;
+        }
+        counter.requests += 1;
+    }
+    state.global.requests += 1;
+    true
+}
+
+async fn rate_limit(request: Request, next: Next) -> Response {
+    if !admit(studio_core::http::client_address(&request)) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [
+                (header::RETRY_AFTER, "60"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
 
 /// Strict allowlist of client-side onboarding funnel events.
 const ALLOWED_EVENTS: &[&str] = &[
@@ -61,7 +149,10 @@ fn sanitize_token(raw: Option<&str>, max_len: usize) -> String {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/onboarding/events", post(ingest))
+    Router::new()
+        .route("/api/v1/onboarding/events", post(ingest))
+        .route_layer(middleware::from_fn(rate_limit))
+        .route_layer(DefaultBodyLimit::max(MAX_PAYLOAD_BYTES))
 }
 
 async fn ingest(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -240,6 +331,15 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(too_big.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn beacon_rate_limiter_enforces_per_ip_budget() {
+        let ip: IpAddr = "203.0.113.42".parse().unwrap();
+        for _ in 0..CLIENT_LIMIT_PER_WINDOW {
+            assert!(admit(Some(ip)));
+        }
+        assert!(!admit(Some(ip)));
     }
 }
