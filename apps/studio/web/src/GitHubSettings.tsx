@@ -452,8 +452,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
       {pendingRepositories.some(r => r.waiting === 'binder_must_reconnect') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_must_reconnect').map(r => r.fullName).join(', ')} must reconnect their GitHub account once. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
       {pendingRepositories.some(r => r.waiting === 'installation_not_connected') && <p role="alert" className="text-sm text-destructive">No member linked in Studio reaches the GitHub installation of some of these repositories. A member who can push to one of them connects (or reconnects) their GitHub account. Until then, they get no GitHub access.</p>}
       <div className="grid gap-2">
-        {project && rowShown && (() => {
-          return <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
+        {project && rowShown && <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
             meta={editing === project.id && !current.length ? undefined : current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
             actions={editing !== project.id && canOpen && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Select repositories</Button>}>
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
@@ -466,8 +465,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
               </>}
               onSave={chosen => void act(() => save(project.id, chosen))}
               onCancel={() => { setEditing(null); setFormError(''); }} />}
-          </DetailRow></DividedList>;
-        })()}
+          </DetailRow></DividedList>}
         {data.installations.some(i => i.newRepositoryUrl) && <SettingsNote className="flex flex-wrap items-center gap-2 text-xs">
           Starting fresh?
           {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
