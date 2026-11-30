@@ -50,15 +50,27 @@ pub(crate) async fn is_list_channel(
     Ok(channel(pool, install).await?.as_deref() == Some(conversation))
 }
 
+/// The active consecutive image-only reply under a thread-list parent, edited in place via
+/// `chat.update` when the same person uploads follow-up images with no intervening reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MediaGroup {
+    pub ts: String,
+    pub actor: String,
+    pub images: Vec<super::media::Image>,
+}
+
 pub(crate) struct Parent {
     pub channel_id: String,
     pub parent_ts: String,
     pub parent_body_hash: String,
+    pub last_media_group: Option<MediaGroup>,
 }
 
 pub(crate) async fn row(pool: &PgPool, install: Uuid, resource: Uuid) -> AppResult<Option<Parent>> {
     let Some(record) = sqlx::query(
-        "SELECT channel_id, parent_ts, parent_body_hash FROM slack_thread_list_rows \
+        "SELECT channel_id, parent_ts, parent_body_hash, \
+                last_media_ts, last_media_actor, last_media_images \
+         FROM slack_thread_list_rows \
          WHERE install_id=$1 AND resource_id=$2",
     )
     .bind(install)
@@ -68,10 +80,23 @@ pub(crate) async fn row(pool: &PgPool, install: Uuid, resource: Uuid) -> AppResu
     else {
         return Ok(None);
     };
+    let last_media_ts: Option<String> = record.get("last_media_ts");
+    let last_media_actor: Option<String> = record.get("last_media_actor");
+    let last_media_images: Option<Value> = record.get("last_media_images");
+    let last_media_group = match (last_media_ts, last_media_actor, last_media_images) {
+        (Some(ts), Some(actor), Some(raw)) => {
+            serde_json::from_value::<Vec<super::media::Image>>(raw)
+                .ok()
+                .filter(|images| !images.is_empty())
+                .map(|images| MediaGroup { ts, actor, images })
+        }
+        _ => None,
+    };
     Ok(Some(Parent {
         channel_id: record.get("channel_id"),
         parent_ts: record.get("parent_ts"),
         parent_body_hash: record.get("parent_body_hash"),
+        last_media_group,
     }))
 }
 
@@ -93,6 +118,15 @@ pub(crate) async fn upsert_row(
            retired_parent_ts=CASE WHEN slack_thread_list_rows.channel_id IS DISTINCT FROM EXCLUDED.channel_id \
              OR slack_thread_list_rows.parent_ts IS DISTINCT FROM EXCLUDED.parent_ts \
              THEN slack_thread_list_rows.parent_ts ELSE slack_thread_list_rows.retired_parent_ts END, \
+           last_media_ts=CASE WHEN slack_thread_list_rows.channel_id IS DISTINCT FROM EXCLUDED.channel_id \
+             OR slack_thread_list_rows.parent_ts IS DISTINCT FROM EXCLUDED.parent_ts \
+             THEN NULL ELSE slack_thread_list_rows.last_media_ts END, \
+           last_media_actor=CASE WHEN slack_thread_list_rows.channel_id IS DISTINCT FROM EXCLUDED.channel_id \
+             OR slack_thread_list_rows.parent_ts IS DISTINCT FROM EXCLUDED.parent_ts \
+             THEN NULL ELSE slack_thread_list_rows.last_media_actor END, \
+           last_media_images=CASE WHEN slack_thread_list_rows.channel_id IS DISTINCT FROM EXCLUDED.channel_id \
+             OR slack_thread_list_rows.parent_ts IS DISTINCT FROM EXCLUDED.parent_ts \
+             THEN NULL ELSE slack_thread_list_rows.last_media_images END, \
            channel_id=EXCLUDED.channel_id, parent_ts=EXCLUDED.parent_ts, \
            parent_body_hash=EXCLUDED.parent_body_hash, updated_at=now()",
     )
@@ -101,6 +135,53 @@ pub(crate) async fn upsert_row(
     .bind(channel_id)
     .bind(parent_ts)
     .bind(parent_body_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn set_last_media_group(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    ts: &str,
+    actor: &str,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    let ts: String = ts.chars().take(64).collect();
+    let actor: String = actor.chars().take(256).collect();
+    if ts.is_empty() || actor.is_empty() || images.is_empty() {
+        return clear_last_media_group(pool, install, resource).await;
+    }
+    let images = serde_json::to_value(images).unwrap_or_else(|_| json!([]));
+    sqlx::query(
+        "UPDATE slack_thread_list_rows \
+         SET last_media_ts=$3, last_media_actor=$4, last_media_images=$5, updated_at=now() \
+         WHERE install_id=$1 AND resource_id=$2",
+    )
+    .bind(install)
+    .bind(resource)
+    .bind(ts)
+    .bind(actor)
+    .bind(images)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn clear_last_media_group(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE slack_thread_list_rows \
+         SET last_media_ts=NULL, last_media_actor=NULL, last_media_images=NULL, updated_at=now() \
+         WHERE install_id=$1 AND resource_id=$2 \
+           AND (last_media_ts IS NOT NULL OR last_media_actor IS NOT NULL OR last_media_images IS NOT NULL)",
+    )
+    .bind(install)
+    .bind(resource)
     .execute(pool)
     .await?;
     Ok(())
@@ -1444,23 +1525,49 @@ async fn show_in_list(
         }
     };
 
+    let mut active_media_group = existing.and_then(|stored| {
+        (stored.channel_id == list_channel && stored.parent_ts == parent_ts)
+            .then_some(stored.last_media_group)
+            .flatten()
+    });
+
+    enum ReplyKind {
+        RawMrkdwn,
+        Standard,
+        GroupedImages {
+            actor_key: String,
+            actor_name: String,
+        },
+    }
     struct Reply {
         text: String,
         fallback_text: String,
         images: Vec<super::media::Image>,
         key: String,
-        raw_mrkdwn: bool,
+        kind: ReplyKind,
     }
+    let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
         let (mut images, other) = activity_images(state, install, &event["data"]).await;
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
-        let public = super::public_origin(state);
         for image in &mut images {
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        if images.is_empty()
+        if is_image_only_upload(&event["data"], &images, &other) {
+            let (actor_key, actor_name) = activity_actor(&event["data"]);
+            replies.push(Reply {
+                text: String::new(),
+                fallback_text: String::new(),
+                images,
+                key: activity_key(event),
+                kind: ReplyKind::GroupedImages {
+                    actor_key,
+                    actor_name,
+                },
+            });
+        } else if images.is_empty()
             && other.is_empty()
             && let Some(formatted) = change_activity_mrkdwn(&event["data"], &public, project_id)
         {
@@ -1469,7 +1576,7 @@ async fn show_in_list(
                 text: formatted,
                 images: Vec::new(),
                 key: activity_key(event),
-                raw_mrkdwn: true,
+                kind: ReplyKind::RawMrkdwn,
             });
         } else {
             let Some(line) = transcript_line(&event["data"]) else {
@@ -1485,7 +1592,7 @@ async fn show_in_list(
                 fallback_text,
                 images,
                 key: activity_key(event),
-                raw_mrkdwn: false,
+                kind: ReplyKind::Standard,
             });
         }
     } else if event["data"]["change"].as_str() == Some("question") {
@@ -1535,7 +1642,7 @@ async fn show_in_list(
                 text: formatted,
                 images: Vec::new(),
                 key,
-                raw_mrkdwn: true,
+                kind: ReplyKind::RawMrkdwn,
             });
         }
     } else if let Some(status) = status_reply_line(title, &event["data"]) {
@@ -1549,7 +1656,7 @@ async fn show_in_list(
             text: line,
             images: Vec::new(),
             key,
-            raw_mrkdwn: true,
+            kind: ReplyKind::RawMrkdwn,
         });
     }
 
@@ -1595,38 +1702,40 @@ async fn show_in_list(
         if already.is_some() {
             continue;
         }
-        let send = if reply.raw_mrkdwn {
-            super::slack::api::post_in_thread_raw_mrkdwn(
-                &install.token,
-                list_channel,
-                &parent_ts,
-                &reply.text,
-            )
-            .await
-        } else {
-            post_reply(
-                install,
-                list_channel,
-                &parent_ts,
-                &reply.text,
-                &reply.fallback_text,
-                &reply.images,
-            )
-            .await
-        };
-        if let Err(error) = send {
-            if super::slack::api::lost_thread(&error) {
-                // The parent is gone. One new parent, then the reply under it. Not again.
-                parent_ts =
-                    fresh_parent(state, install, list_channel, thread_id, text, &hash).await?;
-                if reply.raw_mrkdwn {
+        match reply.kind {
+            ReplyKind::GroupedImages {
+                actor_key,
+                actor_name,
+            } => {
+                let stopped = send_grouped_images(
+                    state,
+                    install,
+                    list_channel,
+                    thread_id,
+                    text,
+                    &hash,
+                    &public,
+                    &mut parent_ts,
+                    &mut active_media_group,
+                    &actor_key,
+                    &actor_name,
+                    &reply.images,
+                )
+                .await?;
+                if stopped {
+                    return Ok(());
+                }
+            }
+            ReplyKind::RawMrkdwn | ReplyKind::Standard => {
+                let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
+                let send = if raw_mrkdwn {
                     super::slack::api::post_in_thread_raw_mrkdwn(
                         &install.token,
                         list_channel,
                         &parent_ts,
                         &reply.text,
                     )
-                    .await?;
+                    .await
                 } else {
                     post_reply(
                         install,
@@ -1636,18 +1745,334 @@ async fn show_in_list(
                         &reply.fallback_text,
                         &reply.images,
                     )
-                    .await?;
+                    .await
+                };
+                if let Err(error) = send {
+                    if super::slack::api::lost_thread(&error) {
+                        // The parent is gone. One new parent, then the reply under it. Not again.
+                        parent_ts =
+                            fresh_parent(state, install, list_channel, thread_id, text, &hash)
+                                .await?;
+                        if raw_mrkdwn {
+                            super::slack::api::post_in_thread_raw_mrkdwn(
+                                &install.token,
+                                list_channel,
+                                &parent_ts,
+                                &reply.text,
+                            )
+                            .await?;
+                        } else {
+                            post_reply(
+                                install,
+                                list_channel,
+                                &parent_ts,
+                                &reply.text,
+                                &reply.fallback_text,
+                                &reply.images,
+                            )
+                            .await?;
+                        }
+                    } else if posting_problem(&error.to_string()).is_some() {
+                        tracing::warn!(%error, "thread list stopped posting");
+                        return Ok(());
+                    } else {
+                        return Err(error);
+                    }
                 }
-            } else if posting_problem(&error.to_string()).is_some() {
-                tracing::warn!(%error, "thread list stopped posting");
-                return Ok(());
-            } else {
-                return Err(error);
+                clear_last_media_group(&state.pool, install.id, thread_id).await?;
+                active_media_group = None;
             }
         }
         remember_event(&state.pool, install.id, thread_id, &reply.key).await?;
     }
     Ok(())
+}
+
+/// Whether a `thread.activity` event is an image-only upload (no body text, no videos/files,
+/// at least one inline image) that should collapse into the consecutive-image reply group.
+pub(crate) fn is_image_only_upload(
+    data: &Value,
+    images: &[super::media::Image],
+    other: &str,
+) -> bool {
+    if images.is_empty() || !other.is_empty() {
+        return false;
+    }
+    let has_body = data["body"]
+        .as_str()
+        .is_some_and(|body| !body.trim().is_empty());
+    if has_body {
+        return false;
+    }
+    match data["change"].as_str().unwrap_or("") {
+        "media" => true,
+        "comment" | "" => data["about"].is_null(),
+        _ => false,
+    }
+}
+
+/// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
+/// consecutive image-only uploads from the same person.
+pub(crate) fn activity_actor(data: &Value) -> (String, String) {
+    let member_id = data["by"]["memberId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let by_name = data["by"]["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let line_name = data["line"]
+        .as_str()
+        .and_then(|line| line.split_once(" added "))
+        .map(|(prefix, _)| prefix.trim())
+        .filter(|s| !s.is_empty());
+
+    let display_name = by_name.or(line_name).unwrap_or("Someone").to_owned();
+    let actor_key = member_id
+        .or(by_name)
+        .or(line_name)
+        .unwrap_or("")
+        .chars()
+        .take(256)
+        .collect();
+    (actor_key, display_name)
+}
+
+/// Compact header for a grouped image-only Slack reply, matching Hamster's web UI grouping:
+/// `<Name> shared an image` for 1 image, `<Name> shared <N> images` for 2 or more.
+pub(crate) fn grouped_image_header(actor_name: &str, count: usize) -> String {
+    let name = fit_slack(&slack_safe(actor_name.trim()), 200);
+    let name = if name.is_empty() {
+        "Someone"
+    } else {
+        name.as_str()
+    };
+    if count == 1 {
+        format!("{name} shared an image")
+    } else {
+        format!("{name} shared {count} images")
+    }
+}
+
+/// Decision for how to deliver an image-only upload under a thread-list parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MediaGroupAction {
+    /// Edit the existing grouped Slack reply in place via `chat.update`.
+    Update {
+        ts: String,
+        header: String,
+        images: Vec<super::media::Image>,
+    },
+    /// Post a fresh Slack reply.
+    Post {
+        header: String,
+        images: Vec<super::media::Image>,
+    },
+}
+
+/// Decides whether an image-only upload from `actor_key` (`actor_name`) updates the previous
+/// grouped reply in place or starts a new reply (different person, no active group, or adding
+/// the new images would exceed Slack's 49-image / 50-block limit).
+pub(crate) fn plan_media_group_action(
+    existing: Option<&MediaGroup>,
+    actor_key: &str,
+    actor_name: &str,
+    new_images: &[super::media::Image],
+) -> MediaGroupAction {
+    if let Some(group) = existing
+        && !actor_key.is_empty()
+        && group.actor == actor_key
+        && !group.images.is_empty()
+        && group.images.len() + new_images.len() <= super::slack::MAX_GROUPED_IMAGES
+    {
+        let mut combined = Vec::with_capacity(group.images.len() + new_images.len());
+        combined.extend(group.images.iter().cloned());
+        combined.extend(new_images.iter().cloned());
+        let header = grouped_image_header(actor_name, combined.len());
+        return MediaGroupAction::Update {
+            ts: group.ts.clone(),
+            header,
+            images: combined,
+        };
+    }
+    let header = grouped_image_header(actor_name, new_images.len());
+    MediaGroupAction::Post {
+        header,
+        images: new_images.to_vec(),
+    }
+}
+
+/// Posts or updates grouped image-only replies in chunks of at most [`super::slack::MAX_GROUPED_IMAGES`].
+/// Returns `Ok(true)` if posting stopped due to a dead/archived channel.
+#[allow(clippy::too_many_arguments)]
+async fn send_grouped_images(
+    state: &AppState,
+    install: &super::Install,
+    list_channel: &str,
+    thread_id: Uuid,
+    parent_text: &str,
+    parent_hash: &str,
+    public_origin: &str,
+    parent_ts: &mut String,
+    active_media_group: &mut Option<MediaGroup>,
+    actor_key: &str,
+    actor_name: &str,
+    images: &[super::media::Image],
+) -> AppResult<bool> {
+    for chunk in images.chunks(super::slack::MAX_GROUPED_IMAGES) {
+        let action =
+            plan_media_group_action(active_media_group.as_ref(), actor_key, actor_name, chunk);
+        if let MediaGroupAction::Update { ts, header, images } = action
+            && let Some(blocks) = super::slack::grouped_image_blocks(&header, &images)
+        {
+            match super::slack::api::update_blocks(
+                &install.token,
+                list_channel,
+                &ts,
+                &header,
+                blocks,
+            )
+            .await
+            {
+                Ok(true) => {
+                    set_last_media_group(
+                        &state.pool,
+                        install.id,
+                        thread_id,
+                        &ts,
+                        actor_key,
+                        &images,
+                    )
+                    .await?;
+                    *active_media_group = Some(MediaGroup {
+                        ts,
+                        actor: actor_key.to_owned(),
+                        images,
+                    });
+                    continue;
+                }
+                Ok(false) => {
+                    tracing::info!(
+                        ts,
+                        "thread list grouped image message no longer editable; posting fresh reply"
+                    );
+                }
+                Err(error) if posting_problem(&error.to_string()).is_some() => {
+                    tracing::warn!(%error, "thread list stopped posting");
+                    return Ok(true);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        ts,
+                        "thread list grouped image chat.update failed; posting fresh reply"
+                    );
+                }
+            }
+        }
+
+        let header = grouped_image_header(actor_name, chunk.len());
+        let fallback_text = fallback_reply_text(public_origin, &header, chunk, "");
+        let posted = match post_grouped_image_reply(
+            install,
+            list_channel,
+            parent_ts,
+            &header,
+            &fallback_text,
+            chunk,
+        )
+        .await
+        {
+            Ok(posted) => posted,
+            Err(error) if super::slack::api::lost_thread(&error) => {
+                *parent_ts = fresh_parent(
+                    state,
+                    install,
+                    list_channel,
+                    thread_id,
+                    parent_text,
+                    parent_hash,
+                )
+                .await?;
+                *active_media_group = None;
+                post_grouped_image_reply(
+                    install,
+                    list_channel,
+                    parent_ts,
+                    &header,
+                    &fallback_text,
+                    chunk,
+                )
+                .await?
+            }
+            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                tracing::warn!(%error, "thread list stopped posting");
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        };
+
+        if let Some(posted_ts) = posted {
+            set_last_media_group(
+                &state.pool,
+                install.id,
+                thread_id,
+                &posted_ts,
+                actor_key,
+                chunk,
+            )
+            .await?;
+            *active_media_group = Some(MediaGroup {
+                ts: posted_ts,
+                actor: actor_key.to_owned(),
+                images: chunk.to_vec(),
+            });
+        } else {
+            clear_last_media_group(&state.pool, install.id, thread_id).await?;
+            *active_media_group = None;
+        }
+    }
+    Ok(false)
+}
+
+/// Posts a grouped image-only reply using [`super::slack::grouped_image_blocks`]. Returns
+/// `Ok(Some(ts))` when posted with image blocks, or `Ok(None)` when Slack refused the blocks
+/// and the reply fell back to plain permanent links.
+async fn post_grouped_image_reply(
+    install: &super::Install,
+    channel: &str,
+    parent_ts: &str,
+    header: &str,
+    fallback_text: &str,
+    images: &[super::media::Image],
+) -> AppResult<Option<String>> {
+    if let Some(blocks) = super::slack::grouped_image_blocks(header, images) {
+        match super::slack::api::post_in_thread_mrkdwn(
+            &install.token,
+            channel,
+            parent_ts,
+            header,
+            blocks,
+        )
+        .await
+        {
+            Ok(ts) => return Ok(Some(ts)),
+            Err(error) if super::slack::refused_blocks(&error) => {
+                tracing::warn!(%error, "thread list grouped image posted as a link");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    super::slack::api::post_in_thread_mrkdwn(
+        &install.token,
+        channel,
+        parent_ts,
+        fallback_text,
+        Vec::new(),
+    )
+    .await?;
+    Ok(None)
 }
 
 async fn post_reply(
@@ -1668,7 +2093,7 @@ async fn post_reply(
         )
         .await
         {
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
             Err(error) if super::slack::refused_blocks(&error) => {
                 tracing::warn!(%error, "thread list image posted as a link");
             }
@@ -1682,7 +2107,8 @@ async fn post_reply(
         fallback_text,
         Vec::new(),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 /// `Some` when the channel is public, archived, or the app is not in it. Posting stops.
@@ -3920,5 +4346,503 @@ pub(super) mod tests {
             transcript_line(&no_id).as_deref(),
             Some("Edwin Chow merged the change “Fix retries”")
         );
+    }
+
+    #[test]
+    fn consecutive_image_grouping_rules_and_limits() {
+        let img = |id: &str, caption: &str| super::super::media::Image {
+            url: format!("https://foundry.tryhamster.dev/m/{id}/preview/999/sig"),
+            caption: caption.to_owned(),
+        };
+        let i1 = img("11111111-1111-1111-1111-111111111111", "First screenshot");
+        let i2 = img("22222222-2222-2222-2222-222222222222", "Second screenshot");
+        let i3 = img("33333333-3333-3333-3333-333333333333", "");
+
+        // Classification: image-only uploads vs mixed media / body text / other activity.
+        assert!(is_image_only_upload(
+            &json!({"change": "media", "by": {"memberId": "u1", "name": "Edwin Chow"}}),
+            &[i1.clone()],
+            ""
+        ));
+        assert!(is_image_only_upload(
+            &json!({"change": "comment", "about": null, "body": null}),
+            &[i1.clone()],
+            ""
+        ));
+        assert!(
+            !is_image_only_upload(&json!({"change": "media"}), &[i1.clone()], "\n[Video](u)"),
+            "mixed image + video must not group as image-only"
+        );
+        assert!(
+            !is_image_only_upload(
+                &json!({"change": "comment", "about": null, "body": "Look at this"}),
+                &[i1.clone()],
+                ""
+            ),
+            "comment with body text must preserve text and not group as image-only"
+        );
+        assert!(!is_image_only_upload(&json!({"change": "media"}), &[], ""));
+        assert!(!is_image_only_upload(
+            &json!({"change": "change"}),
+            &[i1.clone()],
+            ""
+        ));
+
+        // Actor extraction and header formatting.
+        assert_eq!(
+            activity_actor(&json!({"by": {"memberId": "u1", "name": "Edwin Chow"}})),
+            ("u1".into(), "Edwin Chow".into())
+        );
+        assert_eq!(
+            activity_actor(&json!({"line": "Edwin Chow added an image to the thread: “hi”"})),
+            ("Edwin Chow".into(), "Edwin Chow".into())
+        );
+        assert_eq!(
+            activity_actor(&json!({})),
+            (String::new(), "Someone".into())
+        );
+        assert_eq!(
+            grouped_image_header("Edwin Chow", 1),
+            "Edwin Chow shared an image"
+        );
+        assert_eq!(
+            grouped_image_header("Edwin Chow", 2),
+            "Edwin Chow shared 2 images"
+        );
+        assert_eq!(
+            grouped_image_header("Edwin Chow", 3),
+            "Edwin Chow shared 3 images"
+        );
+        assert_eq!(grouped_image_header("  ", 1), "Someone shared an image");
+
+        // 1. First image -> Post.
+        assert_eq!(
+            plan_media_group_action(None, "u1", "Edwin Chow", &[i1.clone()]),
+            MediaGroupAction::Post {
+                header: "Edwin Chow shared an image".into(),
+                images: vec![i1.clone()],
+            }
+        );
+
+        // 2. Consecutive 2nd and 3rd images from same person -> Update same ts.
+        let group1 = MediaGroup {
+            ts: "200.1".into(),
+            actor: "u1".into(),
+            images: vec![i1.clone()],
+        };
+        assert_eq!(
+            plan_media_group_action(Some(&group1), "u1", "Edwin Chow", &[i2.clone()]),
+            MediaGroupAction::Update {
+                ts: "200.1".into(),
+                header: "Edwin Chow shared 2 images".into(),
+                images: vec![i1.clone(), i2.clone()],
+            }
+        );
+        let group2 = MediaGroup {
+            ts: "200.1".into(),
+            actor: "u1".into(),
+            images: vec![i1.clone(), i2.clone()],
+        };
+        assert_eq!(
+            plan_media_group_action(Some(&group2), "u1", "Edwin Chow", &[i3.clone()]),
+            MediaGroupAction::Update {
+                ts: "200.1".into(),
+                header: "Edwin Chow shared 3 images".into(),
+                images: vec![i1.clone(), i2.clone(), i3.clone()],
+            }
+        );
+
+        // 3. Different person starts a fresh reply.
+        assert_eq!(
+            plan_media_group_action(Some(&group2), "u2", "Max Tuzzolino", &[i3.clone()]),
+            MediaGroupAction::Post {
+                header: "Max Tuzzolino shared an image".into(),
+                images: vec![i3.clone()],
+            }
+        );
+
+        // 4. 49-image cap rolls over cleanly to a new reply at image 50.
+        let full_49 = MediaGroup {
+            ts: "200.1".into(),
+            actor: "u1".into(),
+            images: (0..super::super::slack::MAX_GROUPED_IMAGES)
+                .map(|n| {
+                    img(
+                        &format!("00000000-0000-0000-0000-{n:012}"),
+                        &format!("Shot {n}"),
+                    )
+                })
+                .collect(),
+        };
+        assert_eq!(
+            plan_media_group_action(Some(&full_49), "u1", "Edwin Chow", &[i3.clone()]),
+            MediaGroupAction::Post {
+                header: "Edwin Chow shared an image".into(),
+                images: vec![i3.clone()],
+            }
+        );
+
+        // 5. 48 existing + 1 new fits within the 49-image cap.
+        let almost_full = MediaGroup {
+            ts: "200.1".into(),
+            actor: "u1".into(),
+            images: full_49.images[..48].to_vec(),
+        };
+        match plan_media_group_action(Some(&almost_full), "u1", "Edwin Chow", &[i3.clone()]) {
+            MediaGroupAction::Update { ts, header, images } => {
+                assert_eq!(ts, "200.1");
+                assert_eq!(header, "Edwin Chow shared 49 images");
+                assert_eq!(images.len(), 49);
+            }
+            other => panic!("expected Update at 49 images, got {other:?}"),
+        }
+
+        // 6. Anonymous upload (empty actor_key) never groups.
+        assert_eq!(
+            plan_media_group_action(Some(&group1), "", "Someone", &[i2.clone()]),
+            MediaGroupAction::Post {
+                header: "Someone shared an image".into(),
+                images: vec![i2],
+            }
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_groups_consecutive_images() -> anyhow::Result<()> {
+        use axum::{Router, extract::Path, routing::post};
+        use std::collections::HashMap;
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(vec![]));
+        let next_ts = Arc::new(AtomicU64::new(1));
+        let fail_updates = Arc::new(AtomicBool::new(false));
+        let recorded = calls.clone();
+        let ts_counter = next_ts.clone();
+        let update_flag = fail_updates.clone();
+
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let recorded = recorded.clone();
+                let ts_counter = ts_counter.clone();
+                let update_flag = update_flag.clone();
+                async move {
+                    let fields: HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    if method == "chat.postMessage" || method == "chat.update" {
+                        recorded.lock().unwrap().push((method.clone(), fields.clone()));
+                    }
+                    let response = match method.as_str() {
+                        "conversations.info" => json!({
+                            "ok": true,
+                            "channel": {"id": "CGRP", "is_private": true, "is_archived": false, "is_member": true}
+                        }),
+                        "chat.postMessage" => {
+                            let seq = ts_counter.fetch_add(1, Ordering::SeqCst);
+                            let ts = format!("100.{seq}");
+                            let mut resp = json!({"ok": true, "channel": "CGRP", "ts": ts});
+                            if let Some(thread_ts) = fields.get("thread_ts") {
+                                resp["message"] = json!({"thread_ts": thread_ts});
+                            }
+                            resp
+                        }
+                        "chat.update" => {
+                            if update_flag.load(Ordering::SeqCst) {
+                                json!({"ok": false, "error": "message_not_found"})
+                            } else {
+                                json!({"ok": true, "channel": "CGRP", "ts": fields.get("ts").cloned().unwrap_or_default()})
+                            }
+                        }
+                        _ => json!({"ok": true}),
+                    };
+                    Json(response)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: ignored test runs isolated; restored before return.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+
+        let result = studio_db::test_util::isolated("slack_thread_list_group_images", |pool| async move {
+            let (_org, install_id) = super::super::worker::tests::install(&pool).await?;
+            let state = test_state(pool.clone()).await;
+            let install = Install {
+                id: install_id,
+                provider: Provider::Slack,
+                app_user_id: "UBOT".into(),
+                token: "xoxb-test".into(),
+                project_id: None,
+                app_version: super::super::slack::MANIFEST_VERSION_FILES,
+            };
+            let thread_id = Uuid::new_v4();
+            let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+            let parent_text = channel_parent(
+                "Group images",
+                "building",
+                &thread_link,
+                &ParentMeta {
+                    starter: Some("Edwin Chow".into()),
+                    ..Default::default()
+                },
+            );
+
+            let media_event = |entry_id: &str, member_id: &str, name: &str, media_id: &str, caption: &str| {
+                json!({
+                    "eventId": format!("evt-{entry_id}"),
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": entry_id,
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": {"memberId": member_id, "name": name},
+                        "line": format!("{name} added an image to the thread: “{caption}”"),
+                        "media": [{
+                            "id": media_id,
+                            "kind": "image",
+                            "caption": caption,
+                            "access": true,
+                            "url": format!("http://localhost/m/{media_id}/original/999/sig"),
+                            "previewUrl": format!("http://localhost/m/{media_id}/preview/999/sig"),
+                        }]
+                    }
+                })
+            };
+
+            let parse_blocks = |fields: &HashMap<String, String>| -> Vec<Value> {
+                serde_json::from_str(fields.get("blocks").expect("blocks JSON")).expect("valid blocks")
+            };
+
+            // 1. First image by Edwin -> posts parent (100.1) + 1 image reply (100.2).
+            let ev1 = media_event(
+                "e1",
+                "u-edwin",
+                "Edwin Chow",
+                "11111111-1111-1111-1111-111111111111",
+                "Long caption for image one",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev1).await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 2, "expected parent + 1st image reply: {posted:?}");
+                assert_eq!(posted[1].0, "chat.postMessage");
+                assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("100.1"));
+                assert_eq!(posted[1].1.get("text").map(String::as_str), Some("Edwin Chow shared an image"));
+                let blocks = parse_blocks(&posted[1].1);
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared an image");
+                assert_eq!(blocks[1]["alt_text"], "Long caption for image one");
+                assert!(blocks[1].get("title").is_none());
+            }
+
+            // 2. Second image by Edwin -> chat.update on 100.2 with 2 image blocks.
+            calls.lock().unwrap().clear();
+            let ev2 = media_event(
+                "e2",
+                "u-edwin",
+                "Edwin Chow",
+                "22222222-2222-2222-2222-222222222222",
+                "Long caption for image two",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev2).await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 1, "expected 1 chat.update: {posted:?}");
+                assert_eq!(posted[0].0, "chat.update");
+                assert_eq!(posted[0].1.get("ts").map(String::as_str), Some("100.2"));
+                let blocks = parse_blocks(&posted[0].1);
+                assert_eq!(blocks.len(), 3);
+                assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared 2 images");
+                assert_eq!(blocks[1]["alt_text"], "Long caption for image one");
+                assert_eq!(blocks[2]["alt_text"], "Long caption for image two");
+                assert!(blocks[1].get("title").is_none());
+                assert!(blocks[2].get("title").is_none());
+            }
+
+            // 3. Replaying ev2 is deduplicated (no Slack call, no duplicate image block).
+            calls.lock().unwrap().clear();
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev2).await?;
+            assert!(calls.lock().unwrap().is_empty(), "replayed event must not call Slack");
+
+            // 4. Third image by Edwin -> chat.update on 100.2 with 3 image blocks.
+            calls.lock().unwrap().clear();
+            let ev3 = media_event(
+                "e3",
+                "u-edwin",
+                "Edwin Chow",
+                "33333333-3333-3333-3333-333333333333",
+                "",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev3).await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 1);
+                assert_eq!(posted[0].0, "chat.update");
+                assert_eq!(posted[0].1.get("ts").map(String::as_str), Some("100.2"));
+                let blocks = parse_blocks(&posted[0].1);
+                assert_eq!(blocks.len(), 4);
+                assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared 3 images");
+                assert_eq!(blocks[3]["alt_text"], "Image");
+                assert!(blocks[3].get("title").is_none());
+            }
+
+            // 5. Intervening non-image comment clears group state.
+            calls.lock().unwrap().clear();
+            let comment = json!({
+                "eventId": "evt-c1",
+                "name": "thread.activity",
+                "data": {
+                    "entryId": "c1",
+                    "threadId": thread_id.to_string(),
+                    "change": "comment",
+                    "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                    "line": "Edwin Chow commented on the thread",
+                    "body": "Looks good now!"
+                }
+            });
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &comment).await?;
+            assert!(
+                row(&pool, install_id, thread_id).await?.expect("row").last_media_group.is_none(),
+                "non-image reply must clear last_media_group"
+            );
+
+            // 6. Next image by Edwin starts a fresh reply (100.4), not chat.update.
+            calls.lock().unwrap().clear();
+            let ev4 = media_event(
+                "e4",
+                "u-edwin",
+                "Edwin Chow",
+                "44444444-4444-4444-4444-444444444444",
+                "After comment",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev4).await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 1);
+                assert_eq!(posted[0].0, "chat.postMessage");
+                let blocks = parse_blocks(&posted[0].1);
+                assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared an image");
+            }
+
+            // 7. Different person (Max) starts a fresh reply (100.5).
+            calls.lock().unwrap().clear();
+            let ev5 = media_event(
+                "e5",
+                "u-max",
+                "Max Tuzzolino",
+                "55555555-5555-5555-5555-555555555555",
+                "Max shot 1",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev5).await?;
+            let max_ts = row(&pool, install_id, thread_id)
+                .await?
+                .expect("row")
+                .last_media_group
+                .expect("max group")
+                .ts;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 1);
+                assert_eq!(posted[0].0, "chat.postMessage");
+                let blocks = parse_blocks(&posted[0].1);
+                assert_eq!(blocks[0]["text"]["text"], "Max Tuzzolino shared an image");
+            }
+
+            // 8. chat.update error (message_not_found) falls back cleanly to chat.postMessage and records new ts.
+            fail_updates.store(true, Ordering::SeqCst);
+            calls.lock().unwrap().clear();
+            let ev6 = media_event(
+                "e6",
+                "u-max",
+                "Max Tuzzolino",
+                "66666666-6666-6666-6666-666666666666",
+                "Max shot 2",
+            );
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &ev6).await?;
+            fail_updates.store(false, Ordering::SeqCst);
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 2, "expected failed chat.update then fallback chat.postMessage: {posted:?}");
+                assert_eq!(posted[0].0, "chat.update");
+                assert_eq!(posted[0].1.get("ts").map(String::as_str), Some(max_ts.as_str()));
+                assert_eq!(posted[1].0, "chat.postMessage");
+                let blocks = parse_blocks(&posted[1].1);
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(blocks[0]["text"]["text"], "Max Tuzzolino shared an image");
+                assert_eq!(blocks[1]["alt_text"], "Max shot 2");
+            }
+            let updated_group = row(&pool, install_id, thread_id)
+                .await?
+                .expect("row")
+                .last_media_group
+                .expect("new group recorded");
+            assert_ne!(updated_group.ts, max_ts);
+            assert_eq!(updated_group.images.len(), 1);
+
+            // 9. Mixed comment with body text + image preserves text and clears group state.
+            calls.lock().unwrap().clear();
+            let mixed = json!({
+                "eventId": "evt-m1",
+                "name": "thread.activity",
+                "data": {
+                    "entryId": "m1",
+                    "threadId": thread_id.to_string(),
+                    "change": "comment",
+                    "by": {"memberId": "u-max", "name": "Max Tuzzolino"},
+                    "line": "Max Tuzzolino commented on the thread with an image",
+                    "body": "Check this detail",
+                    "media": [{
+                        "id": "77777777-7777-7777-7777-777777777777",
+                        "kind": "image",
+                        "caption": "Detail crop",
+                        "access": true,
+                        "url": "http://localhost/m/77777777-7777-7777-7777-777777777777/original/999/sig",
+                        "previewUrl": "http://localhost/m/77777777-7777-7777-7777-777777777777/preview/999/sig",
+                    }]
+                }
+            });
+            show_in_list(&state, &install, "CGRP", thread_id, None, "Group images", "building", &thread_link, &parent_text, &mixed).await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(posted.len(), 1);
+                assert_eq!(posted[0].0, "chat.postMessage");
+                let blocks = parse_blocks(&posted[0].1);
+                assert!(
+                    blocks[0]["text"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Check this detail"),
+                    "mixed comment must preserve body text"
+                );
+            }
+            assert!(
+                row(&pool, install_id, thread_id).await?.expect("row").last_media_group.is_none(),
+                "mixed comment must clear last_media_group"
+            );
+
+            Ok(())
+        })
+        .await;
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+        result
     }
 }
