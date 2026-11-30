@@ -71,33 +71,7 @@ async fn read_authorized(state: &AppState, authority: Authority<'_>) -> AppResul
     let mut latest_receipts =
         acceptance::latest_direct_receipts(state, authority.project_id, &ids).await?;
     let decidable: BTreeSet<Uuid> = if let Some(member) = &member {
-        let member_authority = &member_authority;
-        let governed: BTreeSet<Uuid> =
-            sqlx::query_scalar("SELECT id FROM resources WHERE id=ANY($1)")
-                .bind(&ids)
-                .fetch_all(&member.pool)
-                .await?
-                .into_iter()
-                .collect();
-        let checked: Vec<Option<Uuid>> =
-            futures::stream::iter(ids.iter().copied().filter(|id| governed.contains(id)))
-                .map(|id| async move {
-                    match authorize_file(member, &member_authority, id, "approve").await {
-                        Ok(()) => Ok(Some(id)),
-                        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-                        Err(error) => Err(error),
-                    }
-                })
-                .buffered(16)
-                .try_collect()
-                .await?;
-        let mut allowed: BTreeSet<Uuid> = ids
-            .iter()
-            .copied()
-            .filter(|id| !governed.contains(id))
-            .collect();
-        allowed.extend(checked.into_iter().flatten());
-        allowed
+        authorized_files(member, &member_authority, ids.clone(), "approve").await?
     } else {
         BTreeSet::new()
     };
