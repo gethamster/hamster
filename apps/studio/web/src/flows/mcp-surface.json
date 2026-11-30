@@ -4042,6 +4042,66 @@
         "findings": [],
         "otherPaths": []
       },
+      "D98": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio checks the member's read permission on the project for every Signals tab, so an admin's traces, metrics, errors, incidents and alerts load.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "an-admin-reads-every-signals-tab"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D99": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "read signals lists the project's telemetry sources and, as scopes, the sources a telemetry read can filter by: Product alone on shared Signals, all four on the instance's platform Signals.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "only-readable-sources-are-offered"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D100": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A telemetry read with a source the project's Signals do not hold is refused as invalid input with the sentence that names the rule and the sources to choose, not as a missing permission.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "another-source-says-why"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D66": {
         "moves": [
           {
