@@ -28,11 +28,14 @@ pub(crate) const CANDIDATES: usize = 8;
 const THREADS: i64 = 300;
 /// A candidate the word search keeps scores at least this much.
 const RECALL_MIN: f64 = 2.0;
-/// Without a model, a candidate overlaps when it covers this share of the idea's word weight
-/// and shares at least [`WORDS_SHARED`] words. A share, not a score, so it holds in a project
-/// with two threads as in one with three hundred.
-const WORDS_COVERAGE: f64 = 0.25;
-const WORDS_SHARED: usize = 4;
+/// Without a model, a candidate overlaps when the words they share are a large enough part of
+/// both texts (the geometric mean of the two shares, [`Recalled::mutual`]) and number at least
+/// [`WORDS_SHARED`]. Shares, not scores, so it holds in a project with two threads as in one with
+/// three hundred. Measuring both ways matters at scale: on Foundry's 205 threads (30 Nov 2026) a
+/// long, loosely related thread covered more of an idea than the two real matches did, but the
+/// idea covered under a tenth of it, against over a quarter of each real match.
+const WORDS_MUTUAL: f64 = 0.25;
+const WORDS_SHARED: usize = 5;
 /// The model's answer at which a candidate overlaps.
 const MEANING_MIN: f64 = 0.5;
 /// How much of a candidate the model reads.
@@ -94,6 +97,8 @@ pub(crate) struct Recalled {
     pub score: f64,
     /// The share of the idea's own word weight the candidate covers, 0 to 1.
     pub coverage: f64,
+    /// The share of the candidate's own word weight the idea covers, 0 to 1.
+    pub candidate_coverage: f64,
     /// Shared words, heaviest first.
     pub shared: Vec<String>,
 }
@@ -140,10 +145,16 @@ pub(crate) fn recall(idea: &str, candidates: &[Candidate]) -> Vec<Recalled> {
                 .collect();
             shared.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             let score: f64 = shared.iter().map(|(_, w)| w).sum();
+            let own: f64 = words
+                .iter()
+                .map(|w| weight.get(w).copied().unwrap_or(0.0))
+                .sum::<f64>()
+                .max(f64::EPSILON);
             (score >= RECALL_MIN).then(|| Recalled {
                 index,
                 score,
                 coverage: score / idea_weight,
+                candidate_coverage: score / own,
                 shared: shared.into_iter().map(|(w, _)| w).collect(),
             })
         })
@@ -153,9 +164,16 @@ pub(crate) fn recall(idea: &str, candidates: &[Candidate]) -> Vec<Recalled> {
     kept
 }
 
+impl Recalled {
+    /// How much the two texts are about the same words, measured both ways (0 to 1).
+    pub(crate) fn mutual(&self) -> f64 {
+        (self.coverage * self.candidate_coverage).sqrt()
+    }
+}
+
 /// Whether a recalled candidate overlaps on words alone: the stricter score used without a model.
 pub(crate) fn words_overlap(recalled: &Recalled) -> bool {
-    recalled.coverage >= WORDS_COVERAGE && recalled.shared.len() >= WORDS_SHARED
+    recalled.mutual() >= WORDS_MUTUAL && recalled.shared.len() >= WORDS_SHARED
 }
 
 fn excerpt(text: &str) -> String {
@@ -809,6 +827,36 @@ mod tests {
         assert_eq!(paused["existingThread"]["owner"]["name"], "Max Tuzzolino");
         assert!(paused["note"].as_str().unwrap().contains("separate true"));
         assert_eq!(paused_receipt(&Found::default()), None);
+    }
+
+    #[test]
+    fn the_word_fallback_measures_both_ways_as_on_foundrys_205_threads() {
+        // Measured on Foundry's 205 open threads, 30 Nov 2026, for an idea worded like the
+        // document-to-thread links work: (share of the idea, share of the candidate, words).
+        let measured = |coverage, candidate_coverage, words: usize| Recalled {
+            index: 0,
+            score: 1.0,
+            coverage,
+            candidate_coverage,
+            shared: vec!["w".into(); words],
+        };
+        // The two real threads.
+        assert!(words_overlap(&measured(0.324, 0.278, 7)), "Edwin's thread");
+        assert!(
+            words_overlap(&measured(0.304, 0.282, 6)),
+            "the knowledge-document thread"
+        );
+        // Long, loosely related threads cover more of the idea, but the idea covers little of them.
+        for loose in [
+            measured(0.363, 0.088, 8), // Refine Knowledge UX
+            measured(0.299, 0.089, 5), // Slack decisions get buttons…
+            measured(0.297, 0.078, 7), // Knowledge documents open on their current version…
+            measured(0.256, 0.074, 5), // Chief's knowledge working copy…
+        ] {
+            assert!(!words_overlap(&loose), "{loose:?}");
+        }
+        // Four shared words are not enough, however much of both they are.
+        assert!(!words_overlap(&measured(0.9, 0.9, 4)));
     }
 
     #[test]
