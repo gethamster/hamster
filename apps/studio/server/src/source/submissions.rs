@@ -566,10 +566,9 @@ pub(super) async fn detail(
     let base: String = row.get("base_sha");
     let head: String = row.get("head_sha");
     let diff = checkout
-        .run(
+        .patch(
             &["diff", "--no-ext-diff", "--no-textconv", &base, &head, "--"],
-            None,
-            None,
+            &[],
         )
         .await?;
     super::require_repository_access(&state, user.user_id, org, project, &binding, "git_read")

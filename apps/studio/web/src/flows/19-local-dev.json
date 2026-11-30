@@ -640,6 +640,61 @@
       "falsifier": "After the approval the review offers Approve and merge again or moves back to Awaiting approval, or Merged shows only after a refresh"
     },
     {
+      "id": "a-large-change-is-read-and-merged",
+      "label": "Large change merges",
+      "title": "A change of any size can be read, approved and merged",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:4",
+            "provider": "our_git",
+            "title": "Remove the bundled map tiles",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/drop-map-tiles",
+            "baseBranch": "main",
+            "headSha": "9b2e4f6a8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": true,
+            "canApprove": true,
+            "canReject": true,
+            "checks": [],
+            "state": "pending",
+            "files": [
+              {
+                "path": "vendor/maps/tiles.json",
+                "status": "modified",
+                "additions": 0,
+                "deletions": 48210
+              },
+              {
+                "path": "vendor/maps/regions.json",
+                "status": "modified",
+                "additions": 0,
+                "deletions": 21904
+              },
+              {
+                "path": "README.md",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 3
+              }
+            ],
+            "diff": "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -4,5 +4,3 @@\n Saved carts keep what a shopper chose.\n-\n-Map tiles ship in vendor/maps.\n+Map tiles now load from the map service.\ndiff --git a/vendor/maps/regions.json b/vendor/maps/regions.json\nDiff too large to show here. Read this file in your Git client.\ndiff --git a/vendor/maps/tiles.json b/vendor/maps/tiles.json\nDiff too large to show here. Read this file in your Git client."
+          }
+        }
+      ],
+      "given": "Priya's change removes a large folder, so its diff is many megabytes; it waits for approval and Lena holds Merge Git",
+      "when": "Lena or her bot reads the change, then approves it at its head over MCP or with Approve and merge",
+      "then": "the review lists every changed file with its counts and shows the diffs that fit; each file whose diff does not fit says \"Diff too large to show here\". Approving merges Priya's exact head into main like any other change",
+      "falsifier": "Reading or approving the change fails because its diff is large, or a file is missing from the list"
+    },
+    {
       "id": "the-review-loads-after-main-moves",
       "label": "Review after main",
       "title": "The review loads after main moves and says whether the change still merges",
@@ -2464,6 +2519,91 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 2f853440"
+        }
+      },
+      {
+        "step": "a-large-change-is-read-and-merged",
+        "title": "A change whose diff is 4.3 MB is read with every file, approved over MCP and merged",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:68d21b7a-aa46-8e42-9710-cd7729822743",
+              "provider": "our_git",
+              "title": "Remove the bundled map tiles",
+              "repositoryId": "2c582091-8214-4fa4-abae-79e14da26530",
+              "repository": "carts",
+              "branch": "priya/drop-map-tiles",
+              "baseBranch": "main",
+              "headSha": "4764d0d8e75d",
+              "author": "Local founder",
+              "blockers": [],
+              "checks": [],
+              "canReview": true,
+              "canApprove": true,
+              "canReject": true,
+              "state": "pending",
+              "files": [
+                {
+                  "path": "README.md",
+                  "status": "modified",
+                  "additions": 1,
+                  "deletions": 1
+                },
+                {
+                  "path": "vendor/maps/labels.json",
+                  "status": "modified",
+                  "additions": 0,
+                  "deletions": 9000
+                },
+                {
+                  "path": "vendor/maps/regions.json",
+                  "status": "modified",
+                  "additions": 0,
+                  "deletions": 18000
+                },
+                {
+                  "path": "vendor/maps/tiles.json",
+                  "status": "modified",
+                  "additions": 0,
+                  "deletions": 40000
+                }
+              ],
+              "diff": "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n Saved carts keep what a shopper chose.\n \n-Map tiles ship in vendor/maps.\n+Map tiles now load from the map service.\ndiff --git a/vendor/maps/regions.json b/vendor/maps/regions.json\nDiff too large to show here. Read this file in your Git client.\ndiff --git a/vendor/maps/tiles.json b/vendor/maps/tiles.json\nDiff too large to show here. Read this file in your Git client."
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:68d21b7a-aa46-8e42-9710-cd7729822743",
+              "provider": "our_git",
+              "title": "Remove the bundled map tiles",
+              "repositoryId": "2c582091-8214-4fa4-abae-79e14da26530",
+              "repository": "carts",
+              "branch": "priya/drop-map-tiles",
+              "baseBranch": "main",
+              "headSha": "4764d0d8e75d",
+              "author": "Local founder",
+              "blockers": [],
+              "checks": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "state": "merged",
+              "mergeSha": "59bade329938"
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (no sandboxes) with a thread seeded in the slot database and an Our Git repository holding 4 MB of bundled map data; over the MCP the founder raised a pushed branch that deletes that folder, a 4.3 MB diff",
+        "when": "the founder reads the change over MCP and in Releases › Changes, then approves it at its head over MCP",
+        "then": "the read listed all four files with their counts and returned 0.58 MB of diff: the README and the smallest data file in full, the two larger files each marked \"Diff too large to show here. Read this file in your Git client.\"; Studio showed that sentence for them in light, dark and phone width. Approval returned approved and the change read merged at its merge commit within seconds, with main holding only the README. Before the fix the read and the approval both failed with \"Source review exceeds 1 MiB\"",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and in Studio on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes. A review already open in Studio kept showing Approve and merge after the approval made over MCP until it was reloaded; that is the existing review refresh, not part of this change. The build is c55a2d2c with the review's plain-sentence note for a too-large file on top.",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system c55a2d2c"
         }
       },
       {

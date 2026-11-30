@@ -12142,6 +12142,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D103": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A change whose diff is too large to show is still read with every changed file and its counts, each file that does not fit marked as too large to show here, and approving it merges its exact head like any other change.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-large-change-is-read-and-merged"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D41": {
         "moves": [
           {
