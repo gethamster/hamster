@@ -357,16 +357,26 @@ lists documents in `published`, put each on the thread with
        prompts):* targeted unit or integration tests are enough. Put the exact command and
        pass summary (plus a small before→after snippet if an output or contract changed) in
        the change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
-     - *Crosses a runtime boundary* (DB/migrations, auth/permissions, HTTP/MCP routes,
-       Slack/webhooks, background jobs/sync): live-validate against the running local
-       stack and show the observed live effect — a downstream surface screenshot if
-       visible (web UI, Slack message, MCP client, Signals trace), otherwise the real
-       before→after response, DB state/query plan, or event payload in a change comment
-       (and a Result note on the thread for heavy runs). A basic self-contained HTML
-       surface mockup captured to PNG is great for illustrating before/after layout, copy,
-       or message-format changes (such as Slack thread replies, parent cards, or MCP client
-       cards) without booting the full stack, but it complements — and never replaces — a
-       live check across a runtime boundary or requested proof from a real external client.
+     - *Crosses a runtime boundary* (HTTP/MCP routes, auth/permissions, logging/stdout
+       format, DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync):
+       **non-negotiable before raising** — boot the compiled binary or local stack (e.g.
+       scratch Postgres, Docker, `cargo dev`, or a check fixture), exercise the real
+       changed path (real HTTP/MCP/DB/proxy calls), and include the real observed output
+       (captured JSON log lines, HTTP response headers/body, DB query/state, live proxy
+       output, or a downstream surface screenshot) on the thread/change before raising.
+       - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
+         already running", or "unit tests already cover this" do **not** excuse skipping
+         the live check.
+       - **Legitimately blocked:** only an external dependency that genuinely cannot be
+         reached or simulated locally (e.g. live GKE Cloud Logging ingestion, production
+         Stripe/Zitadel cluster secrets, external third-party SaaS callbacks). Even then,
+         live-check the local half first (compiled binary stdout, local DB tests,
+         container/proxy config check) and note only the truly unreachable external
+         boundary under `Not checked here:`.
+       - A basic self-contained HTML surface mockup captured to PNG is great for
+         illustrating before/after layout, copy, or message-format changes without booting
+         the full stack, but it complements — and never replaces — a live check across a
+         runtime boundary or requested proof from a real external client.
    - **Skill, agent-instruction, or onboarding-prompt changes** (`SKILL.md`,
      `references/*.md`, agent prompts, or agent-facing MCP/onboarding guides such as
      `start.md`, `connect.signIn`, or ontology/tool guidance): **run a before-and-after
@@ -379,10 +389,10 @@ lists documents in `published`, put each on the thread with
      raising the change — even if a text edit shows no behavioral delta, record what the
      eval showed. If running multiple agents is blocked in the environment, state
      explicitly which agents ran, which were blocked, and why.
-   - **Never screenshot test runner output.** Keep test output as text. If a live check
-     is blocked (missing credentials or an unavailable external service), state
-     explicitly what was not live-checked and why instead of substituting unit-test
-     screenshots.
+   - **Never screenshot test runner output.** Keep test output as text. Only when an
+     external boundary genuinely cannot be reached or simulated locally (and after
+     live-checking the local half), state explicitly what was not live-checked and why
+     under `Not checked here:` instead of substituting unit-test screenshots.
    Run `npm run build` in apps/studio/web before you raise a change that touches that directory. `node --test` does not replace this build.
 4. **Save any lessons** still marked unsaved.
 5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
