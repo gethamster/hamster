@@ -3842,6 +3842,106 @@
         "findings": [],
         "otherPaths": []
       },
+      "D92": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The coding agent runs the overlap check with the idea before any code, and the instance names each thread on the same idea by meaning, with its owner, state and sessions.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "check-for-overlapping-work"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D93": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief's thread open finds the idea on an open thread, opens nothing and names that thread to join; a new thread opens only when the person says the work is separate.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "chief-names-the-thread-to-join"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D94": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The first time two threads overlap, each thread records one line naming the other, addressed to both owners and their sessions.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "both-owners-hear-of-an-overlap"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D95": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The kit's pre-edit hook refuses a code edit until the session joined a thread or marked the work small, in Claude Code, Codex, Cursor and Antigravity.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "edits-wait-for-a-join"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D96": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A session's join is its own line on the thread at once, and followers hear of it then.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-join-shows-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D88": {
         "moves": [
           {
