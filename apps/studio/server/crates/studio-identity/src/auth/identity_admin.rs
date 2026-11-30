@@ -330,22 +330,72 @@ async fn invite(
     Path(org): Path<Uuid>,
     Json(i): Json<Invite>,
 ) -> AppResult<Json<Value>> {
-    // A join link admits only the invited account, so it is authorized as
-    // `invite_by_email_as` authorizes it, with no recent sign-in. A private link carries a
-    // password code, so it needs the installation admin's own recent sign-in.
-    let z = authorize_actor(&s, u.user_id, org).await?;
-    let email = invited_address(i.email.as_deref())?;
-    let name = super::identity::member_name(i.name.as_deref(), email);
-    match invite_by_email_as(&s, u.user_id, org, email, name).await? {
-        Invitation::Created(invited) => Ok(Json(invited)),
-        Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
-            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
-        )),
-        Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => Err(
-            AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()),
-        ),
-        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
+    studio_core::onboarding::record_actor(Some(u.user_id), Some(org));
+    let result = async {
+        // A join link admits only the invited account, so it is authorized as
+        // `invite_by_email_as` authorizes it, with no recent sign-in. A private link carries a
+        // password code, so it needs the installation admin's own recent sign-in.
+        let z = authorize_actor(&s, u.user_id, org).await?;
+        let email = invited_address(i.email.as_deref())?;
+        let name = super::identity::member_name(i.name.as_deref(), email);
+        match invite_by_email_as(&s, u.user_id, org, email, name).await? {
+            Invitation::Created(invited) => Ok(Json(invited)),
+            Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
+                super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
+            )),
+            Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => Err(
+                AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()),
+            ),
+            Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
+        }
     }
+    .await;
+    match &result {
+        Ok(_) => {
+            tracing::info!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.invite",
+                channel = "browser",
+                action = "created",
+                org_id = %org,
+                inviter_id = %u.user_id,
+                user_id = %u.user_id,
+                outcome = "ok",
+                "teammate invitation created"
+            );
+        }
+        Err(error) => {
+            let (outcome, error_code) = studio_core::onboarding::classify_error(error);
+            if outcome == "error" {
+                tracing::error!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.invite",
+                    channel = "browser",
+                    action = "created",
+                    org_id = %org,
+                    inviter_id = %u.user_id,
+                    user_id = %u.user_id,
+                    outcome,
+                    error_code,
+                    "teammate invitation failed"
+                );
+            } else {
+                tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.invite",
+                    channel = "browser",
+                    action = "created",
+                    org_id = %org,
+                    inviter_id = %u.user_id,
+                    user_id = %u.user_id,
+                    outcome,
+                    error_code,
+                    "teammate invitation rejected"
+                );
+            }
+        }
+    }
+    result
 }
 /// What a workspace admin who is not the installation administrator reads when the instance
 /// sends no email and the address has no account.

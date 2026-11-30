@@ -8,6 +8,7 @@ import { SettingsRow, SettingsSection, SettingsActions } from './components/Sett
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
 import { ProjectPicker } from './components/ProjectPicker';
@@ -258,11 +259,13 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     void act(async () => { await flow; });
   };
   const resume = () => {
+    sendOnboardingEvent('slack_setup_started', { orgId });
     const flow = authorizeInPopup(resumeChatApp(orgId, 'slack').then(({ authorizeUrl }) => authorizeUrl), () => { void load(); });
     void act(async () => { await flow; }, 'slack:resume');
   };
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    sendOnboardingEvent('slack_setup_started', { orgId });
     const values = new FormData(event.currentTarget);
     void act(async () => {
       const saved = await connectChat<{ manifest: unknown }>(orgId, 'slack', {

@@ -7,6 +7,7 @@ import { Separator } from '../components/ui/separator';
 import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
+import { sendOnboardingEvent } from '../onboarding-beacon';
 
 /** The server's sentences for a join link it will not take, for the redirected sign-ins. */
 const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
@@ -131,6 +132,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   const [passkeyPending, setPasskeyPending] = useState(false);
   const alive = useRef(true), operating = useRef(false), navigating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const authRequest = new URLSearchParams(window.location.search).get('authRequest');
+  useEffect(() => { sendOnboardingEvent('login_viewed'); }, []);
   useEffect(() => { if (screen === 'setup' || recovery) void readPasswordPolicy(); }, [screen, recovery]);
   async function reload() {
     setLoading(true);

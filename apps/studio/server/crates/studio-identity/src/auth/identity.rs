@@ -325,6 +325,69 @@ fn invite_password_failure(status: Option<u16>) -> AppError {
 }
 
 /// What the identity service's refusal of a `kind` request means for its caller.
+fn zitadel_rejection_code(bytes: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.contains("COMMAND-3nJ4t") || text.contains("has not set a password") {
+        Some("no_password_set")
+    } else if text.contains("COMMAND-eeR2e") || text.contains("User ID missing") {
+        Some("user_not_found")
+    } else if text.contains("EMAIL_NOT_VERIFIED") || text.contains("email is not verified") {
+        Some("unverified_email")
+    } else if text.contains("WebAuthN") || text.contains("passkey") {
+        Some("passkey_failed")
+    } else if text.contains("CredentialsCheckError") {
+        Some("invalid_credentials")
+    } else {
+        None
+    }
+}
+
+fn log_auth_event<T>(method: &'static str, result: &AppResult<T>) {
+    match result {
+        Ok(_) => {
+            tracing::info!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.auth_login",
+                channel = "browser",
+                method,
+                outcome = "ok",
+                "auth step succeeded"
+            );
+        }
+        Err(error) => {
+            let (outcome, base_code) = studio_core::onboarding::classify_error(error);
+            let error_code = match (method, error) {
+                ("password", AppError::Invalid(msg)) if msg.contains("incorrect") => {
+                    "invalid_credentials"
+                }
+                ("passkey_begin" | "passkey_finish", AppError::Invalid(_)) => "passkey_failed",
+                _ => base_code,
+            };
+            if outcome == "error" {
+                tracing::error!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.auth_login",
+                    channel = "browser",
+                    method,
+                    outcome,
+                    error_code,
+                    "auth step failed"
+                );
+            } else {
+                tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.auth_login",
+                    channel = "browser",
+                    method,
+                    outcome,
+                    error_code,
+                    "auth step rejected"
+                );
+            }
+        }
+    }
+}
+
 fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
     use IdentityRequestKind as Kind;
     match (kind, status) {
@@ -963,6 +1026,11 @@ impl ZitadelClient {
                 .bearer_auth(self.service_token().await?)
                 .header("x-zitadel-orgid", &self.config.org_id);
         }
+        if let Some(ctx) = studio_core::onboarding::current() {
+            req = req
+                .header("x-request-id", &ctx.request_id)
+                .header("traceparent", &ctx.traceparent);
+        }
         if let Some(b) = body {
             req = req.json(&b);
         }
@@ -983,6 +1051,18 @@ impl ZitadelClient {
         }
         if !status.is_success() {
             use IdentityRequestKind as Kind;
+            if let Some(code) = zitadel_rejection_code(&bytes) {
+                tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.auth_login",
+                    channel = "browser",
+                    stage = "identity_provider",
+                    status = status.as_u16(),
+                    outcome = "rejected",
+                    error_code = code,
+                    "identity provider rejected auth request"
+                );
+            }
             if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
                 return Err(AppError::AuthenticatorCode);
             }
@@ -1093,14 +1173,20 @@ impl ZitadelClient {
         audience: &str,
     ) -> AppResult<(String, u64)> {
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
-        let response = self
+        let mut req = self
             .client
             .post(format!("{}/oauth/v2/token", self.config.api_url))
             .header(
                 "Host",
                 &issuer[url::Position::BeforeHost..url::Position::AfterPort],
             )
-            .basic_auth(client, Some(secret))
+            .basic_auth(client, Some(secret));
+        if let Some(ctx) = studio_core::onboarding::current() {
+            req = req
+                .header("x-request-id", &ctx.request_id)
+                .header("traceparent", &ctx.traceparent);
+        }
+        let response = req
             .form(&[
                 (
                     "grant_type",
@@ -1441,20 +1527,29 @@ async fn password_login(
     h: HeaderMap,
     Json(i): Json<LoginInput>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
+    let result = password_login_inner(&s, &h, i).await;
+    log_auth_event("password", &result);
+    result
+}
+async fn password_login_inner(
+    s: &AppState,
+    h: &HeaderMap,
+    i: LoginInput,
+) -> AppResult<Response> {
+    preauth(s, h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
         return Err(AppError::Invalid(
             "The email or password is too long. Enter a shorter one.".into(),
         ));
     }
     let return_path = signin::return_path(i.return_path.as_deref())?;
-    let z = ZitadelClient::for_state(&s)?;
+    let z = ZitadelClient::for_state(s)?;
     let v = z
         .authenticate_password(&email_address(&i.login_name)?, &i.password)
         .await?;
     signin::response(
         complete_at(
-            &s,
+            s,
             &z,
             value_string(&v, "/sessionId")?,
             value_string(&v, "/sessionToken")?,
@@ -1479,9 +1574,14 @@ async fn signup(
     h: HeaderMap,
     Json(i): Json<SignupInput>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
-    let z = ZitadelClient::for_state(&s)?;
-    register(&s, &z, i).await
+    let result = async {
+        preauth(&s, &h, &i.login_token)?;
+        let z = ZitadelClient::for_state(&s)?;
+        register(&s, &z, i).await
+    }
+    .await;
+    log_auth_event("signup", &result);
+    result
 }
 fn email_address(value: &str) -> AppResult<String> {
     let value = value.trim();
@@ -1587,9 +1687,18 @@ async fn passkey_begin(
     h: HeaderMap,
     Json(i): Json<PasskeyBegin>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
+    let result = passkey_begin_inner(&s, &h, i).await;
+    log_auth_event("passkey_begin", &result);
+    result
+}
+async fn passkey_begin_inner(
+    s: &AppState,
+    h: &HeaderMap,
+    i: PasskeyBegin,
+) -> AppResult<Response> {
+    preauth(s, h, &i.login_token)?;
     let return_path = signin::return_path(i.return_path.as_deref())?;
-    let z = ZitadelClient::for_state(&s)?;
+    let z = ZitadelClient::for_state(s)?;
     let checks = match (i.user_id.as_deref(), i.login_name.as_deref()) {
         (Some(id), None) => {
             segment(id)?;
@@ -1633,14 +1742,23 @@ async fn passkey_finish(
     h: HeaderMap,
     Json(i): Json<PasskeyFinish>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
-    let z = ZitadelClient::for_state(&s)?;
+    let result = passkey_finish_inner(&s, &h, i).await;
+    log_auth_event("passkey_finish", &result);
+    result
+}
+async fn passkey_finish_inner(
+    s: &AppState,
+    h: &HeaderMap,
+    i: PasskeyFinish,
+) -> AppResult<Response> {
+    preauth(s, h, &i.login_token)?;
+    let z = ZitadelClient::for_state(s)?;
     let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = flow.get("provider_session_id");
     let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     signin::response(
         complete_at(
-            &s,
+            s,
             &z,
             &id,
             value_string(&v, "/sessionToken")?,
@@ -1987,6 +2105,7 @@ async fn complete_at(
         expires - chrono::Utc::now().timestamp(),
     )?;
     tx.commit().await?;
+    studio_core::onboarding::record_actor(Some(user), None);
     Ok(r)
 }
 /// Admits `user` to the invitation's organization and answers whether they are an active
@@ -2016,6 +2135,17 @@ async fn admit_invited(
         .bind(user)
         .execute(&mut *tx)
         .await?;
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.invite",
+        channel = "browser",
+        action = "accepted",
+        org_id = %org,
+        inviter_id = %sender,
+        user_id = %user,
+        outcome = "ok",
+        "teammate invitation accepted"
+    );
     s.authz.grant_invited_member_in_tx(tx, org, user).await?;
     let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
     Ok(sqlx::query_scalar(active)
@@ -2393,6 +2523,15 @@ async fn provider_callback(
     Query(i): Query<ProviderCallback>,
 ) -> AppResult<Response> {
     let Ok(binding) = cookie(&h, &cookie_name(&s, "login")) else {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.auth_login",
+            channel = "browser",
+            method = "provider",
+            outcome = "rejected",
+            error_code = "expired_auth_request",
+            "provider callback rejected: missing login cookie"
+        );
         return signin::failure(None, "expired");
     };
     let return_path = sqlx::query_scalar::<_, Option<String>>(
@@ -2405,7 +2544,17 @@ async fn provider_callback(
     .flatten();
     let cancelled = i.error.is_some();
     match provider_callback_inner(&s, h, i).await {
-        Ok(response) => Ok(response),
+        Ok(response) => {
+            tracing::info!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.auth_login",
+                channel = "browser",
+                method = "provider",
+                outcome = "ok",
+                "provider sign-in succeeded"
+            );
+            Ok(response)
+        }
         Err(error) => {
             tracing::warn!(%error, "Provider sign-in did not finish");
             let code = if cancelled && !matches!(error, AppError::LoginExpired) {
@@ -2413,6 +2562,15 @@ async fn provider_callback(
             } else {
                 signin::error_code(&error)
             };
+            tracing::warn!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.auth_login",
+                channel = "browser",
+                method = "provider",
+                outcome = "rejected",
+                error_code = code,
+                "provider sign-in did not finish"
+            );
             signin::failure(return_path.as_deref(), code)
         }
     }
@@ -2622,13 +2780,22 @@ async fn mfa_finish(
     h: HeaderMap,
     Json(i): Json<MfaFinish>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
+    let result = mfa_finish_inner(&s, &h, i).await;
+    log_auth_event("mfa_finish", &result);
+    result
+}
+async fn mfa_finish_inner(
+    s: &AppState,
+    h: &HeaderMap,
+    i: MfaFinish,
+) -> AppResult<Response> {
+    preauth(s, h, &i.login_token)?;
     if i.code.len() != 6 || !i.code.bytes().all(|b| b.is_ascii_digit()) {
         return Err(AppError::Invalid(
             "Enter the six-digit authenticator code.".into(),
         ));
     }
-    let z = ZitadelClient::for_state(&s)?;
+    let z = ZitadelClient::for_state(s)?;
     let row=sqlx::query("SELECT * FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now()").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = row.get("provider_session_id");
     if i.enroll {
@@ -2655,7 +2822,7 @@ async fn mfa_finish(
         .await?;
     signin::response(
         complete_at(
-            &s,
+            s,
             &z,
             &id,
             value_string(&v, "/sessionToken")?,
@@ -2678,14 +2845,19 @@ async fn recovery_start(
     h: HeaderMap,
     Json(i): Json<RecoveryStart>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
-    let z = ZitadelClient::for_state(&s)?;
-    z.request_password_reset(&i.login_name, &s.config.public_origin)
-        .await?;
-    Ok(response(
-        StatusCode::OK,
-        json!({"message":"Check your email."}),
-    ))
+    let result = async {
+        preauth(&s, &h, &i.login_token)?;
+        let z = ZitadelClient::for_state(&s)?;
+        z.request_password_reset(&i.login_name, &s.config.public_origin)
+            .await?;
+        Ok(response(
+            StatusCode::OK,
+            json!({"message":"Check your email."}),
+        ))
+    }
+    .await;
+    log_auth_event("recovery_start", &result);
+    result
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2792,8 +2964,35 @@ async fn recovery_finish(
     h: HeaderMap,
     Json(i): Json<RecoveryFinish>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
-    let z = ZitadelClient::for_state(&s)?;
+    let is_invite = i.invite;
+    let method = if is_invite {
+        "invite_accept"
+    } else {
+        "recovery_finish"
+    };
+    let result = recovery_finish_inner(&s, &h, i).await;
+    log_auth_event(method, &result);
+    if is_invite && let Err(error) = &result {
+        let (outcome, error_code) = studio_core::onboarding::classify_error(error);
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.invite",
+            channel = "browser",
+            action = "rejected",
+            outcome,
+            error_code,
+            "invite acceptance rejected"
+        );
+    }
+    result
+}
+async fn recovery_finish_inner(
+    s: &AppState,
+    h: &HeaderMap,
+    i: RecoveryFinish,
+) -> AppResult<Response> {
+    preauth(s, h, &i.login_token)?;
+    let z = ZitadelClient::for_state(s)?;
     let id = segment(&i.subject)?;
     if i.invite {
         // Studio mails every invite code for an invitation of its own; once that invitation
@@ -2825,7 +3024,7 @@ async fn recovery_finish(
     // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
     // as an agent's approval, holds a pending destination; it returns there once.
     let result = complete_at(
-        &s,
+        s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
@@ -2834,7 +3033,7 @@ async fn recovery_finish(
         Destination::Pending,
     )
     .await;
-    if let Err(error) = audit_recovery(&s, &z, &i.subject, result.is_ok()).await {
+    if let Err(error) = audit_recovery(s, &z, &i.subject, result.is_ok()).await {
         tracing::warn!(%error, "Audit entry for a completed recovery not written");
     }
     signin::response(result)
@@ -2877,24 +3076,29 @@ async fn mfa_enroll(
     h: HeaderMap,
     Json(i): Json<MfaEnroll>,
 ) -> AppResult<Response> {
-    preauth(&s, &h, &i.login_token)?;
-    let z = ZitadelClient::for_state(&s)?;
-    let id:Option<String>=sqlx::query_scalar("SELECT provider_session_id FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now()").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?;
-    let session = z.get_session(&id.ok_or(AppError::LoginExpired)?).await?;
-    let sub = value_string(&session, "/session/factors/user/id")?;
-    if session.pointer("/session/factors/password").is_none()
-        && session.pointer("/session/factors/intent").is_none()
-    {
-        return Err(AppError::Unauthorized);
+    let result = async {
+        preauth(&s, &h, &i.login_token)?;
+        let z = ZitadelClient::for_state(&s)?;
+        let id:Option<String>=sqlx::query_scalar("SELECT provider_session_id FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now()").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?;
+        let session = z.get_session(&id.ok_or(AppError::LoginExpired)?).await?;
+        let sub = value_string(&session, "/session/factors/user/id")?;
+        if session.pointer("/session/factors/password").is_none()
+            && session.pointer("/session/factors/intent").is_none()
+        {
+            return Err(AppError::Unauthorized);
+        }
+        let result = z
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/users/{}/totp", segment(sub)?),
+                Some(json!({})),
+            )
+            .await?;
+        Ok(response(StatusCode::OK, result))
     }
-    let result = z
-        .request(
-            HttpMethod::POST,
-            &format!("/v2/users/{}/totp", segment(sub)?),
-            Some(json!({})),
-        )
-        .await?;
-    Ok(response(StatusCode::OK, result))
+    .await;
+    log_auth_event("mfa_enroll", &result);
+    result
 }
 
 #[cfg(test)]

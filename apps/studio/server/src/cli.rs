@@ -7,7 +7,6 @@ use system_service_lifecycle::{
     listener,
     shutdown::{self, Shutdown},
 };
-use tracing_subscriber::{EnvFilter, prelude::*};
 
 /// Log target of the events below, kept as it was when they lived in the `studio` binary,
 /// so log filters and error telemetry operations do not change.
@@ -23,18 +22,7 @@ const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | tr
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
     crate::platform_telemetry::resolve_source_revision();
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                // `system_identity` says why an identity call failed; `studio` does not match it.
-                EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
-            }),
-        ))
-        .with(
-            crate::platform_telemetry::ErrorLayer
-                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
-        )
-        .init();
+    crate::logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()

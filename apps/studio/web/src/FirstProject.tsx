@@ -1,7 +1,8 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { post } from './api';
 import { userMessage } from './api-errors.mjs';
 import { useAuth } from './auth/AuthBoundary';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { Field, formClass } from './admin/AdminControls';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
@@ -15,6 +16,10 @@ export function FirstProject({ orgId, onCreated }: { orgId: string; onCreated: (
   const [error, setError] = useState('');
   const created = useRef<string | null>(null);
   const canCreate = session.organizations.some(org => org.id === orgId && org.canManageOrganization);
+
+  useEffect(() => {
+    sendOnboardingEvent(canCreate ? 'first_project_viewed' : 'first_project_non_admin_blocked', { orgId });
+  }, [canCreate, orgId]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

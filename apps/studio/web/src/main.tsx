@@ -8,8 +8,10 @@ import { AgentConsent } from './AgentConsent'
 import { GitDevice } from './GitDevice'
 import { migrateBrowserStorage } from './storage-migration.mjs'
 import { finishAuthorizationPopup } from './authorization-window.mjs'
+import { installClientErrorBeacon } from './onboarding-beacon'
 import './index.css'
 import './workflow.css'
+installClientErrorBeacon()
 let storageReady = true
 const consent = window.location.pathname === '/agent-consent'
 const gitDevice = window.location.pathname === '/git-device'

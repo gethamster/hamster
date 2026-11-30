@@ -65,6 +65,18 @@ pub(super) async fn page(
     };
     if projects.is_empty() && creatable.is_empty() {
         const NO_PROJECT: &str = "You aren't in a project yet. An admin of this instance has to add you to one before you can connect an agent.";
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "consent_view",
+            channel = "browser",
+            user_id = %user.user_id,
+            client_id = %client.client_id,
+            client_name = %client.name,
+            outcome = "rejected",
+            error_code = "no_accessible_project",
+            "MCP OAuth consent blocked: user has no accessible project"
+        );
         if metadata {
             return Ok((StatusCode::FORBIDDEN, Json(json!({"error":NO_PROJECT}))).into_response());
         }

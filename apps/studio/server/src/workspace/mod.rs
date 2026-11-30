@@ -350,6 +350,17 @@ pub(crate) async fn create_thread_in_tx(
         &json!({"id":id}),
     )
     .await?;
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.first_work",
+        work_kind = "thread_created",
+        user_id = %actor,
+        org_id = %input.org_id,
+        project_id = input.project_id.map(|p| p.to_string()).unwrap_or_default(),
+        thread_id = %id,
+        outcome = "ok",
+        "thread created"
+    );
     Ok(id)
 }
 

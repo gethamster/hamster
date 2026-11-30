@@ -11,6 +11,7 @@ pub mod http;
 pub mod model_access_config;
 pub mod model_access_vertex_config;
 pub mod notification_levels;
+pub mod onboarding;
 pub mod operation_ids;
 pub mod project_bindings;
 pub mod turn_failure;

@@ -4,6 +4,7 @@ import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { CopyValue } from './components/CopyValue';
+import { sendOnboardingEvent } from './onboarding-beacon';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
@@ -93,6 +94,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
 
   useEffect(() => {
     mounted.current = true;
+    sendOnboardingEvent('agent_connections_opened', { orgId });
     const controller = new AbortController();
     const load = singleFlight(async () => {
       try {
@@ -253,7 +255,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     </button>;
   }
   const tokenBlock = access && <fieldset aria-label="New access token" className="m-0 grid min-w-0 grid-cols-1 gap-3 border-0 p-0">
-    <SettingsRow label="Token" control={<CopyValue key={access.token} value={access.token} label="Token" secret disabled={busy} toastId="agents:copy-token" />} />
+    <SettingsRow label="Token" control={<CopyValue key={access.token} value={access.token} label="Token" secret disabled={busy} toastId="agents:copy-token" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} />
     <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
     <div className="grid gap-2">
       <p>In your agent, add a remote MCP server. Use these values:</p>
@@ -276,7 +278,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {!data && tokenBlock}
     {data && <>
       {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
-        <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" />} /></DividedList>
+        <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} /></DividedList>
         {adding && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
           {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>

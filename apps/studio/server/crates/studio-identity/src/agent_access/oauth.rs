@@ -114,8 +114,37 @@ pub(super) async fn authorize(
     user: CurrentUser,
     Json(input): Json<Consent>,
 ) -> AppResult<Json<Value>> {
-    let client = input.request.validate(&state).await?;
+    let client = match input.request.validate(&state).await {
+        Ok(client) => client,
+        Err(error) => {
+            let (outcome, error_code) = studio_core::onboarding::classify_error(&error);
+            tracing::warn!(
+                target: studio_core::onboarding::LOG_TARGET,
+                event = "onboarding.mcp_oauth",
+                stage = "authorize",
+                channel = "browser",
+                user_id = %user.user_id,
+                client_id = %input.request.client_id,
+                outcome,
+                error_code,
+                "MCP OAuth authorize validation rejected"
+            );
+            return Err(error);
+        }
+    };
     if !input.approve {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "authorize",
+            channel = "browser",
+            user_id = %user.user_id,
+            client_id = %client.client_id,
+            client_name = %client.name,
+            outcome = "rejected",
+            error_code = "access_denied",
+            "MCP OAuth consent denied by user"
+        );
         return Ok(Json(
             json!({"redirectUrl":input.request.redirect(state.config.origin(),"error","access_denied")?}),
         ));
@@ -127,6 +156,7 @@ pub(super) async fn authorize(
         .project_id
         .ok_or_else(|| AppError::Invalid("Choose a project.".into()))?;
     let org_id = project(&state, user.user_id, project_id).await?;
+    studio_core::onboarding::record_actor(Some(user.user_id), Some(org_id));
     let grant = Grant {
         id: Uuid::new_v4(),
         actor_id: user.user_id,
@@ -155,6 +185,22 @@ pub(super) async fn authorize(
         .bind(hash(&code)).bind(grant.id).bind(&client.client_id).bind(&input.request.redirect_uri)
         .bind(state.config.agent_mcp_url()).bind(&input.request.code_challenge).execute(&mut *tx).await?;
     tx.commit().await?;
+    if let Some(osid) = studio_core::onboarding::current_session_id() {
+        studio_core::onboarding::link_oauth_grant(grant.id, &client.client_id, &client.name, &osid);
+    }
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.mcp_oauth",
+        stage = "authorize",
+        channel = "browser",
+        user_id = %grant.actor_id,
+        org_id = %grant.org_id,
+        project_id = %grant.project_id,
+        client_id = %client.client_id,
+        client_name = %client.name,
+        outcome = "ok",
+        "MCP OAuth consent granted"
+    );
     Ok(Json(
         json!({"redirectUrl":input.request.redirect(state.config.origin(),"code",&code)?}),
     ))
@@ -186,6 +232,16 @@ pub(super) async fn token(
         return git_device::token(&state, &input.client_id, &input.device_code).await;
     }
     if input.grant_type != "authorization_code" {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            outcome = "rejected",
+            error_code = "unsupported_grant_type",
+            "MCP OAuth token exchange rejected"
+        );
         return Ok(oauth_error("unsupported_grant_type"));
     }
     if input.client_id == registration::GIT_CLIENT_ID {
@@ -195,7 +251,19 @@ pub(super) async fn token(
         Err(AppError::Invalid(_)) => None,
         found => found?,
     };
+    let client_name = client.as_ref().map(|c| c.name.clone()).unwrap_or_default();
     if client.is_none_or(|c| !c.allows_redirect(&input.redirect_uri)) {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            client_name = %client_name,
+            outcome = "rejected",
+            error_code = "invalid_client",
+            "MCP OAuth token exchange rejected"
+        );
         return Ok(oauth_error("invalid_client"));
     }
     if input.code.len() != 43
@@ -209,6 +277,17 @@ pub(super) async fn token(
             .as_ref()
             .is_some_and(|r| *r != state.config.agent_mcp_url())
     {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            client_name = %client_name,
+            outcome = "rejected",
+            error_code = "invalid_grant",
+            "MCP OAuth token exchange rejected"
+        );
         return Ok(oauth_error("invalid_grant"));
     }
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.code_verifier.as_bytes()));
@@ -216,6 +295,17 @@ pub(super) async fn token(
         .bind(hash(&input.code)).bind(&input.client_id).bind(&input.redirect_uri).bind(&challenge)
         .bind(state.config.agent_mcp_url()).fetch_optional(&state.pool).await?;
     let Some(id) = id else {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            client_name = %client_name,
+            outcome = "rejected",
+            error_code = "invalid_grant",
+            "MCP OAuth token exchange rejected: code not found or expired"
+        );
         return Ok(oauth_error("invalid_grant"));
     };
     // No call can run on a connection without a token, so there is nothing to wait for. The
@@ -224,11 +314,33 @@ pub(super) async fn token(
     let deleted = sqlx::query("DELETE FROM agent_authorization_codes WHERE code_hash=$1 AND connection_id=$2 AND expires_at>now()")
         .bind(hash(&input.code)).bind(id).execute(&mut *tx).await?;
     if deleted.rows_affected() != 1 {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            client_name = %client_name,
+            outcome = "rejected",
+            error_code = "invalid_grant",
+            "MCP OAuth token exchange rejected: code already consumed"
+        );
         return Ok(oauth_error("invalid_grant"));
     }
     let grant=sqlx::query_as::<_,Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
         .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&mut *tx).await?;
     let Some(grant) = grant else {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.mcp_oauth",
+            stage = "token",
+            channel = "agent",
+            client_id = %input.client_id,
+            client_name = %client_name,
+            outcome = "rejected",
+            error_code = "invalid_grant",
+            "MCP OAuth token exchange rejected: grant inactive"
+        );
         return Ok(oauth_error("invalid_grant"));
     };
     if let Err(err) = state
@@ -243,7 +355,23 @@ pub(super) async fn token(
         .await
     {
         return match err {
-            AppError::Forbidden | AppError::Unauthorized => Ok(oauth_error("invalid_grant")),
+            AppError::Forbidden | AppError::Unauthorized => {
+                tracing::warn!(
+                    target: studio_core::onboarding::LOG_TARGET,
+                    event = "onboarding.mcp_oauth",
+                    stage = "token",
+                    channel = "agent",
+                    user_id = %grant.actor_id,
+                    org_id = %grant.org_id,
+                    project_id = %grant.project_id,
+                    client_id = %input.client_id,
+                    client_name = %client_name,
+                    outcome = "rejected",
+                    error_code = "invalid_grant",
+                    "MCP OAuth token exchange rejected: authorization denied"
+                );
+                Ok(oauth_error("invalid_grant"))
+            }
             other => Err(other),
         };
     }
@@ -252,6 +380,30 @@ pub(super) async fn token(
         .bind(id).bind(hash(&credential)).fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
     registration::used(&mut tx, &input.client_id).await?;
     tx.commit().await?;
+    let linked = studio_core::onboarding::lookup_oauth_grant(grant.id, &input.client_id);
+    let linked_osid = linked
+        .as_ref()
+        .map(|l| l.onboarding_session_id.as_str())
+        .unwrap_or("");
+    let resolved_name = linked
+        .as_ref()
+        .filter(|l| !l.client_name.is_empty())
+        .map(|l| l.client_name.as_str())
+        .unwrap_or(client_name.as_str());
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.mcp_oauth",
+        stage = "token",
+        channel = "agent",
+        onboarding_session_id = %linked_osid,
+        user_id = %grant.actor_id,
+        org_id = %grant.org_id,
+        project_id = %grant.project_id,
+        client_id = %input.client_id,
+        client_name = %resolved_name,
+        outcome = "ok",
+        "MCP OAuth token exchanged"
+    );
     Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())
 }
 

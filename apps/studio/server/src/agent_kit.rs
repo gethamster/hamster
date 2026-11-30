@@ -280,13 +280,42 @@ pub fn router() -> Router<AppState> {
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
 }
 
-async fn manifest(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn manifest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
+) -> Response {
     let kit = kit(&state);
     let etag = format!("\"{}\"", kit.sha256);
     let fresh = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.split(',').any(|tag| tag.trim() == etag));
+    let status = if fresh {
+        StatusCode::NOT_MODIFIED
+    } else {
+        StatusCode::OK
+    };
+    let client = query.get("client").map(String::as_str).unwrap_or("");
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect::<String>();
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.agent_kit_fetched",
+        channel = "agent",
+        artifact = "manifest",
+        version = %kit.version,
+        client,
+        user_agent = %user_agent,
+        status = status.as_u16(),
+        outcome = "ok",
+        "agent-kit manifest fetched"
+    );
     let mut response = if fresh {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
@@ -304,9 +333,35 @@ async fn manifest(State(state): State<AppState>, headers: HeaderMap) -> Response
     response
 }
 
-async fn bundle(State(state): State<AppState>, Path(version): Path<String>) -> Response {
+async fn bundle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(version): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<BTreeMap<String, String>>,
+) -> Response {
     let kit = kit(&state);
+    let client = query.get("client").map(String::as_str).unwrap_or("");
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect::<String>();
     if version != kit.version {
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.agent_kit_fetched",
+            channel = "agent",
+            artifact = "bundle",
+            version = %version,
+            client,
+            user_agent = %user_agent,
+            status = StatusCode::NOT_FOUND.as_u16(),
+            outcome = "rejected",
+            error_code = "version_mismatch",
+            "agent-kit bundle version not found"
+        );
         return (
             StatusCode::NOT_FOUND,
             [(header::CACHE_CONTROL, "no-store")],
@@ -317,6 +372,18 @@ async fn bundle(State(state): State<AppState>, Path(version): Path<String>) -> R
         )
             .into_response();
     }
+    tracing::info!(
+        target: studio_core::onboarding::LOG_TARGET,
+        event = "onboarding.agent_kit_fetched",
+        channel = "agent",
+        artifact = "bundle",
+        version = %kit.version,
+        client,
+        user_agent = %user_agent,
+        status = StatusCode::OK.as_u16(),
+        outcome = "ok",
+        "agent-kit bundle fetched"
+    );
     (
         [
             (header::CONTENT_TYPE, "application/gzip"),

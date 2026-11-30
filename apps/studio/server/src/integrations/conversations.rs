@@ -598,9 +598,42 @@ async fn message(
         crate::tenant_activity::admitted(&result),
     )
     .await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let error_code = result
+        .as_ref()
+        .err()
+        .map(|err| studio_core::onboarding::classify_error(err).1)
+        .unwrap_or("");
     tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
-        operation_id=%input.operation_id, success=result.is_ok(),
-        elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
+        user_id=%user.user_id, operation_id=%input.operation_id, success=result.is_ok(),
+        error_code, elapsed_ms);
+    if let Err(error) = &result {
+        let (outcome, code) = studio_core::onboarding::classify_error(error);
+        tracing::warn!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.first_work",
+            channel = "browser",
+            work_kind = "chief_message",
+            user_id = %user.user_id,
+            conversation_id = %id,
+            outcome,
+            error_code = code,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "Chief message admission rejected"
+        );
+    } else {
+        tracing::info!(
+            target: studio_core::onboarding::LOG_TARGET,
+            event = "onboarding.first_work",
+            channel = "browser",
+            work_kind = "chief_message",
+            user_id = %user.user_id,
+            conversation_id = %id,
+            outcome = "ok",
+            latency_ms = started.elapsed().as_millis() as u64,
+            "Chief message admitted"
+        );
+    }
     result
 }
 pub async fn send(
