@@ -158,9 +158,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding environments, activation; 5 thread media; 6 lost stepUp; 7 delivery sizes and Docker; 8 thread_knowledge (guidance, INDEX.md, .revision) for every owner, with or without accepts=index; never the whole tree; 9 lost move=docker (a planned move to Docker, recorded as moved_to_docker, not a loss); 10 lost trigger (the redacted docker command that asked for the move, kept in its reason)",
+      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding environments, activation; 5 thread media; 6 lost stepUp; 7 delivery sizes and Docker; 8 thread_knowledge (guidance, INDEX.md, .revision) for every owner, with or without accepts=index; never the whole tree; 9 lost move=docker (a planned move to Docker, recorded as moved_to_docker, not a loss); 10 lost trigger (the redacted docker command that asked for the move, kept in its reason); 11 workspace_lost move and trigger (Chief's workspace moving to Docker)",
       "provider": "studio",
-      "serves": {"min": 1, "max": 10},
+      "serves": {"min": 1, "max": 11},
       "consumers": {
         "agent": {"speaks": 1}
       }
