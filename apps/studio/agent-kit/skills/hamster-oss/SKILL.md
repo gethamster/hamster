@@ -193,12 +193,12 @@ is older than local joins: check live claim notes as
 2. `search knowledge/context` with the feature request as body. It returns the
    accepted decisions and method the feature must follow, the lessons to know with their
    text, pending replacements, open proposals, open questions and related work.
-3. `search vocabulary?q=<the request and your plan>` for the team's terms.
-4. If the plan conflicts with an accepted decision, name the decision to the
+3. `search vocabulary?q=<the request and the work>` for the team's terms.
+4. If the work conflicts with an accepted decision, name the decision to the
    developer in plain words and stop before coding. Continue only on their word:
-   change the plan, or propose replacing the decision (step 3).
+   change the work, or propose replacing the decision (step 3).
 5. Use each term's preferred name in code, copy and notes, never an avoided one.
-   If a pending replacement or open question affects the plan, tell the developer.
+   If a pending replacement or open question affects the work, tell the developer.
 
 ## 3. Capture as you go
 
@@ -253,7 +253,7 @@ lists documents in `published`, put each on the thread with
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
 - **Real design choices** go up as a decision proposal for a person to accept
-  ([notes](references/notes.md#decision)), published with the thread. When the planned work
+  ([notes](references/notes.md#decision)), published with the thread. When the work
   is itself the choice, propose first, then build. Tell the developer it is waiting for a
   decision and who can make it. The session hooks ask once when a commit shows such a
   change and no proposal is on the thread yet; if the choice was already settled, write
