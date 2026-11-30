@@ -290,11 +290,13 @@ lists documents in `published`, put each on the thread with
   want that, write `media: no`. One item per meaningful state, not every frame. Take
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
-  ([media](references/media.md#take-the-screenshots-yourself)). For layout, copy, or
+  ([media](references/media.md#take-the-screenshots-yourself)). **For a chart, a table or
+  before/after numbers, prefer an HTML page to a screenshot**: one file with its data
+  inside, sent with its picture; keep screenshots for real UI
+  ([media](references/media.md#html-pages-for-charts-and-tables)). For layout, copy, or
   message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
   where booting the full app or capturing a live external surface is not needed, you can
-  render a basic self-contained HTML mockup to PNG via headless Chrome or Playwright and
-  upload the PNG via `create media`
+  send a basic self-contained HTML mockup as a page, or render it to PNG
   ([media](references/media.md#lightweight-html-surface-mockups)).
   Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
   text in the change description or a change comment (`changes/<changeId>/comments`), and

@@ -7375,6 +7375,12 @@ CREATE INDEX media_expiry ON public.media USING btree (expires_at) WHERE ((expir
 CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
 
 --
+-- Name: media_poster; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_poster ON public.media USING btree (poster_id) WHERE (poster_id IS NOT NULL);
+
+--
 -- Name: media_unswept; Type: INDEX; Schema: public; Owner: -
 --
 

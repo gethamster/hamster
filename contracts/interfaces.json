@@ -122,9 +122,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16-22 knowledge/comment/submit/drafts; 23 codingAgent; 24 overlap pause; 25 submit merge",
+      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16-22 knowledge/comment/submit/drafts; 23 codingAgent; 24 overlap pause; 25 submit merge; 26 team.media html pages and picture",
       "provider": "studio",
-      "serves": {"min": 1, "max": 25},
+      "serves": {"min": 1, "max": 26},
       "consumers": {
         "agent": {"speaks": 1}
       }

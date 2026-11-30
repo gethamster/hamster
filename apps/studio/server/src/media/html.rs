@@ -108,7 +108,10 @@ pub(crate) fn shell(page: &[u8], theme: Option<Theme>) -> Vec<u8> {
 /// Where the page's content starts: after a leading byte-order mark, white space and
 /// `<!doctype …>`, so a script put there keeps the page in standards mode.
 fn after_doctype(page: &str) -> usize {
-    let start = page.len() - page.trim_start_matches(['\u{feff}', ' ', '\t', '\n', '\r', '\u{c}']).len();
+    let start = page.len()
+        - page
+            .trim_start_matches(['\u{feff}', ' ', '\t', '\n', '\r', '\u{c}'])
+            .len();
     let rest = &page[start..];
     if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
         return rest.find('>').map_or(start, |end| start + end + 1);
@@ -188,7 +191,8 @@ mod tests {
 
     #[test]
     fn a_theme_is_set_right_after_the_doctype() {
-        let dark = String::from_utf8(shell(b"\n<!DOCTYPE html><p>Hi</p>", Some(Theme::Dark))).unwrap();
+        let dark =
+            String::from_utf8(shell(b"\n<!DOCTYPE html><p>Hi</p>", Some(Theme::Dark))).unwrap();
         assert!(dark.contains(
             "srcdoc=\"\n<!DOCTYPE html><script>document.documentElement.dataset.theme='dark';"
         ));
@@ -206,14 +210,20 @@ mod tests {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../web/tests/fixtures/html-media");
         let update = std::env::var_os("UPDATE_HTML_MEDIA_FIXTURES").is_some();
-        let mut expected = vec![(fixtures.join("policy.txt"), format!("{POLICY}\n").into_bytes())];
+        let mut expected = vec![(
+            fixtures.join("policy.txt"),
+            format!("{POLICY}\n").into_bytes(),
+        )];
         for page in ["hostile", "chart", "reload"] {
             let source = std::fs::read(fixtures.join(format!("{page}.html"))).unwrap();
             assert_eq!(
                 super::super::kind::sniff(&source).unwrap(),
                 super::super::MediaType::Html
             );
-            expected.push((fixtures.join(format!("{page}.shell.html")), shell(&source, None)));
+            expected.push((
+                fixtures.join(format!("{page}.shell.html")),
+                shell(&source, None),
+            ));
             expected.push((
                 fixtures.join(format!("{page}.dark.shell.html")),
                 shell(&source, Some(Theme::Dark)),

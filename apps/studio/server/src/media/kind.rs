@@ -365,7 +365,10 @@ mod tests {
         assert!(refused(b"<?xml version='1.0'?><html/>").contains("HTML page"));
         assert!(refused(b"just words").contains("HTML page"));
         assert!(refused(b"<svg xmlns='http://www.w3.org/2000/svg'/>").contains("SVG"));
-        assert_eq!(MediaType::parse("text/html; charset=utf-8"), Some(MediaType::Html));
+        assert_eq!(
+            MediaType::parse("text/html; charset=utf-8"),
+            Some(MediaType::Html)
+        );
         assert_eq!(MediaType::Html.kind(), Kind::Html);
         assert_eq!(MediaType::Html.max_bytes(), 2 * 1024 * 1024);
         assert_eq!(MediaType::Html.extension(), "html");

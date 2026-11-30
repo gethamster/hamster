@@ -27,6 +27,13 @@ ALTER TABLE media ADD CONSTRAINT media_check
       OR (kind = 'video' AND media_type LIKE 'video/%' AND size <= 52428800)
       OR (kind = 'html' AND media_type = 'text/html' AND size <= 2097152)) NOT VALID;
 
+-- The sweeper keeps an item while a live item names it as its poster (a video's still or an
+-- HTML page's picture), which it looks up by poster_id. The media table is small (at most
+-- 500 items per thread, mostly a few) and this transaction already holds its lock, so the
+-- index is built here; a concurrent build cannot run in a migration batch.
+-- squawk-ignore require-concurrent-index-creation
+CREATE INDEX IF NOT EXISTS media_poster ON media (poster_id) WHERE poster_id IS NOT NULL;
+
 COMMIT;
 
 ALTER TABLE media VALIDATE CONSTRAINT media_kind_check;

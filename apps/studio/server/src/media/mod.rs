@@ -98,6 +98,8 @@ mod session;
 mod store;
 mod sweep;
 #[cfg(test)]
+mod html_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 mod upload;
 
