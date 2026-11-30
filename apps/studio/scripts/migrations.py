@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Studio migration checks (ADR 0008).
 
-guard     New migrations are named NNNN_snake.sql, numbered above the base ref, and
-          pass Squawk. Historical source revisions require exact checksum mappings.
+new       Creates migrations/<UTC YYYYMMDDHHMMSS>_<name>.sql, the name every new migration uses.
+guard     New migrations carry a UTC timestamp version, no two files share a version, and new
+          migrations pass Squawk. A timestamp older than the newest migration on the base is a
+          warning (a branch merged late). Historical source revisions require exact checksum
+          mappings. The existing four-digit migrations keep their hand-picked numbers.
 snapshot  Applies every migration to a scratch database and compares the schema dump with
           the committed crates/studio-db/schema.sql (--write regenerates it).
 """
@@ -17,6 +20,7 @@ import subprocess
 import sys
 import urllib.parse
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "server"
@@ -25,7 +29,14 @@ LEGACY_MIGRATIONS = ROOT / "crates/studio-db/legacy_migrations"
 HOSTED_MIGRATIONS = ROOT / "crates/studio-db/hosted_migrations"
 REVISIONS = ROOT / "crates/studio-db/migration_revisions.csv"
 SNAPSHOT = ROOT / "crates/studio-db/schema.sql"
-NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+# The four-digit migrations were numbered by hand; every new one is named by its UTC creation
+# time, so two open changes cannot take the same version. Both forms are sqlx i64 versions,
+# and every timestamp sorts after every four-digit number.
+NAME = re.compile(r"^(\d{4}|\d{14})_[a-z0-9_]+\.sql$")
+SLUG = re.compile(r"^[a-z][a-z0-9_]*$")
+TIMESTAMP = "%Y%m%d%H%M%S"
+# A version this far ahead of the clock is a typo, and would make every later migration look late.
+FUTURE_SLACK = timedelta(days=1)
 BASELINE_VERSION = 1
 # Studio migrations run in a transaction under a session lock_timeout (studio_db::migrate);
 # re-runnability comes from sqlx recording each migration atomically.
@@ -59,25 +70,71 @@ def no_transaction(path):
         return handle.readline().strip() == "-- no-transaction"
 
 
-def problems_for(current, changes, merged, revisions=()):
+def version(name):
+    """The sqlx version of a migration file name, or None when the name is malformed."""
+    match = NAME.match(name)
+    return int(match[1]) if match else None
+
+
+def timestamped(name):
+    match = NAME.match(name)
+    return bool(match) and len(match[1]) == 14
+
+
+def timestamp_problem(name, now):
+    try:
+        created = datetime.strptime(NAME.match(name)[1], TIMESTAMP).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return f"{name} has a version that is not a UTC date and time; create it with migrations.py new"
+    if created > now + FUTURE_SLACK:
+        return f"{name} has a version in the future; create it with migrations.py new"
+    return None
+
+
+def problems_for(current, changes, merged, revisions=(), timestamps=False, now=None):
     """Rule check over file names: `changes` maps name -> git status since the base,
-    `merged` lists versions already on the base."""
+    `merged` lists versions already on the base. With `timestamps`, new files must carry a
+    UTC timestamp version; otherwise (the frozen legacy and hosted histories) they are
+    numbered above the base."""
     problems, versions = [], {}
     for name in current:
-        match = NAME.match(name)
-        if not match:
-            problems.append(f"{name} must be named NNNN_snake_case.sql")
+        if version(name) is None:
+            form = "YYYYMMDDHHMMSS_snake_case.sql" if timestamps else "NNNN_snake_case.sql"
+            problems.append(f"{name} must be named {form}")
             continue
-        versions.setdefault(int(match[1]), []).append(name)
-    problems += [f"version {v:04} is used by {', '.join(n)}" for v, n in versions.items() if len(n) > 1]
+        versions.setdefault(version(name), []).append(name)
+    problems += [f"version {v:04} is used by {', '.join(n)}; give the newer file a new name with migrations.py new"
+                 for v, n in versions.items() if len(n) > 1]
     added = [name for name, status in changes.items() if status == "A"]
     problems += [f"{name} is merged and frozen (status {status}); add a verified revision or a new migration"
                  for name, status in changes.items() if status != "A" and name not in revisions]
-    if merged:
+    if timestamps:
+        now = now or datetime.now(timezone.utc)
+        problems += [f"{n} is numbered by hand; new migrations are named by time, create it with migrations.py new"
+                     for n in added if NAME.match(n) and not timestamped(n)]
+        problems += [p for p in (timestamp_problem(n, now) for n in added if timestamped(n)) if p]
+    elif merged:
         ceiling = max(merged)
         problems += [f"{n} must be numbered above {ceiling:04} on the base"
-                     for n in added if NAME.match(n) and int(NAME.match(n)[1]) <= ceiling]
+                     for n in added if version(n) is not None and version(n) <= ceiling]
     return problems, added
+
+
+def late_warnings(added, merged):
+    """New timestamped migrations older than the newest on the base: a branch merged late."""
+    warnings = []
+    for name in added:
+        if not timestamped(name):
+            continue
+        newer = sorted(v for v in merged if v > version(name))
+        if newer:
+            warnings.append(
+                f"{name} is older than {len(newer)} migration(s) already on the base, newest {newer[-1]}. "
+                "Databases that applied those apply this one after them, and fresh databases apply it "
+                "before them. Check it does not depend on or conflict with them, and that schema.sql "
+                "still matches. To run it last everywhere, give it a new name with migrations.py new "
+                "and move its SQL there.")
+    return warnings
 
 
 def git_changes(base, relative):
@@ -89,8 +146,9 @@ def git_changes(base, relative):
         changes[Path(path).name] = status
     for path in git("ls-files", "--others", "--exclude-standard", "--", ":(top)" + str(relative)).splitlines():
         changes[Path(path).name] = "A"
-    merged = [int(m[1]) for m in (NAME.match(Path(p).name)
-                                  for p in git("ls-tree", "--full-tree", "--name-only", fork, str(relative) + "/").splitlines()) if m]
+    merged = [v for v in (version(Path(p).name)
+                          for p in git("ls-tree", "--full-tree", "--name-only", fork, str(relative) + "/").splitlines())
+              if v is not None]
     return changes, merged
 
 
@@ -134,7 +192,9 @@ def guard(args):
     changes, merged = git_changes(args.base, relative)
     moved = renumbered(args.base, relative, changes)
     changes = {name: status for name, status in changes.items() if name not in moved}
-    problems, added = problems_for(current, changes, merged, verified_rewrites(args.base, MIGRATIONS, changes))
+    problems, added = problems_for(current, changes, merged, verified_rewrites(args.base, MIGRATIONS, changes),
+                                   timestamps=True)
+    warnings = late_warnings(added, merged)
     legacy = sorted(path.name for path in LEGACY_MIGRATIONS.glob("*.sql"))
     legacy_relative = LEGACY_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     legacy_changes, legacy_merged = git_changes(args.base, legacy_relative)
@@ -152,15 +212,17 @@ def guard(args):
     problems += ["hosted history: " + p for p in hosted_problems]
     if legacy_merged:
         problems += [f"{n} must be numbered above historical version {max(legacy_merged):04}"
-                     for n in added if NAME.match(n) and int(n[:4]) <= max(legacy_merged)]
+                     for n in added if version(n) is not None and version(n) <= max(legacy_merged)]
     if hosted_merged:
         problems += [f"{n} must be numbered above hosted version {max(hosted_merged):04}"
-                     for n in added if NAME.match(n) and int(n[:4]) <= max(hosted_merged)]
-    lintable = [MIGRATIONS / n for n in added if NAME.match(n) and int(NAME.match(n)[1]) != BASELINE_VERSION]
-    mirrored = {f"{int(n[:4]) + 45:04}" + n[4:] for n in current if NAME.match(n) and int(n[:4]) > 1}
+                     for n in added if version(n) is not None and version(n) <= max(hosted_merged)]
+    lintable = [MIGRATIONS / n for n in added if version(n) is not None and version(n) != BASELINE_VERSION]
+    # The legacy history mirrors the early numbered migrations 45 versions higher.
+    mirrored = {f"{version(n) + 45:04}" + n[4:] for n in current
+                if version(n) is not None and not timestamped(n) and version(n) > 1}
     lintable += [LEGACY_MIGRATIONS / n for n in legacy_added
-                 if NAME.match(n) and int(n[:4]) > 45 and n not in mirrored]
-    lintable += [HOSTED_MIGRATIONS / n for n in hosted_added if NAME.match(n)]
+                 if version(n) is not None and version(n) > 45 and n not in mirrored]
+    lintable += [HOSTED_MIGRATIONS / n for n in hosted_added if version(n) is not None]
     if args.squawk and lintable:
         for path in lintable:
             mode = "--no-assume-in-transaction" if no_transaction(path) else "--assume-in-transaction"
@@ -170,9 +232,31 @@ def guard(args):
                 problems.append(f"{path.name} fails Squawk")
     elif lintable:
         print(f"migration check: Squawk not run on {', '.join(p.name for p in lintable)} (pass --squawk)", file=sys.stderr)
+    for warning in warnings:
+        print(f"migration check: warning: {warning}", file=sys.stderr)
     if problems:
         fail(problems)
     print(f"migration check: {len(current)} fresh, {len(legacy)} legacy and {len(hosted)} hosted migrations, guard passed")
+
+
+def ordered(directory):
+    """Migration files in sqlx order: by version, not by name."""
+    return sorted(directory.glob("*.sql"), key=lambda path: (version(path.name) or 0, path.name))
+
+
+def create(args, now=None):
+    """Writes an empty migration named by the current UTC time and prints its path."""
+    slug = args.name.strip().lower().replace("-", "_").replace(" ", "_")
+    if not SLUG.match(slug):
+        fail([f"{args.name!r} is not a usable name; use letters, digits and underscores, starting with a letter"])
+    stamp = (now or datetime.now(timezone.utc)).strftime(TIMESTAMP)
+    taken = [path.name for path in MIGRATIONS.glob(f"{stamp}_*.sql")]
+    if taken:
+        fail([f"version {stamp} is already used by {', '.join(taken)}; run the command again in a second"])
+    path = MIGRATIONS / f"{stamp}_{slug}.sql"
+    path.write_text(f"-- {slug.replace('_', ' ').capitalize()}.\n")
+    print(path)
+    return path
 
 
 def database_url(admin_url, name):
@@ -193,7 +277,7 @@ def schema_dump(admin_url, bin_dir):
     run(psql, admin_url, "-v", "ON_ERROR_STOP=1", "-qc", f"CREATE DATABASE {name}")
     try:
         url = database_url(admin_url, name)
-        for path in sorted(MIGRATIONS.glob("*.sql")):
+        for path in ordered(MIGRATIONS):
             single = [] if no_transaction(path) else ["--single-transaction"]
             run(psql, url, "-v", "ON_ERROR_STOP=1", "-q", *single, "-f", str(path))
         return normalize(run(pg_dump, url, "--schema-only", "--no-owner", "--no-privileges",
@@ -222,6 +306,8 @@ def snapshot(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    n = sub.add_parser("new", help="create a migration named by the current UTC time")
+    n.add_argument("name", help="what the migration does, in snake_case")
     g = sub.add_parser("guard")
     g.add_argument("--base", default="origin/main", help="ref the branch merges into")
     g.add_argument("--squawk", help="path to a pinned squawk binary")
@@ -230,7 +316,7 @@ def main():
     s.add_argument("--bin-dir", help="directory holding psql and pg_dump 17")
     s.add_argument("--write", action="store_true", help="regenerate schema.sql")
     args = parser.parse_args()
-    {"guard": guard, "snapshot": snapshot}[args.command](args)
+    {"new": create, "guard": guard, "snapshot": snapshot}[args.command](args)
 
 
 if __name__ == "__main__":

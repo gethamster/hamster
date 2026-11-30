@@ -21,8 +21,9 @@ Terminology-only source revisions have exact previous/current SHA-384 pairs in
 `../migration_revisions.csv`. The reader accepts those recorded receipts without
 changing the database ledger. Every other checksum difference remains an error.
 Append each new behavior migration once in
-`migrations/`, numbered above 0053. All installation histories then apply that
-same common suffix through SQLx.
+`migrations/`, created with `scripts/migrations.py new` (a UTC timestamp version,
+above every history). All installation histories then apply that same common
+suffix through SQLx.
 Do not reintroduce old document-store deletion: legacy checkpoint/update/grant
 and accepted-head tables retain their contents for recovery. Equivalence tests
 compare every required current object while explicitly retaining those four
