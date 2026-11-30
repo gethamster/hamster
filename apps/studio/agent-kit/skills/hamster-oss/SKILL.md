@@ -236,6 +236,12 @@ works in its context. Chief cannot put documents on a thread itself: when the as
 lists documents in `published`, put each on the thread with
 `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
 
+- **No plans.** Do not write or publish a plan: no Plan notes, no plan documents, and
+  no planning stage before coding. Every published note becomes a permanent knowledge
+  document on the thread. Start building after reading the thread's guidance, share
+  progress in short thread comments as you go, and publish only genuinely reusable
+  lessons (plus an optional Result note at close-out)
+  ([notes](references/notes.md#no-plans)).
 - **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
   Before publishing, `search knowledge?q=` for a duplicate; if one exists, revise it
   instead. Publish it as [notes](references/notes.md#lesson) shows, linked to related
