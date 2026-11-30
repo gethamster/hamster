@@ -196,6 +196,21 @@
       "falsifier": "A sandbox stays allocated more than 10 minutes after a stop because its turn never ends, a sandbox that stopped during a stop is restarted, its files are lost, or the thread does not say the turn was cut off"
     },
     {
+      "id": "coding-minutes-are-counted-per-sandbox-start",
+      "label": "Minutes per start",
+      "title": "Every coding turn in every sandbox start is kept with when it started and ended, so active minutes can be counted per start",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Each sandbox start shows how many minutes it was up and how many of them a coding turn ran, read from the turn records."
+        }
+      ],
+      "given": "Lena's thread runs several coding turns, and its delivery sandbox stops and starts again between them",
+      "when": "each turn starts and ends, and a sandbox stops while a turn still runs",
+      "then": "Studio keeps one record per turn and sandbox start with when it started, was last seen and ended, and how it ended; an earlier turn or start keeps its own times when a later one begins; a stop ends the turn still running in it, at the stop; the measure of active minutes per sandbox start reads these records, so no coding time is lost between turns",
+      "falsifier": "A later turn or sandbox start overwrites an earlier one's times, a turn the stop cut off stays open after the sandbox stopped, or the record holds coding output"
+    },
+    {
       "id": "standalone-is-never-billed",
       "label": "Not billed",
       "title": "A Standalone install shows no sandbox prices and no cost",

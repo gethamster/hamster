@@ -3842,6 +3842,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D92": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each coding report keeps the turn's record for its sandbox start, with when it started, was last seen and ended; a sandbox stop ends the turn still running in it, so active minutes can be counted per sandbox start.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "coding-minutes-are-counted-per-sandbox-start"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D88": {
         "moves": [
           {

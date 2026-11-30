@@ -1006,6 +1006,17 @@
           }
         },
         {
+          "id": "D92",
+          "label": "Coding minutes are counted per sandbox start",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "coding-minutes-are-counted-per-sandbox-start"
+          }
+        },
+        {
           "id": "D79",
           "label": "A Standalone install never bills sandbox time",
           "actor": "system",
