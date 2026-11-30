@@ -653,7 +653,7 @@ A project without Signals refuses every path here and under `incidents` with
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `signals` | none | The project's telemetry sources as `items`, each with `scope` and `environment`. An empty list means nothing has sent telemetry yet. |
+| read | `signals` | none | The project's telemetry sources as `items`, each with `scope` and `environment`, and `scopes`: the sources a telemetry read can filter by. An empty list means nothing has sent telemetry yet. |
 | read | `signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words or trace id>][&service=<service>][&status=error\|ok\|unset][&min_duration_ms=<n>][&cursor=<cursor>]` | none | Traces in the window, newest first, each with `trace_id`, `operation`, `service`, `status`, `timestamp` and `duration_ms`. |
 | read | `signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]` | none | One trace's `spans`, each with its parent, attributes and any model inference. `traceId` is 32 hex characters. |
 | read | `signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]` | none | Metrics reported in the window, each with `name`, `type`, `unit` and `description`. |

@@ -390,3 +390,18 @@ test("terminal-only bounded snapshots still latch their supplied Chief session s
   const replayed=observeChiefResponse([chiefSession,chiefTurn],terminal,"chief:session");
   assert.equal(chiefResponsePresentation(replayed,chiefContact,1_000).working,false);
 });
+
+test("Chief shows working immediately while awaiting message delivery, unless denied or reconnecting",()=>{
+  const idle=observeChiefResponse([]);
+  assert.deepEqual(chiefResponsePresentation(idle,{down:true,receivedAt:null,accessStatus:null},1_000,{awaitingDelivery:true}),
+    {working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  for(const accessStatus of [401,403,404]){
+    assert.deepEqual(chiefResponsePresentation(idle,{down:true,receivedAt:null,accessStatus},1_000,{awaitingDelivery:true}),
+      {working:false,reconnecting:false,label:AGENT_WORKING_LABEL});
+  }
+  const active=observeChiefResponse([chiefSession,chiefTurn,{type:"reasoning.appended",data:{turnId:"turn:opaque"}}]);
+  assert.deepEqual(chiefResponsePresentation(active,chiefContact,1_000,{awaitingDelivery:true}),
+    {working:true,reconnecting:false,label:"Thinking…"});
+  assert.deepEqual(chiefResponsePresentation(active,{down:true,receivedAt:1_000,accessStatus:null},20_000,{awaitingDelivery:true}),
+    {working:false,reconnecting:true,label:"Thinking…"});
+});

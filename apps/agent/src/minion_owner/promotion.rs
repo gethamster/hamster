@@ -429,8 +429,17 @@ impl Owner {
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
         let body = match key.strip_prefix("workspace:") {
+            // A move to Docker is planned, not a loss; a step-up or an image refresh is
+            // reported as before.
             Some(project) => {
-                json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+                let mut body = json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"});
+                if !intent.step_up && intent.workspace_image_revision.is_none() {
+                    body["move"] = json!("docker");
+                    if let Some(trigger) = &intent.trigger {
+                        body["trigger"] = json!(trigger);
+                    }
+                }
+                body
             }
             None if intent.step_up => {
                 let to = intent.target(authority).size;

@@ -514,7 +514,7 @@ async fn customer_telemetry_reads_only_product_for_the_bound_project() {
                     &[("scope", scope)]
                 )
                 .await,
-            Err(super::AppError::Forbidden)
+            Err(super::AppError::Invalid(message)) if message == super::signals_scope::PRODUCT_ONLY
         ));
     }
     assert_eq!(

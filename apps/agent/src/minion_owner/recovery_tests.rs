@@ -3532,6 +3532,26 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
     );
 }
 
+/// Chief's workspace moving to Docker is a planned move too: its report says so and names
+/// what asked for Docker.
+#[tokio::test]
+async fn a_workspace_docker_request_is_reported_as_a_move() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    standard_workspace(&mut h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    *h.placement.docker_trigger.lock().unwrap() = Some("docker build .".into());
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let fenced = h.sent("workspace_lost").await;
+    assert_eq!(fenced.len(), 1);
+    assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
+    assert_eq!(fenced[0]["trigger"], "docker build .");
+}
+
 #[tokio::test]
 async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
     use super::size::Size;
