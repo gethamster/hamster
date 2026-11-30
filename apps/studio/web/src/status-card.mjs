@@ -1,3 +1,5 @@
+import { shownProgress } from './work-summary-text.mjs';
+
 /** What `readThreadActivity` appends to a label it could not refresh (`thread-activity.mjs`). */
 export const STALE_SUFFIX = ' · Status may be out of date';
 
@@ -16,7 +18,8 @@ export const STALE_SUFFIX = ' · Status may be out of date';
  */
 export function statusCard(label, work) {
   const stage = work?.attention?.stage;
-  if (!label || !stage || !work.progress) return null;
+  const progress = shownProgress(work);
+  if (!label || !stage || !progress) return null;
   const stale = label.endsWith(STALE_SUFFIX);
   const base = stale ? label.slice(0, -STALE_SUFFIX.length) : label;
   if (!base.startsWith(`${stage} · `)) return null;
@@ -28,8 +31,8 @@ export function statusCard(label, work) {
     state: work.state === 'stopped' ? 'Stopped' : work.attention.state === 'Needs you' ? stage : work.attention.state,
     stage,
     // Without a delivered title the progress is the title, clamped to a line until expanded.
-    title: delivered?.title ?? work.progress,
-    body: delivered?.title ? delivered.details ?? work.progress : null,
+    title: delivered?.title ?? progress,
+    body: delivered?.title ? delivered.details ?? progress : null,
     repositories: (delivered?.repositories ?? []).map(repository => ({ ...repository, commit: repository.commit.slice(0, 7) })),
     checks: (result?.validationRuns ?? [])
       .filter(run => Array.isArray(run.command) && run.command[0] !== 'system')

@@ -11,6 +11,11 @@ function port(preview) {
   return Number.isInteger(preview?.port) && preview.port >= 1024 && preview.port <= 65535 ? preview.port : null;
 }
 
+/** Whether a recorded preview opens for this viewer: a running app on a valid port they may open. */
+export function previewOpens(preview) {
+  return port(preview) !== null && preview.active === true && preview.canOpen === true;
+}
+
 /**
  * `{ label, active, href, wake }` for one recorded preview, or null for a record this version
  * cannot read. The label is for people: a port number tells them nothing. `named` adds the
@@ -23,7 +28,7 @@ export function previewLine(threadId, preview, named = false) {
   const name = typeof preview.name === 'string' && /^[a-z0-9-]{1,32}$/.test(preview.name) ? preview.name : 'app';
   const which = named ? ` · ${name}` : '';
   if (preview.active !== true) return { label: `App preview ended${which}`, active: false, href: null, wake: null };
-  return preview.canOpen === true
+  return previewOpens(preview)
     ? {
       label: `Live app preview${which}`,
       active: true,

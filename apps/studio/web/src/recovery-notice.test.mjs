@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recoveryNotice, recoveryDividerIndex, recoveryDividerText, redoesLostWork } from './recovery-notice.mjs';
-import { workRecoveryNotice } from './work-summary-text.mjs';
+import { workRecoveryNotice, workSummaryText } from './work-summary-text.mjs';
+import { timelineEvents } from './thread-timeline.mjs';
+import { sandboxSummary } from './sandbox-summary.mjs';
+import { statusCard } from './status-card.mjs';
+import { threadArtifacts } from './thread-artifacts.mjs';
 
 // The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
 // so both are set or both are null.
@@ -78,4 +82,80 @@ test('after a recovery, only work the server continued is told it continues', ()
   }
   // What the recovery did stays recorded once the restored work is validated again.
   assert.equal(workRecoveryNotice({ state: 'blocked', recovery: { ...base, reconciledAt: '2026-01-01T00:05:00Z' } }).quiet, true);
+});
+
+// Foundry, 30 November 2026: generation 1 was lost and its replacement moved to Docker. The
+// server's progress line names generations, a timestamp and the capture window; the notice
+// already says what happened in plain words, so Details, the status and the timeline do not repeat it.
+test('a replaced sandbox is told once: a timeline line that says replaced, the notice, and a short status', () => {
+  const raw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-11-30T17:36:29.357960Z, and work after it was not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+  const recovery = { ...base, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false, captureWindowSeconds: 0,
+    checkpointSavedAt: '2026-11-30T17:36:29.357960Z', restoreLostAt: '2026-11-30T17:36:29Z', lostAt: '2026-11-30T17:36:29Z' };
+  const work = {
+    state: 'running', progress: raw, updatedAt: '2026-11-30T17:37:00Z', recovery,
+    attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+    startImages: [
+      { sandboxId: 'sb-1', generation: 1, source: 'thread-image', reason: 'standard-image', at: '2026-11-30T17:20:00Z' },
+      { sandboxId: 'sb-2', generation: 2, promoted: true, source: 'thread-image', reason: 'standard-image', dependencyPreparation: { status: 'installing_normally' }, at: '2026-11-30T17:37:00Z' },
+    ],
+  };
+  const starts = timelineEvents({ id: 't', title: 'T', teamWork: work }).filter(event => event.key.startsWith('start:')).map(event => event.text);
+  assert.deepEqual(starts, ['Delivery sandbox started', 'Delivery sandbox replaced']);
+  assert.deepEqual(sandboxSummary(work), { summary: null, report: null });
+  assert.equal(workRecoveryNotice(work).detail, 'Code was restored to a checkpoint from about 0 seconds before the loss. The agent is redoing the work after that.');
+  const label = workSummaryText(work).headline;
+  assert.equal(label, 'Execution in progress · Delivery sandbox replaced');
+  assert.equal(statusCard(label, work).title, 'Delivery sandbox replaced');
+  // Once the agent reports again, its own words are the status.
+  const moved = { ...work, progress: 'Rerunning the tests.' };
+  assert.equal(workSummaryText(moved).headline, 'Execution in progress · Rerunning the tests.');
+  assert.equal(sandboxSummary(moved).summary, 'Rerunning the tests.');
+  // Agent words that only open like the server's line are the agent's, shown as written.
+  const agent = { ...work, progress: 'Delivery sandbox replaced after the outage; the smoke tests now pass.' };
+  assert.equal(workSummaryText(agent).headline, 'Execution in progress · Delivery sandbox replaced after the outage; the smoke tests now pass.');
+  assert.equal(sandboxSummary(agent).summary, 'Delivery sandbox replaced after the outage; the smoke tests now pass.');
+});
+
+// The server's own mixed fold (`a_fold_covers_every_earlier_recovery_in_notice_and_progress` in
+// `team_work/recovery.rs`): files lost, a separate restore, a restart that kept its files and an
+// unknown window. The notice says one of them, so Details keeps the server's account once, under it.
+test('a recovery that folds in earlier losses keeps its full account once in Details, with a short status', () => {
+  const raw = "Delivery sandbox restarted in place after generation 3 stopped serving, following the earlier losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound.";
+  const recovery = { ...base, generation: 4, lostGeneration: 3, sandboxId: 'sb-3', restarted: true, replaces: [1, 2], filesLost: true,
+    captureWindowSeconds: null, withinBound: false, checkpointSavedAt: '2026-11-07T15:03:04.805757Z', restoreLostAt: '2026-11-07T15:05:00Z', lostAt: '2026-11-07T15:05:00Z' };
+  const work = { state: 'running', progress: raw, recovery, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null } };
+  const { summary, report } = sandboxSummary(work);
+  assert.equal(summary, null);
+  assert.equal(report.replace(/\s+/g, ' '), raw);
+  const label = workSummaryText(work).headline;
+  assert.equal(label, 'Execution in progress · Delivery sandbox restarted');
+  assert.equal(statusCard(label, work).title, 'Delivery sandbox restarted');
+});
+
+// The server's line is left out only where the plain notice is on the page (`progressInNotice`).
+const simpleRaw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-11-30T17:36:29.357960Z, and work after it was not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+const simpleWork = { state: 'running', progress: simpleRaw, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+  recovery: { ...base, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false, captureWindowSeconds: 0,
+    checkpointSavedAt: '2026-11-30T17:36:29.357960Z', restoreLostAt: '2026-11-30T17:36:29Z', lostAt: '2026-11-30T17:36:29Z' } };
+
+function assertServerLineShown(work, stage) {
+  const label = workSummaryText(work).headline;
+  assert.equal(label, `${stage} · ${simpleRaw}`);
+  assert.equal(statusCard(label, work).title, simpleRaw);
+  const { summary, report } = sandboxSummary(work);
+  assert.ok(simpleRaw.startsWith(summary.replace(/…$/, '')), summary);
+  assert.equal(report.replace(/\s+/g, ' '), simpleRaw);
+}
+
+test('an open preview makes the sandbox row a link with no Details, so the status keeps the server\'s line', () => {
+  const work = { ...simpleWork, previews: [{ port: 3000, name: 'app', active: true, canOpen: true, at: '2026-11-30T17:20:00Z' }] };
+  const [row] = threadArtifacts({ id: '0b6f9e2c-4c1d-4f5e-9a3b-2d7c8e1f0a42', teamWork: work }).filter(artifact => artifact.kind === 'sandbox');
+  assert.equal(row.href, '/sandbox-previews/open/0b6f9e2c-4c1d-4f5e-9a3b-2d7c8e1f0a42/3000');
+  assertServerLineShown(work, 'Execution in progress');
+});
+
+test('blocked work has no recovery notice, so the status and Details keep the server\'s line', () => {
+  const work = { ...simpleWork, state: 'blocked', attention: { stage: 'Blocked', state: 'Blocked', waitingFor: null } };
+  assert.equal(workRecoveryNotice(work), null);
+  assertServerLineShown(work, 'Blocked');
 });

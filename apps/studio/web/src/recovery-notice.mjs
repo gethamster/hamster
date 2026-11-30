@@ -3,13 +3,27 @@
 
 const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
 
+/** What happened to the sandbox, in a few words: the notice's title and the timeline's line for the new sandbox. */
+export const recoveryTitle = recovery => recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
+
+/**
+ * The whole progress line the server writes while a recovery's continuation waits (`Fold::progress` in
+ * `team_work/recovery.rs`): its opening, the earlier losses it folds in, its outcomes and the capture window.
+ */
+const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
+
+/** Whether `work.progress` is still that line. */
+export function isRecoveryProgress(work) {
+  return Boolean(work?.recovery) && RECOVERY_PROGRESS.test(work?.progress ?? '');
+}
+
 /** Plain notice lines for the latest recovery, or null when there is none. */
 export function recoveryNotice(recovery) {
   if (!recovery) return null;
   if (recovery.reconciledAt) {
     return { quiet: true, title: 'Delivery sandbox recovered', detail: 'Validation was rerun in the recovered delivery sandbox.' };
   }
-  const title = recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
+  const title = recoveryTitle(recovery);
   const window = recovery.captureWindowSeconds;
   let detail;
   // The recovery is the fold the agent was told: an earlier loss the notice also covers can
