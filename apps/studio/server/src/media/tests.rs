@@ -281,6 +281,33 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         let expires: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT expires_at FROM media WHERE id=$1").bind(draft.id).fetch_one(&pool).await?;
         assert_eq!(expires, None, "an attached item never expires");
 
+        let upload = create(&state, new(org, project, owner, &draft_bytes, "image/png", vec![])).await?;
+        let targets = access::with_change_thread(&state, owner, &upload, on(thread_id)).await?;
+        let mut attaching = pool.begin().await?;
+        access::attach_in_tx(&mut attaching, &upload, owner, &targets[0]).await?;
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *attaching).await?;
+        let finishing = finish(&state, upload.id, owner, draft_bytes.clone());
+        let commit_attachment = async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))
+                     OR EXISTS(SELECT 1 FROM media WHERE id=$2 AND state='ready')",
+                ).bind(holder).bind(upload.id).fetch_one(&pool).await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                attaching.commit().await
+            }).await??;
+            anyhow::Ok(())
+        };
+        let (ready, committed) = tokio::join!(finishing, commit_attachment);
+        committed?;
+        let ready = ready?;
+        let deadline: Option<i64> = sqlx::query_scalar(
+            "SELECT extract(epoch FROM m.expires_at-m.ready_at)::bigint FROM media m
+             JOIN media_attachments a ON a.media_id=m.id WHERE m.id=$1 AND m.state='ready' AND a.removed_at IS NULL",
+        ).bind(ready.id).fetch_one(&pool).await?;
+        assert_eq!(deadline, None, "finishing while attaching must not give the attached file an expiry");
+
         // A release build: only who can see Releases (manage_org) reads through it.
         let build = "ab".repeat(32);
         let release_only = create(&state, new(org, project, owner, &draft_bytes, "image/png", vec![Target::new(TargetRef::Release(build.clone()), Source::Upload)])).await?;
@@ -314,6 +341,10 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         assert_eq!(as_reader.get(&uri, None).await.0, StatusCode::NOT_FOUND);
         assert_eq!(as_owner.get(&uri, None).await.0, StatusCode::NOT_FOUND, "a deleted item is gone for its uploader too");
         assert!(matches!(attach(&state, owner, item.id, on(thread_id)).await, Err(AppError::NotFound)));
+        let mut tx = pool.begin().await?;
+        let stale_attach = access::attach_in_tx(&mut tx, &item, owner, &on(thread_id)).await;
+        assert!(matches!(stale_attach, Err(AppError::NotFound)), "the item was deleted after the attachment was prepared: {stale_attach:?}");
+        tx.rollback().await?;
 
         // The sweeper deletes the stored versions; the record stays as a tombstone.
         let objects = [item.object.clone().unwrap(), item.preview_object.clone().unwrap()];
