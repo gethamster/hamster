@@ -141,9 +141,13 @@ Look for the same idea, using the developer's words and the team's terms for it:
 - **Overlap check first:** `search threads/overlaps` with the idea's title and what it
   changes as body. It compares the idea by meaning with the project's open threads
   (also those built only in a local session), the decisions proposed or accepted on them
-  lately and the local sessions joined to them, and lists each overlap with its owner,
-  its state and why. A plain word search misses work named in other words, so run this
-  before any code. Joining a thread runs the same check: read the join's `overlap`.
+  lately and the local sessions joined to them. It sorts each match by that thread's
+  state: `overlaps` are threads with active work (their owners hear of it), `related` are
+  finished threads (Done, or every change settled), which are context and alert nobody.
+  Each comes with its owner, its state and why, and `join` names the thread to join: the
+  first overlap, else the best related work. A plain word search misses work named in
+  other words, so run this before any code. Joining a thread runs the same check: read
+  the join's `overlap`.
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
   likely match. Its `involved` lists the members and the local sessions on it. Done
@@ -156,10 +160,17 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 Then:
 
-- **Someone is actively on it** (the overlap check lists it, a delivery working on the
-  thread, another local session on it, or an open change for the idea): tell the
-  developer who and where, with the link, and stop until they say to go ahead together
-  or to drop it.
+**Drive to one thread.** By default the work goes on the thread the check names in
+`join`, not on a new thread. Open a new thread only when the developer says the work is
+separate.
+
+- **Someone is actively on it** (an overlap, a delivery working on the thread, another
+  local session on it, or an open change for the idea): tell the developer who and where,
+  with the link, and offer to join that thread and work on it together. Stop until they
+  say join, drop it, or that the work is separate.
+- **Finished work matches** (only `related`): that thread's work is done, so this is a
+  follow-up. Tell the developer which thread it follows and offer to join it: joining
+  reopens it, so the follow-up and its change stay on the same thread. Nobody was alerted.
 - **A thread matches:** offer to join it. With the developer's yes,
   `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
   with one line on what this session works on as body. Record the thread's link in the
@@ -173,9 +184,9 @@ Then:
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
-  session on this repository and branch. When Chief answers that the idea overlaps an
-  existing thread and opened nothing, tell the developer and offer to join that thread
-  instead; ask Chief again saying the work is separate only on their word. Then find the
+  session on this repository and branch. When Chief answers that the idea matches an
+  existing thread (active or finished) and opened nothing, tell the developer and offer
+  to join that thread instead; ask Chief again saying the work is separate only on their word. Then find the
   new thread with `read threads?q=<words>`, join it as above and record it.
 
 **Join before code.** The kit's pre-edit hook (Claude Code, Codex, Cursor and
@@ -401,16 +412,17 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Close the thread out** as [thread writing](references/thread-writing.md#close-out)
+8. **Close the thread out when needed** as [thread writing](references/thread-writing.md#close-out)
    says, when this session's work on it ends:
-   - **Done**: `update threads/<threadId>/completion?key=<key>`, no body. The thread then
-     reads Done once none of its changes is still open (pending, held or approved) and no
-     question waits; until then it reads as waiting on that.
-   - **More coming, because X**: the same path with X as the body. Close out again with
-     no body when the rest is done.
-
-   With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
-   someone closes it out or sets its status by hand; its creator is told once when it goes
-   idle. When the instance refuses the path (an older instance), skip this step. Joining
-   the thread again reopens it.
+   - A record thread with at least one raised change automatically reads **Done** once all
+     of its changes are merged or rejected, no proposal or question is open, and no newer
+     local session joined.
+   - **More coming, because X**: `update threads/<threadId>/completion?key=<key>` with X as
+     the body to explicitly hold the thread in **In progress** (showing X in Detail) after
+     a merge until cleared. Close out again with no body when the rest is done.
+   - **Zero-change record threads** (e.g. research or decision-only threads): call
+     `update threads/<threadId>/completion?key=<key>` with no body to mark the thread Done;
+     otherwise it stays In progress and reads Idle after 24 quiet hours (its creator is told
+     once when it goes idle). When the instance refuses the path (an older instance), skip
+     this step. Joining the thread again reopens it.
 9. Tick the close-out items. Give the developer the links.

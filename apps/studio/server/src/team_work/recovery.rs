@@ -70,9 +70,60 @@ impl Recovery {
 
 type At = chrono::DateTime<chrono::Utc>;
 
+/// How a generation the owner replaced to move it to Docker ended
+/// (`team_delivery_bindings.revoke_reason`). It is a planned move, not a loss: the
+/// thread shows it as one, and nothing counts it as a lost sandbox.
+pub(super) const MOVED_TO_DOCKER: &str = "moved_to_docker";
+
+/// Whether the owner's `lost` report is a planned move to Docker (`"move":"docker"`).
+/// An owner from before the move was reported sends no `move`: a plain loss.
+pub(super) fn moves_to_docker(input: &Value) -> AppResult<bool> {
+    match input.get("move") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(to)) if to == "docker" => Ok(true),
+        Some(_) => Err(AppError::Invalid(
+            "Provide move as \"docker\" or leave it out.".into(),
+        )),
+    }
+}
+
+/// Where a move's reason names the Docker command that asked for it (`with_trigger`).
+const TRIGGER: &str = " Triggered by: ";
+/// The longest trigger kept, in characters; the sandbox records at most 160.
+const TRIGGER_CHARS: usize = 160;
+
+/// A move's `reason` with the Docker command the owner reports as its `trigger`, as one
+/// bounded line. Without a usable trigger (an older owner or image) the reason is kept.
+pub(super) fn with_trigger(reason: &str, input: &Value) -> String {
+    let trigger = input["trigger"]
+        .as_str()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty());
+    match trigger {
+        Some(trigger) => {
+            let trigger: String = trigger.chars().take(TRIGGER_CHARS).collect();
+            format!("{reason}{TRIGGER}{trigger}")
+        }
+        None => reason.to_owned(),
+    }
+}
+
+/// The Docker command a move's reason names (`with_trigger`), if any.
+pub(super) fn trigger(lost_reason: &str) -> Option<&str> {
+    lost_reason
+        .rsplit_once(TRIGGER)
+        .map(|(_, trigger)| trigger)
+        .filter(|t| !t.is_empty())
+}
+
+/// Whether recovery `r`'s lost generation ended in a move to Docker.
+const MOVED: &str = "EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker') AS moved";
+
 /// One recovery a continuation reports.
 pub(super) struct Reported {
     pub lost_generation: i64,
+    /// The lost generation ended in a planned move to Docker (`MOVED_TO_DOCKER`).
+    pub moved: bool,
     pub lost_sandbox: Option<String>,
     pub restarted: bool,
     pub lost_reason: Option<String>,
@@ -191,13 +242,20 @@ impl Fold {
         if newest.restarted {
             files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
         }
+        let what = if newest.moved {
+            "moved this thread's environment to a Docker-capable sandbox after generation"
+        } else if newest.restarted {
+            "restarted this thread's environment after generation"
+        } else {
+            "replaced this thread's environment after generation"
+        };
+        let why = if newest.moved {
+            "as planned"
+        } else {
+            "stopped serving"
+        };
         format!(
-            "System {} this thread's environment after generation {} ({}) stopped serving: {}.{covers} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
-            if newest.restarted {
-                "restarted"
-            } else {
-                "replaced"
-            },
+            "System {what} {} ({}) {why}: {}.{covers} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
             newest.lost_generation,
             newest.lost_sandbox.as_deref().unwrap_or_default(),
             newest.lost_reason.as_deref().unwrap_or_default(),
@@ -211,10 +269,15 @@ impl Fold {
         )
     }
 
-    /// The thread's progress line while the continuation is pending.
+    /// The thread's progress line while the continuation is pending. Studio web recognises it by its
+    /// whole form, from the opening through the capture window (`isRecoveryProgress` in
+    /// `web/src/recovery-notice.mjs`): keep the two in step.
     pub(super) fn progress(&self) -> String {
         let newest = &self.newest;
         let mut outcome = Vec::new();
+        if newest.moved {
+            return self.move_progress();
+        }
         if self.unrecovered {
             outcome.push(
                 "a lost sandbox had no code checkpoint, so its files were not recovered".to_owned(),
@@ -255,6 +318,38 @@ impl Fold {
     }
 }
 
+impl Fold {
+    /// The progress line of a planned move to Docker: a move, not a loss. The capture
+    /// window is said only when an earlier loss it folds in has one to report.
+    fn move_progress(&self) -> String {
+        let mut carried = Vec::new();
+        if self.unrecovered {
+            carried.push(
+                "a lost sandbox had no code checkpoint, so its files were not recovered".to_owned(),
+            );
+        }
+        if let Some(restore) = &self.restored {
+            carried.push(format!(
+                "the code continues from the code checkpoint saved at {}",
+                saved(restore.saved_at)
+            ));
+        }
+        let head = format!(
+            "Delivery sandbox moved to Docker after generation {}",
+            self.newest.lost_generation
+        );
+        let carried = carried.join("; ");
+        match self.earlier.as_slice() {
+            [] => format!("{head}; {carried}."),
+            _ => format!(
+                "{head}, following the earlier {}; {carried}. {}",
+                self.earlier_phrase("loss of generation", "losses of generations"),
+                self.window.describe()
+            ),
+        }
+    }
+}
+
 /// A checkpoint time as the agent and progress read it (RFC 3339, UTC `Z`).
 fn saved(at: At) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
@@ -269,7 +364,7 @@ pub(super) async fn folded<'e>(
     thread: Uuid,
     generation: i64,
 ) -> AppResult<Option<Fold>> {
-    let rows = sqlx::query("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation")
+    let rows = sqlx::query(&format!("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds,{MOVED} FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation"))
         .bind(thread)
         .bind(generation)
         .fetch_all(db)
@@ -278,6 +373,7 @@ pub(super) async fn folded<'e>(
         rows.iter()
             .map(|r| Reported {
                 lost_generation: r.get("lost_generation"),
+                moved: r.get("moved"),
                 lost_sandbox: r.get("lost_sandbox_id"),
                 restarted: r.get("restarted"),
                 lost_reason: r.get("lost_reason"),
@@ -360,7 +456,7 @@ pub(super) async fn record(
 /// notice and progress state them: `replaces` lists the earlier lost generations
 /// folded in, and `filesLost` says a lost sandbox in the fold had no checkpoint.
 pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,recovered_at,capture_bound_seconds,reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 ORDER BY generation DESC LIMIT 1")
+    let row = sqlx::query(&format!("SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.recovered_at,r.capture_bound_seconds,r.reconciled_at,{MOVED} FROM team_delivery_recoveries r WHERE r.thread_id=$1 ORDER BY r.generation DESC LIMIT 1"))
         .bind(thread)
         .fetch_optional(&state.pool)
         .await?;
@@ -378,6 +474,14 @@ pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
         "lostSandboxId": r.get::<Option<String>, _>("lost_sandbox_id"),
         "sandboxId": r.get::<String, _>("sandbox_id"),
         "restarted": r.get::<bool, _>("restarted"),
+        "moved": r.get::<bool, _>("moved"),
+        // What asked for the move, as the sandbox recorded it.
+        "trigger": r
+            .get::<bool, _>("moved")
+            .then(|| r.get::<Option<String>, _>("lost_reason"))
+            .flatten()
+            .as_deref()
+            .and_then(trigger),
         "lostReason": r.get::<Option<String>, _>("lost_reason"),
         "lostAt": r.get::<At, _>("lost_at"),
         "recoveredAt": r.get::<At, _>("recovered_at"),
@@ -556,6 +660,7 @@ mod tests {
     ) -> Reported {
         Reported {
             lost_generation,
+            moved: false,
             lost_sandbox: Some(format!("sandbox-{lost_generation}")),
             restarted,
             lost_reason: Some("sandbox deleted".into()),
@@ -618,5 +723,66 @@ mod tests {
             one.notice("none", "")
                 .contains("also covers the earlier loss of generation 5.")
         );
+    }
+
+    /// A planned move to Docker by replacement is said as a move: the agent is still told
+    /// its code continues from the checkpoint, but nothing calls it a loss.
+    #[test]
+    fn a_move_to_docker_is_said_as_a_move() {
+        let saved: At = "2026-12-01T19:29:10Z".parse().unwrap();
+        let moved = Reported {
+            moved: true,
+            lost_reason: Some("Docker requested; this sandbox cannot copy its workspace".into()),
+            ..reported(1, false, Some(saved), Some(40))
+        };
+        let fold = Fold::new(vec![moved]).unwrap();
+        assert_eq!(
+            fold.progress(),
+            "Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z."
+        );
+        let notice = fold.notice("none", "");
+        assert!(
+            notice.starts_with("System moved this thread's environment to a Docker-capable sandbox after generation 1 (sandbox-1) as planned: Docker requested;")
+                && notice.contains("restored from the code checkpoint saved at 2026-12-01T19:29:10Z (generation 1)"),
+            "{notice}"
+        );
+        // A move that follows a real loss still reports that loss's window.
+        let after_loss = Fold::new(vec![
+            reported(1, false, None, None),
+            Reported {
+                moved: true,
+                ..reported(2, false, Some(saved), Some(40))
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            after_loss.progress(),
+            "Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; a lost sandbox had no code checkpoint, so its files were not recovered; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+        );
+    }
+
+    #[test]
+    fn a_move_keeps_its_trigger_in_one_bounded_line() {
+        let reason = "Docker capability requested";
+        let kept = with_trigger(reason, &json!({"trigger":"docker compose\nup  -d"}));
+        assert_eq!(
+            kept,
+            "Docker capability requested Triggered by: docker compose up -d"
+        );
+        assert_eq!(trigger(&kept), Some("docker compose up -d"));
+        assert_eq!(with_trigger(reason, &json!({})), reason);
+        assert_eq!(with_trigger(reason, &json!({"trigger":"  "})), reason);
+        assert_eq!(trigger(reason), None);
+        let long = with_trigger(reason, &json!({"trigger":"x".repeat(500)}));
+        assert_eq!(trigger(&long).unwrap().chars().count(), TRIGGER_CHARS);
+    }
+
+    #[test]
+    fn only_a_docker_move_field_marks_a_move() {
+        assert!(!moves_to_docker(&json!({"reason":"sandbox deleted"})).unwrap());
+        assert!(!moves_to_docker(&json!({"move":null})).unwrap());
+        assert!(moves_to_docker(&json!({"move":"docker"})).unwrap());
+        assert!(moves_to_docker(&json!({"move":"kata"})).is_err());
+        assert!(moves_to_docker(&json!({"move":true})).is_err());
     }
 }

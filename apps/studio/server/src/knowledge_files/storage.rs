@@ -215,6 +215,37 @@ impl Storage {
         Ok(bytes)
     }
 
+    /// Streams the exact pinned object version without buffering it in memory.
+    pub async fn read_stream(
+        &self,
+        reference: &ObjectRef,
+    ) -> AppResult<(
+        usize,
+        futures::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>>,
+    )> {
+        if reference.store != self.identity {
+            return Err(AppError::Unavailable(
+                "Published storage identity differs from configured store.".into(),
+            ));
+        }
+        let result = self
+            .store
+            .get_opts(
+                &Path::from(reference.key.as_str()),
+                GetOptions {
+                    version: Some(reference.version.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| {
+                AppError::Unavailable("Published knowledge version is unavailable.".into())
+            })?;
+        let size = result.meta.size;
+        let stream = futures::TryStreamExt::map_err(result.into_stream(), std::io::Error::other);
+        Ok((size, Box::pin(stream)))
+    }
+
     /// `read` from the store itself, checked against the reference's digest.
     async fn read_stored(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         let result = self
@@ -421,6 +452,44 @@ mod tests {
         assert!(matches!(
             Storage::from_configuration(invalid),
             Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_stream_yields_exact_bytes_and_checks_store_identity() {
+        use futures::TryStreamExt;
+        use object_store::memory::InMemory;
+
+        let store = Arc::new(InMemory::new());
+        let payload = b"streaming-video-bytes-0123456789".to_vec();
+        let put = store
+            .put(&Path::from("media/test/video.mp4"), payload.clone().into())
+            .await
+            .unwrap();
+        let storage = Storage {
+            store,
+            identity: "http://127.0.0.1:19000/test-bucket".into(),
+            configuration: Arc::new(configuration()),
+        };
+        let reference = ObjectRef {
+            store: storage.identity.clone(),
+            key: "media/test/video.mp4".into(),
+            version: put.version.unwrap_or_default(),
+            sha256: digest(&payload),
+        };
+        let (size, stream) = storage.read_stream(&reference).await.unwrap();
+        assert_eq!(size, payload.len());
+        let chunks: Vec<axum::body::Bytes> = stream.try_collect().await.unwrap();
+        let collected: Vec<u8> = chunks.into_iter().flat_map(|c| c.to_vec()).collect();
+        assert_eq!(collected, payload);
+
+        let wrong_store = ObjectRef {
+            store: "http://127.0.0.1:19000/other-bucket".into(),
+            ..reference
+        };
+        assert!(matches!(
+            storage.read_stream(&wrong_store).await,
+            Err(AppError::Unavailable(_))
         ));
     }
 }

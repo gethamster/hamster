@@ -116,12 +116,16 @@ locally (after live-checking the local half).
 
 ## Close out
 
-When your work on the thread ends, close it out with one of two words:
+A record thread with at least one raised change automatically reads **Done** once all of
+its changes are merged or rejected, no proposal or question is open, and no newer local
+session joined. Use close-out when you need one of two explicit states:
 
-- **Done**, when nothing more will be built.
 - **More coming, because X**, when something is left for a person or another session:
   any check you could not run, or a part that lands in a later change. X is one short
-  sentence. The thread stays out of Done and shows X until someone finishes it.
+  sentence. The thread stays in **In progress** and shows X in Detail after a merge until
+  someone clears it with a no-body close-out.
+- **Done** (no body), to clear **More coming** or to finish a zero-change record thread
+  (e.g. research or decision-only threads, which otherwise go Idle after 24 quiet hours).
 
 The last status line is the change's title and a short summary, without the repository,
 branch and commit details. Those stay on the change.

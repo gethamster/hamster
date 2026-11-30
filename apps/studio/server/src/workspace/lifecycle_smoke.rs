@@ -525,5 +525,140 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let newest = crate::intelligence::workspace::thread_ids(&state, &context, None).await?;
     assert_eq!(newest.len(), 100, "{newest:?}");
     assert!(!newest.contains(&ancient));
+
+    // Auto-Done for settled record threads (amended scope 2fee758d):
+    // 1. Record thread with a merged change and NO completion event reads Done.
+    // 2. "More coming, because X" holds it in In progress with detail "More coming: X", and a
+    //    no-body completion returns it to Done.
+    // 3. Joining after a merge (with no completion event) reopens it to In progress, and raising
+    //    + merging the new branch returns it to Done automatically.
+    // 4. A zero-change record thread with no completion stays In progress while active and reads
+    //    Idle after 24 quiet hours (never Done automatically).
+    let (auto_done, zero_change) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await?;
+    for (thread, title) in [
+        (auto_done, "Auto-done record thread"),
+        (zero_change, "Zero-change research thread"),
+    ] {
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)")
+            .bind(thread).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, thread, owner)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'Brief.')")
+            .bind(thread)
+            .bind(title)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')")
+            .bind(thread)
+            .bind(owner)
+            .bind(other)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_participant(&mut tx, org, thread, admin, other, false)
+            .await?;
+    }
+    tx.commit().await?;
+
+    // Zero-change record thread with activity and no completion: In progress, then Idle after 24h.
+    run(
+        &state,
+        owner,
+        zero_change,
+        "comment",
+        json!({"text":"Still researching."}),
+    )
+    .await?;
+    let zero_active = super::project_thread(&state, other, zero_change).await?;
+    assert_eq!(
+        zero_active["teamWork"]["attention"]["status"]["key"], "in_progress",
+        "{zero_active:?}"
+    );
+    sqlx::query("UPDATE resources SET updated_at=now()-interval '30 hours' WHERE id=$1")
+        .bind(zero_change)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE thread_activity SET created_at=now()-interval '30 hours' WHERE thread_id=$1",
+    )
+    .bind(zero_change)
+    .execute(&pool)
+    .await?;
+    let zero_idle = super::project_thread(&state, other, zero_change).await?;
+    assert_eq!(
+        zero_idle["teamWork"]["attention"]["status"]["key"], "idle",
+        "{zero_idle:?}"
+    );
+
+    // Record thread with a merged change and NO completion event -> Done.
+    let first_change = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state,created_at,updated_at) VALUES($1,$2,$3,$4,'a','b','c',$5,'owner/part-1','merged',now()-interval '10 seconds',now()-interval '5 seconds')")
+        .bind(first_change).bind(project).bind(auto_done).bind(repository).bind(owner).execute(&pool).await?;
+    let auto = super::project_thread(&state, other, auto_done).await?;
+    assert_eq!(
+        auto["teamWork"]["attention"]["status"]["key"], "done",
+        "settled record thread with no close-out should read Done: {auto:?}"
+    );
+
+    // New local session joins after the merge (still NO completion row) -> reopens to In progress.
+    run(
+        &state,
+        other,
+        auto_done,
+        "join",
+        json!({"branch":"other/part-2"}),
+    )
+    .await?;
+    let reopened = super::project_thread(&state, other, auto_done).await?;
+    assert_eq!(
+        reopened["teamWork"]["attention"]["status"]["key"], "in_progress",
+        "joining after a merge should reopen to In progress: {reopened:?}"
+    );
+
+    // New branch is raised and merged (still NO completion row) -> returns to Done.
+    let second_change = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state,created_at,updated_at) VALUES($1,$2,$3,$4,'b','d','e',$5,'other/part-2','pending',now()+interval '1 second',now()+interval '1 second')")
+        .bind(second_change).bind(project).bind(auto_done).bind(repository).bind(other).execute(&pool).await?;
+    assert_eq!(
+        super::project_thread(&state, other, auto_done).await?["teamWork"]["attention"]["status"]["key"],
+        "needs_you"
+    );
+    sqlx::query("UPDATE source_submissions SET state='merged',updated_at=now()+interval '2 seconds' WHERE id=$1")
+        .bind(second_change)
+        .execute(&pool)
+        .await?;
+    let settled_again = super::project_thread(&state, other, auto_done).await?;
+    assert_eq!(
+        settled_again["teamWork"]["attention"]["status"]["key"], "done",
+        "merging the joined session's branch should return to Done with no close-out: {settled_again:?}"
+    );
+
+    // "More coming, because X" holds a settled record thread in In progress with detail "More coming: X".
+    run(
+        &state,
+        owner,
+        auto_done,
+        "finish",
+        json!({"reason":"follow-up migration lands next"}),
+    )
+    .await?;
+    let holding = super::project_thread(&state, other, auto_done).await?;
+    assert_eq!(
+        holding["teamWork"]["attention"]["status"]["key"], "in_progress",
+        "{holding:?}"
+    );
+    assert_eq!(
+        holding["teamWork"]["attention"]["status"]["detail"],
+        "More coming: follow-up migration lands next"
+    );
+    run(&state, owner, auto_done, "finish", json!({})).await?;
+    assert_eq!(
+        super::project_thread(&state, other, auto_done).await?["teamWork"]["attention"]["status"]["key"],
+        "done"
+    );
     Ok(())
 }

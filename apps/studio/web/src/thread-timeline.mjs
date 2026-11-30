@@ -9,6 +9,7 @@ import { repositoryLabel } from './repository-label.mjs';
 import { changeDescription, changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
+import { recoveryTitle } from './recovery-notice.mjs';
 import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
 import { knowledgeHash, waitingOnNames } from './knowledge.mjs';
@@ -68,10 +69,12 @@ function sessions(thread) {
   });
 }
 
-/** Each delivery sandbox start, with the image it started from. */
+/** Each delivery sandbox start, with the image it started from; the latest recovery's new sandbox says it replaced the lost one. */
 function starts(work) {
+  const recovery = work?.recovery;
   return (work?.startImages ?? []).filter(start => start && valid(start.at)).map(start => ({
-    key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', system: true, at: start.at, text: 'Delivery sandbox started',
+    key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', system: true, at: start.at,
+    text: recovery && start.generation === recovery.generation ? recoveryTitle(recovery) : 'Delivery sandbox started',
     detail: startImageLine(start), title: start.image,
   }));
 }

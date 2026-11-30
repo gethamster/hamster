@@ -308,8 +308,11 @@ impl Owner {
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
             // A project with Docker off never moves to Docker: its docker command says so.
+            // Chief's workspace has Docker off too, but is still polled: the poll is how
+            // the owner notices its commands failing (`exec_failed`).
+            let workspace = key.starts_with("workspace:");
             let docker_off = self.delivery_for(key).docker == super::size::DockerMode::Off;
-            let requests = if authority.runtime == Runtime::Standard && !docker_off {
+            let requests = if authority.runtime == Runtime::Standard && (!docker_off || workspace) {
                 match self
                     .placement
                     .docker_requests(authority, &record.name, id)
@@ -317,7 +320,8 @@ impl Owner {
                 {
                     Ok(requests) => {
                         self.exec_failing_since.remove(key);
-                        requests
+                        // A request left from before Docker was off there moves nothing.
+                        if docker_off { Vec::new() } else { requests }
                     }
                     Err(error) => {
                         let generation =
@@ -327,6 +331,15 @@ impl Owner {
                 }
             } else {
                 Vec::new()
+            };
+            // What asked for Docker, for the thread to show with the move.
+            let trigger = match requests.first() {
+                Some(request) => {
+                    self.placement
+                        .docker_trigger(authority, &record.name, id, request)
+                        .await
+                }
+                None => None,
             };
             let (size, step_up) = if !requests.is_empty() {
                 (self.docker_size(authority), false)
@@ -351,7 +364,9 @@ impl Owner {
                     .record(json!({"event":"workspace_transfer_preflight_failed",
                     "subject":key,"error":format!("{error:#}")}));
                 if !step_up && self.move_refused(key, &error) {
-                    return self.move_by_replacement(key, work, &error).await;
+                    return self
+                        .move_by_replacement(key, work, &error, trigger.as_deref())
+                        .await;
                 }
                 return Ok(false);
             }
@@ -367,6 +382,7 @@ impl Owner {
                 step_up,
                 admission_started: Some(false),
                 refused_targets: Vec::new(),
+                trigger: trigger.filter(|_| !step_up),
             };
             let create = self.promotion_create_for(
                 &record,
@@ -397,7 +413,13 @@ impl Owner {
                 if self.move_by_replacement_allowed(key, &saved) && self.move_refused(key, &error) {
                     self.give_up_move(key, &saved, &format!("{error:#}"))
                         .await?;
-                    return self.move_by_replacement(key, work, &error).await;
+                    let trigger = saved
+                        .promotion
+                        .as_ref()
+                        .and_then(|intent| intent.trigger.clone());
+                    return self
+                        .move_by_replacement(key, work, &error, trigger.as_deref())
+                        .await;
                 }
                 return Ok(false);
             }
@@ -420,8 +442,13 @@ impl Owner {
                     "reason":format!("The sandbox ran out of memory and moved up to {}; interrupted commands must not be replayed automatically", to.label()),
                     "stepUp":{"from":authority.size,"to":to,"because":"out_of_memory"}})
             }
+            // A planned move, not a loss: Studio neither counts nor shows it as one.
             None => {
-                json!({"action":"lost","threadId":key,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+                let mut body = json!({"action":"lost","threadId":key,"generation":work["generation"],"move":"docker","reason":"Docker capability requested; interrupted commands must not be replayed automatically"});
+                if let Some(trigger) = &intent.trigger {
+                    body["trigger"] = json!(trigger);
+                }
+                body
             }
         };
         self.api(body).await?;
@@ -456,7 +483,8 @@ impl Owner {
 
     /// The sandbox's own helper keeps refusing to copy its workspace, as an image older
     /// than a helper fix does after a restart in place keeps that image. Asking again
-    /// cannot succeed, so the thread's sandbox is reported lost and replaced on Docker
+    /// cannot succeed, so the thread's sandbox is ended as a move to Docker (`"move"`, never
+    /// counted as a loss) and replaced on Docker
     /// (`Record::docker_wanted`, `Owner::replacement_authority`); its code continues from
     /// the last code checkpoint, as after any loss.
     async fn move_by_replacement(
@@ -464,6 +492,7 @@ impl Owner {
         key: &str,
         work: &Value,
         error: &anyhow::Error,
+        trigger: Option<&str>,
     ) -> Result<bool> {
         self.move_refusals.remove(key);
         self.store.update(key, |record| Record {
@@ -473,11 +502,13 @@ impl Owner {
         self.unforward(key).await;
         let cause = format!("{error:#}");
         let cause = cause.trim().chars().take(160).collect::<String>();
-        self.api(
-            json!({"action":"lost","threadId":key,"generation":work["generation"],
-            "reason":replacement_reason(&cause)}),
-        )
-        .await?;
+        // A planned move, not a loss: Studio neither counts nor shows it as one.
+        let mut body = json!({"action":"lost","threadId":key,"generation":work["generation"],
+            "move":"docker","reason":replacement_reason(&cause)});
+        if let Some(trigger) = trigger {
+            body["trigger"] = json!(trigger);
+        }
+        self.api(body).await?;
         self.store
             .record(json!({"event":"docker_move_by_replacement","subject":key,
             "runtime":"docker","error":cause}));

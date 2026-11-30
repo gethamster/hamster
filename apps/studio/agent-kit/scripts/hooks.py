@@ -1371,8 +1371,10 @@ def gate_reason(root, branch):
         f"Edit refused by the {SKILL} skill: this session has not joined a thread for its "
         "work. Before any code, run the overlap check with the idea (search threads/overlaps, "
         "with its title and what it changes as body), tell the developer who is already on "
-        "any overlapping thread, then join the idea's thread or ask Chief to open one (skill "
-        f"step 1); the join records 'joined: yes' in {label}. For a small, bounded fix, write "
+        "any overlapping thread, then join the thread it names to join (a finished one "
+        "reopens; follow-up work belongs on it), and ask Chief to open a new one only when "
+        f"nothing matches or the developer says the work is separate (skill step 1); the "
+        f"join records 'joined: yes' in {label}. For a small, bounded fix, write "
         f"'scale: small' in {label} instead, then edit again."
         + ("" if branch and branch not in MAIN_BRANCHES else
            " This checkout is on the main branch: suggest a branch first.")

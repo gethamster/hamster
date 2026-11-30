@@ -12,6 +12,8 @@ mod blocked_recovery;
 mod coding_turns;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
+#[path = "minion_tests/docker_move.rs"]
+mod docker_move;
 #[path = "minion_tests/failed_recovery.rs"]
 mod failed_recovery;
 #[path = "minion_tests/idle_disk.rs"]
@@ -1725,6 +1727,16 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         &json!({"action":"workspace_lost","projectId":project,"generation":1,"reason":"test"}),
     )
     .await?;
+    let ended: String = sqlx::query_scalar(
+        "SELECT revoke_reason FROM team_workspace_bindings WHERE project_id=$1 AND generation=1",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        ended, "provider_lost",
+        "a real loss of Chief's workspace is unchanged"
+    );
     let lost = crate::team_work::workspace::route(&state, chief)
         .await
         .err()
@@ -2224,6 +2236,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         async move {
             failed_recovery::held_until_retry(&state, &pool, (org, project, actor, grant)).await
         }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { docker_move::moved_not_lost(&state, &pool, (org, project, actor, grant)).await }
     })
     .await??;
     tokio::spawn({

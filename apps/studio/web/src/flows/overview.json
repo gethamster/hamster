@@ -288,6 +288,17 @@
           }
         },
         {
+          "id": "D98",
+          "label": "Follow-up work joins the finished thread, nobody is alerted",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "follow-ups-join-the-finished-thread"
+          }
+        },
+        {
           "id": "D96",
           "label": "No code edits before a join",
           "actor": "bot",
@@ -319,6 +330,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "a-join-shows-at-once"
+          }
+        },
+        {
+          "id": "D102",
+          "label": "Your first comment and join land on a fresh local stack",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "first-calls-land-on-a-fresh-stack"
           }
         },
         {
@@ -561,6 +583,39 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "lists-keep-their-headers"
+          }
+        },
+        {
+          "id": "D99",
+          "label": "An admin reads every Signals tab",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "an-admin-reads-every-signals-tab"
+          }
+        },
+        {
+          "id": "D100",
+          "label": "Signals offers only the sources a project can read",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "only-readable-sources-are-offered"
+          }
+        },
+        {
+          "id": "D101",
+          "label": "Another source says why, not no access",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "30-signals-access.json",
+            "step": "another-source-says-why"
           }
         },
         {

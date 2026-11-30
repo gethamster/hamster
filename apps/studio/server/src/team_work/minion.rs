@@ -1272,16 +1272,31 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     json!({"lost":false,"stopping":true,"threadId":thread,"generation":generation}),
                 );
             }
-            sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
-                .bind(thread).execute(&mut *tx).await?;
+            // A planned move to Docker ends the generation with its own reason, so it
+            // is never counted or shown as a loss (`recovery::MOVED_TO_DOCKER`).
+            let ended = if super::recovery::moves_to_docker(input)? {
+                super::recovery::MOVED_TO_DOCKER
+            } else {
+                "provider_lost"
+            };
+            sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason=$2 WHERE thread_id=$1 AND state='active'")
+                .bind(thread).bind(ended).execute(&mut *tx).await?;
+            // A move keeps the command that asked for Docker in its reason, so the thread
+            // can say what triggered it after the old sandbox and its logs are gone.
+            let reason = if ended == super::recovery::MOVED_TO_DOCKER {
+                super::recovery::with_trigger(reason, input)
+            } else {
+                reason.to_owned()
+            };
             sqlx::query("UPDATE team_delivery_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
-                .bind(thread).bind(reason).execute(&mut *tx).await?;
+                .bind(thread).bind(&reason).execute(&mut *tx).await?;
             // A sandbox that ran out of memory moves up one size; the thread says so.
             if let Some(step_up) = input.get("stepUp") {
                 super::sandbox_writes::record_step_up(&mut tx, &env, thread, generation, step_up)
                     .await?;
             }
-            json!({"lost":true,"threadId":thread,"generation":generation})
+            json!({"lost":true,"threadId":thread,"generation":generation,
+                "moved":ended == super::recovery::MOVED_TO_DOCKER})
         }
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
@@ -1289,7 +1304,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if phase == "starting" {
         match action {
             "ready" => crate::platform_telemetry::sandbox(true),
-            "lost" => crate::platform_telemetry::sandbox(false),
+            "lost" if result["moved"] != true => crate::platform_telemetry::sandbox(false),
             _ => {}
         }
     }

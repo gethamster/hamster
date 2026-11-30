@@ -37,6 +37,37 @@ pub(crate) struct Served {
     pub(crate) media_type: &'static str,
 }
 
+/// A streaming read of an item's original bytes without buffering the file in memory.
+pub(crate) struct Streamed {
+    pub(crate) size: u64,
+    pub(crate) media_type: super::MediaType,
+    pub(crate) stream:
+        futures::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>>,
+}
+
+/// Streams the original bytes of a ready item from object storage without buffering in RAM.
+pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
+    let media = item.id;
+    let object = item.object.as_ref().ok_or(AppError::NotFound)?;
+    let (size, stream) = Storage::configured()?
+        .read_stream(object)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%media, %error, "A media file stream can't be opened");
+            match error {
+                AppError::Unavailable(_) => AppError::Unavailable(
+                    "Hamster could not read the media item. Try again.".into(),
+                ),
+                other => other,
+            }
+        })?;
+    Ok(Streamed {
+        size: size as u64,
+        media_type: item.media_type,
+        stream,
+    })
+}
+
 /// The `ready` item, when `actor` may see it: anyone who can read at least one target it is
 /// attached to, or its uploader while it has no attachment. Otherwise `NotFound`.
 pub(crate) async fn readable(state: &AppState, actor: Uuid, media: Uuid) -> AppResult<Item> {

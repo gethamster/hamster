@@ -102,7 +102,7 @@ function WorkspaceApp() {
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project) || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project || new URLSearchParams(window.location.hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   // The tab's saved first page is read here, not in an effect: the first render then already knows the
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
@@ -312,20 +312,32 @@ function WorkspaceApp() {
     return graph;
   },[items]);
   const node=conversations.find(node=>node.id===selected);
-  const openId:string|null=node?.ownerId??null;
+  const openId:string|null=node?.ownerId??selected;
   // A detail read for another thread (or none open) is dropped before it is shown.
   if(detail&&detail.id!==openId)setDetail(openId?keptDetail(openId):null);
   if(!detail&&openId){const kept=keptDetail(openId);if(kept)setDetail(kept);}
   // Leaving a thread leaves its uncertain lines behind: they are said only while the person is on it.
   const [linesThread,setLinesThread] = useState<string|null>(openId);
   if(linesThread!==openId){setLinesThread(openId);uncertain.onThread(openId);}
-  // A link to a thread beyond the loaded pages, a search or a filter loads further pages, so
-  // each covers every thread as one whole list did.
-  const narrowed=!!query.trim()||filter.length>0||owners.length>0;
-  useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
-  const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
+  const detailNode=useMemo(()=>{
+    if(!thread||node)return undefined;
+    const summary=summaryOf(thread);
+    const graph=reconcileConversations([],[summary]);
+    for(const discussion of summary.discussions)graph.push({id:discussion.id,ownerId:summary.id,parentId:graph.find(item=>item.object?.recordId===discussion.parentId)?.id||discussion.parentId||summary.id,title:discussion.title,object:null,recordIds:[],handoff:discussion.handoff,messages:conversationMessages(discussion)});
+    return graph.find(item=>item.id===selected)??graph.find(item=>item.id===thread.id);
+  },[thread,node,selected]);
+  const activeNode=node??detailNode;
+  const detailConversations=useMemo(
+    ()=>detailNode&&!conversations.some(item=>item.id===detailNode.id)?[...conversations,detailNode]:conversations,
+    [conversations,detailNode],
+  );
+  // A link to an unlisted child conversation, a search or a filter loads further pages, so
+  // each covers every thread as one whole list did.
+  const narrowed=!!query.trim()||filter.length>0||owners.length>0;
+  useEffect(()=>{if(section==="Threads"&&(selected&&!activeNode&&!readFailure||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,activeNode,readFailure,narrowed,loaded,nextCursor,loadingMore]);
+  const activityRoute = `${orgId}:${threadsActive}:${openId ?? ""}`;
   const threadActivity = useThreadActivityStatus(thread, orgId);
   function activityRootPresentations(graph:ConversationNode[],rows:ThreadSummary[]){
     return conversationRows(graph,rows,session.user.id)
@@ -341,8 +353,14 @@ function WorkspaceApp() {
     return presentation?threadActivity.listStatus(presentation):threadActivity.missingListStatus(id);
   }
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
-  const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
-  useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
+  const conversation=useMemo(()=>activeNode&&thread?conversationContent(activeNode,thread):activeNode,[activeNode,thread]);
+  const openProjectId = listed?.projectId ?? thread?.projectId;
+  useEffect(() => { if (section === "Threads" && openProjectId) setProjectId(openProjectId); }, [section, openId, openProjectId, setProjectId]);
+  useEffect(() => {
+    if (section === "Threads" && thread?.orgId && thread.orgId !== orgId && session.organizations.some(org => org.id === thread.orgId)) {
+      setOrgId(thread.orgId);
+    }
+  }, [section, thread?.orgId, orgId, session.organizations]);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
@@ -520,7 +538,7 @@ function WorkspaceApp() {
         {projectId && <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
           onOpenConversation={id => { openChief(); setChiefRequest({ id, nonce: Date.now() }); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
-        {section === "Threads" && !listed && (
+        {section === "Threads" && !selected && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
               {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} nudged={nudged}
@@ -562,27 +580,27 @@ function WorkspaceApp() {
             else if (outcome !== "silent") setReadFailure({ route: activityRoute, message: userMessage(error), refused: outcome === "refused" });
           }}
         />}
-        {section === "Threads" && listed && (
+        {section === "Threads" && selected && (
           <section className="detail-pane">
             {readFailure?.route === activityRoute && (readFailure.refused || !thread) ? (
               <InPlaceOfThread role="alert" message={readFailure.message} onBack={backToThreads} />
-            ) : thread ? (
+            ) : thread && conversation ? (
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>
               <Detail
                 activity={threadActivity.status}
-                key={conversation!.id}
+                key={conversation.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
-                  recordTarget && (conversation!.recordIds.includes(recordTarget.id)
-                    || (recordTarget.section === "Artifacts" && recordTarget.threadId === thread.id && conversation!.id === thread.id))
+                  recordTarget && (conversation.recordIds.includes(recordTarget.id)
+                    || (recordTarget.section === "Artifacts" && recordTarget.threadId === thread.id && conversation.id === thread.id))
                     ? recordTarget.id
                     : undefined
                 }
                 navigationKey={navigationKey}
-                conversation={conversation!}
-                conversations={conversations}
-                navigationNodes={conversations}
+                conversation={conversation}
+                conversations={detailConversations}
+                navigationNodes={detailConversations}
                 onOpenThread={openThread}
                 onOpenRecord={(kind, id) =>
                   openRecord(thread.id, kind, id)

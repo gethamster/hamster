@@ -11,6 +11,12 @@
   const asked = { stage: 'Question for you', state: 'Needs you', waitingFor: { kind: 'question', message: question.question, questionId: question.id, respondentId: 'ada', actionRequired: true, actorId: 'ada' } };
   const stopped = { stage: 'Execution stopped', state: 'Done', waitingFor: null };
   const failed = { stage: 'Execution failed', state: 'Needs you', waitingFor: { kind: 'failed', message: 'The delivery session failed. An authorized teammate can retry it.', deliveryId: null, actionRequired: true, actorId: null } };
+  const working = { stage: 'Execution in progress', state: 'Working', waitingFor: null };
+  // `team_work/recovery.rs::latest` for a replacement that restored a checkpoint 40 seconds old.
+  const recovery = moved => ({ generation: 2, lostGeneration: 1, lostSandboxId: 'sb-1', sandboxId: 'sb-2', restarted: false, moved,
+    lostReason: moved ? 'Docker requested; this sandbox cannot copy its workspace, so it is replaced on Docker from its last checkpoint' : 'sandbox deleted',
+    lostAt: '2026-12-01T19:29:50Z', recoveredAt: '2026-12-01T19:31:00Z', replaces: [], filesLost: false, checkpointId: 'c-1',
+    checkpointSavedAt: '2026-12-01T19:29:10Z', restoreLostAt: '2026-12-01T19:29:50Z', captureWindowSeconds: 40, captureBoundSeconds: 120, withinBound: true, reconciledAt: null });
   const thread = teamWork => ({ id: 'thread', projectId: 'project', records: { artifacts: [] }, knowledgeProposals: [], teamWork });
   // The list never offers a stop (the composer and the header do), so no stop surface and not stoppable here.
   const Case = ({ teamWork }) => {
@@ -23,5 +29,10 @@
     h('div', { 'data-case': 'stopped' }, h(Case, { teamWork: work('stopped', stopped) })),
     h('div', { 'data-case': 'failed' }, h(Case, { teamWork: work('failed', failed) })),
     // Ended work with nothing else to show still shows its estimated model cost (`team_work/spend.rs`), on its sandbox.
+    // A planned move to Docker by replacement reads as a move; a real loss beside it keeps its warning.
+    h('div', { 'data-case': 'moved' }, h(Case, { teamWork: { ...work('running', working), questions: [], recovery: { ...recovery(true), trigger: 'docker compose up -d' },
+      progress: 'Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z.' } })),
+    h('div', { 'data-case': 'lost' }, h(Case, { teamWork: { ...work('running', working), questions: [], recovery: recovery(false),
+      progress: 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-12-01T19:29:10Z, and work after it was not recovered. Capture window: 40s of work could have been lost, within the agreed 120s bound.' } })),
     h('div', { 'data-case': 'spend' }, h(Case, { teamWork: { ...work('stopped', stopped), questions: [], spend: { billedUsd: 0.5076, modelUsd: 0.0276, sandboxUsd: 0.48, tokens: 184000, sandboxSeconds: 10800 } } }))));
 </script></body></html>

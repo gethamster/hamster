@@ -45,6 +45,11 @@ export function signalLabel(value = "") {
 }
 
 /** Plain words for what a Feedback report is about. A missing value is a tool report. */
+/** The telemetry sources the project can filter by, as Studio lists them, with any source that sent telemetry. */
+export function sourceChoices(sources) {
+  return [...new Set([...(sources?.scopes ?? []), ...(sources?.items ?? []).map(item => item.scope)])].filter(Boolean);
+}
+
 export function feedbackAbout(about) {
   return about === "product" ? "Product" : "Tool";
 }
