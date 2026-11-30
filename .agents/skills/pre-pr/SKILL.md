@@ -37,10 +37,14 @@ git diff --name-only --diff-filter=A origin/main...HEAD -- \
   `NOT VALID` only (when existing rows are known to satisfy it, say so in the
   migration comment) or ship the validation in a later, separate pull request.
 - If a change truly needs two schema steps, split the pull request.
-- Number it one above the highest migration on the latest main. Check open
-  pending Foundry Source reviews and other active worktrees for the same number
-  (`git -C <worktree> status`) and renumber before submitting if another branch
-  already claims it. Preserve the review’s actual project and thread binding.
+- Create it with `python3 -I apps/studio/scripts/migrations.py new <snake_case_name>`.
+  It is named by the current UTC time (`YYYYMMDDHHMMSS_<name>.sql`), so it never
+  takes another branch's version. Do not pick a four-digit number: the guard
+  refuses new hand-numbered files.
+- If the guard warns that your migration is older than one already on main
+  (your branch merged late), check that it does not depend on or conflict with
+  the newer ones. To make it run last everywhere, create a new file with the
+  helper, move your SQL into it and delete the old one (it is not merged yet).
 - Edit only your own unmerged migration; never change a merged one.
 
 ## 3. Migration checks for SQL changes

@@ -1,6 +1,7 @@
 import unittest
 import hashlib
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -65,6 +66,75 @@ class GuardRules(unittest.TestCase):
     def test_normalize_drops_volatile_lines(self):
         dump = "\\restrict abc\n-- Dumped from database version 17.6\nCREATE TABLE t ();\n\n\n\n\\unrestrict abc\n"
         self.assertEqual(migrations.normalize(dump), "CREATE TABLE t ();\n")
+
+
+NOW = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+NUMBERED = ["0001_baseline.sql", "0233_last.sql"]
+
+
+class TimestampRules(unittest.TestCase):
+    """The fresh history: new migrations are named by UTC time."""
+
+    def check(self, current, added, merged=(1, 233)):
+        return migrations.problems_for(current, {n: "A" for n in added}, list(merged), timestamps=True, now=NOW)[0]
+
+    def test_timestamped_migration_passes_after_numbered_ones(self):
+        name = "20261201093000_add_x.sql"
+        self.assertEqual(self.check(NUMBERED + [name], [name]), [])
+        self.assertGreater(migrations.version(name), 233)
+
+    def test_new_hand_numbered_migration_is_refused(self):
+        problems = self.check(NUMBERED + ["0234_add_x.sql"], ["0234_add_x.sql"])
+        self.assertTrue(any("numbered by hand" in p and "migrations.py new" in p for p in problems), problems)
+
+    def test_merged_numbered_migrations_still_pass(self):
+        self.assertEqual(self.check(NUMBERED + ["0234_landed_first.sql"], [], merged=(1, 233, 234)), [])
+
+    def test_duplicate_timestamp_versions_fail(self):
+        names = ["20261201093000_a.sql", "20261201093000_b.sql"]
+        problems = self.check(NUMBERED + names, names)
+        self.assertTrue(any("version 20261201093000 is used by" in p for p in problems), problems)
+
+    def test_timestamp_must_be_a_real_time_and_not_in_the_future(self):
+        for name in ("20261341093000_bad_month.sql", "20271201093000_next_year.sql"):
+            problems = self.check(NUMBERED + [name], [name])
+            self.assertTrue(any(name in p and "migrations.py new" in p for p in problems), problems)
+
+    def test_malformed_names_are_refused(self):
+        for name in ("2026120109300_short.sql", "20261201093000_Bad-Name.sql"):
+            problems = self.check(NUMBERED + [name], [name])
+            self.assertTrue(any("YYYYMMDDHHMMSS_snake_case" in p for p in problems), problems)
+
+    def test_late_merged_timestamp_warns_but_passes(self):
+        late = "20261130120000_late.sql"
+        merged = [1, 233, 20261201080000]
+        self.assertEqual(self.check(NUMBERED + ["20261201080000_merged.sql", late], [late], merged), [])
+        warnings = migrations.late_warnings([late], merged)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("20261201080000", warnings[0])
+        self.assertIn("migrations.py new", warnings[0])
+        self.assertEqual(migrations.late_warnings(["20261201090000_on_time.sql"], merged), [])
+
+    def test_snapshot_applies_in_version_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("20261201093000_b.sql", "0233_last.sql", "0001_baseline.sql"):
+                (root / name).write_text("")
+            self.assertEqual([p.name for p in migrations.ordered(root)],
+                             ["0001_baseline.sql", "0233_last.sql", "20261201093000_b.sql"])
+
+
+class NewMigration(unittest.TestCase):
+    def test_new_writes_a_timestamped_file_the_guard_accepts(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(migrations, "MIGRATIONS", Path(temporary)), patch("builtins.print"):
+            path = migrations.create(SimpleNamespace(name="Add widget-index"), now=NOW)
+            self.assertEqual(path.name, "20261201093000_add_widget_index.sql")
+            self.assertEqual(TimestampRules().check(NUMBERED + [path.name], [path.name]), [])
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                migrations.create(SimpleNamespace(name="other"), now=NOW)
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                migrations.create(SimpleNamespace(name="1 bad!"), now=NOW)
 
 
 if __name__ == "__main__":
