@@ -111,11 +111,12 @@ try {
   assert.deepEqual(puts.at(-1), { profile: 'all' });
   putFailure = null;
 
-  // The admin's setting is off: the row says so.
+  // A stale adminEnabled: false flag does not hide the member's own profile meaning.
   state = { installed: true, linked: true, enabled: true, adminEnabled: false, profile: 'all' };
   await open();
-  await page.getByText('An admin turned off direct messages').waitFor();
-  assert.equal(await row().innerText(), 'All', 'Admin-off keeps the member’s own saved profile visible.');
+  await slackRow().getByText('Every update, including progress and results.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('An admin turned off direct messages').count(), 0);
+  assert.equal(await row().innerText(), 'All');
 
   // No Slack app: no row.
   state = { installed: false, linked: false, enabled: false, adminEnabled: false, profile: 'none' };
@@ -170,7 +171,7 @@ try {
   await page.getByRole('status').filter({ hasText: 'Sent a test to the webhook at hooks.example.test. Check that it arrived.' }).waitFor();
   assert.equal(updateTests, 2, 'Explicit tests are available even when automatic delivery is off.');
   assert.deepEqual(errors, []);
-  console.log('PASS Slack notification profiles: unlinked is disabled, All/Balanced/None submit member-scoped profiles, pending saves disable the control, keyboard selection works, refusal retains the confirmed choice, admin-off is said, no app hides it; existing notification status/test scenarios pass');
+  console.log('PASS Slack notification profiles: unlinked is disabled, All/Balanced/None submit member-scoped profiles, pending saves disable the control, keyboard selection works, refusal retains the confirmed choice, stale adminEnabled false does not gate copy, no app hides it; existing notification status/test scenarios pass');
 } finally {
   await browser.close();
   await server.close();

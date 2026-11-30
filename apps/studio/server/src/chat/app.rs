@@ -410,8 +410,8 @@ async fn connect(
                 app: Some(MadeApp {
                     id: &app_id,
                     version: row.get("app_version"),
-                    client_id: &client_id,
-                    client_ref: &client_ref,
+                    client_id: Some(&client_id),
+                    client_ref: Some(&client_ref),
                 }),
                 project: row.get("project_id"),
             },

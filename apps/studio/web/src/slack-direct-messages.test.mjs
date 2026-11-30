@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { askProjectText, directMessagesHelp } from './slack-direct-messages.mjs';
 
 test('an unlinked member is told Slack is not linked and how to link it', () => {
-  assert.match(directMessagesHelp({ linked: false, enabled: false, adminEnabled: false }), /^Slack isn't linked\./);
+  assert.match(directMessagesHelp({ linked: false, enabled: false }), /^Slack isn't linked\./);
   assert.match(directMessagesHelp(null), /^Slack isn't linked\./);
 });
 
-test('the admin setting off is said before the member\'s own choice', () => {
-  assert.match(directMessagesHelp({ linked: true, enabled: true, adminEnabled: false }), /admin turned off direct messages/);
+test('a stale adminEnabled false flag does not hide the member\'s own choice', () => {
+  const help = directMessagesHelp({ linked: true, enabled: true, adminEnabled: false });
+  assert.match(help, /sends you questions/);
+  assert.doesNotMatch(help, /admin turned off direct messages/);
 });
 
 test('the ask project is named, and where an admin changes it', () => {
@@ -18,6 +20,6 @@ test('the ask project is named, and where an admin changes it', () => {
 });
 
 test('a linked member sees what the switch does now', () => {
-  assert.match(directMessagesHelp({ linked: true, enabled: true, adminEnabled: true }), /sends you questions/);
-  assert.match(directMessagesHelp({ linked: true, enabled: false, adminEnabled: true }), /does not send you questions/);
+  assert.match(directMessagesHelp({ linked: true, enabled: true }), /sends you questions/);
+  assert.match(directMessagesHelp({ linked: true, enabled: false }), /does not send you questions/);
 });
