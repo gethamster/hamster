@@ -1498,7 +1498,6 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
         &json!({"from": "Andrew"}),
         &[loose],
         "https://foundry.tryhamster.dev",
-        0,
     );
     assert_eq!(loose_link, "", "no root-homepage fallback link");
     assert_eq!(loose_card["quote"].as_str().unwrap().chars().count(), 900);
