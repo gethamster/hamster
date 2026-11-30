@@ -211,7 +211,8 @@ impl Fold {
         )
     }
 
-    /// The thread's progress line while the continuation is pending.
+    /// The thread's progress line while the continuation is pending. Studio web recognises it by its
+    /// opening words (`isRecoveryProgress` in `web/src/recovery-notice.mjs`): keep them in step.
     pub(super) fn progress(&self) -> String {
         let newest = &self.newest;
         let mut outcome = Vec::new();

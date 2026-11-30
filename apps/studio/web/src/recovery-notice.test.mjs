@@ -110,4 +110,3 @@ test('a replaced sandbox is told once: a timeline line that says replaced, the n
   assert.equal(workSummaryText(moved).headline, 'Execution in progress · Rerunning the tests.');
   assert.equal(sandboxSummary(moved).summary, 'Rerunning the tests.');
 });
-
