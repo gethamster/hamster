@@ -17,6 +17,7 @@ pub(crate) use decisions::{SameDecision, find_same_decision};
 mod lifecycle_smoke;
 mod normalize;
 pub(crate) mod okf;
+pub(crate) mod origin_threads;
 mod own;
 mod read_page;
 pub(crate) mod request_scope;
@@ -876,6 +877,7 @@ async fn execute_authorized(
         "knowledge.get" => {
             let found = retrieval::execute(state, grant, operation, args, storage).await?;
             let found = retrieval::with_provenance(state, grant.project_id, found, storage).await?;
+            let found = origin_threads::with_threads(state, grant, found).await?;
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
