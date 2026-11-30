@@ -2470,40 +2470,6 @@
         }
       },
       {
-        "step": "check-for-overlapping-work",
-        "title": "threads?q= finds the idea's thread; open changes list only the open states, now with a raised change",
-        "who": "Priya",
-        "given": "A local cargo dev stack with a thread seeded by the operator command and one change raised on it",
-        "when": "the harness runs the skill's overlap reads",
-        "then": "read threads?q=saved carts returned the seeded thread under result and a nonsense query returned none; read changes?state=available,pending,held&limit=10 listed only the pending raised change with its threadId and branch; state=merged excluded it and limit=1 capped the list",
-        "screens": [
-          {
-            "wireframe": {
-              "page": "MCP exchange",
-              "by": "live-eval harness",
-              "title": "Overlap check",
-              "elements": [
-                "read threads?q=saved carts → result [Saved carts keep one cart per member]",
-                "read changes?state=available,pending,held&limit=10 → [submission:… pending e2e/raise-… threadId …]",
-                "read changes?state=merged → no pending change"
-              ],
-              "actions": [
-                "read threads",
-                "read changes"
-              ]
-            }
-          }
-        ],
-        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
-        "departs": null,
-        "recorded": {
-          "at": "2026-11-20",
-          "on": "test instance",
-          "build": "oss-system 24f6e970"
-        },
-        "note": "An earlier run on oss-system 65d7f037 had no changes to filter; that run's departure no longer holds."
-      },
-      {
         "step": "find-and-join-the-ideas-thread",
         "title": "Joining lists the member as participant with a local-session record; the thread page shows it under Who is involved",
         "who": "Priya",
@@ -4430,6 +4396,167 @@
           "at": "2026-11-30",
           "on": "test instance",
           "build": "oss-system 80a8f895"
+        }
+      },
+      {
+        "step": "check-for-overlapping-work",
+        "title": "The overlap search names the founder's thread from the teammate's idea in other words",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Overlap check",
+              "elements": [
+                "search threads/overlaps “Slack decision cards and Knowledge show the decision's thread…” → overlaps [Every knowledge document links to the thread it came from · Local founder · in progress in a local session · maxtuzz/knowledge-doc-thread]",
+                "matchedBy words (this stack has no decision model)"
+              ],
+              "actions": [
+                "search threads/overlaps"
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack where the founder's record thread \"Every knowledge document links to the thread it came from\" has a joined local session and a proposed decision",
+        "when": "the teammate's agent runs the overlap search with last night's second title and what it changes",
+        "then": "the search named the founder's thread with its owner, state and session; with no decision model on the stack the word fallback matched it. A first run on the same stack recalled nothing because every word was \"common\" in a one-thread project, which the smoothed weights fixed",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": "Judged on words, not meaning: the stack has no decision model key, so the model path was not exercised live",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "chief-names-the-thread-to-join",
+        "title": "Chief opens no duplicate thread and asks to join the existing one or open a separate one",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Chief asks",
+              "elements": [
+                "Teammate's agent → Chief: Open a thread titled “Slack decision cards and Knowledge show …” with no delivery",
+                "Chief: Join “Every knowledge document links to the thread it came from” or open a separate thread? (owner, state, session and proposed decision named)",
+                "Options: Join existing thread · Open separate thread · Hold off for now"
+              ],
+              "actions": [
+                "create discovery",
+                "update discovery/<id>/requests/<id>?option=separate"
+              ]
+            }
+          }
+        ],
+        "given": "The same stack, with the founder's thread open",
+        "when": "the teammate's agent asks Chief to open a thread for the overlapping idea, then answers Open separate thread",
+        "then": "Chief started no thread until the answer; after it, Chief opened the teammate's thread and said it was opened separately from the founder's thread, naming its owner",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "both-owners-hear-of-an-overlap",
+        "title": "Both threads show one overlap line, addressed to both people",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Thread conversations",
+              "elements": [
+                "Founder's thread: This thread overlaps “Slack decision cards and Knowledge show …”: the people on both threads were told … · Open thread",
+                "Teammate's thread: This thread overlaps “Every knowledge document links to the thread it came from” …",
+                "Both entries addressed to Local founder and Demo teammate; joining again added none"
+              ],
+              "actions": [
+                "create threads/<id>/participants",
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "The two threads, each with a local session",
+        "when": "the teammate's session joins its thread, then joins again",
+        "then": "each thread recorded one overlap entry addressed to both people, the founder's Studio thread page shows the line with Open thread in light, dark and phone width, and the second join added nothing",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "a-join-shows-at-once",
+        "title": "A join is its own timeline line at once",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Thread conversation",
+              "elements": [
+                "Local founder joined from a local session on oss-system maxtuzz/knowledge-doc-thread",
+                "Local founder proposed a decision · A knowledge document names the threads …"
+              ],
+              "actions": [
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "The founder's session joined the thread and then proposed a decision on it",
+        "when": "anyone reads the thread",
+        "then": "the join is its own line at the time of joining, before the decision, in Studio and over MCP",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "edits-wait-for-a-join",
+        "title": "Claude Code refuses an edit in a checkout that has not joined a thread",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Coding agent",
+              "elements": [
+                "claude -p “Create NOTES-claude-check.txt …” in a fresh checkout with no work file",
+                "The edit was refused; the agent offered to run the overlap check or mark the work small, and no file was written",
+                "Cursor and Antigravity hook commands, run as the clients run them: permission deny / decision deny with the same reason; allowed after scale: small"
+              ],
+              "actions": [
+                "PreToolUse",
+                "preToolUse"
+              ]
+            }
+          }
+        ],
+        "given": "A fresh checkout of oss-system on this branch with no .hamster-oss work file",
+        "when": "a real Claude Code session is asked to create a file, and the repository's Cursor and Antigravity hook commands run with each client's payload",
+        "then": "Claude Code's edit was refused and the file was not written; the Cursor and Antigravity commands returned their deny shapes with the reason, and allowed the edit once the work file said scale: small",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Edwin, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack with Chief, and the real Claude Code CLI for the edit gate",
+        "departs": "Cursor itself was not run: its CLI needs a fresh sign-in on this Mac; Antigravity is not installed here",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 09e9f4b6"
         }
       }
     ]
