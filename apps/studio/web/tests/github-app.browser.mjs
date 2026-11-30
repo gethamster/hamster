@@ -209,7 +209,7 @@ async function run(theme) {
       await assertApprovals(source);
       assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
       assert.equal(await source.getByText('Connect your own GitHub account', { exact: false }).count(), mustLink ? 1 : 0);
-      assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), mustLink ? 0 : 1);
+      assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'The reconnect hint waits in the repository picker');
       assert.equal(await source.getByText('No member linked in Studio', { exact: false }).count(), 0);
       assert.equal(await source.getByText('must reconnect their GitHub account once', { exact: false }).count(), 0);
       await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
@@ -368,7 +368,11 @@ async function run(theme) {
     projectRepositories = [];
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
+    await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).waitFor();
+    assert.equal(await projectSource.getByText('Don’t see a repository?', { exact: false }).count(), 0, 'The reconnect hint is not on the closed page');
     await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
+    assert.equal(await projectSource.getByText('No repositories selected', { exact: true }).count(), 0, 'While choosing, the picker is the only selection state');
+    assert.equal(await projectSource.locator('form').getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'The reconnect hint sits in the repository picker');
     await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });

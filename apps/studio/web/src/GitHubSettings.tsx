@@ -437,10 +437,6 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
       </div>}
       {repositoriesUnavailable}
       {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
-      {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
-        const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
-        void act(async () => { await flow; }, 'github-installations:reconnect');
-      }}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the app installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in Studio, so these repositories get no GitHub access. To bind a repository to yourself, use Select repositories and save with that repository selected; you need write access to it on GitHub.</p>}
       {pendingRepositories.some(r => r.waiting === 'binder_not_linked') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_not_linked').map(r => r.fullName).join(', ')} must connect their GitHub account. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
@@ -452,13 +448,19 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
           if (data.repositoriesUnavailable && !current.length) return null;
           if (data.linkToListRepositories && !current.length) return null;
           return <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
-            meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
+            meta={editing === project.id ? undefined : current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
             actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Select repositories</Button>}>
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
               compatible={(chosen, next) => owner(project.id, chosen) === owner(project.id, next)}
-              notes={<p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>}
+              notes={<>
+                <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
+                {!data.linkToListRepositories && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
+                  const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+                  void act(async () => { await flow; }, 'github-installations:reconnect');
+                }}>Reconnect GitHub</Button> to refresh this list.</p>}
+              </>}
               onSave={chosen => void act(() => save(project.id, chosen))}
               onCancel={() => { setEditing(null); setFormError(''); }} />}
           </DetailRow></DividedList>;
@@ -466,7 +468,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
         {data.installations.some(i => i.newRepositoryUrl) && <SettingsNote className="flex flex-wrap items-center gap-2 text-xs">
           Starting fresh?
           {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
-          Then reconnect GitHub and choose it here. {PRODUCT_NAME} adds a first commit to an empty repository.
+          {PRODUCT_NAME} adds a first commit to an empty repository.
         </SettingsNote>}
       </div>
       </>}
