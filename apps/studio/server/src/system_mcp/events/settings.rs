@@ -773,17 +773,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
 }
 
 /// How the agent asks "Where should updates reach you?".
-const HOW_TO_ASK: &str = "Ask once, as one question, offering only the choices in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code, an Orca automation needs Orca). Say what updates are in one sentence. A choice the person makes is followed by its steps and then afterSetup. A no is followed by onNo, which records it, so no client asks again. Do not repeat the question after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
-
-/// The steps that make an Orca automation the receiver: the agent makes it with the orca
-/// command when it runs inside Orca, and the person copies its webhook URL.
-fn orca_steps() -> Vec<String> {
-    vec![
-        format!("Only when you run inside Orca (the orca command works in your shell): pick a bot from `orca bot list`, then create the automation yourself with `orca automations create --name \"{ROUTINE}\" --bot <bot> --on webhook.call --runs-in chat --results-to chat --prompt <instructions>`, with these instructions: {ROUTINE_INSTRUCTIONS}"),
-        "Its webhook URL is shown only to the person. In your next message, say the automation exists but is not connected yet, and ask for one thing: in Orca, open the automation, choose Copy URL on its webhook trigger, and paste it here. Then call update with path webhook?url=<the pasted URL>, with no body. Never call it with a placeholder address.".into(),
-        "If you cannot run orca yourself, ask the person to make it in Orca: a new automation for one of their bots, with a Webhook trigger and the instructions above. Then they choose Copy URL and paste it here.".into(),
-    ]
-}
+const HOW_TO_ASK: &str = "Ask once, as one question, offering only the choices in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Say what updates are in one sentence. During initial onboarding, ask only this setup question in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. A choice the person makes is followed by its steps and then afterSetup. A no is followed by onNo, which records it, so no client asks again. Do not repeat the question after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
 
 /// "Where should updates reach you?": the choices this client can use, the receiver its host
 /// offers first, then Slack direct messages when the instance's Slack app can send them.
@@ -809,17 +799,16 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             vec![json!({"id": "claude-routine", "label": "A Claude routine", "steps": receiver_offer["onYes"]})],
         ),
         "codex" => (
-            "Codex cannot receive updates by itself. If I run inside Orca, I can make an Orca automation for them, and you copy its URL.".to_owned(),
-            vec![json!({"id": "orca", "label": "An Orca automation", "steps": orca_steps()})],
+            "Codex cannot receive updates by itself. I can connect any automation with a webhook trigger, and you paste its URL here.".to_owned(),
+            vec![json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]})],
         ),
         "grok" => (
             "This chat cannot receive updates by itself. If you use grok.com Automations, I can make one with a webhook trigger, and you paste its endpoint and signing secret.".to_owned(),
             vec![json!({"id": "grok-automation", "label": "A Grok automation", "steps": receiver_offer["onYes"]})],
         ),
         _ => (
-            "I can connect any automation with a webhook trigger, such as an Orca or a Cursor automation, and you paste its URL here.".to_owned(),
+            "I can connect any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, and you paste its URL here.".to_owned(),
             vec![
-                json!({"id": "orca", "label": "An Orca automation", "steps": orca_steps()}),
                 json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
             ],
         ),
@@ -1176,11 +1165,11 @@ mod receiver_tests {
         let cases = [
             ("claude", true, vec!["claude-routine", "slack"]),
             ("claude", false, vec!["claude-routine"]),
-            ("codex", true, vec!["slack", "orca"]),
-            ("codex", false, vec!["orca"]),
+            ("codex", true, vec!["slack", "webhook"]),
+            ("codex", false, vec!["webhook"]),
             ("grok", true, vec!["slack", "grok-automation"]),
-            ("cursor", true, vec!["orca", "webhook", "slack"]),
-            ("other", false, vec!["orca", "webhook"]),
+            ("cursor", true, vec!["webhook", "slack"]),
+            ("other", false, vec!["webhook"]),
         ];
         for (provider, slack, expected) in cases {
             let offer = where_updates_go(provider, receiver(provider), AGENTS, slack);
@@ -1201,25 +1190,62 @@ mod receiver_tests {
         }
     }
 
-    /// The person copies only the Orca automation's URL; the agent makes the automation itself.
+    /// No client is ever offered or shown Orca automation in updates, root, or ontology copy,
+    /// and the updates offer enforces one-step-at-a-time onboarding pacing.
     #[test]
-    fn an_orca_automation_is_made_by_the_agent_and_its_url_pasted() {
-        let steps = orca_steps().join("\n");
+    fn updates_and_root_never_mention_orca_and_pace_onboarding() {
+        for provider in ["claude", "codex", "cursor", "grok", "openai", "other"] {
+            for slack in [true, false] {
+                let offer = if provider == "openai" {
+                    watch_suggestion(updates::DEFAULT_CONNECTION_PROFILE)
+                } else {
+                    where_updates_go(provider, receiver(provider), AGENTS, slack)
+                };
+                let serialized = offer.to_string().to_ascii_lowercase();
+                assert!(
+                    !serialized.contains("orca"),
+                    "offer for {provider} (slack={slack}) must not mention orca: {offer}"
+                );
+                if let Some(choices) = offer["choices"].as_array() {
+                    assert!(
+                        choices.iter().all(|c| c["id"] != "orca"),
+                        "choices for {provider} (slack={slack}) must not include orca: {choices:?}"
+                    );
+                }
+            }
+            let base = suggestion(provider, receiver(provider), AGENTS);
+            assert!(
+                !base.to_string().to_ascii_lowercase().contains("orca"),
+                "suggestion for {provider} must not mention orca: {base}"
+            );
+        }
+        assert!(!HOW_TO_ASK.to_ascii_lowercase().contains("orca"));
+        assert!(HOW_TO_ASK.contains("ask only this setup question in your message and wait"));
+        assert!(!updates::AFTER_SETUP.to_ascii_lowercase().contains("orca"));
         assert!(
-            steps.contains(concat!(
-                "orca automations create --name \"",
-                studio_core::product_name!(),
-                " updates\""
-            )),
-            "{steps}"
+            !crate::system_mcp::tools::INDEX
+                .to_ascii_lowercase()
+                .contains("orca")
         );
-        assert!(steps.contains("--on webhook.call"), "{steps}");
-        assert!(steps.contains("Copy URL"), "{steps}");
         assert!(
-            steps.contains("update with path webhook?url=<the pasted URL>, with no body"),
-            "{steps}"
+            crate::system_mcp::tools::INDEX.contains("One setup step at a time during onboarding.")
         );
-        assert!(steps.contains(ROUTINE_INSTRUCTIONS), "{steps}");
+        for section in ["help", "updates"] {
+            let text = crate::system_mcp::tools::entity_section(section).unwrap();
+            assert!(
+                !text.to_ascii_lowercase().contains("orca"),
+                "ontology/{section} must not mention orca"
+            );
+        }
+        let help = crate::system_mcp::tools::entity_section("help")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(help.contains("ask one setup question or action per turn"));
+        assert!(help.contains(
+            "Never combine updates, code/GitHub, and local coding agents in one message."
+        ));
     }
 
     /// A grok.com automation verifies a Standard Webhooks signature made with its own

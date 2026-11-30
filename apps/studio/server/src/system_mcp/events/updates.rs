@@ -1,7 +1,7 @@
 //! Where a member's Supabuild updates reach them (decision "Where should updates reach you?").
 //!
 //! A destination is any live receiver of the member's teammate messages in the organization: a
-//! connection's webhook (a Claude routine, an Orca automation, a Cursor or other receiver), a
+//! connection's webhook (a Claude routine, a Cursor or other webhook receiver), a
 //! client's own events subscription (ChatGPT), or direct messages from the instance's Slack app.
 //! `member_update_choices` holds what no connection holds: the member chose Slack, or declined
 //! the step, so no client offers it again.
@@ -410,7 +410,7 @@ pub(crate) fn slack_steps() -> Vec<String> {
 }
 
 /// What every setup ends with.
-pub(crate) const AFTER_SETUP: &str = "Always end with a test round trip: call create with path updates/tests?key=<new key>. Tell the person where the test went and ask them to confirm it arrived (a Claude routine run, an Orca automation run, a Slack direct message). If a destination failed, or they did not get it, say so plainly in one sentence, without quoting errors or addresses, and offer to try again.";
+pub(crate) const AFTER_SETUP: &str = "Always end with a test round trip: call create with path updates/tests?key=<new key>. Tell the person where the test went and ask them to confirm it arrived (a Claude routine run, a webhook automation run, a Slack direct message). If a destination failed, or they did not get it, say so plainly in one sentence, without quoting errors or addresses, and offer to try again.";
 
 /// What a no records: the step is never offered again, in any client.
 pub(crate) const ON_NO: &str = "Call update with path updates/declination, so no client offers this again. Then tell the person in one sentence that teammates' messages wait until the next time they use this bot, and that they can ask for updates any time.";

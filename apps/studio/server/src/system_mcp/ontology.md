@@ -56,12 +56,16 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   knowledge, threads, earlier asks) is answered with `search` and `read`, which change
   nothing. To move existing work along, read the thread, then `message` it or answer its
   question.
-- **Introduce working together, then act.** In your first update, explain how knowledge keeps
-  shared context, decisions capture agreed direction, and threads carry work forward together.
-  Relate this to the request. Encourage involving teammates who can contribute context or
-  decisions; ask who to involve while continuing authorized work. Read further sections for
-  unfamiliar operations and write contracts.
-  Find relevant context and existing work, continue matching work, and verify outcomes with links.
+- **One setup step at a time during onboarding.** Right after connecting, ask one setup question per
+  turn and wait for the answer: (1) confirm connection briefly + `read updates`, (2) `read source`
+  (code), (3) local coding agents (`agent-kit`, shell clients only), (4) first task. Never combine
+  steps; save the team intro, invites, and optional coding-subscription note until setup finishes.
+- **Introduce working together, then act.** In your first update after setup, explain how knowledge
+  keeps shared context, decisions capture agreed direction, and threads carry work forward. Relate
+  this to the request. Encourage involving teammates who can contribute context or decisions; ask
+  who to involve while continuing authorized work. Read further sections for unfamiliar operations
+  and write contracts. Find relevant context and existing work, continue matching work, and verify
+  outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
   for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
@@ -88,7 +92,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
-  When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once that they can connect their own, and sign in only when they ask. Follow `providers`
+  When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once (after onboarding setup finishes, or when relevant) that they can connect their own, and sign in only when they ask. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
 - **Offer optional method videos during onboarding.** Read `ontology/help` for the videos to suggest
@@ -803,7 +807,18 @@ A guide to connecting this instance, working as a team, and choosing the right t
 
 ### Start working together
 
-After `read /`, use this guide to start useful work. In your first update, explain briefly
+During initial onboarding right after connecting a new instance, ask one setup question or action
+per turn and wait for the person's answer before introducing the next step:
+1. Confirm the connection briefly and call `read updates` (ask only where updates should reach
+   them, then wait for their answer).
+2. Call `read source` (ask only about connecting code, then wait for their answer).
+3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
+4. Ask for their first task.
+Never combine updates, code/GitHub, and local coding agents in one message. Keep connection
+confirmation brief; save the broader team/knowledge intro, inviting teammates, and optional
+coding-subscription notes until setup finishes or when relevant.
+
+After `read /` on ongoing work (once onboarding setup finishes), use this guide to start useful work. In your first update, explain briefly
 how Hamster helps with the person's request. For example, “Hamster keeps our project
 knowledge, decisions and work together, so people and agents can build on the same context.
 I'll use what's here to move your request forward.” Encourage involving teammates who know
@@ -1137,10 +1152,12 @@ Where the person's {productName} updates reach them, across all their connection
 
 Updates are teammates' messages, questions and decisions waiting for the person, and progress,
 completion and failures of their work. A destination is a connection's webhook (a Claude
-routine, an Orca or Cursor automation), a client's own events subscription (ChatGPT), or direct
+routine, a Cursor or other webhook automation), a client's own events subscription (ChatGPT), or direct
 messages from the instance's Slack app. Until the person has a destination or declined, `read /`
 and `read help` carry `suggestion`: "Where should updates reach you?", with the `choices` this
-client can use. Once it is set up or declined, no client offers it again.
+client can use. Once it is set up or declined, no client offers it again. During initial onboarding,
+ask only this updates question in that turn and wait for the person's answer before introducing
+code setup or local coding agents.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
