@@ -96,15 +96,29 @@ fn thread_change(value: &Value) -> Option<String> {
 }
 
 /// Links each thread the overlap check names (decision 144ffc24), wherever a result carries it:
-/// `overlaps` itself, or `overlap.overlaps` on a join, a knowledge context or a thread receipt.
+/// `overlaps`, `related` and `join` themselves, the same under `overlap` on a join, a knowledge
+/// context or a thread receipt, and `existingThread` on a paused thread open.
 fn link_overlaps(result: &mut Value, origin: &str) {
-    for pointer in ["/overlaps", "/overlap/overlaps"] {
-        for item in result
-            .pointer_mut(pointer)
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
+    for pointer in [
+        "/overlaps",
+        "/related",
+        "/join",
+        "/overlap/overlaps",
+        "/overlap/related",
+        "/overlap/join",
+        "/existingThread",
+    ] {
+        let Some(found) = result.pointer_mut(pointer) else {
+            continue;
+        };
+        let items: Vec<&mut Value> = if found.is_object() {
+            vec![found]
+        } else if let Some(items) = found.as_array_mut() {
+            items.iter_mut().collect()
+        } else {
+            continue;
+        };
+        for item in items {
             if let Some(id) = item["threadId"]
                 .as_str()
                 .and_then(|s| Uuid::parse_str(s).ok())
@@ -256,6 +270,20 @@ mod tests {
     const ORIGIN: &str = "https://studio.example/";
 
     #[test]
+    fn overlaps_related_work_and_the_thread_to_join_link_to_their_threads() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut got = json!({"threadId":null,"existingThread":{"threadId":b},"overlap":{"overlaps":[{"threadId":a}],"related":[{"threadId":b},{"threadId":"../evil"}],"join":{"threadId":a}},"related":[{"threadId":c}]});
+        annotate("threads.overlaps", &mut got, ORIGIN, Uuid::new_v4());
+        let url = |id: Uuid| json!(format!("https://studio.example/#thread={id}"));
+        assert_eq!(got["overlap"]["overlaps"][0]["studioUrl"], url(a));
+        assert_eq!(got["overlap"]["related"][0]["studioUrl"], url(b));
+        assert!(got["overlap"]["related"][1].get("studioUrl").is_none());
+        assert_eq!(got["overlap"]["join"]["studioUrl"], url(a));
+        assert_eq!(got["existingThread"]["studioUrl"], url(b));
+        assert_eq!(got["related"][0]["studioUrl"], url(c));
+    }
+
+    #[test]
     fn documents_and_threads_link_to_their_studio_pages() {
         let project = Uuid::new_v4();
         let (doc, rev, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -297,7 +325,11 @@ mod tests {
             format!("https://studio.example/#thread={thread_id}")
         );
         assert_eq!(
-            thread_document("https://studio.example", &thread_id.to_string(), &doc.to_string()),
+            thread_document(
+                "https://studio.example",
+                &thread_id.to_string(),
+                &doc.to_string()
+            ),
             format!("https://studio.example/#thread={thread_id}&doc={doc}")
         );
         assert_eq!(
