@@ -108,7 +108,11 @@ not run: the build runs out of memory here. Run the Studio attention tests local
 
 A check that does not test the change does not count as checking it. A build check when
 the change adds tests, or a type check of code the tests never reach, leaves those tests
-not checked: name them.
+not checked: name them. For a runtime-boundary change, an unstarted local service
+(Postgres, Docker, local dev stack) or passing unit tests is not a valid blocker — boot
+the compiled binary or local stack and exercise the changed path before raising, reserving
+`Not checked here:` strictly for external boundaries that cannot be reached or simulated
+locally (after live-checking the local half).
 
 ## Close out
 

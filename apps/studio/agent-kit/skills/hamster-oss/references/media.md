@@ -145,17 +145,28 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   summary (plus a small before→after snippet if an output or contract changed) in the
   change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
   No terminal screenshots.
-- **Crosses a runtime boundary** (DB/migrations, auth/permissions, HTTP/MCP routes,
-  Slack/webhooks, background jobs/sync): **live-validate** against the running local stack
-  and show the **observed live effect** — attach a downstream surface screenshot if
-  visible (web UI, Slack message, MCP client, Signals trace), otherwise post the real
-  before→after response, DB state/query plan, or event payload in a change comment
-  (`create changes/<changeId>/comments?key=<key>`). For heavy runs, also publish a Result
-  note on the thread ([notes](notes.md#result)) with a short summary on top and scrubbed
-  output in a fenced block. Where a message-format or card-layout change is easier to read
-  visually (such as Slack cards/threads or MCP client cards), you can also attach a
-  [lightweight HTML surface mockup](#lightweight-html-surface-mockups) captured to PNG to
-  illustrate the before/after layout alongside — never in place of — the live check.
+- **Crosses a runtime boundary** (HTTP/MCP routes, auth/permissions, logging/stdout format,
+  DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync): **live-validate before
+  raising** — boot the compiled binary or local stack (e.g. scratch Postgres, Docker,
+  `cargo dev`, or a check fixture), exercise the real changed path (real HTTP/MCP/DB/proxy
+  calls), and capture the **real observed output** — a downstream surface screenshot if
+  visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
+  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload
+  on the thread/change (in the change description, a change comment
+  `create changes/<changeId>/comments?key=<key>`, or a [Result note](notes.md#result) on
+  the thread for heavy runs).
+  - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
+    already running", or "unit tests already cover this" are never valid reasons to skip
+    the live check.
+  - **Legitimately blocked:** only an external dependency that genuinely cannot be reached
+    or simulated locally (e.g. live GKE Cloud Logging ingestion, production Stripe/Zitadel
+    cluster secrets, external third-party SaaS callbacks). Even then, live-check the local
+    half first (compiled binary stdout, local DB tests, container/proxy config check) and
+    note only the truly unreachable external boundary under `Not checked here:`.
+  - Where a message-format or card-layout change is easier to read visually (such as Slack
+    cards/threads or MCP client cards), you can also attach a
+    [lightweight HTML surface mockup](#lightweight-html-surface-mockups) captured to PNG to
+    illustrate the before/after layout alongside — never in place of — the live check.
 
 ### 3. Skill, agent-instruction, and onboarding-prompt changes
 
@@ -186,9 +197,12 @@ a before-and-after multi-agent behavioral eval** as its verification:
   surface mockup captured to PNG is great for before/after layout, copy, or message-format
   changes without booting the full stack, but it never replaces live validation across a
   runtime boundary or an explicitly requested capture from a real external client.
-- **If a live check is blocked** (missing credentials, external service unavailable),
-  state explicitly *what was not live-checked and why* in the change description
-  ("Not checked here: …") or a change comment instead of substituting unit-test
+- **Never use "blocked" as an escape hatch:** an unstarted local service (Postgres,
+  Docker, local dev stack) or passing unit tests is **not** a blocker. Only when an
+  external dependency genuinely cannot be reached or simulated locally (e.g. live GKE Cloud
+  Logging, production cluster secrets, external third-party SaaS callbacks) — and **after**
+  live-checking the local half — state explicitly *what external boundary was not
+  live-checked and why* under `Not checked here:` instead of substituting unit-test
   screenshots.
 
 Mark the work file's close-out item "Evidence attached to the change" done once the
