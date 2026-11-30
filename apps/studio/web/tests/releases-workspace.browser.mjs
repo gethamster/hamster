@@ -419,7 +419,6 @@ try {
  assert.equal(preparedHead,advanced);
  assert.match(page.url(),/change=submission%3Aprepared/);
  approveMode='stale';
- await page.mouse.move(0,0);
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  const staleToast=page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:'The pull request head changed. Review the current revision.'});
  await staleToast.waitFor();
