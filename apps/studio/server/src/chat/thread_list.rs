@@ -890,6 +890,54 @@ pub(crate) fn transcript_line(data: &Value) -> Option<String> {
     }
 }
 
+/// Strips a trailing `: “<caption>”` or `: "<caption>"` suffix from an image-only lead-in line
+/// when inline `image` blocks will show the caption in `image.title` directly above the image.
+fn strip_inline_image_caption(line: &str, images: &[super::media::Image]) -> String {
+    if images.is_empty() {
+        return line.to_owned();
+    }
+    let trimmed_line = line.trim();
+    for image in images {
+        let raw = image.caption.as_str();
+        let trimmed = raw.trim();
+        for caption in [raw, trimmed] {
+            for (open, close) in [("“", "”"), ("\"", "\"")] {
+                let suffix = format!(": {open}{caption}{close}");
+                if let Some(prefix) = trimmed_line.strip_suffix(&suffix) {
+                    let prefix = prefix.trim_end();
+                    if !prefix.is_empty() {
+                        return prefix.to_owned();
+                    }
+                }
+            }
+        }
+    }
+    trimmed_line.to_owned()
+}
+
+/// Like [`transcript_line`], but for posts that will render inline Slack `image` blocks, omits
+/// the trailing `: “<caption>”` from the lead-in line so the caption appears once in
+/// `image.title` directly above the image instead of in the message body. Real message bodies
+/// (`data["body"]`) are always kept intact.
+pub(crate) fn inline_transcript_line(
+    data: &Value,
+    images: &[super::media::Image],
+) -> Option<String> {
+    let text = |key: &str| {
+        data[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    let line = text("line").map(|line| strip_inline_image_caption(line, images));
+    match (line, text("body")) {
+        (Some(line), Some(body)) => Some(format!("_{line}_\n{}", blockquote_body(body))),
+        (Some(line), None) => Some(line),
+        (None, Some(body)) => Some(blockquote_body(body)),
+        (None, None) => None,
+    }
+}
+
 /// Locates `title` inside curly (`“…”`) or straight (`"…"`) quotes in `line`, returning
 /// `(span_start, span_end)` byte offsets covering the surrounding quotes so they are omitted
 /// when the title is rendered as a `<url|label>` hyperlink.
@@ -1631,14 +1679,18 @@ async fn show_in_list(
                 kind: ReplyKind::RawMrkdwn,
             });
         } else {
-            let Some(line) = transcript_line(&event["data"]) else {
+            let Some(raw_fallback_line) = transcript_line(&event["data"]) else {
                 return Ok(());
             };
-            let line = fit_slack(&slack_safe(&line), SLACK_FIT);
-            // Inline images render as Slack image blocks without a duplicate hyperlink in the text;
-            // `fallback_text` keeps permanent links if Slack refuses the blocks or text is too long.
-            let inline_text = reply_text(&line, &other);
-            let fallback_text = fallback_reply_text(&public, &line, &images, &other);
+            let raw_inline_line = inline_transcript_line(&event["data"], &images)
+                .unwrap_or_else(|| raw_fallback_line.clone());
+            let inline_line = fit_slack(&slack_safe(&raw_inline_line), SLACK_FIT);
+            let fallback_line = fit_slack(&slack_safe(&raw_fallback_line), SLACK_FIT);
+            // Inline images render as Slack image blocks with their caption in `image.title`
+            // directly above the image preview (not repeated in the section body); `fallback_text`
+            // keeps permanent links if Slack refuses the blocks or text is too long.
+            let inline_text = reply_text(&inline_line, &other);
+            let fallback_text = fallback_reply_text(&public, &fallback_line, &images, &other);
             replies.push(Reply {
                 text: inline_text,
                 fallback_text,
@@ -3914,7 +3966,7 @@ pub(super) mod tests {
         );
     }
     #[test]
-    fn inline_image_replies_omit_duplicate_caption_and_hyperlink_while_keeping_fallbacks() {
+    fn inline_image_replies_put_caption_in_image_title_not_message_body() {
         let origin = "https://foundry.tryhamster.dev";
         let image_id = "11111111-1111-1111-1111-111111111111";
         let image2_id = "33333333-3333-3333-3333-333333333333";
@@ -3922,7 +3974,7 @@ pub(super) mod tests {
         let preview_url = format!("http://localhost:31765/m/{image_id}/preview/999/sig");
         let public_preview_url = format!("{origin}/m/{image_id}/preview/999/sig");
 
-        // 1. Single image added to thread: caption is in lead-in text -> no hyperlink, no block title.
+        // 1. Single image-only upload: caption moves out of the message body into `image.title`.
         let caption = "One click on the first thread link opens the thread the decision came from, with the decision on its timeline.";
         let single_data = json!({
             "line": format!("Max Tuzzolino added an image to the thread: “{caption}”"),
@@ -3935,20 +3987,25 @@ pub(super) mod tests {
                 "previewUrl": preview_url,
             }]
         });
-        let single_line = fit_slack(
-            &slack_safe(&transcript_line(&single_data).unwrap()),
-            SLACK_FIT,
-        );
         let (mut single_images, single_other, _) =
             activity_media_from_payload(origin, &single_data);
         for image in &mut single_images {
             image.url = for_slack(origin, &image.url);
         }
         let single_other = slack_member_urls(origin, &single_other);
-        let single_text = reply_text(&single_line, &single_other);
-        assert_eq!(
-            single_text,
-            format!("Max Tuzzolino added an image to the thread: “{caption}”")
+        let single_inline_line = fit_slack(
+            &slack_safe(&inline_transcript_line(&single_data, &single_images).unwrap()),
+            SLACK_FIT,
+        );
+        let single_fallback_line = fit_slack(
+            &slack_safe(&transcript_line(&single_data).unwrap()),
+            SLACK_FIT,
+        );
+        let single_text = reply_text(&single_inline_line, &single_other);
+        assert_eq!(single_text, "Max Tuzzolino added an image to the thread");
+        assert!(
+            !single_text.contains(caption),
+            "image-only message body must not repeat the caption"
         );
         assert!(!single_text.contains("/api/v1/media/"));
         assert!(!single_text.contains("/m/"));
@@ -3958,25 +4015,66 @@ pub(super) mod tests {
                 .expect("inline image blocks");
         assert_eq!(single_blocks.len(), 2);
         assert_eq!(single_blocks[0]["type"], "section");
-        assert_eq!(single_blocks[0]["text"]["text"], single_text);
+        assert_eq!(
+            single_blocks[0]["text"]["text"],
+            "Max Tuzzolino added an image to the thread"
+        );
         assert_eq!(single_blocks[1]["type"], "image");
         assert_eq!(single_blocks[1]["image_url"], public_preview_url);
         assert_eq!(single_blocks[1]["alt_text"], caption);
-        assert!(
-            single_blocks[1].get("title").is_none(),
-            "image block title must be omitted when caption is already in the lead-in text"
+        assert_eq!(
+            single_blocks[1]["title"],
+            json!({"type": "plain_text", "text": caption})
         );
 
         // Fallback text (used only if Slack refuses blocks) still links the permanent media URL.
         let image_perm = format!("{origin}/api/v1/media/{image_id}");
         let single_fallback =
-            fallback_reply_text(origin, &single_line, &single_images, &single_other);
+            fallback_reply_text(origin, &single_fallback_line, &single_images, &single_other);
         assert_eq!(
             single_fallback,
-            format!("{single_line}\n[{caption}]({image_perm})")
+            format!("{single_fallback_line}\n[{caption}]({image_perm})")
         );
 
-        // 2. Mixed media (image + video): inline image omits hyperlink, video keeps its permanent link.
+        // 2. Reply with actual message text + attached image: keep real message text in section
+        //    and show the image caption in `image.title` above the image.
+        let comment_data = json!({
+            "line": "Edwin Chow commented on the thread with an image",
+            "body": "Here is the updated dark-mode layout.",
+            "media": [{
+                "id": image_id,
+                "kind": "image",
+                "caption": "Dark-mode layout after fix",
+                "access": true,
+                "url": format!("http://localhost:31765/m/{image_id}/original/999/sig"),
+                "previewUrl": preview_url,
+            }]
+        });
+        let (mut comment_images, comment_other, _) =
+            activity_media_from_payload(origin, &comment_data);
+        for image in &mut comment_images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let comment_line = fit_slack(
+            &slack_safe(&inline_transcript_line(&comment_data, &comment_images).unwrap()),
+            SLACK_FIT,
+        );
+        let comment_text = reply_text(&comment_line, &comment_other);
+        assert_eq!(
+            comment_text,
+            "_Edwin Chow commented on the thread with an image_\n&gt; Here is the updated dark-mode layout."
+        );
+        assert!(!comment_text.contains("Dark-mode layout after fix"));
+        let comment_blocks =
+            super::super::slack::transcript_image_blocks(&comment_text, &comment_images)
+                .expect("comment image blocks");
+        assert_eq!(
+            comment_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Dark-mode layout after fix"})
+        );
+        assert_eq!(comment_blocks[1]["alt_text"], "Dark-mode layout after fix");
+
+        // 3. Mixed media (image + video): inline image uses `image.title`, video keeps its link.
         let mixed_data = json!({
             "media": [
                 {
@@ -4009,7 +4107,6 @@ pub(super) mod tests {
             mixed_text,
             format!("Max added an image and a video to the thread\n[Walkthrough]({video_perm})")
         );
-        // Lead-in does not contain the image caption, so image block keeps title once (no duplication).
         let mixed_blocks = super::super::slack::transcript_image_blocks(&mixed_text, &mixed_images)
             .expect("inline image blocks");
         assert_eq!(
@@ -4017,8 +4114,8 @@ pub(super) mod tests {
             "Before: held change stays held"
         );
         assert_eq!(
-            mixed_blocks[1]["title"]["text"],
-            "Before: held change stays held"
+            mixed_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before: held change stays held"})
         );
         // Fallback text includes both permanent links.
         let mixed_fallback = fallback_reply_text(
@@ -4034,7 +4131,7 @@ pub(super) mod tests {
             )
         );
 
-        // 3. Multi-image burst: no hyperlinks in inline text, distinct titles on each block.
+        // 4. Multi-image burst: no hyperlinks in inline text, distinct titles on each block.
         let multi_images = vec![
             super::super::media::Image {
                 url: public_preview_url.clone(),
@@ -4049,12 +4146,45 @@ pub(super) mod tests {
         let multi_blocks = super::super::slack::transcript_image_blocks(&multi_text, &multi_images)
             .expect("multi-image blocks");
         assert_eq!(multi_blocks.len(), 3);
-        assert_eq!(multi_blocks[1]["title"]["text"], "Before");
+        assert_eq!(
+            multi_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before"})
+        );
         assert_eq!(multi_blocks[1]["alt_text"], "Before");
-        assert_eq!(multi_blocks[2]["title"]["text"], "After");
+        assert_eq!(
+            multi_blocks[2]["title"],
+            json!({"type": "plain_text", "text": "After"})
+        );
         assert_eq!(multi_blocks[2]["alt_text"], "After");
 
-        // 4. Empty caption: alt_text falls back to "Image", title omitted.
+        // 5. Long caption (> 2000 chars): stripped from lead-in text and cleanly truncated in
+        //    `image.title` and `alt_text`.
+        let long_caption = "a".repeat(2500);
+        let long_data = json!({
+            "line": format!("Max added an image to the thread: “{long_caption}”"),
+            "media": [{
+                "id": image_id,
+                "kind": "image",
+                "caption": long_caption,
+                "access": true,
+                "url": format!("http://localhost:31765/m/{image_id}/original/999/sig"),
+                "previewUrl": preview_url,
+            }]
+        });
+        let (mut long_images, _, _) = activity_media_from_payload(origin, &long_data);
+        for image in &mut long_images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let long_inline = inline_transcript_line(&long_data, &long_images).unwrap();
+        assert_eq!(long_inline, "Max added an image to the thread");
+        let long_blocks = super::super::slack::transcript_image_blocks(&long_inline, &long_images)
+            .expect("long caption blocks");
+        let title_text = long_blocks[1]["title"]["text"].as_str().unwrap();
+        assert_eq!(title_text.chars().count(), 2000);
+        assert!(title_text.ends_with('…'));
+        assert_eq!(long_blocks[1]["alt_text"], title_text);
+
+        // 6. Empty caption: alt_text falls back to "Image", title omitted.
         let empty_img = vec![super::super::media::Image {
             url: public_preview_url,
             caption: "  ".into(),
@@ -4071,7 +4201,25 @@ pub(super) mod tests {
             format!("Max added an image to the thread\n[Image]({image_perm})")
         );
 
-        // 5. Legacy/fallback image without a UUID still falls back to linking image.url in fallback text.
+        // 7. Video-only upload (no inline images): caption stays in lead-in text untouched.
+        let video_only_data = json!({
+            "line": "Max added a video to the thread: “Walkthrough”",
+            "media": [{
+                "id": video_id,
+                "kind": "video",
+                "caption": "Walkthrough",
+                "access": true,
+                "url": format!("http://localhost:31765/m/{video_id}/original/999/sig"),
+            }]
+        });
+        let (video_images, _, _) = activity_media_from_payload(origin, &video_only_data);
+        assert!(video_images.is_empty());
+        assert_eq!(
+            inline_transcript_line(&video_only_data, &video_images).unwrap(),
+            "Max added a video to the thread: “Walkthrough”"
+        );
+
+        // 8. Legacy/fallback image without a UUID still falls back to linking image.url in fallback text.
         let legacy_img = super::super::media::Image {
             url: format!("{origin}/images/legacy.png"),
             caption: "Legacy shot".into(),
@@ -4963,7 +5111,10 @@ pub(super) mod tests {
                 assert_eq!(blocks.len(), 2);
                 assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared an image");
                 assert_eq!(blocks[1]["alt_text"], "Long caption for image one");
-                assert!(blocks[1].get("title").is_none());
+                assert_eq!(
+                    blocks[1]["title"],
+                    json!({"type": "plain_text", "text": "Long caption for image one"})
+                );
             }
 
             // 2. Second image by Edwin -> chat.update on 100.2 with 2 image blocks.
@@ -4986,8 +5137,14 @@ pub(super) mod tests {
                 assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared 2 images");
                 assert_eq!(blocks[1]["alt_text"], "Long caption for image one");
                 assert_eq!(blocks[2]["alt_text"], "Long caption for image two");
-                assert!(blocks[1].get("title").is_none());
-                assert!(blocks[2].get("title").is_none());
+                assert_eq!(
+                    blocks[1]["title"],
+                    json!({"type": "plain_text", "text": "Long caption for image one"})
+                );
+                assert_eq!(
+                    blocks[2]["title"],
+                    json!({"type": "plain_text", "text": "Long caption for image two"})
+                );
             }
 
             // 3. Replaying ev2 is deduplicated (no Slack call, no duplicate image block).

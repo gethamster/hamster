@@ -399,6 +399,38 @@ fn closed_audience(channel: &Value) -> bool {
         && !flag("is_pending_ext_shared")
 }
 
+const IMAGE_LABEL_MAX: usize = 2000;
+
+/// Bounds a Slack `image` block's `title` / `alt_text` to Slack's 2000-character limit.
+fn bound_image_label(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= IMAGE_LABEL_MAX {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(IMAGE_LABEL_MAX - 1).collect();
+    out.push('…');
+    out
+}
+
+fn image_block(image: &super::media::Image) -> Value {
+    let caption = bound_image_label(&image.caption);
+    // Slack rejects an image block whose alt text or title text is empty.
+    let alt_text = if caption.is_empty() {
+        "Image".to_owned()
+    } else {
+        caption.clone()
+    };
+    let mut block = json!({
+        "type": "image",
+        "image_url": image.url,
+        "alt_text": alt_text,
+    });
+    if !caption.is_empty() {
+        block["title"] = json!({"type": "plain_text", "text": caption});
+    }
+    block
+}
+
 /// The blocks for a post of `text` with `images` below it: the text as one `markdown` block
 /// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
 /// its caption as alt text and title. `None` when there are no images or the text is longer
@@ -407,32 +439,14 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;
     }
-    let label = |text: &str| text.chars().take(2000).collect::<String>();
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
-    blocks.extend(images.iter().map(|image| {
-        let caption = label(image.caption.trim());
-        // Slack rejects an image block whose alt text or title text is empty.
-        let alt_text = if caption.is_empty() {
-            "Image".to_owned()
-        } else {
-            caption.clone()
-        };
-        let mut block = json!({
-            "type": "image",
-            "image_url": image.url,
-            "alt_text": alt_text,
-        });
-        if !caption.is_empty() {
-            block["title"] = json!({"type": "plain_text", "text": caption});
-        }
-        block
-    }));
+    blocks.extend(images.iter().map(image_block));
     Some(blocks)
 }
 
 /// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
-/// Omits an image block's optional `title` when `text` already contains the caption, avoiding
-/// duplicate text right above the inline preview while keeping Slack's required `alt_text`.
+/// Populates `image.title` with the image's caption (rendered by Slack in the muted line directly
+/// above the image preview) whenever non-empty, while always keeping Slack's required `alt_text`.
 pub(crate) fn transcript_image_blocks(
     text: &str,
     images: &[super::media::Image],
@@ -440,32 +454,12 @@ pub(crate) fn transcript_image_blocks(
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;
     }
-    let label = |text: &str| text.chars().take(2000).collect::<String>();
     let body = api::bounded_section(text);
     let mut blocks = vec![json!({
         "type": "section",
         "text": {"type": "mrkdwn", "text": body},
     })];
-    blocks.extend(images.iter().map(|image| {
-        let caption = label(image.caption.trim());
-        let alt_text = if caption.is_empty() {
-            "Image".to_owned()
-        } else {
-            caption.clone()
-        };
-        let mut block = json!({
-            "type": "image",
-            "image_url": image.url,
-            "alt_text": alt_text,
-        });
-        if !caption.is_empty()
-            && !text.contains(&caption)
-            && !text.contains(&super::thread_list::slack_safe(&caption))
-        {
-            block["title"] = json!({"type": "plain_text", "text": caption});
-        }
-        block
-    }));
+    blocks.extend(images.iter().map(image_block));
     Some(blocks)
 }
 
@@ -475,8 +469,8 @@ pub(crate) const MAX_GROUPED_IMAGES: usize = 49;
 
 /// Builds Block Kit blocks for a grouped image-only thread reply: 1 `section` (`mrkdwn`) header
 /// block followed by up to [`MAX_GROUPED_IMAGES`] `image` blocks. Each `image` block puts its
-/// caption in `alt_text` (or `"Image"` when empty) and omits the optional `title` field so long
-/// captions do not clutter the Slack thread.
+/// caption in `title` (`plain_text`, rendered by Slack directly above the image preview) when
+/// non-empty, and keeps Slack's required `alt_text` (`"Image"` when empty).
 pub(crate) fn grouped_image_blocks(
     header: &str,
     images: &[super::media::Image],
@@ -487,25 +481,12 @@ pub(crate) fn grouped_image_blocks(
     {
         return None;
     }
-    let label = |text: &str| text.chars().take(2000).collect::<String>();
     let body = api::bounded_section(header);
     let mut blocks = vec![json!({
         "type": "section",
         "text": {"type": "mrkdwn", "text": body},
     })];
-    blocks.extend(images.iter().map(|image| {
-        let caption = label(image.caption.trim());
-        let alt_text = if caption.is_empty() {
-            "Image".to_owned()
-        } else {
-            caption
-        };
-        json!({
-            "type": "image",
-            "image_url": image.url,
-            "alt_text": alt_text,
-        })
-    }));
+    blocks.extend(images.iter().map(image_block));
     Some(blocks)
 }
 
@@ -1367,21 +1348,42 @@ mod tests {
     }
 
     #[test]
-    fn transcript_image_blocks_omits_title_when_caption_is_already_in_text() {
+    fn transcript_image_blocks_sets_title_and_truncates_long_captions() {
         let images = [super::super::media::Image {
             url: "https://studio.example/m/preview".into(),
             caption: "A & B < C".into(),
         }];
-        let safe_text =
-            super::super::thread_list::slack_safe("Max added an image to the thread: “A & B < C”");
-        let blocks = transcript_image_blocks(&safe_text, &images).unwrap();
+        let blocks = transcript_image_blocks("Max added an image to the thread", &images).unwrap();
         assert_eq!(blocks[1]["alt_text"], "A & B < C");
-        assert!(blocks[1].get("title").is_none());
+        assert_eq!(
+            blocks[1]["title"],
+            json!({"type": "plain_text", "text": "A & B < C"})
+        );
 
-        let distinct =
-            transcript_image_blocks("Max added 2 images to the thread", &images).unwrap();
-        assert_eq!(distinct[1]["alt_text"], "A & B < C");
-        assert_eq!(distinct[1]["title"]["text"], "A & B < C");
+        // Even when a real message body mentions the caption text, image.title stays populated.
+        let mentioned = transcript_image_blocks(
+            "_Max commented on the thread with an image_\n> See A &amp; B &lt; C",
+            &images,
+        )
+        .unwrap();
+        assert_eq!(mentioned[1]["alt_text"], "A & B < C");
+        assert_eq!(
+            mentioned[1]["title"],
+            json!({"type": "plain_text", "text": "A & B < C"})
+        );
+
+        // Captions longer than Slack's 2000-character limit truncate cleanly with an ellipsis.
+        let long_caption = "x".repeat(2500);
+        let long_images = [super::super::media::Image {
+            url: "https://studio.example/m/long".into(),
+            caption: long_caption,
+        }];
+        let bounded =
+            transcript_image_blocks("Max added an image to the thread", &long_images).unwrap();
+        let title_text = bounded[1]["title"]["text"].as_str().unwrap();
+        assert_eq!(title_text.chars().count(), 2000);
+        assert!(title_text.ends_with('…'));
+        assert_eq!(bounded[1]["alt_text"], title_text);
     }
 
     #[test]
@@ -1692,7 +1694,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_image_blocks_use_alt_text_without_title_and_enforce_limit() {
+    fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
         let single = vec![super::super::media::Image {
             url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
             caption: "Before: two separate Slack replies".into(),
@@ -1705,9 +1707,9 @@ mod tests {
         assert_eq!(blocks[1]["type"], "image");
         assert_eq!(blocks[1]["image_url"], single[0].url);
         assert_eq!(blocks[1]["alt_text"], "Before: two separate Slack replies");
-        assert!(
-            blocks[1].get("title").is_none(),
-            "grouped image block must omit optional title"
+        assert_eq!(
+            blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before: two separate Slack replies"})
         );
 
         let multi = vec![
@@ -1716,20 +1718,31 @@ mod tests {
                 url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
                 caption: "   ".into(),
             },
+            super::super::media::Image {
+                url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
+                caption: "z".repeat(2500),
+            },
         ];
-        let multi_blocks = grouped_image_blocks("Edwin Chow shared 2 images", &multi).unwrap();
-        assert_eq!(multi_blocks.len(), 3);
+        let multi_blocks = grouped_image_blocks("Edwin Chow shared 3 images", &multi).unwrap();
+        assert_eq!(multi_blocks.len(), 4);
         assert_eq!(
             multi_blocks[0]["text"]["text"],
-            "Edwin Chow shared 2 images"
+            "Edwin Chow shared 3 images"
         );
         assert_eq!(
             multi_blocks[1]["alt_text"],
             "Before: two separate Slack replies"
         );
-        assert!(multi_blocks[1].get("title").is_none());
+        assert_eq!(
+            multi_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Before: two separate Slack replies"})
+        );
         assert_eq!(multi_blocks[2]["alt_text"], "Image");
         assert!(multi_blocks[2].get("title").is_none());
+        let truncated = multi_blocks[3]["title"]["text"].as_str().unwrap();
+        assert_eq!(truncated.chars().count(), 2000);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(multi_blocks[3]["alt_text"], truncated);
 
         assert!(grouped_image_blocks("Edwin Chow shared an image", &[]).is_none());
 
@@ -1741,6 +1754,14 @@ mod tests {
             .collect();
         let max_blocks = grouped_image_blocks("Edwin Chow shared 49 images", &max_images).unwrap();
         assert_eq!(max_blocks.len(), 50);
+        assert_eq!(
+            max_blocks[1]["title"],
+            json!({"type": "plain_text", "text": "Shot 0"})
+        );
+        assert_eq!(
+            max_blocks[49]["title"],
+            json!({"type": "plain_text", "text": "Shot 48"})
+        );
 
         let mut too_many = max_images;
         too_many.push(super::super::media::Image {
