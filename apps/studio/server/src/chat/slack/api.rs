@@ -137,16 +137,6 @@ fn set_markdown(
     }
 }
 
-/// Slack mrkdwn `text` for `>` blockquotes and `_italic_`. `markdown_text` does not render them.
-pub(crate) fn set_mrkdwn(
-    options: &mut adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions,
-    text: &str,
-) {
-    options.text = Some(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-        text,
-    )));
-}
-
 /// A message in `channel`, in the thread `thread_ts` when given.
 pub(crate) async fn post(
     token: &str,
@@ -238,6 +228,49 @@ struct Sent {
     thread_ts: Option<String>,
 }
 
+fn post_body(
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    blocks: Vec<Value>,
+    mrkdwn_text: bool,
+    reply_broadcast: bool,
+) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("channel".to_owned(), json!(channel));
+    if let Some(ts) = thread_ts.filter(|ts| !ts.is_empty()) {
+        body.insert("thread_ts".to_owned(), json!(ts));
+        if reply_broadcast {
+            body.insert("reply_broadcast".to_owned(), json!(true));
+        }
+    }
+    if blocks.is_empty() {
+        if mrkdwn_text {
+            body.insert(
+                "text".to_owned(),
+                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
+                    text
+                ))),
+            );
+        } else if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+            body.insert("markdown_text".to_owned(), json!(text));
+        } else {
+            body.insert(
+                "text".to_owned(),
+                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
+                    text
+                ))),
+            );
+        }
+    } else {
+        body.insert("text".to_owned(), json!(bounded(&plain(text))));
+        body.insert("blocks".to_owned(), Value::Array(blocks));
+    }
+    body.insert("unfurl_links".to_owned(), json!(false));
+    body.insert("unfurl_media".to_owned(), json!(false));
+    Value::Object(body)
+}
+
 async fn send_message(
     token: &str,
     channel: &str,
@@ -245,32 +278,31 @@ async fn send_message(
     text: &str,
     blocks: Vec<Value>,
     mrkdwn_text: bool,
+    reply_broadcast: bool,
 ) -> AppResult<Sent> {
-    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
-    let mut options = SlackMessageOptions::new(adam_api(token), channel);
-    options.thread_ts = thread_ts.map(str::to_owned);
-    options.unfurl_links = false;
-    options.unfurl_media = false;
-    if blocks.is_empty() {
-        if mrkdwn_text {
-            set_mrkdwn(&mut options, text);
-        } else {
-            set_markdown(&mut options, text);
-        }
-    } else {
-        options.text = Some(bounded(&plain(text)));
-        options.blocks = Some(blocks);
-    }
-    let posted = post_slack_message(&options)
+    use adam_channel_slack::chat_adapter_slack::api::{assert_slack_ok, call_slack_api};
+    let body = post_body(
+        channel,
+        thread_ts,
+        text,
+        blocks,
+        mrkdwn_text,
+        reply_broadcast,
+    );
+    let raw = call_slack_api("chat.postMessage", &body, &adam_api(token))
         .await
         .map_err(|error| slack_refused("chat.postMessage", error))?;
-    match (posted.channel, posted.id) {
+    assert_slack_ok("chat.postMessage", &raw)
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    let posted_channel = raw.string("channel").map(str::to_owned);
+    let ts = raw.ts().unwrap_or_default().to_owned();
+    match (posted_channel, ts) {
         (Some(channel), ts) if !ts.is_empty() => Ok(Sent {
             channel,
             ts,
             // A reply's thread is on `message`, not a top-level field. Reading only the top
             // level looks like a missing parent, and the message would be deleted.
-            thread_ts: response_thread(&posted.raw),
+            thread_ts: response_thread(&raw),
         }),
         _ => Err(AppError::Unavailable(
             "Slack did not say where the message was posted.".into(),
@@ -308,7 +340,7 @@ pub(crate) async fn post_in_thread(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<()> {
-    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false).await?;
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false, false).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
         return Ok(());
     }
@@ -339,7 +371,7 @@ pub(crate) async fn post_in_thread_mrkdwn(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<()> {
-    let sent = send_message(token, channel, Some(thread_ts), text, blocks, true).await?;
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, true, false).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
         return Ok(());
     }
@@ -371,7 +403,21 @@ pub(crate) async fn post_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<(String, String)> {
-    let sent = send_message(token, channel, thread_ts, text, blocks, false).await?;
+    let sent = send_message(token, channel, thread_ts, text, blocks, false, false).await?;
+    Ok((sent.channel, sent.ts))
+}
+
+/// Like [`post_blocks`], but posts into `thread_ts` with `reply_broadcast: true` so Slack keeps
+/// the message in that thread while also surfacing it in the conversation timeline and notifying
+/// the member (used for follow-up teammate messages under an already-open DM card).
+pub(crate) async fn post_blocks_broadcast(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<(String, String)> {
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false, true).await?;
     Ok((sent.channel, sent.ts))
 }
 
@@ -622,14 +668,16 @@ mod tests {
 
     #[test]
     fn transcript_replies_use_mrkdwn_text_for_blockquotes() {
-        use adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions;
-        let mut options = SlackMessageOptions::new(super::adam_api("xoxb-test"), "C1");
-        super::set_mrkdwn(
-            &mut options,
+        let body = post_body(
+            "C1",
+            Some("1.1"),
             "_Local founder commented on the thread_\n> looks good",
+            Vec::new(),
+            true,
+            false,
         );
-        assert!(options.markdown_text.is_none());
-        let text = options.text.as_deref().unwrap();
+        assert!(body.get("markdown_text").is_none());
+        let text = body["text"].as_str().unwrap();
         assert!(text.contains("_Local founder"));
         assert!(text.contains("> looks good"));
     }
@@ -701,14 +749,252 @@ mod tests {
         assert_eq!(with_blocks["blocks"], json!(blocks));
     }
 
+    static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    type RecordedCalls =
+        std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
+
+    #[test]
+    fn post_body_sets_reply_broadcast_only_when_requested_with_thread_ts() {
+        let blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": "hi"}})];
+
+        let broadcast = post_body(
+            "D1",
+            Some("1700000000.000100"),
+            "follow-up",
+            blocks.clone(),
+            false,
+            true,
+        );
+        assert_eq!(broadcast["channel"], "D1");
+        assert_eq!(broadcast["thread_ts"], "1700000000.000100");
+        assert_eq!(broadcast["reply_broadcast"], json!(true));
+        assert_eq!(broadcast["blocks"], json!(blocks));
+
+        let top_level = post_body("D1", None, "first card", blocks.clone(), false, false);
+        assert!(top_level.get("thread_ts").is_none());
+        assert!(top_level.get("reply_broadcast").is_none());
+
+        // Guard: reply_broadcast is ignored without a non-empty thread_ts.
+        let top_level_guard = post_body("D1", None, "first card", blocks.clone(), false, true);
+        assert!(top_level_guard.get("thread_ts").is_none());
+        assert!(top_level_guard.get("reply_broadcast").is_none());
+        let empty_thread_guard =
+            post_body("D1", Some(""), "first card", blocks.clone(), false, true);
+        assert!(empty_thread_guard.get("thread_ts").is_none());
+        assert!(empty_thread_guard.get("reply_broadcast").is_none());
+
+        let normal_reply = post_body(
+            "C9",
+            Some("1700000000.000100"),
+            "sync reply",
+            Vec::new(),
+            false,
+            false,
+        );
+        assert_eq!(normal_reply["thread_ts"], "1700000000.000100");
+        assert!(normal_reply.get("reply_broadcast").is_none());
+    }
+
+    #[tokio::test]
+    async fn reply_broadcast_is_sent_only_for_broadcast_follow_up_posts() {
+        use axum::{Json, Router};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use uuid::Uuid;
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                let thread_ts = fields.get("thread_ts").cloned();
+                recorded.lock().unwrap().push((method, fields));
+                let mut response = json!({"ok": true, "channel": "D1", "ts": "1700000000.000200"});
+                if let Some(ts) = thread_ts {
+                    response["message"] = json!({"thread_ts": ts});
+                }
+                Json(response)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slack");
+        let base_url = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let install = crate::chat::Install {
+            id: Uuid::nil(),
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: None,
+            app_version: super::super::MANIFEST_VERSION,
+        };
+        let card = json!({
+            "context": "Ana · now",
+            "quote": "Please hold the merge until then",
+            "hint": "Reply in thread to answer"
+        });
+        let link = "https://foundry.tryhamster.dev/#thread=1";
+
+        let follow_up = install
+            .provider
+            .post_prompt(
+                &install,
+                "D1",
+                Some("1700000000.000100"),
+                true,
+                "Please hold the merge until then",
+                "Please hold the merge until then",
+                Uuid::nil(),
+                &[],
+                Some((&card, link)),
+            )
+            .await;
+        let top_level = install
+            .provider
+            .post_prompt(
+                &install,
+                "U1",
+                None,
+                false,
+                "Initial FYI card",
+                "Initial FYI card",
+                Uuid::nil(),
+                &[],
+                Some((&card, link)),
+            )
+            .await;
+        let top_level_guard = install
+            .provider
+            .post_prompt(
+                &install,
+                "U1",
+                None,
+                true,
+                "Top-level guard",
+                "Top-level guard",
+                Uuid::nil(),
+                &[],
+                Some((&card, link)),
+            )
+            .await;
+        let sync_reply = post_in_thread(
+            "xoxb-test",
+            "C9",
+            "1700000000.000100",
+            "Thread list update",
+            Vec::new(),
+        )
+        .await;
+        let mrkdwn_reply = post_in_thread_mrkdwn(
+            "xoxb-test",
+            "C9",
+            "1700000000.000100",
+            "> Quoted update",
+            Vec::new(),
+        )
+        .await;
+        let discovery_reply =
+            post("xoxb-test", "D1", Some("1700000000.000100"), "Chief reply").await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(follow_up.is_ok(), "follow_up failed: {follow_up:?}");
+        assert!(top_level.is_ok(), "top_level failed: {top_level:?}");
+        assert!(
+            top_level_guard.is_ok(),
+            "top_level_guard failed: {top_level_guard:?}"
+        );
+        assert!(sync_reply.is_ok(), "sync_reply failed: {sync_reply:?}");
+        assert!(
+            mrkdwn_reply.is_ok(),
+            "mrkdwn_reply failed: {mrkdwn_reply:?}"
+        );
+        assert!(
+            discovery_reply.is_ok(),
+            "discovery_reply failed: {discovery_reply:?}"
+        );
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            6,
+            "expected 6 chat.postMessage calls: {calls:?}"
+        );
+
+        // 1. Follow-up under existing open card: thread_ts + reply_broadcast=true.
+        assert_eq!(calls[0].0, "chat.postMessage");
+        assert_eq!(
+            calls[0].1.get("thread_ts").map(String::as_str),
+            Some("1700000000.000100")
+        );
+        assert_eq!(
+            calls[0].1.get("reply_broadcast").map(String::as_str),
+            Some("true"),
+            "follow-up under open card must send reply_broadcast=true: {:?}",
+            calls[0].1
+        );
+
+        // 2. Brand-new top-level card: no thread_ts, no reply_broadcast.
+        assert_eq!(calls[1].0, "chat.postMessage");
+        assert!(!calls[1].1.contains_key("thread_ts"));
+        assert!(!calls[1].1.contains_key("reply_broadcast"));
+
+        // 3. Top-level with reply_broadcast=true guard: no thread_ts, no reply_broadcast.
+        assert_eq!(calls[2].0, "chat.postMessage");
+        assert!(!calls[2].1.contains_key("thread_ts"));
+        assert!(!calls[2].1.contains_key("reply_broadcast"));
+
+        // 4-6. Unrelated thread replies (sync, mrkdwn, Discovery): thread_ts set, no reply_broadcast.
+        for (idx, label) in [
+            (3, "post_in_thread"),
+            (4, "post_in_thread_mrkdwn"),
+            (5, "post"),
+        ] {
+            assert_eq!(calls[idx].0, "chat.postMessage");
+            assert_eq!(
+                calls[idx].1.get("thread_ts").map(String::as_str),
+                Some("1700000000.000100"),
+                "{label} must preserve thread_ts"
+            );
+            assert!(
+                !calls[idx].1.contains_key("reply_broadcast"),
+                "{label} must not set reply_broadcast: {:?}",
+                calls[idx].1
+            );
+        }
+    }
+
     #[tokio::test]
     async fn thread_list_parent_post_and_update_keep_clickable_open_link() {
         use axum::{Json, Router};
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             let recorded = recorded.clone();

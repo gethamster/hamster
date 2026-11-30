@@ -1149,6 +1149,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             &install,
             &prompt.user,
             None,
+            false,
             &text,
             &section,
             prompt.id,
@@ -1334,8 +1335,9 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
 }
 
 /// Posts a sender's waiting messages as one card ([`MESSAGE_DUE`] picked the oldest). While
-/// their earlier card is still open, the new ones go under it in its thread, which pings
-/// nobody, and the card is edited to count them. Every body is read as the member now.
+/// their earlier card is still open, the new ones go under it in its thread with
+/// `reply_broadcast: true` so Slack surfaces them in the DM timeline and notifies the member,
+/// and the card is edited to count them. Every body is read as the member now.
 async fn post_messages(
     state: &AppState,
     install: &Install,
@@ -1384,6 +1386,7 @@ async fn post_messages(
                     install,
                     conversation,
                     Some(ts),
+                    true,
                     &text,
                     &text,
                     prompt.id,
@@ -1400,6 +1403,7 @@ async fn post_messages(
                     install,
                     &prompt.user,
                     None,
+                    false,
                     &text,
                     &text,
                     prompt.id,
