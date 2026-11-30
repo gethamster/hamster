@@ -1024,6 +1024,48 @@ pub(crate) fn proposal_decision_activity_mrkdwn(
     format_linked_activity_mrkdwn(data, &url)
 }
 
+/// Formats a `thread.activity` overlap event (`change == "overlap"`) as raw Slack mrkdwn with
+/// the overlapping thread title hyperlinked to its Hamster thread URL (`<url|title>`) and the
+/// surrounding quotation marks omitted.
+///
+/// Returns `None` when the event is not a linkable overlap activity (different activity kind,
+/// private overlap, non-thread `about.kind`, missing/non-UUID overlapping `threadId`, missing or
+/// invalid `public_origin`, missing title, or the line does not contain the quoted title), so
+/// callers fall back to plain unlinked text with the surrounding quotes intact.
+pub(crate) fn overlap_activity_mrkdwn(data: &Value, public_origin: &str) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if kind != Some("overlap") {
+        return None;
+    }
+    if data["data"]["private"].as_bool() == Some(true) {
+        return None;
+    }
+    if let Some(about_kind) = data["about"]["kind"].as_str()
+        && about_kind != "thread"
+    {
+        return None;
+    }
+    let target_thread_id = data["data"]["threadId"]
+        .as_str()
+        .or_else(|| {
+            (data["about"]["kind"].as_str() == Some("thread"))
+                .then(|| data["about"]["id"].as_str())
+                .flatten()
+        })
+        .map(str::trim)
+        .and_then(|id| Uuid::parse_str(id).ok())?
+        .to_string();
+    let origin = public_origin.trim().trim_end_matches('/');
+    if !is_valid_studio_url(origin) {
+        return None;
+    }
+    let url = crate::system_mcp::links::thread(origin, &target_thread_id);
+    if !is_valid_studio_url(&url) {
+        return None;
+    }
+    format_linked_activity_mrkdwn(data, &url)
+}
+
 /// Closed and released threads do not gain a parent until they are open again.
 pub(crate) fn opens_parent(phase: &str, exists: bool) -> bool {
     exists || !matches!(phase, "released" | "closed")
@@ -1511,6 +1553,78 @@ pub(crate) async fn retry_pending(state: &AppState) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[derive(Debug, PartialEq, Eq)]
+enum ReplyKind {
+    RawMrkdwn,
+    Standard,
+    GroupedImages {
+        actor_key: String,
+        actor_name: String,
+    },
+}
+
+#[derive(Debug)]
+struct Reply {
+    text: String,
+    fallback_text: String,
+    images: Vec<super::media::Image>,
+    key: String,
+    kind: ReplyKind,
+}
+
+fn build_activity_reply(
+    event: &Value,
+    public: &str,
+    project_id: Option<Uuid>,
+    images: Vec<super::media::Image>,
+    other: &str,
+) -> Option<Reply> {
+    if is_image_only_upload(&event["data"], &images, other) {
+        let (actor_key, actor_name) = activity_actor(&event["data"]);
+        return Some(Reply {
+            text: String::new(),
+            fallback_text: String::new(),
+            images,
+            key: activity_key(event),
+            kind: ReplyKind::GroupedImages {
+                actor_key,
+                actor_name,
+            },
+        });
+    }
+    if images.is_empty()
+        && other.is_empty()
+        && let Some(formatted) = change_activity_mrkdwn(&event["data"], public, project_id)
+            .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], public, project_id))
+            .or_else(|| overlap_activity_mrkdwn(&event["data"], public))
+    {
+        return Some(Reply {
+            fallback_text: formatted.clone(),
+            text: formatted,
+            images: Vec::new(),
+            key: activity_key(event),
+            kind: ReplyKind::RawMrkdwn,
+        });
+    }
+    let raw_fallback_line = transcript_line(&event["data"])?;
+    let raw_inline_line = inline_transcript_line(&event["data"], &images)
+        .unwrap_or_else(|| raw_fallback_line.clone());
+    let inline_line = fit_slack(&slack_safe(&raw_inline_line), SLACK_FIT);
+    let fallback_line = fit_slack(&slack_safe(&raw_fallback_line), SLACK_FIT);
+    // Inline images render as Slack image blocks with their caption in `image.title`
+    // directly above the image preview (not repeated in the section body); `fallback_text`
+    // keeps permanent links if Slack refuses the blocks or text is too long.
+    let inline_text = reply_text(&inline_line, other);
+    let fallback_text = fallback_reply_text(public, &fallback_line, &images, other);
+    Some(Reply {
+        text: inline_text,
+        fallback_text,
+        images,
+        key: activity_key(event),
+        kind: ReplyKind::Standard,
+    })
+}
+
 async fn show_in_list(
     state: &AppState,
     install: &super::Install,
@@ -1571,21 +1685,6 @@ async fn show_in_list(
             .flatten()
     });
 
-    enum ReplyKind {
-        RawMrkdwn,
-        Standard,
-        GroupedImages {
-            actor_key: String,
-            actor_name: String,
-        },
-    }
-    struct Reply {
-        text: String,
-        fallback_text: String,
-        images: Vec<super::media::Image>,
-        key: String,
-        kind: ReplyKind,
-    }
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
@@ -1595,51 +1694,10 @@ async fn show_in_list(
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        if is_image_only_upload(&event["data"], &images, &other) {
-            let (actor_key, actor_name) = activity_actor(&event["data"]);
-            replies.push(Reply {
-                text: String::new(),
-                fallback_text: String::new(),
-                images,
-                key: activity_key(event),
-                kind: ReplyKind::GroupedImages {
-                    actor_key,
-                    actor_name,
-                },
-            });
-        } else if images.is_empty()
-            && other.is_empty()
-            && let Some(formatted) = change_activity_mrkdwn(&event["data"], &public, project_id)
-                .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], &public, project_id))
-        {
-            replies.push(Reply {
-                fallback_text: formatted.clone(),
-                text: formatted,
-                images: Vec::new(),
-                key: activity_key(event),
-                kind: ReplyKind::RawMrkdwn,
-            });
-        } else {
-            let Some(raw_fallback_line) = transcript_line(&event["data"]) else {
-                return Ok(());
-            };
-            let raw_inline_line = inline_transcript_line(&event["data"], &images)
-                .unwrap_or_else(|| raw_fallback_line.clone());
-            let inline_line = fit_slack(&slack_safe(&raw_inline_line), SLACK_FIT);
-            let fallback_line = fit_slack(&slack_safe(&raw_fallback_line), SLACK_FIT);
-            // Inline images render as Slack image blocks with their caption in `image.title`
-            // directly above the image preview (not repeated in the section body); `fallback_text`
-            // keeps permanent links if Slack refuses the blocks or text is too long.
-            let inline_text = reply_text(&inline_line, &other);
-            let fallback_text = fallback_reply_text(&public, &fallback_line, &images, &other);
-            replies.push(Reply {
-                text: inline_text,
-                fallback_text,
-                images,
-                key: activity_key(event),
-                kind: ReplyKind::Standard,
-            });
-        }
+        let Some(reply) = build_activity_reply(event, &public, project_id, images, &other) else {
+            return Ok(());
+        };
+        replies.push(reply);
     } else if event["data"]["change"].as_str() == Some("question") {
         let Some(questions) = event["data"]["questions"].as_array() else {
             return Ok(());
@@ -4842,6 +4900,291 @@ pub(super) mod tests {
         assert_eq!(
             transcript_line(&no_id).as_deref(),
             Some("Edwin Chow brought the proposal “Retry twice” to the thread")
+        );
+    }
+
+    #[test]
+    fn overlap_activity_mrkdwn_hyperlinks_thread_urls() {
+        let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
+        let origin = "https://foundry.tryhamster.dev/";
+        let expected_url =
+            "https://foundry.tryhamster.dev/#thread=1c175b41-badc-46c9-be7a-b6b81432a911";
+        let title = "Slack 2-way sync: change activity replies hyperlink the change title";
+
+        // Curly quotes (standard thread_conversation.rs output).
+        let curly = json!({
+            "change": "overlap",
+            "line": format!(
+                "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            "about": null,
+            "data": {
+                "threadId": other_thread_id,
+                "title": title,
+                "matchedBy": "meaning",
+                "p": 0.72,
+            }
+        });
+        assert_eq!(
+            overlap_activity_mrkdwn(&curly, origin).as_deref(),
+            Some(
+                format!(
+                    "This thread overlaps <{expected_url}|{title}>: the people on both threads were told, so they can work together or drop one"
+                )
+                .as_str()
+            )
+        );
+
+        // Straight quotes are also stripped cleanly.
+        let straight = json!({
+            "change": "overlap",
+            "line": format!(
+                "This thread overlaps \"{title}\": the people on both threads were told, so they can work together or drop one"
+            ),
+            "about": null,
+            "data": {
+                "threadId": other_thread_id,
+                "title": title,
+            }
+        });
+        assert_eq!(
+            overlap_activity_mrkdwn(&straight, "https://foundry.tryhamster.dev").as_deref(),
+            Some(
+                format!(
+                    "This thread overlaps <{expected_url}|{title}>: the people on both threads were told, so they can work together or drop one"
+                )
+                .as_str()
+            )
+        );
+
+        // Title containing an ellipsis matches verbatim.
+        let ellipsis_title =
+            "Slack 2-way sync: change activity replies hyperlink the change title to its Hamster…";
+        let ellipsis = json!({
+            "change": "overlap",
+            "line": format!(
+                "This thread overlaps “{ellipsis_title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            "about": null,
+            "data": {
+                "threadId": other_thread_id,
+                "title": ellipsis_title,
+            }
+        });
+        assert_eq!(
+            overlap_activity_mrkdwn(&ellipsis, origin).as_deref(),
+            Some(
+                format!(
+                    "This thread overlaps <{expected_url}|{ellipsis_title}>: the people on both threads were told, so they can work together or drop one"
+                )
+                .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn overlap_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
+        let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
+        let origin = "https://foundry.tryhamster.dev";
+        let expected_url =
+            "https://foundry.tryhamster.dev/#thread=1c175b41-badc-46c9-be7a-b6b81432a911";
+        let tricky_title = "Sync <foo> & bar | baz @channel";
+        let data = json!({
+            "change": "overlap",
+            "line": format!(
+                "This thread overlaps “{tricky_title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            "about": null,
+            "data": {
+                "threadId": other_thread_id,
+                "title": tricky_title,
+            }
+        });
+        let rendered = overlap_activity_mrkdwn(&data, origin)
+            .expect("tricky overlap title should still hyperlink safely");
+        assert_eq!(
+            rendered,
+            format!(
+                "This thread overlaps <{expected_url}|Sync &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>: the people on both threads were told, so they can work together or drop one"
+            )
+        );
+
+        // Very long title truncates inside the link label without breaking `<url|label>` or suffix,
+        // and leaves no surrounding quotes.
+        let long_title = "z".repeat(SLACK_FIT + 500);
+        let long_data = json!({
+            "change": "overlap",
+            "line": format!(
+                "This thread overlaps “{long_title}”: the people on both threads were told, so they can work together or drop one"
+            ),
+            "about": null,
+            "data": {
+                "threadId": other_thread_id,
+                "title": long_title,
+            }
+        });
+        let long_rendered =
+            overlap_activity_mrkdwn(&long_data, origin).expect("long overlap title should fit");
+        assert!(long_rendered.chars().count() <= SLACK_FIT);
+        assert!(long_rendered.starts_with(&format!("This thread overlaps <{expected_url}|")));
+        assert!(long_rendered.ends_with(
+            "…>: the people on both threads were told, so they can work together or drop one"
+        ));
+        assert!(!long_rendered.contains('“') && !long_rendered.contains('”'));
+    }
+
+    #[test]
+    fn overlap_activity_mrkdwn_falls_back_for_private_and_missing_fields() {
+        let origin = "https://foundry.tryhamster.dev";
+        let base = json!({
+            "change": "overlap",
+            "line": "This thread overlaps “Retry twice”: the people on both threads were told, so they can work together or drop one",
+            "about": null,
+            "data": {
+                "threadId": "1c175b41-badc-46c9-be7a-b6b81432a911",
+                "title": "Retry twice",
+            }
+        });
+
+        // Private overlap stays plain text.
+        let private = json!({
+            "change": "overlap",
+            "line": "This thread overlaps a private thread: the people on both threads were told",
+            "about": null,
+            "data": {
+                "private": true,
+                "matchedBy": "meaning",
+            }
+        });
+        assert_eq!(overlap_activity_mrkdwn(&private, origin), None);
+        assert_eq!(
+            transcript_line(&private).as_deref(),
+            Some("This thread overlaps a private thread: the people on both threads were told")
+        );
+
+        // Even if private=true is paired with stray fields, never link it.
+        let mut private_with_fields = base.clone();
+        private_with_fields["data"]["private"] = json!(true);
+        assert_eq!(overlap_activity_mrkdwn(&private_with_fields, origin), None);
+
+        // Non-overlap activity kind.
+        let mut comment = base.clone();
+        comment["change"] = json!("comment");
+        assert_eq!(overlap_activity_mrkdwn(&comment, origin), None);
+
+        // Wrong about.kind.
+        let mut wrong_about = base.clone();
+        wrong_about["about"] =
+            json!({"kind": "document", "id": "1c175b41-badc-46c9-be7a-b6b81432a911"});
+        assert_eq!(overlap_activity_mrkdwn(&wrong_about, origin), None);
+
+        // Missing or non-UUID threadId.
+        let mut no_id = base.clone();
+        no_id["data"]["threadId"] = json!(null);
+        assert_eq!(overlap_activity_mrkdwn(&no_id, origin), None);
+
+        let mut bad_id = base.clone();
+        bad_id["data"]["threadId"] = json!("not-a-uuid|inject");
+        assert_eq!(overlap_activity_mrkdwn(&bad_id, origin), None);
+
+        // Missing title.
+        let mut no_title = base.clone();
+        no_title["data"]["title"] = json!(null);
+        assert_eq!(overlap_activity_mrkdwn(&no_title, origin), None);
+
+        // Empty or invalid public_origin.
+        assert_eq!(overlap_activity_mrkdwn(&base, ""), None);
+        assert_eq!(overlap_activity_mrkdwn(&base, "not-a-url"), None);
+
+        // Line does not contain the quoted title.
+        let mut unquoted = base.clone();
+        unquoted["line"] =
+            json!("This thread overlaps another thread: the people on both threads were told");
+        assert_eq!(overlap_activity_mrkdwn(&unquoted, origin), None);
+
+        // Plain fallback still produces the expected unlinked text.
+        assert_eq!(
+            transcript_line(&no_id).as_deref(),
+            Some(
+                "This thread overlaps “Retry twice”: the people on both threads were told, so they can work together or drop one"
+            )
+        );
+    }
+
+    #[test]
+    fn overlap_activity_reply_renders_as_raw_mrkdwn_and_falls_back_to_standard() {
+        let origin = "https://foundry.tryhamster.dev";
+        let thread_id = Uuid::new_v4();
+        let other_thread_id = Uuid::parse_str("1c175b41-badc-46c9-be7a-b6b81432a911").unwrap();
+        let title = "Fix retry backoff";
+
+        // Mirrors the exact `thread.activity` event shape produced by
+        // workspace/overlap.rs -> thread_conversation.rs -> system_mcp/events/activity.rs::payload.
+        let event = json!({
+            "eventId": "evt-overlap-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-overlap-1",
+                "threadId": thread_id.to_string(),
+                "change": "overlap",
+                "at": "2026-12-01T00:00:00Z",
+                "by": null,
+                "to": [],
+                "about": null,
+                "body": null,
+                "data": {
+                    "threadId": other_thread_id,
+                    "title": title,
+                    "matchedBy": "meaning",
+                    "p": 0.81,
+                },
+                "line": format!(
+                    "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
+                ),
+                "you": false,
+                "media": [],
+            },
+        });
+
+        let reply = build_activity_reply(&event, origin, None, Vec::new(), "")
+            .expect("public overlap event should build a reply");
+        assert_eq!(reply.kind, ReplyKind::RawMrkdwn);
+        assert_eq!(
+            reply.text,
+            format!(
+                "This thread overlaps <{origin}/#thread={other_thread_id}|{title}>: the people on both threads were told, so they can work together or drop one"
+            )
+        );
+        assert_eq!(reply.fallback_text, reply.text);
+
+        // Private overlap falls back to Standard plain text.
+        let private_event = json!({
+            "eventId": "evt-overlap-2",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-overlap-2",
+                "threadId": thread_id.to_string(),
+                "change": "overlap",
+                "at": "2026-12-01T00:00:00Z",
+                "by": null,
+                "to": [],
+                "about": null,
+                "body": null,
+                "data": {
+                    "private": true,
+                    "matchedBy": "meaning",
+                },
+                "line": "This thread overlaps a private thread: the people on both threads were told",
+                "you": false,
+                "media": [],
+            },
+        });
+        let private_reply = build_activity_reply(&private_event, origin, None, Vec::new(), "")
+            .expect("private overlap event should build a plain reply");
+        assert_eq!(private_reply.kind, ReplyKind::Standard);
+        assert_eq!(
+            private_reply.text,
+            "This thread overlaps a private thread: the people on both threads were told"
         );
     }
 
