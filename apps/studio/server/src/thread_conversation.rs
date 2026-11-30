@@ -356,6 +356,30 @@ pub async fn record_outcome(
     actor: Option<Uuid>,
     reason: Option<&str>,
 ) -> AppResult<()> {
+    record_outcome_with_key(conn, thread, state, actor, reason, None).await
+}
+
+/// Like [`record_outcome`], keyed deterministically by `operation_key` (for example the
+/// delivery Result document id) so retries or replays cannot emit duplicate outcome entries.
+pub async fn record_outcome_once(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    reason: Option<&str>,
+    operation_key: &str,
+) -> AppResult<()> {
+    record_outcome_with_key(conn, thread, state, actor, reason, Some(operation_key)).await
+}
+
+async fn record_outcome_with_key(
+    conn: &mut PgConnection,
+    thread: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    reason: Option<&str>,
+    operation_key: Option<&str>,
+) -> AppResult<()> {
     let row: Option<Ending> = sqlx::query_as(
         "SELECT r.org_id,r.project_id,now(),w.progress FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id WHERE r.id=$1 AND r.kind='thread'",
     )
@@ -379,6 +403,10 @@ pub async fn record_outcome(
     if let Some(reason) = reason {
         data["reason"] = json!(reason);
     }
+    let operation = match operation_key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(key) => format!("outcome:{thread}:{state}:{key}"),
+        None => format!("outcome:{thread}:{state}:{}", at.timestamp_micros()),
+    };
     record(
         conn,
         Entry {
@@ -391,7 +419,7 @@ pub async fn record_outcome(
             addressed: Vec::new(),
             body: None,
             data,
-            operation: format!("outcome:{thread}:{state}:{}", at.timestamp_micros()),
+            operation,
         },
     )
     .await?;
@@ -1482,6 +1510,17 @@ mod tests {
         assert_eq!(
             line(json!(null), json!({"state": "failed"})),
             "Delivery failed"
+        );
+        assert_eq!(
+            line(
+                json!(null),
+                json!({"state": "completed", "reason": "Fix duplicate Delivery finished notifications."})
+            ),
+            "Delivery finished: Fix duplicate Delivery finished notifications"
+        );
+        assert_eq!(
+            line(json!(null), json!({"state": "completed"})),
+            "Delivery finished"
         );
         assert_eq!(
             super::failure_reason("Delivery execution failed: the model budget is used up."),
