@@ -261,6 +261,8 @@ export interface TeamWorkStatus {
     lostSandboxId: string | null;
     sandboxId: string;
     restarted: boolean;
+    /** The replaced generation ended in a planned move to Docker, not a loss. */
+    moved: boolean;
     lostReason: string | null;
     lostAt: string;
     recoveredAt: string;

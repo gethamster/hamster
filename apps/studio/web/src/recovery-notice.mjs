@@ -4,22 +4,35 @@
 const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
 
 /** What happened to the sandbox, in a few words: the notice's title and the timeline's line for the new sandbox. */
-export const recoveryTitle = recovery => recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
+export const recoveryTitle = recovery => recovery.moved ? 'Moved to Docker'
+  : recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
 
 /**
  * The whole progress line the server writes while a recovery's continuation waits (`Fold::progress` in
  * `team_work/recovery.rs`): its opening, the earlier losses it folds in, its outcomes and the capture window.
  */
 const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
+/**
+ * The line of a planned move to Docker (`Fold::move_progress`): a move, not a loss, so it has no
+ * capture window unless it folds in an earlier loss.
+ */
+const MOVE_PROGRESS = /^Delivery sandbox moved to Docker after generation \d+(?:; .*\.|, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+); .*\. Capture window: .* bound\.)$/;
 
 /** Whether `work.progress` is still that line. */
 export function isRecoveryProgress(work) {
-  return Boolean(work?.recovery) && RECOVERY_PROGRESS.test(work?.progress ?? '');
+  const progress = work?.progress ?? '';
+  return Boolean(work?.recovery) && (RECOVERY_PROGRESS.test(progress) || MOVE_PROGRESS.test(progress));
 }
 
 /** Plain notice lines for the latest recovery, or null when there is none. */
 export function recoveryNotice(recovery) {
   if (!recovery) return null;
+  // A planned move to Docker is not a loss: a plain line, never a warning.
+  if (recovery.moved && !recovery.filesLost) {
+    return { quiet: true, title: 'Moved to Docker', detail: recovery.reconciledAt
+      ? 'Validation was rerun in the delivery sandbox that can run Docker.'
+      : 'The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.' };
+  }
   if (recovery.reconciledAt) {
     return { quiet: true, title: 'Delivery sandbox recovered', detail: 'Validation was rerun in the recovered delivery sandbox.' };
   }
@@ -56,6 +69,11 @@ export function redoesLostWork(work) {
 
 /** The divider's words: what was lost, and, while the work is active, that it is being redone. */
 export function recoveryDividerText(work) {
+  if (work?.recovery?.moved && !work.recovery.filesLost) {
+    return redoesLostWork(work)
+      ? 'Work after this point was not carried to the Docker sandbox and is being redone.'
+      : 'Work after this point was not carried to the Docker sandbox.';
+  }
   return redoesLostWork(work)
     ? 'Work after this point was lost with the old delivery sandbox and is being redone.'
     : 'Work after this point was lost with the old delivery sandbox.';
