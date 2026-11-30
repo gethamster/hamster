@@ -4,44 +4,86 @@ use chrono::{DateTime, Duration, Utc};
 use coding::BudgetClass;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
+#[cfg(test)]
 pub(super) async fn reserve(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
 ) -> AppResult<Value> {
-    if args["hostedBroker"] != true {
-        return Err(denied("reserve: not a hosted broker call"));
-    }
-    reserve_owned(state, cfg, args, None, None, false).await
+    reserve_scoped(state, cfg, args, None).await
 }
 
-/// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
-/// one that admits the coding class, while the off-switch is not set.
-pub(super) async fn reserve_vertex(
+pub(super) async fn reserve_scoped(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
     if args["hostedBroker"] != true {
         return Err(denied("reserve: not a hosted broker call"));
     }
-    reserve_owned(state, cfg, args, None, None, coding::switched_on()).await
+    reserve_owned(state, cfg, args, None, None, false, pre_scoped).await
 }
 
+/// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
+/// one that admits the coding class, while the off-switch is not set.
+pub(super) async fn reserve_vertex_scoped(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
+) -> AppResult<Value> {
+    if args["hostedBroker"] != true {
+        return Err(denied("reserve: not a hosted broker call"));
+    }
+    reserve_owned(
+        state,
+        cfg,
+        args,
+        None,
+        None,
+        coding::switched_on(),
+        pre_scoped,
+    )
+    .await
+}
+
+#[cfg(test)]
 pub(super) async fn reserve_native(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
     deadline: DateTime<Utc>,
 ) -> AppResult<Value> {
-    reserve_owned(state, cfg, args, Some(deadline), None, false).await
+    reserve_native_scoped(state, cfg, args, deadline, None).await
 }
 
+pub(super) async fn reserve_native_scoped(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    deadline: DateTime<Utc>,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
+) -> AppResult<Value> {
+    reserve_owned(state, cfg, args, Some(deadline), None, false, pre_scoped).await
+}
+
+#[cfg(test)]
 pub(crate) async fn reserve_selected(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
     selection: &crate::provider_models::Selection,
+) -> AppResult<Value> {
+    reserve_selected_scoped(state, cfg, args, selection, None).await
+}
+
+pub(crate) async fn reserve_selected_scoped(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    selection: &crate::provider_models::Selection,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
     // A selected Vertex model is the hosted Vertex path; any other provider is not.
     let coding = selection.wire_provider() == vertex::PROVIDER && coding::switched_on();
@@ -59,7 +101,7 @@ pub(crate) async fn reserve_selected(
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
         return Err(denied("reserve_selected: model differs from selection"));
     }
-    reserve_owned(state, cfg, args, None, Some(selection), coding).await
+    reserve_owned(state, cfg, args, None, Some(selection), coding, pre_scoped).await
 }
 
 /// A reservation, logged with its step timings when it takes [`SLOW_CLAIM`] or longer: it
@@ -71,6 +113,7 @@ async fn reserve_owned(
     native_deadline: Option<DateTime<Utc>>,
     selection: Option<&crate::provider_models::Selection>,
     coding_path: bool,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
     let step = Step::new("read the request");
     let started = std::time::Instant::now();
@@ -82,6 +125,7 @@ async fn reserve_owned(
             native_deadline,
             selection,
             coding_path,
+            pre_scoped,
             &step,
         )
     })
@@ -103,6 +147,7 @@ async fn reserve_steps(
     native_deadline: Option<DateTime<Utc>>,
     selection: Option<&crate::provider_models::Selection>,
     coding_path: bool,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
     step: &Step,
 ) -> AppResult<Value> {
     let request_hash = text(args, "requestHash", 64)?;
@@ -134,7 +179,13 @@ async fn reserve_steps(
     }
     let session = text(&args["scope"], "sessionId", 256)?;
     step.at("check the call's scope");
-    let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
+    let owned_scope;
+    let (scoped, context) = if let Some((s, c)) = pre_scoped {
+        (s, c)
+    } else {
+        owned_scope = budgets::scoped(state, &args["scope"]).await?;
+        (&owned_scope.0, &owned_scope.1)
+    };
     step.at("check the caller's authorization and the connection");
     let mut tx = state.pool.begin().await?;
     admission_pool::bound_waits(&mut tx).await?;

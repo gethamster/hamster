@@ -54,10 +54,20 @@ pub(crate) fn hosted_config() -> AppResult<studio_core::model_access_config::Con
     })
 }
 /// Return None only for calls still owned by the installation's existing model path.
+#[cfg(test)]
 pub(crate) async fn try_execute(
     state: &AppState,
     capability: &str,
     args: &Value,
+) -> AppResult<Option<Value>> {
+    try_execute_scoped(state, capability, args, None).await
+}
+
+pub(crate) async fn try_execute_scoped(
+    state: &AppState,
+    capability: &str,
+    args: &Value,
+    pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Option<Value>> {
     if capability == "budget.settle" {
         let call = id(args, "callId")?;
@@ -72,8 +82,14 @@ pub(crate) async fn try_execute(
             Ok(None)
         };
     }
-    let (state, context) = native::scoped(state, &args["scope"]).await?;
-    let Some(selection) = selected(&state, &context).await? else {
+    let owned_scope;
+    let (state, context) = if let Some((s, c)) = pre_scoped {
+        (s, c)
+    } else {
+        owned_scope = native::scoped(state, &args["scope"]).await?;
+        (&owned_scope.0, &owned_scope.1)
+    };
+    let Some(selection) = selected(state, context).await? else {
         return Ok(None);
     };
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
@@ -82,13 +98,19 @@ pub(crate) async fn try_execute(
         ));
     }
     match capability {
-        "budget.policy" => policy(&state, &context, &selection).await.map(Some),
+        "budget.policy" => policy(state, context, &selection).await.map(Some),
         "budget.reserve" if args["hostedBroker"] == true => {
-            crate::model_access::reserve_selected(&state, &hosted_config()?, args, &selection)
-                .await
-                .map(Some)
+            crate::model_access::reserve_selected_scoped(
+                state,
+                &hosted_config()?,
+                args,
+                &selection,
+                Some((state, context)),
+            )
+            .await
+            .map(Some)
         }
-        "budget.reserve" => reserve(&state, &context, &selection, args).await.map(Some),
+        "budget.reserve" => reserve(state, context, &selection, args).await.map(Some),
         _ => Err(AppError::Forbidden),
     }
 }

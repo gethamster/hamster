@@ -88,6 +88,54 @@ pub(crate) async fn accessible(
     let denied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM unnest($3::uuid[]) actor WHERE NOT authz_permission_valid($1,actor,$2,'read',false,ARRAY[]::uuid[]))").bind(ctx.organization_id).bind(resource).bind(&ctx.audience).fetch_one(&mut *tx).await?;
     Ok(!denied)
 }
+/// Set-based equivalent of [`accessible`] for a slice of resources: evaluates
+/// `authz_permitted_resources` once per actor instead of once per `(actor, resource)`.
+pub(crate) async fn all_accessible(
+    state: &AppState,
+    tx: &mut PgConnection,
+    ctx: &ExecutionContext,
+    resources: &[Uuid],
+) -> AppResult<bool> {
+    if resources.is_empty() {
+        return Ok(true);
+    }
+    let unique: Vec<Uuid> = resources
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for chunk in unique.chunks(500) {
+        let visible = state
+            .authz
+            .filter_visible_in_tx(
+                tx,
+                ctx.actor_id,
+                ctx.organization_id,
+                chunk.to_vec(),
+                "read",
+            )
+            .await?;
+        if visible.len() != chunk.len() {
+            return Ok(false);
+        }
+        if !ctx.audience.is_empty() {
+            let denied: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM unnest($3::uuid[]) AS actor(id) WHERE (SELECT count(*) FROM authz_permitted_resources($1,actor.id,$2::uuid[],'read')) < $4)",
+            )
+            .bind(ctx.organization_id)
+            .bind(chunk)
+            .bind(&ctx.audience)
+            .bind(chunk.len() as i64)
+            .fetch_one(&mut *tx)
+            .await?;
+            if denied {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
 pub(crate) async fn project(
     tx: &mut Transaction<'_, Postgres>,
     resource: Uuid,

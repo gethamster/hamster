@@ -25,6 +25,10 @@ const HOSTED_LAST_VERSION: i64 = 53;
 
 type Applied = (i64, bool, Vec<u8>);
 
+/// The smallest timestamp version (`YYYYMMDDHHMMSS`). New migrations are named by their UTC
+/// creation time, so a branch merged late can carry a version below this build's newest.
+const FIRST_TIMESTAMP_VERSION: i64 = 10_000_000_000_000;
+
 /// Bounds how long a migration waits for a table lock before failing instead of queueing
 /// behind live traffic.
 const MIGRATION_LOCK_TIMEOUT: &str = "10s";
@@ -265,17 +269,26 @@ enum Newer {
     Accepted,
 }
 
-/// Checks the applied history against this build. Returns the applied versions above
-/// this build's newest, which [`Newer::Accepted`] lets through unchecked.
+/// Checks the applied history against this build. Returns the applied versions a newer
+/// build added, which [`Newer::Accepted`] lets through unchecked: those above this build's
+/// newest, and timestamp versions this build does not have (a newer build's migration whose
+/// branch merged late, so its timestamp is older than this build's newest).
 fn validate(applied: &[Applied], migrator: &Migrator, newer: Newer) -> Result<Vec<i64>, Error> {
     let newest = migrator
         .iter()
         .map(|migration| migration.version)
         .max()
         .unwrap_or(0);
+    let known = |version: i64| {
+        migrator
+            .iter()
+            .any(|migration| migration.version == version)
+    };
     let mut ahead = Vec::new();
     for (version, success, checksum) in applied {
-        if newer == Newer::Accepted && *version > newest {
+        if newer == Newer::Accepted
+            && (*version > newest || (*version >= FIRST_TIMESTAMP_VERSION && !known(*version)))
+        {
             ahead.push(*version);
             continue;
         }
@@ -403,6 +416,39 @@ mod tests {
         assert!(matches!(
             validate(&changed, &selected, Newer::Accepted),
             Err(Error::Migrate(MigrateError::VersionMismatch(_)))
+        ));
+    }
+
+    /// A newer build can apply a timestamped migration whose branch merged late, so its
+    /// version sits below this build's newest. Verify mode still lets this build restart.
+    #[test]
+    fn verify_accepts_a_late_timestamped_migration_from_a_newer_build() {
+        // This build's newest migration is timestamped.
+        let mut migrations: Vec<_> = MIGRATOR.iter().cloned().collect();
+        let mut newest = migrations.last().unwrap().clone();
+        newest.version = 20_261_202_000_000;
+        migrations.push(newest);
+        let build = Migrator {
+            migrations: Cow::Owned(migrations),
+            ..Migrator::DEFAULT
+        };
+        let mut history: Vec<Applied> = build
+            .iter()
+            .map(|migration| (migration.version, true, migration.checksum.to_vec()))
+            .collect();
+        // A newer build applied a migration created before this build's newest.
+        let late = 20_261_201_093_000;
+        history.push((late, true, vec![1; 48]));
+        assert_eq!(validate(&history, &build, Newer::Accepted).unwrap(), [late]);
+        assert!(matches!(
+            validate(&history, &build, Newer::Refused),
+            Err(Error::Migrate(MigrateError::VersionMissing(version))) if version == late
+        ));
+        // An unknown hand-numbered version is still refused: no build adds one any more.
+        history.push((9_999, true, vec![2; 48]));
+        assert!(matches!(
+            validate(&history, &build, Newer::Accepted),
+            Err(Error::Migrate(MigrateError::VersionMissing(9_999)))
         ));
     }
 

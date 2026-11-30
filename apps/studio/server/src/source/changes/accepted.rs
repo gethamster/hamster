@@ -85,8 +85,32 @@ pub(super) async fn detail(
         return Ok(change);
     };
     let checkout = Checkout::fetch(&remote, &change.base_branch, &change.base_branch).await?;
-    let diff = checkout
+    let title = checkout
         .run(
+            &["show", "--format=%s", "--no-patch", &change.head_sha, "--"],
+            None,
+            None,
+        )
+        .await?;
+    change.title = title;
+    let stats = checkout
+        .listing(&[
+            "show",
+            "--format=",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            &change.head_sha,
+            "--",
+        ])
+        .await?;
+    let files = super::our_git::parse_stats(&stats);
+    let paths: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file["path"].as_str())
+        .collect();
+    let diff = checkout
+        .patch(
             &[
                 "show",
                 "--format=",
@@ -96,34 +120,10 @@ pub(super) async fn detail(
                 &change.head_sha,
                 "--",
             ],
-            None,
-            None,
+            &paths,
         )
         .await?;
-    let title = checkout
-        .run(
-            &["show", "--format=%s", "--no-patch", &change.head_sha, "--"],
-            None,
-            None,
-        )
-        .await?;
-    change.title = title;
     change.diff = Some(diff);
-    let stats = checkout
-        .run(
-            &[
-                "show",
-                "--format=",
-                "--numstat",
-                "-z",
-                "--no-renames",
-                &change.head_sha,
-                "--",
-            ],
-            None,
-            None,
-        )
-        .await?;
-    change.files = Some(super::our_git::parse_stats(&stats));
+    change.files = Some(files);
     Ok(change)
 }
