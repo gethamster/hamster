@@ -52,17 +52,21 @@ pub(crate) enum StateEmphasis {
     Muted,
 }
 
-/// Semantic visual tone for a thread state, used to choose consistent colors/styles across
-/// chat platforms (icon palette, Teams `TextBlock` color mapping, etc.).
+/// Semantic visual tone for a thread state, aligned with Studio web UI's Threads list
+/// status palette (`apps/studio/web/src/ThreadTable.tsx`, `components/StatusPill.tsx`,
+/// `components/LoadingPulse.tsx`, and `index.css`):
+/// - `InProgress`: neutral `--muted-foreground` (`#74716E`) for active work in progress.
+/// - `Waiting`: `--info` (`oklch(0.55 0.2 255)` / `#006DE2`) for work a person still has to move.
+/// - `Attention`: `--warning` (`oklch(0.75 0.18 55)` / `#FF8918`) for stuck/failed/blocked work.
+/// - `Done`: `--success` (`oklch(0.62 0.19 145)` / `#11A22F`) for work that landed.
+/// - `Ended`: `--muted-foreground` (`#74716E`) for work that stopped or closed without landing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StateTone {
-    Info,
-    Review,
-    Ready,
-    Warning,
-    Danger,
-    Success,
-    Neutral,
+    InProgress,
+    Waiting,
+    Attention,
+    Done,
+    Ended,
 }
 
 /// Platform-agnostic visual metadata for a [`ThreadCardState`].
@@ -135,7 +139,7 @@ impl ThreadCardState {
                 label: "Working",
                 icon_key: "working",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Info,
+                tone: StateTone::InProgress,
                 fallback_glyph: "●",
             },
             Self::InReview => StateDescriptor {
@@ -143,7 +147,7 @@ impl ThreadCardState {
                 label: "In review",
                 icon_key: "in-review",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Review,
+                tone: StateTone::Waiting,
                 fallback_glyph: "◉",
             },
             Self::ChangeReady => StateDescriptor {
@@ -151,7 +155,7 @@ impl ThreadCardState {
                 label: "Change ready",
                 icon_key: "change-ready",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Ready,
+                tone: StateTone::Waiting,
                 fallback_glyph: "◈",
             },
             Self::Paused => StateDescriptor {
@@ -159,7 +163,7 @@ impl ThreadCardState {
                 label: "Paused",
                 icon_key: "paused",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Warning,
+                tone: StateTone::Waiting,
                 fallback_glyph: "⏸",
             },
             Self::Held => StateDescriptor {
@@ -167,7 +171,7 @@ impl ThreadCardState {
                 label: "Held",
                 icon_key: "held",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Warning,
+                tone: StateTone::Attention,
                 fallback_glyph: "◐",
             },
             Self::Blocked => StateDescriptor {
@@ -175,7 +179,7 @@ impl ThreadCardState {
                 label: "Blocked",
                 icon_key: "blocked",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Danger,
+                tone: StateTone::Attention,
                 fallback_glyph: "▲",
             },
             Self::Failed => StateDescriptor {
@@ -183,7 +187,7 @@ impl ThreadCardState {
                 label: "Failed",
                 icon_key: "failed",
                 emphasis: StateEmphasis::Active,
-                tone: StateTone::Danger,
+                tone: StateTone::Attention,
                 fallback_glyph: "✕",
             },
             Self::Done => StateDescriptor {
@@ -191,7 +195,7 @@ impl ThreadCardState {
                 label: "Done",
                 icon_key: "done",
                 emphasis: StateEmphasis::Muted,
-                tone: StateTone::Success,
+                tone: StateTone::Done,
                 fallback_glyph: "✓",
             },
             Self::Stopped => StateDescriptor {
@@ -199,7 +203,7 @@ impl ThreadCardState {
                 label: "Stopped",
                 icon_key: "stopped",
                 emphasis: StateEmphasis::Muted,
-                tone: StateTone::Neutral,
+                tone: StateTone::Ended,
                 fallback_glyph: "■",
             },
             Self::Closed => StateDescriptor {
@@ -207,7 +211,7 @@ impl ThreadCardState {
                 label: "Closed",
                 icon_key: "closed",
                 emphasis: StateEmphasis::Muted,
-                tone: StateTone::Neutral,
+                tone: StateTone::Ended,
                 fallback_glyph: "⊘",
             },
         }
@@ -592,6 +596,32 @@ mod tests {
                 StateEmphasis::Muted,
                 "{muted:?} should be Muted"
             );
+        }
+    }
+
+    #[test]
+    fn tones_match_studio_web_threads_list_status_palette() {
+        assert_eq!(
+            ThreadCardState::Working.descriptor().tone,
+            StateTone::InProgress
+        );
+        for waiting in [
+            ThreadCardState::Paused,
+            ThreadCardState::InReview,
+            ThreadCardState::ChangeReady,
+        ] {
+            assert_eq!(waiting.descriptor().tone, StateTone::Waiting);
+        }
+        for attention in [
+            ThreadCardState::Held,
+            ThreadCardState::Blocked,
+            ThreadCardState::Failed,
+        ] {
+            assert_eq!(attention.descriptor().tone, StateTone::Attention);
+        }
+        assert_eq!(ThreadCardState::Done.descriptor().tone, StateTone::Done);
+        for ended in [ThreadCardState::Stopped, ThreadCardState::Closed] {
+            assert_eq!(ended.descriptor().tone, StateTone::Ended);
         }
     }
 
