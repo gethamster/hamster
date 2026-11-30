@@ -9,10 +9,13 @@ before the first edit of a session) and `AGENTS.md`.
 Before any code edit in a larger feature:
 
 1. Run the overlap check with the idea: `search threads/overlaps` on the Hamster instance,
-   with the idea's title and what it changes as body. When it lists a thread, tell the
-   developer who is on it and its state, and wait for them to say go ahead together or drop it.
+   with the idea's title and what it changes as body. Its `join` is the thread the work
+   goes on by default. For an overlap (active work), tell the developer who is on it and its
+   state, and wait for them to say join it, drop it, or that the work is separate. For
+   related work (a finished thread), say the work follows it up and offer to join it, which
+   reopens it.
 2. Join the idea's thread (`create threads/<threadId>/participants`), or ask Chief to open
-   one when nothing matches. Record `joined: yes` in `.hamster-oss/work.md`.
+   one only when nothing matches or the developer says the work is separate. Record `joined: yes` in `.hamster-oss/work.md`.
 3. For a small, bounded fix, write `scale: small` in `.hamster-oss/work.md` instead.
 
 This repository's `.cursor/hooks.json` refuses code edits until one of these is in the work

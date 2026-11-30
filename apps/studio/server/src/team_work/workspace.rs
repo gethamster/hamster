@@ -14,6 +14,8 @@ const WAKING: &str = "The team workspace is waking; retry shortly.";
 /// bot's new ask stay queued meanwhile; a thread message or a follow-up ask is not
 /// delivered and is sent again.
 pub(crate) const STARTING: &str = "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped.";
+/// The opening of the wait while Chief's workspace moves to Docker (`moving_message`).
+const MOVING: &str = "Chief's workspace is moving to a sandbox that can run Docker";
 const RECOVERING: &str =
     "Chief's workspace is recovering. An automatic start attempt is in progress.";
 /// A workspace that has never started: `phase` is `requested` only before the first start,
@@ -39,7 +41,7 @@ pub fn is_starting(error: &AppError) -> bool {
             matches!(
                 message.as_str(),
                 WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING | NO_ROOM
-            )
+            ) || message.starts_with(MOVING)
         }
         _ => false,
     }
@@ -146,8 +148,8 @@ async fn routed(
         return Ok(None);
     };
     let mut tx = state.pool.begin().await?;
-    let Some((phase, archived, failure, retry_at, attempting, lost_reason)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>)>(
-        "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL,w.lost_reason FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
+    let Some((phase, archived, failure, retry_at, attempting, lost_reason, moving)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>, bool)>(
+        "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL,w.lost_reason,EXISTS(SELECT 1 FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.revoke_reason='moved_to_docker') FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
     )
     .bind(project)
     .fetch_optional(&mut *tx)
@@ -157,6 +159,13 @@ async fn routed(
     };
     if archived {
         return Err(AppError::Forbidden);
+    }
+    // A planned move to Docker: say so, not that the workspace is recovering.
+    if phase == "lost" && moving && failure.is_none() {
+        tx.commit().await?;
+        return Err(AppError::Unavailable(moving_message(
+            lost_reason.as_deref(),
+        )));
     }
     if failure.is_some() || (phase == "lost" && !attempting) {
         // This ask is the person's retry: the owner starts a parked workspace again
@@ -224,6 +233,18 @@ async fn routed(
         key: binding_key(&secret()?, binding)?,
         revision: row.get("application_revision"),
     }))
+}
+
+/// What a caller reads while Chief's workspace moves to Docker, naming the command that
+/// asked for it when the sandbox recorded one.
+pub(super) fn moving_message(lost_reason: Option<&str>) -> String {
+    format!(
+        "{MOVING}{}. A move usually takes a few minutes; ask again then.",
+        lost_reason
+            .and_then(super::recovery::trigger)
+            .map(|command| format!(", because it ran `{command}`"))
+            .unwrap_or_default()
+    )
 }
 
 pub(super) fn start_failed(
@@ -489,11 +510,23 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                     "A suspended workspace is not lost; it wakes on the next message.".into(),
                 ));
             }
-            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE project_id=$1 AND state='active'")
-                .bind(project).execute(&mut *tx).await?;
+            // A planned move to Docker ends the generation with its own reason and keeps
+            // the command that asked for it, as a thread's does (`recovery::MOVED_TO_DOCKER`).
+            let reason = text(input, "reason", 200)?;
+            let (ended, reason) = if super::recovery::moves_to_docker(input)? {
+                (
+                    super::recovery::MOVED_TO_DOCKER,
+                    super::recovery::with_trigger(reason, input),
+                )
+            } else {
+                ("provider_lost", reason.to_owned())
+            };
+            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason=$2 WHERE project_id=$1 AND state='active'")
+                .bind(project).bind(ended).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,start_attempt_at=NULL,wake_requested_at=NULL,updated_at=now() WHERE project_id=$1")
-                .bind(project).bind(text(input, "reason", 200)?).execute(&mut *tx).await?;
-            json!({"lost":true,"projectId":project,"generation":generation})
+                .bind(project).bind(&reason).execute(&mut *tx).await?;
+            json!({"lost":true,"projectId":project,"generation":generation,
+                "moved":ended == super::recovery::MOVED_TO_DOCKER})
         }
         _ => {
             return Err(AppError::Invalid(
@@ -505,7 +538,9 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     if phase == "starting" {
         match action {
             "workspace_ready" => crate::platform_telemetry::sandbox(true),
-            "workspace_lost" => crate::platform_telemetry::sandbox(false),
+            "workspace_lost" if result["moved"] != true => {
+                crate::platform_telemetry::sandbox(false)
+            }
             _ => {}
         }
     }
@@ -714,6 +749,21 @@ pub(crate) async fn touch(state: &AppState, project: Uuid) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moving_workspace_names_its_trigger_and_reads_as_starting() {
+        let named = moving_message(Some(
+            "Docker capability requested Triggered by: docker build .",
+        ));
+        assert_eq!(
+            named,
+            "Chief's workspace is moving to a sandbox that can run Docker, because it ran `docker build .`. A move usually takes a few minutes; ask again then."
+        );
+        let plain = moving_message(Some("Docker capability requested"));
+        assert!(!plain.contains("because"), "{plain}");
+        assert!(is_starting(&AppError::Unavailable(named)));
+        assert!(is_starting(&AppError::Unavailable(plain)));
+    }
 
     #[test]
     fn workspaces_sleep_by_default_only_under_a_sandbox_budget() {

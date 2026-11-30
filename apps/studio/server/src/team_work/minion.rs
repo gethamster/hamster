@@ -1281,8 +1281,15 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             };
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason=$2 WHERE thread_id=$1 AND state='active'")
                 .bind(thread).bind(ended).execute(&mut *tx).await?;
+            // A move keeps the command that asked for Docker in its reason, so the thread
+            // can say what triggered it after the old sandbox and its logs are gone.
+            let reason = if ended == super::recovery::MOVED_TO_DOCKER {
+                super::recovery::with_trigger(reason, input)
+            } else {
+                reason.to_owned()
+            };
             sqlx::query("UPDATE team_delivery_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
-                .bind(thread).bind(reason).execute(&mut *tx).await?;
+                .bind(thread).bind(&reason).execute(&mut *tx).await?;
             // A sandbox that ran out of memory moves up one size; the thread says so.
             if let Some(step_up) = input.get("stepUp") {
                 super::sandbox_writes::record_step_up(&mut tx, &env, thread, generation, step_up)

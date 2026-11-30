@@ -31,12 +31,12 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "The overlap search names every thread on the same idea, judged by meaning: open threads (also those built only in a local session), the decisions on them and the local sessions joined to them, each with its owner and state."
+          "missing": "The overlap search names every thread on the same idea, judged by meaning: open threads (also those built only in a local session), the decisions on them and the local sessions joined to them, each with its owner and state. Threads with active work are overlaps; finished threads are related work; and it names the one thread to join."
         }
       ],
       "given": "Priya asks her coding agent to start a larger feature on a branch",
       "when": "the agent runs the overlap check with the idea's title and what it changes",
-      "then": "it lists each thread on the same idea with its owner, state, sessions and why, even when the titles share few words, and stops until Priya says to go ahead together or drop it",
+      "then": "it lists each thread with active work on the same idea as an overlap, with its owner, state, sessions and why, even when the titles share few words, and finished threads as related work; it offers to join the thread it names and stops until Priya says join it, drop it, or that the work is separate",
       "falsifier": "A thread on the same idea in other words is missed, a thread built only in a local session or its decision is invisible, or the check needs every word of the title to match"
     },
     {
@@ -46,7 +46,7 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "When Chief's overlap check finds the idea on an open thread, it opens nothing and answers with that thread, its owner and its state; it opens a new thread only when Priya says the work is separate."
+          "missing": "When Chief's overlap check finds the idea on an open or a finished thread, it opens nothing and answers with that thread, its owner and its state (a finished one reopens when joined); it opens a new thread only when Priya says the work is separate."
         }
       ],
       "given": "A teammate's thread on the same idea is open, built in their local session, with a decision on it",
@@ -64,10 +64,25 @@
           "missing": "The first time two threads are found to overlap, each thread shows one line naming the other, addressed to both owners and the sessions on them."
         }
       ],
-      "given": "Two threads on the same idea, each with a local session",
+      "given": "Two threads with active work on the same idea, each with a local session",
       "when": "a thread opens or a session joins and the check finds the other thread",
       "then": "each thread shows one line \"This thread overlaps …\" and both owners hear of it within minutes; joining again adds nothing",
       "falsifier": "Only one owner hears, the overlap shows only after a merge, or it repeats on every join"
+    },
+    {
+      "id": "follow-ups-join-the-finished-thread",
+      "label": "Follow-up joins",
+      "title": "Follow-up work on a finished thread is related work: nobody is alerted, and the session joins that thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The overlap check lists a finished thread (Done, or every change on it settled) as related work, not an overlap: no overlap line on either thread and no alert to either owner. It names that thread to join, and joining reopens it."
+        }
+      ],
+      "given": "A teammate's thread on the idea is finished: its change merged, or it was closed out Done",
+      "when": "Priya's agent checks a follow-up fix to it for overlaps, joins her own thread, then follows the steer and joins the finished thread",
+      "then": "the check lists the finished thread as related work and names it to join; neither thread shows an overlap line and nobody hears of it; joining the finished thread reopens it, so the same idea now overlaps it as active work",
+      "falsifier": "The owner of finished work is alerted about a follow-up, the finished thread is not offered to join, or a sibling thread is opened by default"
     },
     {
       "id": "edits-wait-for-a-join",
@@ -153,6 +168,21 @@
       "when": "a teammate reads the thread",
       "then": "the join is its own line at the time she joined, and the thread's followers hear of it at once",
       "falsifier": "The join only shows later, merged into her first comment or change"
+    },
+    {
+      "id": "first-calls-land-on-a-fresh-stack",
+      "label": "First calls land",
+      "title": "On a fresh local stack, the first comment and join over MCP land",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A coding agent's first thread comment and first join over MCP on a newly started local stack succeed like any later call; Studio stays up, so nobody sets a stack size by hand."
+        }
+      ],
+      "given": "Priya starts a fresh local stack to check her work and her coding agent connects over MCP",
+      "when": "the agent posts its first comment on a thread and joins it",
+      "then": "both calls succeed and show on the thread, and later calls keep working without a restart",
+      "falsifier": "The first comment or join gets a 502 and Studio stops with a stack overflow, or it works only after a hand-set stack size or build setting"
     },
     {
       "id": "ask-chief-for-a-thread-without-delivery",
@@ -4496,6 +4526,43 @@
         }
       },
       {
+        "step": "follow-ups-join-the-finished-thread",
+        "title": "A follow-up to the founder's finished thread is related work: no overlap line, nobody told, and the thread to join",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Related work",
+              "elements": [
+                "Founder: join “Our Git access: members push branches …”, then close it out → Done",
+                "Teammate: search threads/overlaps “Fix Our Git access: a member's own Git credential is refused …” → overlaps [] · related [Our Git access … · Local founder · Done] · join → that thread · “Related finished work: … offer to join it, which reopens it …”",
+                "Teammate joins her own follow-up thread → overlap.related names the founder's thread; no overlap line on either thread, no overlap entry in the database",
+                "Teammate joins the founder's thread → it reads In progress (Reopened) and the same idea now lists it under overlaps",
+                "Two active threads “Slack decision cards show the decision's thread title …” → an overlap line on each, addressed to both people"
+              ],
+              "actions": [
+                "search threads/overlaps",
+                "create threads/<id>/participants",
+                "update threads/<id>/completion",
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack where the founder's thread on Our Git access was built in a local session and closed out Done",
+        "when": "the teammate's agent checks a follow-up fix for overlaps, joins her follow-up thread, then joins the founder's thread as the answer steers",
+        "then": "the check listed the founder's thread as related work and named it to join; neither thread got an overlap line and nobody was told; joining the founder's thread reopened it, after which it counted as active work. The founder's finished thread shows no overlap line in light, dark and phone width, while two active duplicates still show one on each",
+        "ranBy": "The seeded founder and teammate accounts standing in for Max and Jeremiah, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes; the record threads were seeded in the stack's database because Chief needs a sandbox to open them",
+        "departs": "Threads seeded in the database rather than opened by Chief, and judged on words: the stack has no sandboxes and no decision model. On a fresh stack the first join crashes Studio with a stack overflow on a worker thread, with main's code as well; after a restart every call passed",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 46682e9c"
+        }
+      },
+      {
         "step": "a-join-shows-at-once",
         "title": "A join is its own timeline line at once",
         "who": "Priya",
@@ -4524,6 +4591,41 @@
           "at": "2026-11-30",
           "on": "test instance",
           "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "first-calls-land-on-a-fresh-stack",
+        "title": "The first comment and join over MCP on a fresh stack land, and Studio stays up",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "First calls on a fresh stack",
+              "elements": [
+                "Before, main's code on a fresh stack: create threads/<id>/comments → 502; Studio log “thread 'tokio-rt-worker' has overflowed its stack”; the stack stops",
+                "After, a fresh stack with the fix: create threads/<id>/comments → the comment, first try",
+                "create threads/<id>/participants → joined; People shows the local session on oss-system maxtuzz/kraken",
+                "20 more comments → each ok; read threads/<id>/conversation → all 21; Studio still up"
+              ],
+              "actions": [
+                "create threads/<id>/comments",
+                "create threads/<id>/participants",
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack without sandboxes, reset and started fresh, with one record thread",
+        "when": "the founder's MCP client posts its first comment on the thread, joins it, then posts 20 more comments",
+        "then": "before the fix the first comment crashed Studio and stopped the stack; with the fix every call succeeded, the join showed under People and the 21 comments showed on the thread in light, dark and phone width",
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes",
+        "departs": "The thread was seeded in the stack's database because Chief needs a sandbox to open one",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 3b9f1b56"
         }
       },
       {

@@ -263,6 +263,8 @@ export interface TeamWorkStatus {
     restarted: boolean;
     /** The replaced generation ended in a planned move to Docker, not a loss. */
     moved: boolean;
+    /** The Docker command that asked for the move, redacted, when the sandbox recorded one. */
+    trigger?: string | null;
     lostReason: string | null;
     lostAt: string;
     recoveredAt: string;

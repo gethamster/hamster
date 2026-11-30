@@ -3888,7 +3888,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Chief's thread open finds the idea on an open thread, opens nothing and names that thread to join; a new thread opens only when the person says the work is separate.",
+            "text": "Chief's thread open finds the idea on an open or a finished thread, opens nothing and names that thread to join (a finished one reopens); a new thread opens only when the person says the work is separate.",
             "id": "move-1",
             "references": [
               {
@@ -3915,6 +3915,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "both-owners-hear-of-an-overlap"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D98": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The overlap check lists a finished thread as related work, alerts nobody and names it to join; the coding agent offers to join it, which reopens it, instead of opening a new thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "follow-ups-join-the-finished-thread"
               }
             ]
           }
@@ -3955,6 +3975,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "a-join-shows-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D102": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "On a fresh local stack, a coding agent's first thread comment and join over MCP succeed like any later call; Studio's worker threads have room for them.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "first-calls-land-on-a-fresh-stack"
               }
             ]
           }
@@ -4035,6 +4075,66 @@
                 "kind": "journey",
                 "file": "29-sandbox-billing.json",
                 "step": "standalone-is-never-billed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D99": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio checks the member's read permission on the project for every Signals tab, so an admin's traces, metrics, errors, incidents and alerts load.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "an-admin-reads-every-signals-tab"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D100": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "read signals lists the project's telemetry sources and, as scopes, the sources a telemetry read can filter by: Product alone on shared Signals, all four on the instance's platform Signals.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "only-readable-sources-are-offered"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D101": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A telemetry read with a source the project's Signals do not hold is refused as invalid input with the sentence that names the rule and the sources to choose, not as a missing permission.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "30-signals-access.json",
+                "step": "another-source-says-why"
               }
             ]
           }

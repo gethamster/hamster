@@ -58,6 +58,8 @@ struct Scripted {
     /// Docker-capable sandbox past its 24-hour limit does.
     start_refused: Mutex<bool>,
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
+    /// The Docker command the sandbox recorded with its request, if any.
+    docker_trigger: Mutex<Option<String>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
     create_requests: Mutex<Vec<Option<String>>>,
@@ -148,6 +150,9 @@ impl Placement for Scripted {
             ));
         }
         Ok(self.docker_requests.lock().unwrap().clone())
+    }
+    async fn docker_trigger(&self, _: &Authority, _: &str, _: &str, _: &str) -> Option<String> {
+        self.docker_trigger.lock().unwrap().clone()
     }
     async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
         self.preflight_requests
@@ -3505,10 +3510,15 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
         .lock()
         .unwrap()
         .push(request.clone());
+    *h.placement.docker_trigger.lock().unwrap() = Some("docker compose up -d".into());
     h.owner.converge(&desired("run", "ready")).await.unwrap();
     let fenced = h.sent("lost").await;
     assert_eq!(fenced.len(), 1);
     assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
+    assert_eq!(
+        fenced[0]["trigger"], "docker compose up -d",
+        "what asked for Docker"
+    );
     let source = h.owner.store.get(THREAD).unwrap();
     assert_eq!(source.sandbox_id.as_deref(), Some(SANDBOX));
     assert_eq!(
@@ -3520,6 +3530,26 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
         h.placement.calls().is_empty(),
         "detection must not replay a command"
     );
+}
+
+/// Chief's workspace moving to Docker is a planned move too: its report says so and names
+/// what asked for Docker.
+#[tokio::test]
+async fn a_workspace_docker_request_is_reported_as_a_move() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    standard_workspace(&mut h);
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    *h.placement.docker_trigger.lock().unwrap() = Some("docker build .".into());
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let fenced = h.sent("workspace_lost").await;
+    assert_eq!(fenced.len(), 1);
+    assert_eq!(fenced[0]["move"], "docker", "a planned move, not a loss");
+    assert_eq!(fenced[0]["trigger"], "docker build .");
 }
 
 #[tokio::test]
@@ -3702,6 +3732,7 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -3794,6 +3825,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     step_up: false,
                     admission_started: None,
                     refused_targets: Vec::new(),
+                    trigger: None,
                 });
                 record
             })
@@ -3847,6 +3879,7 @@ async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_req
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -3925,6 +3958,7 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
                 step_up: false,
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -3994,6 +4028,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
                 step_up: false,
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -4078,6 +4113,7 @@ async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on(
                 step_up: false,
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -4200,6 +4236,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -4239,6 +4276,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             });
             record
         })
@@ -6329,6 +6367,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             }),
             ..record
         })
@@ -6627,6 +6666,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                trigger: None,
             }),
             ..record
         })
@@ -6858,6 +6898,7 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     step_up: false,
                     admission_started: None,
                     refused_targets: Vec::new(),
+                    trigger: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -6958,6 +6999,7 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             step_up: false,
                             admission_started: None,
                             refused_targets: Vec::new(),
+                            trigger: None,
                         });
                         record
                     })

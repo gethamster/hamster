@@ -28,13 +28,17 @@ Hamster OSS. The instance's own rules (`read /`) come first where they differ.
 2. **Run the overlap check before you dispatch a worker or create a worktree:**
    `search threads/overlaps` with the idea's title and what it changes as body. It
    compares the idea by meaning with the project's open threads, the decisions made on
-   them and the local sessions on them. When it lists a thread, tell the person who is on
-   it (its owner and the sessions) and its state, and stop until they say to go ahead
-   together on that thread or to drop the idea. Then `read threads/<threadId>`.
+   them and the local sessions on them. `overlaps` are threads with active work; `related`
+   are finished threads (context, nobody alerted); `join` names the thread the work goes on.
+   Dispatch onto that thread by default, not a new one: for an overlap, tell the person who
+   is on it (its owner and the sessions) and its state, and stop until they say to work on
+   it together or drop the idea; for finished work, say which thread it follows up, and
+   the worker joins it, which reopens it. A new thread only when the person says the work
+   is separate. Then `read threads/<threadId>`.
 3. No thread: `create discovery?key=<key>` asking Chief to open a thread for the idea with
    no delivery sandbox, because a local coding agent builds it. When Chief answers that the
-   work overlaps an existing thread, tell the person and use that thread unless they say
-   the work is separate. Find the new thread with `search threads/overlaps` again or
+   work matches an existing thread (active or finished), tell the person and use that
+   thread unless they say the work is separate. Find the new thread with `search threads/overlaps` again or
    `read threads?q=<words>`.
 4. `read threads/<threadId>/guidance`: its decisions and method bind the work.
 

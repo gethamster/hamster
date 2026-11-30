@@ -328,6 +328,15 @@ impl Owner {
             } else {
                 Vec::new()
             };
+            // What asked for Docker, for the thread to show with the move.
+            let trigger = match requests.first() {
+                Some(request) => {
+                    self.placement
+                        .docker_trigger(authority, &record.name, id, request)
+                        .await
+                }
+                None => None,
+            };
             let (size, step_up) = if !requests.is_empty() {
                 (self.docker_size(authority), false)
             } else if let Some(size) = step_up
@@ -351,7 +360,9 @@ impl Owner {
                     .record(json!({"event":"workspace_transfer_preflight_failed",
                     "subject":key,"error":format!("{error:#}")}));
                 if !step_up && self.move_refused(key, &error) {
-                    return self.move_by_replacement(key, work, &error).await;
+                    return self
+                        .move_by_replacement(key, work, &error, trigger.as_deref())
+                        .await;
                 }
                 return Ok(false);
             }
@@ -367,6 +378,7 @@ impl Owner {
                 step_up,
                 admission_started: Some(false),
                 refused_targets: Vec::new(),
+                trigger: trigger.filter(|_| !step_up),
             };
             let create = self.promotion_create_for(
                 &record,
@@ -397,7 +409,13 @@ impl Owner {
                 if self.move_by_replacement_allowed(key, &saved) && self.move_refused(key, &error) {
                     self.give_up_move(key, &saved, &format!("{error:#}"))
                         .await?;
-                    return self.move_by_replacement(key, work, &error).await;
+                    let trigger = saved
+                        .promotion
+                        .as_ref()
+                        .and_then(|intent| intent.trigger.clone());
+                    return self
+                        .move_by_replacement(key, work, &error, trigger.as_deref())
+                        .await;
                 }
                 return Ok(false);
             }
@@ -411,8 +429,17 @@ impl Owner {
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
         let body = match key.strip_prefix("workspace:") {
+            // A move to Docker is planned, not a loss; a step-up or an image refresh is
+            // reported as before.
             Some(project) => {
-                json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+                let mut body = json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"});
+                if !intent.step_up && intent.workspace_image_revision.is_none() {
+                    body["move"] = json!("docker");
+                    if let Some(trigger) = &intent.trigger {
+                        body["trigger"] = json!(trigger);
+                    }
+                }
+                body
             }
             None if intent.step_up => {
                 let to = intent.target(authority).size;
@@ -422,7 +449,11 @@ impl Owner {
             }
             // A planned move, not a loss: Studio neither counts nor shows it as one.
             None => {
-                json!({"action":"lost","threadId":key,"generation":work["generation"],"move":"docker","reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
+                let mut body = json!({"action":"lost","threadId":key,"generation":work["generation"],"move":"docker","reason":"Docker capability requested; interrupted commands must not be replayed automatically"});
+                if let Some(trigger) = &intent.trigger {
+                    body["trigger"] = json!(trigger);
+                }
+                body
             }
         };
         self.api(body).await?;
@@ -466,6 +497,7 @@ impl Owner {
         key: &str,
         work: &Value,
         error: &anyhow::Error,
+        trigger: Option<&str>,
     ) -> Result<bool> {
         self.move_refusals.remove(key);
         self.store.update(key, |record| Record {
@@ -476,11 +508,12 @@ impl Owner {
         let cause = format!("{error:#}");
         let cause = cause.trim().chars().take(160).collect::<String>();
         // A planned move, not a loss: Studio neither counts nor shows it as one.
-        self.api(
-            json!({"action":"lost","threadId":key,"generation":work["generation"],
-            "move":"docker","reason":replacement_reason(&cause)}),
-        )
-        .await?;
+        let mut body = json!({"action":"lost","threadId":key,"generation":work["generation"],
+            "move":"docker","reason":replacement_reason(&cause)});
+        if let Some(trigger) = trigger {
+            body["trigger"] = json!(trigger);
+        }
+        self.api(body).await?;
         self.store
             .record(json!({"event":"docker_move_by_replacement","subject":key,
             "runtime":"docker","error":cause}));

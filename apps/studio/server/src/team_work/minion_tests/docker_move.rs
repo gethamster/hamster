@@ -26,6 +26,10 @@ pub(super) async fn moved_not_lost(
 
     let shown = Box::pin(status(state, actor, org, moved)).await?;
     assert_eq!(shown["recovery"]["moved"], true, "{shown}");
+    assert_eq!(
+        shown["recovery"]["trigger"], "docker compose up -d",
+        "{shown}"
+    );
     let progress = shown["progress"].as_str().unwrap();
     assert!(
         progress.starts_with("Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at")
@@ -48,6 +52,11 @@ pub(super) async fn moved_not_lost(
 
     let shown = Box::pin(status(state, actor, org, lost)).await?;
     assert_eq!(shown["recovery"]["moved"], false, "{shown}");
+    assert_eq!(
+        shown["recovery"]["trigger"],
+        Value::Null,
+        "a loss names no trigger"
+    );
     assert!(
         shown["progress"]
             .as_str()
@@ -80,6 +89,7 @@ async fn replaced(
         "reason":"Docker requested; this sandbox cannot copy its workspace, so it is replaced on Docker from its last checkpoint"});
     if let Some(to) = to {
         lost["move"] = json!(to);
+        lost["trigger"] = json!("docker compose up -d");
     }
     let reported = lifecycle_action(state, &lost).await?;
     assert_eq!(reported["moved"], to.is_some(), "{reported}");
@@ -91,7 +101,7 @@ async fn replaced(
     if to.is_some() {
         assert!(
             waiting.starts_with(
-                "The delivery environment is moving to a sandbox that can run Docker."
+                "The delivery environment is moving to a sandbox that can run Docker, because the agent ran: docker compose up -d."
             ),
             "{waiting}"
         );

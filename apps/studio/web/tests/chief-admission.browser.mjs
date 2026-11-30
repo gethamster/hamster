@@ -22,6 +22,11 @@ const ownActivity = "[data-thread-activity='chief-response']";
 async function assertNoOwnActivity(reason) {
   assert.equal(await page.locator(ownActivity).count(), 0, reason);
 }
+async function assertOwnWorking(reason) {
+  const indicator = page.locator(ownActivity);
+  await indicator.getByText('Working on it…', { exact: true }).waitFor();
+  assert.equal(await indicator.locator('[data-thread-activity-mark]').count(), 1, reason);
+}
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -83,7 +88,7 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#system-message')?.value === '');
   await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).waitFor();
-  await assertNoOwnActivity('Admission waiting is not confirmed Chief work.');
+  await assertOwnWorking('Admission waiting shows the working indicator immediately.');
   const before = snapshots;
   await page.waitForTimeout(3200);
   assert.equal(snapshots, before, 'Pending delivery observes its operation without history polling.');
@@ -91,7 +96,7 @@ try {
   assert.equal(observers, 1);
   await page.reload();
   await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).waitFor();
-  await assertNoOwnActivity('Reloaded durable input is not a running Chief turn.');
+  await assertOwnWorking('Reloaded durable input keeps showing the working indicator.');
   const reloaded = snapshots;
   await page.waitForTimeout(3200);
   assert.equal(snapshots, reloaded, 'Reload resumes only the pending operation.');
@@ -193,7 +198,7 @@ try {
   assert.equal(acknowledgements.length, 1, 'The fixture received the held acknowledgement request.');
   await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).waitFor();
   assert.equal(await composer.isDisabled(), true);
-  await assertNoOwnActivity('A held POST acknowledgement is not evidence of a running turn.');
+  await assertOwnWorking('A held POST acknowledgement immediately shows the working indicator.');
   const heldOperationId = admitted.operationId;
   assert.ok(heldOperationId);
   await acknowledgements.shift()();

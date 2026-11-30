@@ -43,11 +43,13 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
-export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number):{working:boolean;reconnecting:boolean;label:string} {
+export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
+  const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
-  const working=![401,403,404].includes(contact.accessStatus??0)&&!!session&&!session.terminal&&session.active.size>0;
-  const reconnecting=working&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
-  return {working:working&&!reconnecting,reconnecting,label:session?.stage||AGENT_WORKING_LABEL};
+  const activeTurn=!denied&&!!session&&!session.terminal&&session.active.size>0;
+  const reconnecting=activeTurn&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
+  const awaiting=!denied&&!reconnecting&&Boolean(options?.awaitingDelivery);
+  return {working:(activeTurn&&!reconnecting)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
 }
 
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */

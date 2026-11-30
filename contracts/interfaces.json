@@ -122,7 +122,7 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16 knowledge pages; 17 comment/submit; 18 draft changes; 19 knowledge.used; 20-22 knowledge read/search/terms; 23 codingAgent; 24 separate (a strong overlap pauses a thread open)",
+      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16 knowledge pages; 17 comment/submit; 18 draft changes; 19 knowledge.used; 20-22 knowledge read/search/terms; 23 codingAgent; 24 overlap pause",
       "provider": "studio",
       "serves": {"min": 1, "max": 24},
       "consumers": {
@@ -158,9 +158,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding environments, activation; 5 thread media; 6 lost stepUp; 7 delivery sizes and Docker; 8 thread_knowledge (guidance, INDEX.md, .revision) for every owner, with or without accepts=index; never the whole tree; 9 lost move=docker (a planned move to Docker, recorded as moved_to_docker, not a loss)",
+      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding, activation; 5 thread media; 6 lost stepUp; 7 sizes and Docker; 8 thread_knowledge for every owner, never the whole tree; 9 lost move=docker (moved_to_docker); 10 lost trigger (docker command); 11 workspace_lost move, trigger",
       "provider": "studio",
-      "serves": {"min": 1, "max": 9},
+      "serves": {"min": 1, "max": 11},
       "consumers": {
         "agent": {"speaks": 1}
       }
