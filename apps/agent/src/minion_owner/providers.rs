@@ -151,11 +151,7 @@ impl Owner {
         let refresh = Refresh {
             work: work.clone(),
             record: record.clone(),
-            desired: self.environment_providers(
-                work,
-                work["kind"] == "workspace",
-                &authority.actor,
-            ),
+            desired: self.environment_providers(work, work["kind"] == "workspace", authority),
             installation: self.config.model_provider.clone(),
             placement: self.placement.clone(),
             http: self.http.clone(),
@@ -244,7 +240,7 @@ impl Owner {
         let Some(authority) = record.authority.clone() else {
             return Ok(());
         };
-        let keep = self.environment_providers(work, false, &authority.actor);
+        let keep = self.environment_providers(work, false, &authority);
         if let Some(id) = record.sandbox_id.clone() {
             self.placement
                 .release_absent_providers(

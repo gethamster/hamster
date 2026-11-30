@@ -232,6 +232,14 @@ pub async fn forward(
         Ok(operation) => operation,
         Err(error) => return Ok(policy_refusal("target_denied", &error)),
     };
+    if !operation.providers.is_empty()
+        && let Err(error) = crate::policy::docker_github_credentials(
+            resolve_runtime(&app, &binding, &operation, requested_runtime)?,
+            &operation.providers,
+        )
+    {
+        return Ok(policy_refusal("target_denied", &error));
+    }
     if operation
         .request_id
         .as_ref()
