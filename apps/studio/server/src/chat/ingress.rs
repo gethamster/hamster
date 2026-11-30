@@ -107,6 +107,9 @@ async fn save_action(
     .bind(&envelope)
     .execute(&state.pool)
     .await?;
+    if queued.rows_affected() > 0 {
+        super::worker::wake_actions();
+    }
     tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
     Ok(StatusCode::OK)
 }
@@ -333,6 +336,9 @@ async fn handle(
             .bind(&envelope)
             .execute(&state.pool)
             .await?;
+            if queued.rows_affected() > 0 {
+                super::worker::wake();
+            }
             tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat event queued");
             Ok(StatusCode::OK.into_response())
         }

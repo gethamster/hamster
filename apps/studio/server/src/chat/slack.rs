@@ -1003,6 +1003,75 @@ fn decision_fallback_text(question: &str, card: &Value) -> String {
     lines.join("\n")
 }
 
+/// Transient progress state shown on a prompt card immediately after a button click, while
+/// Hamster records the answer or wakes Chief's workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptProgress<'a> {
+    Recording { choice: &'a str },
+    WakingChief { choice: &'a str },
+    LoadingItems,
+}
+
+/// Prompt: an in-progress prompt card, as (fallback text, blocks): keeps the card's context and
+/// question/title, removes all action buttons so the person cannot double-click, and shows a
+/// transient status line.
+pub(crate) fn progress_blocks(
+    question: &str,
+    detail: &Value,
+    progress: PromptProgress<'_>,
+) -> (String, Vec<Value>) {
+    let link = detail["link"].as_str().unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    let status = match progress {
+        PromptProgress::Recording { choice } => {
+            let label = escaped(&cut(choice.trim(), 120));
+            format!(":hourglass_flowing_sand: Recording *{label}*…{open}")
+        }
+        PromptProgress::WakingChief { choice } => {
+            let label = escaped(&cut(choice.trim(), 120));
+            format!(":hourglass_flowing_sand: Waking Chief to deliver *{label}*…{open}")
+        }
+        PromptProgress::LoadingItems => {
+            format!(":hourglass_flowing_sand: Loading waiting items…{open}")
+        }
+    };
+    let card = &detail["card"];
+    if detail["decide"] == true {
+        let text = format!(
+            "{}\n{}",
+            decision_fallback_text(question, card),
+            api::plain(&status)
+        );
+        let mut blocks = decision_card_blocks(card);
+        blocks.push(context(status));
+        return (text, blocks);
+    }
+    let text = format!("{question}\n{}", api::plain(&status));
+    let mut blocks = vec![json!({"type": "divider"})];
+    if let Some(ctx) = card_context(card) {
+        blocks.push(ctx);
+    }
+    let title = card["title"]
+        .as_str()
+        .map(|title| format!("*{}*", escaped(title)))
+        .unwrap_or_else(|| api::bounded_section(question));
+    blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}));
+    blocks.push(context(status));
+    (text, blocks)
+}
+
+/// A note with its action button replaced by a transient status line (e.g. "Asking Hamster…").
+pub(crate) fn note_progress_blocks(text: &str, status: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        context(status.to_owned()),
+    ]
+}
+
 /// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
 /// with the answer, who gave it and when. Decision cards keep their description (`body`, `why`,
 /// `source`) so readers can still see what the decision was about. No actions block, so buttons

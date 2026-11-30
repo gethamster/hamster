@@ -1044,9 +1044,31 @@ pub(crate) async fn channel_reply(
     )
     .await?;
     context.conversation_id = Some(id);
-    let readable = conversations::load(state, actor, id, "read").await?;
-    capture_native_inputs(state, &context, &readable).await?;
-    let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4").bind(id).bind(conversation.org).bind(&conversation.session).bind(request_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    // Avoid a redundant transcripts::sync round-trip when the pending request was already
+    // captured into Postgres (the common case for Slack/chat button clicks).
+    let mut request: Option<Value> = sqlx::query_scalar(
+        "SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4",
+    )
+    .bind(id)
+    .bind(conversation.org)
+    .bind(&conversation.session)
+    .bind(request_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if request.is_none() {
+        let readable = conversations::load(state, actor, id, "read").await?;
+        capture_native_inputs(state, &context, &readable).await?;
+        request = sqlx::query_scalar(
+            "SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4",
+        )
+        .bind(id)
+        .bind(conversation.org)
+        .bind(&conversation.session)
+        .bind(request_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    }
+    let request = request.ok_or(AppError::NotFound)?;
     let question = request["kind"] == "question" && request["action"]["toolName"] == "ask_question";
     let budget = conversation.native_external_grant.is_none()
         && conversation
@@ -1064,10 +1086,10 @@ pub(crate) async fn channel_reply(
     } else {
         json!({"text":answer})
     };
-    let mut result = reply_as(
+    let mut result = reply_in(
         state,
-        actor,
-        id,
+        &context,
+        &conversation,
         Reply {
             input_request_id: request_id.into(),
             operation_id: operation.into(),

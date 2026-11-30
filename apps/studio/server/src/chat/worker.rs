@@ -13,20 +13,60 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use studio_core::PRODUCT_NAME;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
 /// an event that stops the process each time also ends here.
 const MAX_ATTEMPTS: i64 = 5;
+/// How many times a button click retries while Chief's workspace is cold-starting (at 2s each,
+/// ~90 seconds total) before restoring the buttons and telling the person.
+const MAX_STARTING_ATTEMPTS: i64 = 45;
+/// Short retry delay while Chief's workspace is starting, instead of the 15s * attempts backoff.
+const STARTING_RETRY_SECS: i64 = 2;
 /// How long an ask may stay open (working or waiting for answers in Studio) before the thread
 /// stops following it.
 const ASK_LIMIT_HOURS: i32 = 24;
 /// How often finished rows are deleted.
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
+/// Wakes the main chat worker loop immediately when new work is queued.
+static WORKER_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+/// Wakes the interactive action fast-lane immediately when a button click is accepted.
+static ACTION_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub(super) fn wake() {
+    WORKER_WAKE.notify_one();
+}
+
+pub(super) fn wake_actions() {
+    ACTION_WAKE.notify_one();
+    WORKER_WAKE.notify_one();
+}
+
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
+    let actions = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let step = actions.clone();
+            let busy = match tokio::spawn(async move { next_action(&step).await }).await {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat action processing pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat action processing stopped");
+                    false
+                }
+            };
+            if !busy {
+                let _ = tokio::time::timeout(Duration::from_secs(1), ACTION_WAKE.notified()).await;
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
         loop {
@@ -85,7 +125,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 }
             }
             if !busy {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), WORKER_WAKE.notified()).await;
             }
         }
     })
@@ -115,12 +155,24 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     .await?)
 }
 
-/// Takes the next due event, counting the claim as an attempt. An event left 'processing' by a
-/// stopped process is taken again after five minutes.
+/// Takes the next due event, counting the claim as an attempt. Interactive button clicks are
+/// prioritized ahead of regular messages. An event left 'processing' by a stopped process is
+/// taken again after five minutes.
 async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
-        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY (envelope->>'kind' = $1) DESC, received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
     )
+    .bind(super::prompts::Click::KIND)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Takes the next due interactive button click for the fast-lane action worker.
+async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE envelope->>'kind' = $1 AND ((state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes')) ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+    )
+    .bind(super::prompts::Click::KIND)
     .fetch_optional(pool)
     .await?)
 }
@@ -341,40 +393,67 @@ async fn next_event(state: &AppState) -> AppResult<bool> {
     let Some(row) = claim_event(&state.pool).await? else {
         return Ok(false);
     };
+    process_event(state, row).await
+}
+
+/// Takes one due interactive button click and acts on it without waiting behind polling steps.
+async fn next_action(state: &AppState) -> AppResult<bool> {
+    let Some(row) = claim_action(&state.pool).await? else {
+        return Ok(false);
+    };
+    process_event(state, row).await
+}
+
+async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<bool> {
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
+    let envelope: Value = row.get("envelope");
     let attempts: i64 = row.get("attempts");
-    let outcome = if attempts > MAX_ATTEMPTS {
+    let is_click = envelope["kind"] == super::prompts::Click::KIND;
+    let hard_limit = if is_click {
+        MAX_STARTING_ATTEMPTS
+    } else {
+        MAX_ATTEMPTS
+    };
+    let outcome = if attempts > hard_limit {
         Err(AppError::Unavailable(
             "The event stopped processing too many times.".into(),
         ))
     } else {
-        act(
-            state,
-            install_id,
-            &event_id,
-            &row.get::<Value, _>("envelope"),
-        )
-        .await
+        act(state, install_id, &event_id, &envelope).await
     };
-    let (next, code) = match &outcome {
-        Ok(true) => ("done", None),
-        Ok(false) => ("ignored", None),
-        Err(_) if attempts < MAX_ATTEMPTS => ("queued", None),
+    let starting = outcome
+        .as_ref()
+        .is_err_and(crate::team_work::workspace::is_starting);
+    let (next, code, retry_secs) = match &outcome {
+        Ok(true) => ("done", None, 0),
+        Ok(false) => ("ignored", None, 0),
+        Err(_) if starting && attempts < MAX_STARTING_ATTEMPTS => {
+            ("queued", None, STARTING_RETRY_SECS)
+        }
+        Err(_) if !starting && attempts < MAX_ATTEMPTS => ("queued", None, attempts * 15),
         Err(error) => (
             "failed",
             Some(error.to_string().chars().take(200).collect::<String>()),
+            attempts * 15,
         ),
     };
     if let Err(error) = &outcome {
-        tracing::warn!(%install_id, %event_id, attempts, %error, "chat event not handled");
+        tracing::warn!(%install_id, %event_id, attempts, starting, %error, "chat event not handled");
     }
-    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>attempts*15),updated_at=now() WHERE install_id=$1 AND event_id=$2")
+    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>$5),updated_at=now() WHERE install_id=$1 AND event_id=$2")
         .bind(install_id)
         .bind(&event_id)
         .bind(next)
         .bind(code)
+        .bind(retry_secs)
         .execute(&state.pool)
         .await?;
+    if next == "failed"
+        && let Some(click) = super::prompts::Click::of(&envelope)
+        && let Err(error) = super::prompts::fail_click(state, install_id, &click, starting).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
+    }
     Ok(true)
 }
 
@@ -1113,10 +1192,12 @@ async fn tell_button(
 /// The click value of "Ask Hamster": run the message it names as if it mentioned the app.
 const ASK_NAMED: &str = "named:";
 
-/// A click on "Ask Hamster": who clicked, and the message (by its event) it is for.
+/// A click on "Ask Hamster": who clicked, where, and the message (by its event) it is for.
 struct AskClick {
     user: String,
     event: String,
+    conversation: Option<String>,
+    message_ts: Option<String>,
 }
 
 impl AskClick {
@@ -1128,6 +1209,8 @@ impl AskClick {
         Some(Self {
             user: envelope["user"].as_str()?.to_owned(),
             event: event.to_owned(),
+            conversation: envelope["conversation"].as_str().map(str::to_owned),
+            message_ts: envelope["messageTs"].as_str().map(str::to_owned),
         })
     }
 }
@@ -1146,6 +1229,22 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
     };
     if message.user != click.user {
         return Ok(false);
+    }
+    if let (Some(conversation), Some(ts)) =
+        (click.conversation.as_deref(), click.message_ts.as_deref())
+        && install.provider.private_conversation(conversation)
+        && let Err(error) = install
+            .provider
+            .show_note_progress(
+                install,
+                conversation,
+                ts,
+                "Did you mean to ask me?",
+                &format!(":hourglass_flowing_sand: Asking {PRODUCT_NAME}…"),
+            )
+            .await
+    {
+        tracing::warn!(%error, "chat ask action progress not shown");
     }
     message.mention = true;
     route(state, install, &click.event, message).await
