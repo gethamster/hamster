@@ -28,9 +28,10 @@ pub(crate) const CANDIDATES: usize = 8;
 const THREADS: i64 = 300;
 /// A candidate the word search keeps scores at least this much.
 const RECALL_MIN: f64 = 2.0;
-/// Without a model, a candidate overlaps at this word score, sharing at least [`WORDS_SHARED`]
-/// words that are not common across the project.
-const WORDS_MIN: f64 = 7.0;
+/// Without a model, a candidate overlaps when it covers this share of the idea's word weight
+/// and shares at least [`WORDS_SHARED`] words. A share, not a score, so it holds in a project
+/// with two threads as in one with three hundred.
+const WORDS_COVERAGE: f64 = 0.25;
 const WORDS_SHARED: usize = 4;
 /// The model's answer at which a candidate overlaps.
 const MEANING_MIN: f64 = 0.5;
@@ -91,6 +92,8 @@ impl MatchedBy {
 pub(crate) struct Recalled {
     pub index: usize,
     pub score: f64,
+    /// The share of the idea's own word weight the candidate covers, 0 to 1.
+    pub coverage: f64,
     /// Shared words, heaviest first.
     pub shared: Vec<String>,
 }
@@ -120,6 +123,13 @@ pub(crate) fn recall(idea: &str, candidates: &[Candidate]) -> Vec<Recalled> {
         .map(|c| graph::tokens(&c.text()).into_iter().collect())
         .collect();
     let weight = weights(&texts);
+    // A word of the idea that no candidate has weighs as a word in one thread would.
+    let unseen = (1.0 + (texts.len() as f64 + 1.0) / 1.5).ln();
+    let idea_weight: f64 = idea
+        .iter()
+        .map(|w| weight.get(w).copied().unwrap_or(unseen))
+        .sum::<f64>()
+        .max(f64::EPSILON);
     let mut kept: Vec<Recalled> = texts
         .iter()
         .enumerate()
@@ -133,6 +143,7 @@ pub(crate) fn recall(idea: &str, candidates: &[Candidate]) -> Vec<Recalled> {
             (score >= RECALL_MIN).then(|| Recalled {
                 index,
                 score,
+                coverage: score / idea_weight,
                 shared: shared.into_iter().map(|(w, _)| w).collect(),
             })
         })
@@ -144,7 +155,7 @@ pub(crate) fn recall(idea: &str, candidates: &[Candidate]) -> Vec<Recalled> {
 
 /// Whether a recalled candidate overlaps on words alone: the stricter score used without a model.
 pub(crate) fn words_overlap(recalled: &Recalled) -> bool {
-    recalled.score >= WORDS_MIN && recalled.shared.len() >= WORDS_SHARED
+    recalled.coverage >= WORDS_COVERAGE && recalled.shared.len() >= WORDS_SHARED
 }
 
 fn excerpt(text: &str) -> String {
@@ -755,6 +766,8 @@ mod tests {
             &all,
         );
         assert_eq!(recalled.len(), 1, "{recalled:?}");
+        // Without a model the words still decide: the share covered holds at any project size.
+        assert!(words_overlap(&recalled[0]), "{recalled:?}");
     }
 
     #[test]
