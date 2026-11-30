@@ -577,8 +577,15 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
             // The thread request as Studio recorded it while threads still had a kind and parents.
             let recorded = json!({"orgId":org,"projectId":project,"idea":"Telemetry investigations",
             "threadKind":"work","parentThreadIds":[]});
-            sqlx::query("UPDATE commands SET request=$2,payload_hash=$3 WHERE operation_id=$1")
-                .bind(format!("telemetry-diagnostics:{project}"))
+            let actor: Uuid = session["user"]["id"]
+                .as_str()
+                .expect("the member")
+                .parse()?;
+            let key = format!("telemetry-diagnostics:{project}");
+            sqlx::query("UPDATE commands SET request=$4,payload_hash=$5 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                .bind(org)
+                .bind(actor)
+                .bind(&key)
                 .bind(&recorded)
                 .bind(crate::workspace::request_hash(&recorded)?)
                 .execute(&pool)
@@ -594,11 +601,15 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
                 .filter(|seen| seen.path == "/v1/telemetry/sources")
                 .map(|seen| seen.body["thread_id"].clone())
                 .collect();
-            assert_eq!(threads.len(), 2, "{threads:?}");
-            assert_eq!(
-                threads[0], threads[1],
-                "both applications report to one thread"
-            );
+            let thread: Value = sqlx::query_scalar(
+                "SELECT result->'id' FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3",
+            )
+            .bind(org)
+            .bind(actor)
+            .bind(&key)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(threads, [thread.clone(), thread], "both applications report to the recorded thread");
             Ok(())
         },
     )

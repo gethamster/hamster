@@ -212,34 +212,45 @@ async fn create(
     let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
+    let idea = "Telemetry investigations";
     let operation_id = format!("telemetry-diagnostics:{project}");
-    let recorded: Option<String> = sqlx::query_scalar(
-        "SELECT result->>'id' FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete'",
+    let recorded_with_thread_kind: Option<Value> = sqlx::query_scalar(
+        "SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete' AND request=$4",
     )
     .bind(org)
     .bind(user.user_id)
     .bind(&operation_id)
+    .bind(json!({"orgId":org,"projectId":project,"idea":idea,"threadKind":"work","parentThreadIds":[]}))
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    let thread_id = match recorded {
-        Some(id) => id,
-        None => crate::workspace::create_thread_as(
-            &state,
-            user.user_id,
-            crate::workspace::CreateThread {
-                org_id: org,
-                project_id: Some(project),
-                idea: "Telemetry investigations".into(),
-                operation_id,
-                attachment_ids: vec![],
-            },
-        )
-        .await?["id"]
-            .as_str()
-            .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?
-            .to_owned(),
+    let thread = match recorded_with_thread_kind {
+        Some(result) => {
+            state
+                .authz
+                .check(user.user_id, org, project, "create")
+                .await?;
+            let id = crate::workspace::payload_id(&result, "id")?;
+            crate::workspace::project_thread(&state, user.user_id, id).await?
+        }
+        None => {
+            crate::workspace::create_thread_as(
+                &state,
+                user.user_id,
+                crate::workspace::CreateThread {
+                    org_id: org,
+                    project_id: Some(project),
+                    idea: idea.into(),
+                    operation_id,
+                    attachment_ids: vec![],
+                },
+            )
+            .await?
+        }
     };
+    let thread_id = thread["id"]
+        .as_str()
+        .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
     client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
     let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
     crate::integrations::keep_telemetry_scope(&state.pool, project, &tenant, &backend).await?;
