@@ -939,7 +939,8 @@ pub(crate) fn inline_transcript_line(
 }
 
 /// Locates `title` inside curly (`“…”`) or straight (`"…"`) quotes in `line`, returning
-/// `(title_start, title_end)` byte offsets so the surrounding quotes stay outside `<url|label>`.
+/// `(span_start, span_end)` byte offsets covering the surrounding quotes so they are omitted
+/// when the title is rendered as a `<url|label>` hyperlink.
 fn find_quoted_title(line: &str, title: &str) -> Option<(usize, usize)> {
     let trimmed = title.trim();
     let candidates: &[&str] = if trimmed == title {
@@ -951,17 +952,16 @@ fn find_quoted_title(line: &str, title: &str) -> Option<(usize, usize)> {
         for (open, close) in [("“", "”"), ("\"", "\"")] {
             let needle = format!("{open}{candidate}{close}");
             if let Some(pos) = line.find(&needle) {
-                let start = pos + open.len();
-                let end = start + candidate.len();
-                return Some((start, end));
+                return Some((pos, pos + needle.len()));
             }
         }
     }
     None
 }
 
-/// Formats a `thread.activity` payload as raw Slack mrkdwn with its quoted subject title
-/// hyperlinked to `url` (`<url|escaped_title>`), optionally followed by a blockquoted body.
+/// Formats a `thread.activity` payload as raw Slack mrkdwn with its subject title hyperlinked
+/// to `url` (`<url|escaped_title>`) and the surrounding quotation marks omitted, optionally
+/// followed by a blockquoted body.
 fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
     let line = data["line"]
         .as_str()
@@ -972,9 +972,9 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
         .or_else(|| data["data"]["title"].as_str())
         .filter(|t| !t.trim().is_empty())?;
 
-    let (title_start, title_end) = find_quoted_title(line, raw_title)?;
-    let before = mrkdwn_escape_text(&line[..title_start]);
-    let after = mrkdwn_escape_text(&line[title_end..]);
+    let (span_start, span_end) = find_quoted_title(line, raw_title)?;
+    let before = mrkdwn_escape_text(&line[..span_start]);
+    let after = mrkdwn_escape_text(&line[span_end..]);
     let body = data["body"]
         .as_str()
         .map(str::trim)
@@ -1005,11 +1005,13 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
 }
 
 /// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
-/// the quoted change title hyperlinked to its Hamster Releases URL (`<url|title>`).
+/// the change title hyperlinked to its Hamster Releases URL (`<url|title>`) and the
+/// surrounding quotation marks omitted.
 ///
 /// Returns `None` when the event is not a linkable change activity (different activity kind,
 /// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
-/// the line does not contain the quoted title), so callers fall back to plain unlinked text.
+/// the line does not contain the quoted title), so callers fall back to plain unlinked text
+/// with the surrounding quotes intact.
 pub(crate) fn change_activity_mrkdwn(
     data: &Value,
     public_origin: &str,
@@ -1045,13 +1047,13 @@ pub(crate) fn change_activity_mrkdwn(
 }
 
 /// Formats a `thread.activity` proposal or decision event (`change` in `"proposal" | "decision"`)
-/// as raw Slack mrkdwn with the quoted document title hyperlinked to its Hamster Knowledge URL
-/// (`<url|title>`).
+/// as raw Slack mrkdwn with the document title hyperlinked to its Hamster Knowledge URL
+/// (`<url|title>`) and the surrounding quotation marks omitted.
 ///
 /// Returns `None` when the event is not a linkable proposal/decision activity (different activity
 /// kind, non-document `about.kind`, missing/non-UUID `about.id`, missing or invalid
 /// `public_origin`, missing `project_id`, missing title, or the line does not contain the quoted
-/// title), so callers fall back to plain unlinked text.
+/// title), so callers fall back to plain unlinked text with the surrounding quotes intact.
 pub(crate) fn proposal_decision_activity_mrkdwn(
     data: &Value,
     public_origin: &str,
@@ -4336,54 +4338,54 @@ pub(super) mod tests {
             (
                 "raised",
                 format!("Edwin Chow raised the change “{title}”"),
-                format!("Edwin Chow raised the change “<{expected_url}|{title}>”"),
+                format!("Edwin Chow raised the change <{expected_url}|{title}>"),
             ),
             (
                 "raised_awaiting",
                 format!("Edwin Chow raised the change “{title}”: awaiting review"),
-                format!("Edwin Chow raised the change “<{expected_url}|{title}>”: awaiting review"),
+                format!("Edwin Chow raised the change <{expected_url}|{title}>: awaiting review"),
             ),
             (
                 "merged",
                 format!("Edwin Chow merged the change “{title}”"),
-                format!("Edwin Chow merged the change “<{expected_url}|{title}>”"),
+                format!("Edwin Chow merged the change <{expected_url}|{title}>"),
             ),
             (
                 "merged_live_in_production",
                 format!("Edwin Chow merged the change “{title}” · live in production"),
                 format!(
-                    "Edwin Chow merged the change “<{expected_url}|{title}>” · live in production"
+                    "Edwin Chow merged the change <{expected_url}|{title}> · live in production"
                 ),
             ),
             (
                 "merged_published",
                 format!("Edwin Chow merged the change “{title}” · published"),
-                format!("Edwin Chow merged the change “<{expected_url}|{title}>” · published"),
+                format!("Edwin Chow merged the change <{expected_url}|{title}> · published"),
             ),
             (
                 "dropped",
                 format!("Edwin Chow dropped the change “{title}”"),
-                format!("Edwin Chow dropped the change “<{expected_url}|{title}>”"),
+                format!("Edwin Chow dropped the change <{expected_url}|{title}>"),
             ),
             (
                 "rejected",
                 format!("Edwin Chow rejected the change “{title}”"),
-                format!("Edwin Chow rejected the change “<{expected_url}|{title}>”"),
+                format!("Edwin Chow rejected the change <{expected_url}|{title}>"),
             ),
             (
                 "published",
                 format!("The change “{title}” is published"),
-                format!("The change “<{expected_url}|{title}>” is published"),
+                format!("The change <{expected_url}|{title}> is published"),
             ),
             (
                 "deployed",
                 format!("The change “{title}” is live in production"),
-                format!("The change “<{expected_url}|{title}>” is live in production"),
+                format!("The change <{expected_url}|{title}> is live in production"),
             ),
             (
                 "straight_quotes",
                 format!("Edwin Chow merged the change \"{title}\""),
-                format!("Edwin Chow merged the change \"<{expected_url}|{title}>\""),
+                format!("Edwin Chow merged the change <{expected_url}|{title}>"),
             ),
         ];
 
@@ -4404,9 +4406,34 @@ pub(super) mod tests {
             assert_eq!(
                 change_activity_mrkdwn(&data, origin, Some(project)).as_deref(),
                 Some(expected.as_str()),
-                "case {label} should hyperlink the change title"
+                "case {label} should hyperlink the change title without surrounding quotes"
             );
         }
+
+        // Body text stays italic header + blockquote without quotes around the hyperlink.
+        let with_body = json!({
+            "change": "change",
+            "line": format!("Edwin Chow raised the change “{title}”"),
+            "body": "Ready for review",
+            "about": {
+                "kind": "change",
+                "id": change_id,
+                "title": title,
+            },
+            "data": {
+                "state": "raised",
+                "title": title,
+            }
+        });
+        assert_eq!(
+            change_activity_mrkdwn(&with_body, origin, Some(project)).as_deref(),
+            Some(
+                format!(
+                    "_Edwin Chow raised the change <{expected_url}|{title}>_\n> Ready for review"
+                )
+                .as_str()
+            )
+        );
 
         // Resolves projectId directly from event data when the caller has None, and falls back
         // to data.title when about.title is omitted.
@@ -4429,7 +4456,7 @@ pub(super) mod tests {
             change_activity_mrkdwn(&from_payload, "https://foundry.tryhamster.dev", None)
                 .as_deref(),
             Some(
-                "Edwin Chow merged the change “<https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=thread%3A34f92582-253a-4bb7-a2f0-236a3564451f%3Ab7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>”"
+                "Edwin Chow merged the change <https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=thread%3A34f92582-253a-4bb7-a2f0-236a3564451f%3Ab7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>"
             )
         );
     }
@@ -4456,11 +4483,12 @@ pub(super) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here merged the change “<{expected_url}|Fix &lt;\u{200b}script&gt; &amp; \"quotes\" ¦ pipe @\u{200b}channel>” · live in &lt;\u{200b}prod&gt;"
+                "A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here merged the change <{expected_url}|Fix &lt;\u{200b}script&gt; &amp; \"quotes\" ¦ pipe @\u{200b}channel> · live in &lt;\u{200b}prod&gt;"
             )
         );
 
-        // Very long title truncates inside the label without breaking `<url|label>` or suffix.
+        // Very long title truncates inside the label without breaking `<url|label>` or suffix
+        // and leaves no dangling quotes.
         let long_title = "x".repeat(SLACK_FIT + 500);
         let long_data = json!({
             "change": "change",
@@ -4476,9 +4504,10 @@ pub(super) mod tests {
             .expect("long title should fit");
         assert!(long_rendered.chars().count() <= SLACK_FIT);
         assert!(
-            long_rendered.starts_with(&format!("Edwin Chow merged the change “<{expected_url}|"))
+            long_rendered.starts_with(&format!("Edwin Chow merged the change <{expected_url}|"))
         );
-        assert!(long_rendered.ends_with("…>” · live in production"));
+        assert!(long_rendered.ends_with("…> · live in production"));
+        assert!(!long_rendered.contains('“') && !long_rendered.contains('”'));
     }
 
     #[test]
@@ -4563,41 +4592,41 @@ pub(super) mod tests {
             (
                 "proposal",
                 format!("Edwin Chow brought the proposal “{title}” to the thread"),
-                format!("Edwin Chow brought the proposal “<{expected_url}|{title}>” to the thread"),
+                format!("Edwin Chow brought the proposal <{expected_url}|{title}> to the thread"),
                 None,
             ),
             (
                 "proposal",
                 format!("Edwin Chow brought the proposal “{title}” to the thread, waiting on Max"),
                 format!(
-                    "Edwin Chow brought the proposal “<{expected_url}|{title}>” to the thread, waiting on Max"
+                    "Edwin Chow brought the proposal <{expected_url}|{title}> to the thread, waiting on Max"
                 ),
                 None,
             ),
             (
                 "decision",
                 format!("Max Tuzzolino accepted the proposal “{title}”"),
-                format!("Max Tuzzolino accepted the proposal “<{expected_url}|{title}>”"),
+                format!("Max Tuzzolino accepted the proposal <{expected_url}|{title}>"),
                 None,
             ),
             (
                 "decision",
                 format!("Max Tuzzolino rejected the proposal “{title}”"),
                 format!(
-                    "_Max Tuzzolino rejected the proposal “<{expected_url}|{title}>”_\n> Keep one card per sender only for open prompts."
+                    "_Max Tuzzolino rejected the proposal <{expected_url}|{title}>_\n> Keep one card per sender only for open prompts."
                 ),
                 Some("Keep one card per sender only for open prompts."),
             ),
             (
                 "decision",
                 format!("Max Tuzzolino retired the proposal “{title}”"),
-                format!("Max Tuzzolino retired the proposal “<{expected_url}|{title}>”"),
+                format!("Max Tuzzolino retired the proposal <{expected_url}|{title}>"),
                 None,
             ),
             (
                 "decision",
                 format!("Max Tuzzolino accepted the proposal \"{title}\""),
-                format!("Max Tuzzolino accepted the proposal \"<{expected_url}|{title}>\""),
+                format!("Max Tuzzolino accepted the proposal <{expected_url}|{title}>"),
                 None,
             ),
         ];
@@ -4621,7 +4650,7 @@ pub(super) mod tests {
             assert_eq!(
                 proposal_decision_activity_mrkdwn(&data, origin, Some(project)).as_deref(),
                 Some(expected.as_str()),
-                "kind {kind} should hyperlink the document title to Hamster Knowledge"
+                "kind {kind} should hyperlink the document title to Hamster Knowledge without surrounding quotes"
             );
         }
 
@@ -4647,7 +4676,7 @@ pub(super) mod tests {
             .as_deref(),
             Some(
                 format!(
-                    "Edwin Chow brought the proposal “<{expected_url}|Retry twice>” to the thread"
+                    "Edwin Chow brought the proposal <{expected_url}|Retry twice> to the thread"
                 )
                 .as_str()
             )
@@ -4677,11 +4706,12 @@ pub(super) mod tests {
         assert_eq!(
             rendered,
             format!(
-                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal “<{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>”_\n> Reason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
+                "_A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here accepted the proposal <{expected_url}|Use &lt;\u{200b}foo&gt; &amp; bar ¦ baz @\u{200b}channel>_\n> Reason: &lt;\u{200b}ok&gt; &amp; @\u{200b}everyone"
             )
         );
 
-        // Very long title truncates inside the label without breaking `<url|label>` or suffix.
+        // Very long title truncates inside the label without breaking `<url|label>` or suffix
+        // and leaves no dangling quotes.
         let long_title = "y".repeat(SLACK_FIT + 500);
         let long_data = json!({
             "change": "proposal",
@@ -4696,10 +4726,11 @@ pub(super) mod tests {
         let long_rendered = proposal_decision_activity_mrkdwn(&long_data, origin, Some(project))
             .expect("long title should fit");
         assert!(long_rendered.chars().count() <= SLACK_FIT);
-        assert!(long_rendered.starts_with(&format!(
-            "Edwin Chow brought the proposal “<{expected_url}|"
-        )));
-        assert!(long_rendered.ends_with("…>” to the thread, waiting on Max"));
+        assert!(
+            long_rendered.starts_with(&format!("Edwin Chow brought the proposal <{expected_url}|"))
+        );
+        assert!(long_rendered.ends_with("…> to the thread, waiting on Max"));
+        assert!(!long_rendered.contains('“') && !long_rendered.contains('”'));
     }
 
     #[test]
