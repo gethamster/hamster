@@ -576,7 +576,7 @@ const HOSTED_CODING_OPTIONAL: &str = concat!(
     "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps)."
 );
 const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
-const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
+const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and decisions on it.";
 
 /// [`for_manager`] for a member whose project repository management comes with being an
 /// organization admin.
@@ -661,7 +661,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
         if super::create::available() {
             next.push_str(&without_github(url, admin, manages));
         }
-        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. ");
+        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. ");
         if super::create::available() {
             next.push_str("An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
         } else {
@@ -710,7 +710,7 @@ fn without_github(url: &str, admin: bool, manages: bool) -> String {
 fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted: bool) -> String {
     // Without the hosted model the subscription is the other setup step to continue with.
     let carry_on = if hosted {
-        "Knowledge, planning and repository-free work can continue."
+        "Knowledge, decisions and repository-free work can continue."
     } else {
         "Continue with the coding subscription."
     };

@@ -960,7 +960,7 @@ def progress_context(work):
         "When you act on a teammate's comment or message on the thread, mark it picked up: "
         f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
         "(no body); its author hears of it.",
-        "If the planned work is itself a design choice (a new library, a migration, a new "
+        "If the work itself is a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
         ", front matter type: decision and supabuild: status: proposed, so people can "
