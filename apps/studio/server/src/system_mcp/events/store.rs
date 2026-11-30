@@ -446,6 +446,21 @@ pub async fn previous(
         .await?)
 }
 
+/// The key and revision a subscription last recorded for one resource, without mutating it.
+pub async fn peek(
+    pool: &PgPool,
+    subscription: &str,
+    resource: Uuid,
+) -> AppResult<Option<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT state_key,revision FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+    )
+    .bind(subscription)
+    .bind(resource)
+    .fetch_optional(pool)
+    .await?)
+}
+
 pub async fn observed_through(pool: &PgPool, id: &str, at: DateTime<Utc>) -> AppResult<()> {
     sqlx::query("UPDATE mcp_event_subscriptions SET observed_through=greatest(observed_through,$2) WHERE id=$1")
         .bind(id)
