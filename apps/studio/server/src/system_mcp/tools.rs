@@ -1553,10 +1553,12 @@ pub(super) const THREAD_UNTRUSTED: [&str; 17] = [
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
-/// the project's name, the thread's words, its latest messages, its discussions, its team
-/// work, its records' artifact titles, paths and reviews, and its prototypes' briefs.
-pub(crate) const THREAD_LIST_UNTRUSTED: [&str; 8] = [
+/// the project's name, the thread's words, its owner's name, its latest messages, its
+/// discussions, its team work, its records' artifact titles, paths and reviews, and its
+/// prototypes' briefs.
+pub(crate) const THREAD_LIST_UNTRUSTED: [&str; 9] = [
     "project",
+    "creator",
     "title",
     "brief",
     "summary",
@@ -2094,6 +2096,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "proposedBy",
             "discussion",
             "waitingOn",
+            "threads",
         ],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],

@@ -3672,6 +3672,29 @@ CREATE TABLE public.team_coding_operations (
 );
 
 --
+-- Name: team_coding_turns; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.team_coding_turns (
+    thread_id uuid NOT NULL,
+    attempt_id text NOT NULL,
+    turn bigint NOT NULL,
+    generation bigint NOT NULL,
+    harness text NOT NULL,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    ended_at timestamp with time zone,
+    final_state text,
+    CONSTRAINT team_coding_turns_check CHECK (((ended_at IS NULL) = (final_state IS NULL))),
+    CONSTRAINT team_coding_turns_check1 CHECK ((last_seen_at >= started_at)),
+    CONSTRAINT team_coding_turns_check2 CHECK (((ended_at IS NULL) OR (ended_at >= started_at))),
+    CONSTRAINT team_coding_turns_final_state_check CHECK ((final_state = ANY (ARRAY['idle'::text, 'failed'::text, 'cancelled'::text, 'interrupted'::text, 'exited_unobserved'::text]))),
+    CONSTRAINT team_coding_turns_generation_check CHECK ((generation > 0)),
+    CONSTRAINT team_coding_turns_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text, 'native'::text]))),
+    CONSTRAINT team_coding_turns_turn_check CHECK ((turn > 0))
+);
+
+--
 -- Name: team_delegations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6456,6 +6479,13 @@ ALTER TABLE ONLY public.team_coding_operations
     ADD CONSTRAINT team_coding_operations_pkey PRIMARY KEY (thread_id, operation_id);
 
 --
+-- Name: team_coding_turns team_coding_turns_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_coding_turns
+    ADD CONSTRAINT team_coding_turns_pkey PRIMARY KEY (thread_id, attempt_id, turn, generation);
+
+--
 -- Name: team_delegations team_delegations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7513,6 +7543,18 @@ CREATE INDEX source_submissions_thread_idx ON public.source_submissions USING bt
 --
 
 CREATE INDEX team_code_checkpoints_latest ON public.team_code_checkpoints USING btree (thread_id, created_at DESC);
+
+--
+-- Name: team_coding_turns_started_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_coding_turns_started_at ON public.team_coding_turns USING btree (started_at);
+
+--
+-- Name: team_coding_turns_thread_generation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_coding_turns_thread_generation ON public.team_coding_turns USING btree (thread_id, generation);
 
 --
 -- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
@@ -10101,6 +10143,13 @@ ALTER TABLE ONLY public.team_coding_attempts
 
 ALTER TABLE ONLY public.team_coding_operations
     ADD CONSTRAINT team_coding_operations_thread_id_attempt_id_fkey FOREIGN KEY (thread_id, attempt_id) REFERENCES public.team_coding_attempts(thread_id, attempt_id);
+
+--
+-- Name: team_coding_turns team_coding_turns_thread_id_attempt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_coding_turns
+    ADD CONSTRAINT team_coding_turns_thread_id_attempt_id_fkey FOREIGN KEY (thread_id, attempt_id) REFERENCES public.team_coding_attempts(thread_id, attempt_id) ON DELETE CASCADE;
 
 --
 -- Name: team_delegations team_delegations_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

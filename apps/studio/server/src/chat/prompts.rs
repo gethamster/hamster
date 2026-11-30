@@ -851,14 +851,15 @@ pub(crate) async fn insert(
     if sent {
         return Ok(Inserted::Again);
     }
-    // The limit counts top-level posts: a sender's messages on one card (posted or still
-    // waiting for the quiet window) are one, and a message that joins a sender's open or waiting
-    // card is never capped. The sweep runs alone, so the count and the insert do not race.
+    // The limit counts top-level posts: a sender's messages in an unposted burst share one
+    // card, so joining that waiting burst is never capped. A later follow-up after an earlier
+    // card was already posted becomes a fresh top-level card and counts toward the limit.
+    // The sweep runs alone, so the count and the insert do not race.
     let sender = (item.kind == "message")
         .then(|| item.detail["sender"].as_str())
         .flatten();
     let joins: bool = match sender {
-        Some(sender) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND NOT detail ? 'quiet' AND detail->>'sender'=$3)")
+        Some(sender) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NULL AND NOT detail ? 'quiet' AND detail->>'sender'=$3)")
             .bind(install).bind(user).bind(sender).fetch_one(pool).await?,
         None => false,
     };
@@ -1032,9 +1033,10 @@ const BURST_MAX_SECONDS: i32 = 120;
 const ASK_HOLD_SECONDS: i32 = 180;
 
 /// When an unposted teammate message row `p` is due. Only the oldest unposted row of a sender
-/// is ever picked, and [`post_messages`] takes the rest with it. A follow-up under the sender's
-/// open card, or a row [`show_here`] asked for, skips the quiet window. Questions and decisions
-/// are never held.
+/// is ever picked, and [`post_messages`] takes the rest with it. A row [`show_here`] asked
+/// for skips the quiet window; a later follow-up after an earlier open card still uses the
+/// quiet window so rapid follow-up bursts group into one fresh top-level card. Questions and
+/// decisions are never held.
 static MESSAGE_DUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let same = "q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='message' AND q.state='open' AND q.detail->>'sender'=p.detail->>'sender'";
     format!(
@@ -1043,7 +1045,6 @@ static MESSAGE_DUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
          AND (p.detail->>'sender' IS NULL OR (\
            NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at<p.created_at) \
            AND (p.detail ? 'now' OR p.created_at<=now()-make_interval(secs=>{BURST_MAX_SECONDS}) \
-             OR EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NOT NULL) \
              OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at>now()-make_interval(secs=>{BURST_QUIET_SECONDS})))))))"
     )
 });
@@ -1176,7 +1177,6 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             &install,
             &prompt.user,
             None,
-            false,
             &text,
             &section,
             prompt.id,
@@ -1347,10 +1347,10 @@ const PARENT_CHARS: usize = 120;
 /// The most messages one card quotes; older ones are counted in "+N more".
 const CARD_MESSAGES: usize = 8;
 
-/// One card for a sender's messages, oldest first, each quoted in full. `more`
-/// counts messages under the card in its Slack thread. The card opens the newest message's
-/// thread when all share one; otherwise it omits the Open in Hamster button.
-fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> (Value, String) {
+/// One card for a sender's burst of messages, oldest first, each quoted in full. When a burst
+/// has more than [`CARD_MESSAGES`] messages, older ones are counted in "+N more". The card opens
+/// the newest message's thread when all share one; otherwise it omits the Open in Hamster button.
+fn group_card(detail: &Value, messages: &[Value], origin: &str) -> (Value, String) {
     let newest = messages.last().unwrap_or(&Value::Null);
     let mut card = message_card(detail, newest);
     let shown = &messages[messages.len().saturating_sub(CARD_MESSAGES)..];
@@ -1361,7 +1361,7 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
             .collect::<Vec<_>>()
             .join("\n")
     );
-    let extra = messages.len() - shown.len() + more;
+    let extra = messages.len() - shown.len();
     if extra > 0 {
         card["source"] = json!(format!("+{extra} more"));
     }
@@ -1376,10 +1376,10 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
     (card, message_link(origin, &at))
 }
 
-/// Posts a sender's waiting messages as one card ([`MESSAGE_DUE`] picked the oldest). While
-/// their earlier card is still open, the new ones go under it in its thread with
-/// `reply_broadcast: true` so Slack surfaces them in the DM timeline and notifies the member,
-/// and the card is edited to count them. Every body is read as the member now.
+/// Posts a sender's waiting burst of messages as one top-level card ([`MESSAGE_DUE`] picked the
+/// oldest). A later non-burst follow-up from the same sender posts as a fresh top-level card so
+/// Slack's native "Reply in thread" action works directly on it, while earlier open cards stay
+/// independently answerable in their own threads. Every body is read as the member now.
 async fn post_messages(
     state: &AppState,
     install: &Install,
@@ -1412,103 +1412,31 @@ async fn post_messages(
     reads.sort_by_key(|(_, read)| at(&read["sentAt"]));
     let ids: Vec<Uuid> = reads.iter().map(|(id, _)| *id).collect();
     let messages: Vec<Value> = reads.into_iter().map(|(_, read)| read).collect();
-    let (card, link) = group_card(&prompt.detail, &messages, origin, 0);
+    let (card, link) = group_card(&prompt.detail, &messages, origin);
     let text = card_text(&card);
-    let open: Option<(String, String)> = match sender {
-        Some(sender) => sqlx::query_as("SELECT conversation_id,message_ts FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND detail->>'sender'=$3 ORDER BY created_at DESC LIMIT 1")
-            .bind(install.id).bind(&prompt.user).bind(sender)
-            .fetch_optional(&state.pool).await?,
-        None => None,
-    };
-    let (conversation, ts) = match &open {
-        Some((conversation, ts)) => {
-            install
-                .provider
-                .post_prompt(
-                    install,
-                    conversation,
-                    Some(ts),
-                    true,
-                    &text,
-                    &text,
-                    prompt.id,
-                    &[],
-                    Some((&card, &link)),
-                )
-                .await?;
-            (conversation.clone(), ts.clone())
-        }
-        None => {
-            install
-                .provider
-                .post_prompt(
-                    install,
-                    &prompt.user,
-                    None,
-                    false,
-                    &text,
-                    &text,
-                    prompt.id,
-                    &[],
-                    Some((&card, &link)),
-                )
-                .await?
-        }
-    };
-    // A reply under the card finds every message on it by the card's own id.
-    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=CASE WHEN $4 THEN detail||'{\"follow\":true}' ELSE detail END,updated_at=now() WHERE id=ANY($1)")
-        .bind(&ids).bind(&conversation).bind(&ts).bind(open.is_some())
-        .execute(&state.pool).await?;
-    if open.is_some()
-        && let Err(error) = refresh_card(
-            state,
-            install,
-            connection,
-            &prompt.user,
-            &conversation,
-            &ts,
-            origin,
-        )
-        .await
-    {
-        tracing::warn!(prompt = %prompt.id, %error, "chat message card not updated");
-    }
-    Ok(())
-}
-
-/// Edits a sender's card in place to count the messages added under it ("+1 more"). Nothing of
-/// the card is stored: its messages are read again as the member.
-async fn refresh_card(
-    state: &AppState,
-    install: &Install,
-    connection: Uuid,
-    user: &str,
-    conversation: &str,
-    ts: &str,
-    origin: &str,
-) -> AppResult<()> {
-    let rows: Vec<(Uuid, Value)> = sqlx::query_as("SELECT target_id,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND conversation_id=$3 AND message_ts=$4 ORDER BY created_at")
-        .bind(install.id).bind(user).bind(conversation).bind(ts)
-        .fetch_all(&state.pool).await?;
-    let more = rows.iter().filter(|(_, d)| d["follow"] == true).count();
-    let mut messages = Vec::new();
-    for (target, _) in rows.iter().filter(|(_, d)| d["follow"] != true) {
-        if let Some(read) = message_get(state, connection, *target).await? {
-            messages.push(read);
-        }
-    }
-    let Some((_, detail)) = rows.first() else {
-        return Ok(());
-    };
-    if messages.is_empty() {
-        return Ok(());
-    }
-    messages.sort_by_key(|read| at(&read["sentAt"]));
-    let (card, link) = group_card(detail, &messages, origin, more);
-    install
+    let (conversation, ts) = install
         .provider
-        .update_prompt(install, conversation, ts, &card_text(&card), &card, &link)
-        .await
+        .post_prompt(
+            install,
+            &prompt.user,
+            None,
+            &text,
+            &text,
+            prompt.id,
+            &[],
+            Some((&card, &link)),
+        )
+        .await?;
+    // A reply under the card finds every message on it by the card's own id.
+    sqlx::query(
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,updated_at=now() WHERE id=ANY($1)",
+    )
+    .bind(&ids)
+    .bind(&conversation)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
 }
 
 /// The question a prompt asked, without its options or how to answer.
@@ -2718,7 +2646,7 @@ pub(crate) async fn message_context(
 }
 
 /// Every message prompt on the card a reply is under, for the member who replied: a sender's
-/// burst and its follow-ups share the card's id.
+/// burst shares the card's id.
 async fn card_rows(
     state: &AppState,
     install: &Install,

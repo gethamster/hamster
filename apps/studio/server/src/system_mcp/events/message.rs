@@ -651,7 +651,8 @@ mod tests {
             "replay changes no row, digest or digest version"
         );
         let after_recipients: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(r) FROM team_message_recipients r ORDER BY message_id,recipient_id",
+            // Columns added since are new, and empty on rows written before them.
+            "SELECT to_jsonb(r)-'acknowledged_connection' FROM team_message_recipients r ORDER BY message_id,recipient_id",
         )
         .fetch_all(&pool)
         .await?;

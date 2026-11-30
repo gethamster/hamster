@@ -3846,6 +3846,26 @@
         "moves": [
           {
             "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each coding report keeps the turn's record for its sandbox start, with when it started, was last seen and ended; a sandbox stop ends the turn still running in it, so active minutes can be counted per sandbox start.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "coding-minutes-are-counted-per-sandbox-start"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D93": {
+        "moves": [
+          {
+            "kind": "system",
             "actor": "bot",
             "surface": "bot",
             "text": "The coding agent runs the overlap check with the idea before any code, and the instance names each thread on the same idea by meaning, with its owner, state and sessions.",
@@ -3862,7 +3882,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D93": {
+      "D94": {
         "moves": [
           {
             "kind": "system",
@@ -3882,7 +3902,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D94": {
+      "D95": {
         "moves": [
           {
             "kind": "system",
@@ -3902,7 +3922,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D95": {
+      "D96": {
         "moves": [
           {
             "kind": "system",
@@ -3922,7 +3942,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D96": {
+      "D97": {
         "moves": [
           {
             "kind": "system",
@@ -12295,6 +12315,26 @@
                 "kind": "journey",
                 "file": "4-decide.json",
                 "step": "changes-proposed-says-what-changes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E49": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A document's read lists the threads that proposed, revised or brought it in, each with its link; the document page says \"From thread\" under the title and a Slack decision card links the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "open-the-thread-it-came-from"
               }
             ]
           }

@@ -234,15 +234,11 @@ fn post_body(
     text: &str,
     blocks: Vec<Value>,
     mrkdwn_text: bool,
-    reply_broadcast: bool,
 ) -> Value {
     let mut body = serde_json::Map::new();
     body.insert("channel".to_owned(), json!(channel));
     if let Some(ts) = thread_ts.filter(|ts| !ts.is_empty()) {
         body.insert("thread_ts".to_owned(), json!(ts));
-        if reply_broadcast {
-            body.insert("reply_broadcast".to_owned(), json!(true));
-        }
     }
     if blocks.is_empty() {
         if mrkdwn_text {
@@ -278,17 +274,9 @@ async fn send_message(
     text: &str,
     blocks: Vec<Value>,
     mrkdwn_text: bool,
-    reply_broadcast: bool,
 ) -> AppResult<Sent> {
     use adam_channel_slack::chat_adapter_slack::api::{assert_slack_ok, call_slack_api};
-    let body = post_body(
-        channel,
-        thread_ts,
-        text,
-        blocks,
-        mrkdwn_text,
-        reply_broadcast,
-    );
+    let body = post_body(channel, thread_ts, text, blocks, mrkdwn_text);
     let raw = call_slack_api("chat.postMessage", &body, &adam_api(token))
         .await
         .map_err(|error| slack_refused("chat.postMessage", error))?;
@@ -340,7 +328,7 @@ pub(crate) async fn post_in_thread(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<()> {
-    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false, false).await?;
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
         return Ok(());
     }
@@ -371,7 +359,7 @@ pub(crate) async fn post_in_thread_mrkdwn(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<()> {
-    let sent = send_message(token, channel, Some(thread_ts), text, blocks, true, false).await?;
+    let sent = send_message(token, channel, Some(thread_ts), text, blocks, true).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
         return Ok(());
     }
@@ -484,21 +472,7 @@ pub(crate) async fn post_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<(String, String)> {
-    let sent = send_message(token, channel, thread_ts, text, blocks, false, false).await?;
-    Ok((sent.channel, sent.ts))
-}
-
-/// Like [`post_blocks`], but posts into `thread_ts` with `reply_broadcast: true` so Slack keeps
-/// the message in that thread while also surfacing it in the conversation timeline and notifying
-/// the member (used for follow-up teammate messages under an already-open DM card).
-pub(crate) async fn post_blocks_broadcast(
-    token: &str,
-    channel: &str,
-    thread_ts: &str,
-    text: &str,
-    blocks: Vec<Value>,
-) -> AppResult<(String, String)> {
-    let sent = send_message(token, channel, Some(thread_ts), text, blocks, false, true).await?;
+    let sent = send_message(token, channel, thread_ts, text, blocks, false).await?;
     Ok((sent.channel, sent.ts))
 }
 
@@ -755,7 +729,6 @@ mod tests {
             "_Local founder commented on the thread_\n> looks good",
             Vec::new(),
             true,
-            false,
         );
         assert!(body.get("markdown_text").is_none());
         let text = body["text"].as_str().unwrap();
@@ -836,34 +809,18 @@ mod tests {
         std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
 
     #[test]
-    fn post_body_sets_reply_broadcast_only_when_requested_with_thread_ts() {
+    fn post_body_omits_reply_broadcast_and_sets_thread_ts_only_when_non_empty() {
         let blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": "hi"}})];
 
-        let broadcast = post_body(
-            "D1",
-            Some("1700000000.000100"),
-            "follow-up",
-            blocks.clone(),
-            false,
-            true,
-        );
-        assert_eq!(broadcast["channel"], "D1");
-        assert_eq!(broadcast["thread_ts"], "1700000000.000100");
-        assert_eq!(broadcast["reply_broadcast"], json!(true));
-        assert_eq!(broadcast["blocks"], json!(blocks));
-
-        let top_level = post_body("D1", None, "first card", blocks.clone(), false, false);
+        let top_level = post_body("D1", None, "first card", blocks.clone(), false);
+        assert_eq!(top_level["channel"], "D1");
         assert!(top_level.get("thread_ts").is_none());
         assert!(top_level.get("reply_broadcast").is_none());
+        assert_eq!(top_level["blocks"], json!(blocks));
 
-        // Guard: reply_broadcast is ignored without a non-empty thread_ts.
-        let top_level_guard = post_body("D1", None, "first card", blocks.clone(), false, true);
-        assert!(top_level_guard.get("thread_ts").is_none());
-        assert!(top_level_guard.get("reply_broadcast").is_none());
-        let empty_thread_guard =
-            post_body("D1", Some(""), "first card", blocks.clone(), false, true);
-        assert!(empty_thread_guard.get("thread_ts").is_none());
-        assert!(empty_thread_guard.get("reply_broadcast").is_none());
+        let empty_thread = post_body("D1", Some(""), "follow-up card", blocks.clone(), false);
+        assert!(empty_thread.get("thread_ts").is_none());
+        assert!(empty_thread.get("reply_broadcast").is_none());
 
         let normal_reply = post_body(
             "C9",
@@ -871,14 +828,13 @@ mod tests {
             "sync reply",
             Vec::new(),
             false,
-            false,
         );
         assert_eq!(normal_reply["thread_ts"], "1700000000.000100");
         assert!(normal_reply.get("reply_broadcast").is_none());
     }
 
     #[tokio::test]
-    async fn reply_broadcast_is_sent_only_for_broadcast_follow_up_posts() {
+    async fn prompt_cards_post_as_top_level_and_never_send_reply_broadcast() {
         use axum::{Json, Router};
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
@@ -927,31 +883,16 @@ mod tests {
         let card = json!({
             "context": "Ana · now",
             "quote": "Please hold the merge until then",
-            "hint": "Reply in thread to answer"
+            "hint": "Reply to answer"
         });
         let link = "https://foundry.tryhamster.dev/#thread=1";
 
-        let follow_up = install
-            .provider
-            .post_prompt(
-                &install,
-                "D1",
-                Some("1700000000.000100"),
-                true,
-                "Please hold the merge until then",
-                "Please hold the merge until then",
-                Uuid::nil(),
-                &[],
-                Some((&card, link)),
-            )
-            .await;
-        let top_level = install
+        let initial_card = install
             .provider
             .post_prompt(
                 &install,
                 "U1",
                 None,
-                false,
                 "Initial FYI card",
                 "Initial FYI card",
                 Uuid::nil(),
@@ -959,15 +900,14 @@ mod tests {
                 Some((&card, link)),
             )
             .await;
-        let top_level_guard = install
+        let follow_up_card = install
             .provider
             .post_prompt(
                 &install,
                 "U1",
                 None,
-                true,
-                "Top-level guard",
-                "Top-level guard",
+                "Please hold the merge until then",
+                "Please hold the merge until then",
                 Uuid::nil(),
                 &[],
                 Some((&card, link)),
@@ -1001,11 +941,13 @@ mod tests {
         }
         server.abort();
 
-        assert!(follow_up.is_ok(), "follow_up failed: {follow_up:?}");
-        assert!(top_level.is_ok(), "top_level failed: {top_level:?}");
         assert!(
-            top_level_guard.is_ok(),
-            "top_level_guard failed: {top_level_guard:?}"
+            initial_card.is_ok(),
+            "initial_card failed: {initial_card:?}"
+        );
+        assert!(
+            follow_up_card.is_ok(),
+            "follow_up_card failed: {follow_up_card:?}"
         );
         assert!(sync_reply.is_ok(), "sync_reply failed: {sync_reply:?}");
         assert!(
@@ -1020,38 +962,30 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(
             calls.len(),
-            6,
-            "expected 6 chat.postMessage calls: {calls:?}"
+            5,
+            "expected 5 chat.postMessage calls: {calls:?}"
         );
 
-        // 1. Follow-up under existing open card: thread_ts + reply_broadcast=true.
-        assert_eq!(calls[0].0, "chat.postMessage");
-        assert_eq!(
-            calls[0].1.get("thread_ts").map(String::as_str),
-            Some("1700000000.000100")
-        );
-        assert_eq!(
-            calls[0].1.get("reply_broadcast").map(String::as_str),
-            Some("true"),
-            "follow-up under open card must send reply_broadcast=true: {:?}",
-            calls[0].1
-        );
+        // 1-2. Initial and follow-up DM cards: both top-level, no thread_ts, no reply_broadcast.
+        for (idx, label) in [(0, "initial_card"), (1, "follow_up_card")] {
+            assert_eq!(calls[idx].0, "chat.postMessage");
+            assert!(
+                !calls[idx].1.contains_key("thread_ts"),
+                "{label} must post as a top-level card: {:?}",
+                calls[idx].1
+            );
+            assert!(
+                !calls[idx].1.contains_key("reply_broadcast"),
+                "{label} must not set reply_broadcast: {:?}",
+                calls[idx].1
+            );
+        }
 
-        // 2. Brand-new top-level card: no thread_ts, no reply_broadcast.
-        assert_eq!(calls[1].0, "chat.postMessage");
-        assert!(!calls[1].1.contains_key("thread_ts"));
-        assert!(!calls[1].1.contains_key("reply_broadcast"));
-
-        // 3. Top-level with reply_broadcast=true guard: no thread_ts, no reply_broadcast.
-        assert_eq!(calls[2].0, "chat.postMessage");
-        assert!(!calls[2].1.contains_key("thread_ts"));
-        assert!(!calls[2].1.contains_key("reply_broadcast"));
-
-        // 4-6. Unrelated thread replies (sync, mrkdwn, Discovery): thread_ts set, no reply_broadcast.
+        // 3-5. Unrelated thread replies (sync, mrkdwn, Discovery): thread_ts set, no reply_broadcast.
         for (idx, label) in [
-            (3, "post_in_thread"),
-            (4, "post_in_thread_mrkdwn"),
-            (5, "post"),
+            (2, "post_in_thread"),
+            (3, "post_in_thread_mrkdwn"),
+            (4, "post"),
         ] {
             assert_eq!(calls[idx].0, "chat.postMessage");
             assert_eq!(

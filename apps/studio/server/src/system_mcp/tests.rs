@@ -4632,7 +4632,7 @@ async fn author_edits_and_retires_own_note(pool: sqlx::PgPool) -> anyhow::Result
         "{theirs}"
     );
 
-    // A proposal is not reference text: it changes through Chief and is decided by approvers.
+    // Its writer may revise a proposal, which stays proposed; approvers decide it.
     let scope = call(
         "create",
         json!({"path":"knowledge/scopes/own.md?key=scope-1","body":"---\ntype: scope\ntitle: Own\nsupabuild:\n  status: proposed\n---\nOwn.\n"}),
@@ -4651,9 +4651,15 @@ async fn author_edits_and_retires_own_note(pool: sqlx::PgPool) -> anyhow::Result
         json!({"path":format!("knowledge/{scope_id}?key=scope-edit&revision={revision}"),"body":"---\ntype: scope\ntitle: Own\n---\nOwn.\n"}),
     )
     .await?;
+    assert!(edited["structuredContent"]["error"].is_null(), "{edited}");
+    let revision = edited["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call("read", json!({"path":format!("knowledge/{scope_id}")})).await?;
     assert_eq!(
-        edited["structuredContent"]["error"]["code"], "conflict",
-        "{edited}"
+        read["structuredContent"]["document"]["standing"], "proposed",
+        "{read}"
     );
     let retired = call(
         "update",

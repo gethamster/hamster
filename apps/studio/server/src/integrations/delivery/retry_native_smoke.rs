@@ -1,5 +1,6 @@
 //! The thread `retry` and `stop` commands: native delivery threads get the delivery route
-//! or stop their team work, legacy Runs keep their path, and the `execute` check comes first.
+//! or stop their team work, a thread without work is stopped as well, legacy Runs keep the
+//! retry path, and the `execute` check comes first.
 use super::*;
 use std::sync::Arc;
 
@@ -127,9 +128,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         vec![("withdrawn".to_owned(), Some("stopped".to_owned())); 2],
         "nothing queued for the stopped work is sent"
     );
-    match stop(actor, legacy, "stop-legacy").await {
-        Err(AppError::Invalid(message)) => assert!(message.contains("Connect a repository")),
-        other => panic!("legacy thread must keep the Run cancellation path, got {other:?}"),
-    }
+    // A thread with no work and no legacy Run has nothing to end: it is stopped too.
+    assert_eq!(stop(actor, legacy, "stop-legacy").await?, json!({}));
     Ok(())
 }

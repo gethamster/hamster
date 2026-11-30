@@ -1365,7 +1365,8 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
+        // A message on no thread opens nowhere in particular, so its time carries no link.
+        assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
         assert!(text.ends_with(&format!("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [{name}](http://localhost)._", name = studio_core::PRODUCT_NAME)), "{text}");
         // A question and a decision that wait are counted with the messages.
@@ -1497,7 +1498,6 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
         &json!({"from": "Andrew"}),
         &[loose],
         "https://foundry.tryhamster.dev",
-        0,
     );
     assert_eq!(loose_link, "", "no root-homepage fallback link");
     assert_eq!(loose_card["quote"].as_str().unwrap().chars().count(), 900);
@@ -2607,7 +2607,8 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
-        assert!(text.contains("Review:"), "{text}");
+        // The item links to the review it waits on.
+        assert!(text.contains("• [Review](https://s/#doc):"), "{text}");
         Ok(())
     })
     .await
