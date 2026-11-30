@@ -95,10 +95,31 @@ fn thread_change(value: &Value) -> Option<String> {
     }
 }
 
+/// Links each thread the overlap check names (decision 144ffc24), wherever a result carries it:
+/// `overlaps` itself, or `overlap.overlaps` on a join, a knowledge context or a thread receipt.
+fn link_overlaps(result: &mut Value, origin: &str) {
+    for pointer in ["/overlaps", "/overlap/overlaps"] {
+        for item in result
+            .pointer_mut(pointer)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = item["threadId"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                item["studioUrl"] = json!(thread(origin, &id.to_string()));
+            }
+        }
+    }
+}
+
 /// Adds `studioUrl` to each document or thread a successful result of this Studio operation
 /// names. Only IDs that parse as UUIDs are linked, so a result's text can never shape a link.
 pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid) {
     let origin = origin.trim_end_matches('/');
+    link_overlaps(result, origin);
     let uuid = |value: &Value| {
         value
             .as_str()

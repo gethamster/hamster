@@ -878,7 +878,24 @@ async fn execute_authorized(
             let found = retrieval::with_provenance(state, grant.project_id, found, storage).await?;
             with_discussion(state, grant.org_id, found).await
         }
-        "knowledge.context" => context::prepare(state, grant, args, storage).await,
+        "knowledge.context" => {
+            let mut package = context::prepare(state, grant, args, storage).await?;
+            // The overlap check (decision 144ffc24): other threads on the same idea, judged by
+            // meaning, which Chief names before it opens a thread.
+            if let Some(request) = args["request"].as_str() {
+                package["overlap"] = crate::workspace::overlap::check(
+                    state,
+                    grant.actor_id,
+                    grant.org_id,
+                    grant.project_id,
+                    request,
+                    None,
+                )
+                .await
+                .json();
+            }
+            Ok(package)
+        }
         // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);
         // no client catalog offers it.
         "knowledge.grep" => {

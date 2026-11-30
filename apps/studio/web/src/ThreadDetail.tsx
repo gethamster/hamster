@@ -164,7 +164,7 @@ export function Detail({
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
   const ordered=timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged;
-  // A person's local-session join rides on their first action on the thread (`mergeJoins`).
+  // A person's local-session join is its own line, told at once (`mergeJoins`).
   const joined = conversation.id === thread.id ? mergeJoins(timelineEvents(thread), ordered) : { events: [], messages: ordered };
   const displayedConversation={messages:joined.messages};
   // The divider marks the thread's own timeline only, like the start images and previews below.

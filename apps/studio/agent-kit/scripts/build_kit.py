@@ -40,7 +40,8 @@ def source_files():
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     for name in SCRIPTS:
         files[f"scripts/{name}"] = (ROOT / "scripts" / name).read_bytes()
-    for path in sorted((ROOT / "claude").rglob("*")) + sorted((ROOT / "codex").rglob("*")):
+    for path in [p for client in ("claude", "codex", "cursor", "antigravity")
+                 for p in sorted((ROOT / client).rglob("*"))]:
         if path.is_file():
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     return files

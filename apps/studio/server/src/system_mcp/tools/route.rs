@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 144] = [
+pub(super) static ROUTES: [Route; 145] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -481,6 +481,13 @@ pub(super) static ROUTES: [Route; 144] = [
             Query::Int("offset", "offset"),
         ],
         ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // The overlap check on demand (decision 144ffc24): other threads on the same idea, judged
+    // by meaning, before a thread is opened or joined.
+    Route {
+        verb: Verb::Search,
+        body: Body::Required("idea"),
+        ..base(&[Seg::Lit("threads"), Seg::Lit("overlaps")], "threads.overlaps")
     },
     // Joining a thread record from a local session: lists the member and records what the
     // session works on. It needs only read on the thread and grants nothing.

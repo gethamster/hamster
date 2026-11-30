@@ -25,10 +25,16 @@ Hamster OSS. The instance's own rules (`read /`) come first where they differ.
 1. Read the projects this connection covers (read projects) and choose the one the
    request is about; ask only when two fit.
    `read source` gives its repositories, base branch and `cloneUrl`.
-2. Find the idea's thread: `read threads?q=<words>`, then `read threads/<threadId>`. When
-   someone is already working on it, tell the person and stop until they say how to go on.
+2. **Run the overlap check before you dispatch a worker or create a worktree:**
+   `search threads/overlaps` with the idea's title and what it changes as body. It
+   compares the idea by meaning with the project's open threads, the decisions made on
+   them and the local sessions on them. When it lists a thread, tell the person who is on
+   it (its owner and the sessions) and its state, and stop until they say to go ahead
+   together on that thread or to drop the idea. Then `read threads/<threadId>`.
 3. No thread: `create discovery?key=<key>` asking Chief to open a thread for the idea with
-   no delivery sandbox, because a local coding agent builds it. Find it with
+   no delivery sandbox, because a local coding agent builds it. When Chief answers that the
+   work overlaps an existing thread, tell the person and use that thread unless they say
+   the work is separate. Find the new thread with `search threads/overlaps` again or
    `read threads?q=<words>`.
 4. `read threads/<threadId>/guidance`: its decisions and method bind the work.
 

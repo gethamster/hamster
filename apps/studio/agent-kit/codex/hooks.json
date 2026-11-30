@@ -12,6 +12,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ": hamster-oss-kit; command -v python3 >/dev/null 2>&1 && python3 \"{{HOOKS_PY}}\" pre --client codex || true",
+            "timeout": 10
+          }
+        ],
+        "matcher": "^(apply_patch|Edit|Write)$"
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

@@ -138,6 +138,12 @@ when a design choice the hooks point out was already settled.
 
 Look for the same idea, using the developer's words and the team's terms for it:
 
+- **Overlap check first:** `search threads/overlaps` with the idea's title and what it
+  changes as body. It compares the idea by meaning with the project's open threads
+  (also those built only in a local session), the decisions proposed or accepted on them
+  lately and the local sessions joined to them, and lists each overlap with its owner,
+  its state and why. A plain word search misses work named in other words, so run this
+  before any code. Joining a thread runs the same check: read the join's `overlap`.
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
   likely match. Its `involved` lists the members and the local sessions on it. Done
@@ -150,9 +156,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 Then:
 
-- **Someone is actively on it** (a delivery working on the thread, another local
-  session on it, or an open change for the idea): tell the developer who and where,
-  with the link, and stop until they say to go ahead together or to drop it.
+- **Someone is actively on it** (the overlap check lists it, a delivery working on the
+  thread, another local session on it, or an open change for the idea): tell the
+  developer who and where, with the link, and stop until they say to go ahead together
+  or to drop it.
 - **A thread matches:** offer to join it. With the developer's yes,
   `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
   with one line on what this session works on as body. Record the thread's link in the
@@ -166,8 +173,14 @@ Then:
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
-  session on this repository and branch. Then find that thread with
-  `read threads?q=<words>`, join it as above and record it. If Chief answers that it
+  session on this repository and branch. When Chief answers that the idea overlaps an
+  existing thread and opened nothing, tell the developer and offer to join that thread
+  instead; ask Chief again saying the work is separate only on their word. Then find the
+  new thread with `read threads?q=<words>`, join it as above and record it.
+
+**Join before code.** The kit's pre-edit hook (Claude Code, Codex, Cursor and
+Antigravity) refuses code edits until the work file says `joined: yes` or `scale: small`.
+When an edit is refused for that, do step 1 (or mark a small fix), then edit again. If Chief answers that it
   can only start a thread with delivery, do not ask it to start delivery: offer a
   claim note instead, as in the fallback below.
 

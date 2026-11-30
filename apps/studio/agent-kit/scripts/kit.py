@@ -6,9 +6,13 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   `hamster-oss` Claude Code plugin marketplace and installs the `hamster-oss` plugin
   (the skill and its hooks), or updates both when they are already there.
 - `install --client codex` points `current` at this kit, copies the skill to
-  `~/.agents/skills/hamster-oss` and merges the three hooks into `~/.codex/hooks.json`,
+  `~/.agents/skills/hamster-oss` and merges the four hooks into `~/.codex/hooks.json`,
   replacing earlier kit hooks and leaving the person's own hooks alone.
-- Both also point Git at the kit's credential helper for the instance's Git address only
+- `install --client cursor` copies the skill to `~/.cursor/skills/hamster-oss` and merges the
+  kit's hooks (session start, pre-edit gate, stop) into `~/.cursor/hooks.json`.
+- `install --client antigravity` copies the skill to `~/.gemini/antigravity/skills/hamster-oss`
+  and adds the kit's hook entry to `~/.gemini/config/hooks.json`.
+- Every client also points Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
   the browser (git_credential.py).
 - `uninstall` reverses that for the client; when no client keeps the kit, it also revokes
@@ -143,7 +147,64 @@ def _codex_install(active, home):
     same = before.get("hooks") == written["hooks"]
     return {"skill": str(skill), "hooks": str(path),
             "next": "Ask the person to start a new Codex session; the hooks stay approved." if same
-            else "Ask the person to approve the three Hamster OSS hooks in /hooks in Codex."}
+            else "Ask the person to approve the four Hamster OSS hooks in /hooks in Codex."}
+
+
+# Clients whose hooks are one JSON file the kit merges into (Cursor, Antigravity):
+# client -> (skill folder, hooks file, template in the kit).
+def _file_client(client, home):
+    home = Path(home)
+    if client == "cursor":
+        return (home / ".cursor" / "skills" / PLUGIN, home / ".cursor" / "hooks.json",
+                "cursor/hooks.json")
+    return (home / ".gemini" / "antigravity" / "skills" / PLUGIN,
+            home / ".gemini" / "config" / "hooks.json", "antigravity/hooks.json")
+
+
+def _without_file_kit_hooks(client, config):
+    """The Cursor or Antigravity hooks config with the kit's hooks removed."""
+    if client == "antigravity":
+        return {k: v for k, v in config.items() if MARK not in json.dumps(v)}
+    events = dict(config.get("hooks") or {})
+    for event, entries in list(events.items()):
+        kept = [e for e in entries or [] if MARK not in str(e.get("command", ""))]
+        if kept:
+            events[event] = kept
+        else:
+            events.pop(event)
+    return {"version": config.get("version", 1), **config, "hooks": events}
+
+
+def _file_install(client, active, home):
+    skill, path, template = _file_client(client, home)
+    if skill.exists() or skill.is_symlink():
+        shutil.rmtree(skill) if skill.is_dir() and not skill.is_symlink() else skill.unlink()
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(active / "skills" / PLUGIN, skill)
+    script = json.dumps(str(active / "scripts" / "hooks.py"))[1:-1]
+    ours = json.loads((active / template).read_text().replace(HOOKS_PY, script))
+    config = _without_file_kit_hooks(client, hooks._load_json(path))
+    if client == "antigravity":
+        written = {**config, **ours}
+    else:
+        events = dict(config["hooks"])
+        for event, entries in ours["hooks"].items():
+            events[event] = list(events.get(event) or []) + entries
+        written = {**config, "hooks": events}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hooks._write_json(path, written)
+    label = hooks.client_label(client)
+    return {"skill": str(skill), "hooks": str(path),
+            "next": f"Ask the person to start a new {label} session, so the hooks load."}
+
+
+def _file_uninstall(client, home):
+    skill, path, _ = _file_client(client, home)
+    if skill.is_dir():
+        shutil.rmtree(skill)
+    if path.is_file():
+        hooks._write_json(path, _without_file_kit_hooks(client, hooks._load_json(path)))
+    return {"skill": "removed", "hooks": str(path)}
 
 
 def _claude_install(active):
@@ -185,7 +246,12 @@ def _git_install(active, root):
 def install(client, home, now, cwd=None):
     root, manifest = _kit()
     active = _active(root, home)
-    result = (_claude_install(active) if client == "claude" else _codex_install(active, home))
+    if client == "claude":
+        result = _claude_install(active)
+    elif client in ("cursor", "antigravity"):
+        result = _file_install(client, active, home)
+    else:
+        result = _codex_install(active, home)
     if result.get("ok", True):
         url = _register(root, home, manifest["version"], client)
         git = _git_install(active, root)
@@ -200,6 +266,8 @@ def uninstall(client, home, now, cwd=None):
         steps = [_run("claude", "plugin", "uninstall", f"{PLUGIN}@{MARKETPLACE}"),
                  _run("claude", "plugin", "marketplace", "remove", MARKETPLACE)]
         result = {"steps": steps}
+    elif client in ("cursor", "antigravity"):
+        result = _file_uninstall(client, home)
     else:
         skill = _codex_skill(home)
         if skill.is_dir():
@@ -240,6 +308,10 @@ def _client_check(client, home):
     if client == "claude":
         listed = _run("claude", "plugin", "list")
         return {"plugin": f"{PLUGIN}@{MARKETPLACE}" in listed.get("output", "")}
+    if client in ("cursor", "antigravity"):
+        skill, path, _ = _file_client(client, home)
+        return {"skill": (skill / "SKILL.md").is_file(),
+                "hooks": json.dumps(hooks._load_json(path)).count(MARK)}
     config = hooks._load_json(_codex_home(home) / "hooks.json")
     commands = [h.get("command", "") for groups in (config.get("hooks") or {}).values()
                 for g in groups or [] for h in g.get("hooks") or []]

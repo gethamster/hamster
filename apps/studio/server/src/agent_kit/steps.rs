@@ -1,4 +1,4 @@
-//! `read agent-kit[?client=claude-code|codex|grok-bot]`: the manifest plus the steps a person's
+//! `read agent-kit[?client=claude-code|codex|cursor|antigravity|grok-bot]`: the manifest plus the steps a person's
 //! own agent runs to install, update, remove and check the kit for one client. The steps live
 //! here, on the instance that serves the kit, so they always describe the kit this instance
 //! serves; the account MCP only decides when to offer them.
@@ -23,10 +23,12 @@ pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
     let kit = super::kit(state);
     let client = match args["client"].as_str().map(str::trim) {
         None | Some("") => None,
-        Some(client @ ("claude-code" | "codex" | GROK_BOT)) => Some(client),
+        Some(client @ ("claude-code" | "codex" | "cursor" | "antigravity" | GROK_BOT)) => {
+            Some(client)
+        }
         Some(_) => {
             return Err(AppError::Invalid(
-                "Use client claude-code, codex or grok-bot, as in read agent-kit?client=claude-code.".into(),
+                "Use client claude-code, codex, cursor, antigravity or grok-bot, as in read agent-kit?client=claude-code.".into(),
             ));
         }
     };
@@ -43,6 +45,8 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
         None => json!({
             "claude-code": client_steps(kit, "claude-code"),
             "codex": client_steps(kit, "codex"),
+            "cursor": client_steps(kit, "cursor"),
+            "antigravity": client_steps(kit, "antigravity"),
         }),
     };
     out["client"] = json!(client);
@@ -65,10 +69,16 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
 
 /// `claude-code` → (the hooks' `--client`, the label, the version command, the minimum key).
 fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'static str) {
-    if client == "codex" {
-        ("codex", "Codex", "codex --version", "codex")
-    } else {
-        ("claude", "Claude Code", "claude --version", "claudeCode")
+    match client {
+        "codex" => ("codex", "Codex", "codex --version", "codex"),
+        "cursor" => ("cursor", "Cursor", "cursor --version", "cursor"),
+        "antigravity" => (
+            "antigravity",
+            "Antigravity",
+            "antigravity --version",
+            "antigravity",
+        ),
+        _ => ("claude", "Claude Code", "claude --version", "claudeCode"),
     }
 }
 
@@ -92,12 +102,17 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         sha = kit.sha256,
     );
     let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
-    let writes = if flag == "codex" {
-        format!(
-            "{HOME}, ~/.agents/skills/hamster-oss and the three Hamster OSS hooks in ~/.codex/hooks.json"
-        )
-    } else {
-        format!("{HOME} and the Claude Code plugin hamster-oss")
+    let writes = match flag {
+        "codex" => format!(
+            "{HOME}, ~/.agents/skills/hamster-oss and the four Hamster OSS hooks in ~/.codex/hooks.json"
+        ),
+        "cursor" => format!(
+            "{HOME}, ~/.cursor/skills/hamster-oss and the three Hamster OSS hooks in ~/.cursor/hooks.json"
+        ),
+        "antigravity" => format!(
+            "{HOME}, ~/.gemini/antigravity/skills/hamster-oss and the Hamster OSS hooks in ~/.gemini/config/hooks.json"
+        ),
+        _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
     let origin = &kit.instance.origin;
     let writes = format!(
@@ -107,18 +122,32 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         format!(
             "When `codex mcp list` has no server with {mcp_url}, run `codex mcp add {server} --url {mcp_url}` and then `codex mcp login {server}`; the person signs in in the browser."
         )
+    } else if flag == "cursor" {
+        format!(
+            "When ~/.cursor/mcp.json has no server with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Cursor's MCP settings."
+        )
+    } else if flag == "antigravity" {
+        format!(
+            "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/antigravity/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"serverUrl\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity."
+        )
     } else {
         format!(
             "When `claude mcp list` has no server with {mcp_url}, run `claude mcp add --scope user --transport http {server} {mcp_url}`; the person then signs in from /mcp in Claude Code."
         )
     };
-    let session = if flag == "codex" {
+    let session = if flag == "cursor" || flag == "antigravity" {
+        "Ask the person to open a new agent chat in a checkout of one of the project's repositories and ask: Read my Hamster instance root and tell me how many teammate messages wait."
+    } else if flag == "codex" {
         "codex exec \"Read my Hamster instance root and tell me how many teammate messages wait.\""
     } else {
         "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\" --allowedTools 'mcp__<server name>__read'"
     };
     let restart = if flag == "codex" {
-        "Ask the person to start a new Codex session and approve the three Hamster OSS hooks in /hooks once."
+        "Ask the person to start a new Codex session and approve the four Hamster OSS hooks in /hooks once."
+    } else if flag == "cursor" {
+        "Ask the person to restart Cursor, so its hooks and the skill load."
+    } else if flag == "antigravity" {
+        "Ask the person to restart Antigravity, so its hooks and the skill load."
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
@@ -183,7 +212,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
             )),
             step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
-                "Removes the skill and the three hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
+                "Removes the skill and the kit's hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
             )),
         ],
         "doctor": [

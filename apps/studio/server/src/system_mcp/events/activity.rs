@@ -656,16 +656,20 @@ mod postgres {
             .iter()
             .map(|e| e["summary"].as_str().unwrap())
             .collect();
-        // Bob's join is told with his first action, the message (`quiet`).
-        assert_eq!(lines, ["Bob messaged Ana", "Ana replied to Bob"], "{seen}");
+        // Bob's join is told at once, as its own line (decision 144ffc24, rule 7).
         assert_eq!(
-            seen["conversation"][0]["joined"],
-            "Joined from a local session on oss-system bob/retries",
+            lines,
+            [
+                "Bob joined from a local session on oss-system bob/retries",
+                "Bob messaged Ana",
+                "Ana replied to Bob"
+            ],
             "{seen}"
         );
-        assert_eq!(seen["conversation"][0]["level"], "full", "{seen}");
+        assert_eq!(seen["conversation"][0]["level"], "system", "{seen}");
+        assert_eq!(seen["conversation"][1]["level"], "full", "{seen}");
         assert_eq!(
-            seen["conversation"][0]["body"], "Why retry twice, not three times?",
+            seen["conversation"][1]["body"], "Why retry twice, not three times?",
             "{seen}"
         );
         assert_eq!(
@@ -675,7 +679,7 @@ mod postgres {
         let thread_read = run(&state, &cara, "team.get", json!({"threadId": thread})).await;
         assert_eq!(
             thread_read["conversation"].as_array().unwrap().len(),
-            2,
+            3,
             "{thread_read}"
         );
 

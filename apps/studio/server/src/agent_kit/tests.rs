@@ -24,7 +24,7 @@ fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 fn embedded_files_are_the_kit_folder() {
     let root = kit_dir();
     let mut found = Vec::new();
-    for part in ["skills", "claude", "codex"] {
+    for part in ["skills", "claude", "codex", "cursor", "antigravity"] {
         walk(&root.join(part), &mut found);
     }
     let mut names: Vec<String> = found
@@ -128,7 +128,10 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         served["bundle"],
         json!({"url": format!("https://acme.tryhamster.dev/agent-kit/{}/agent-kit.tar.gz", kit.version), "sha256": kit.sha256, "bytes": kit.bundle.len()})
     );
-    assert_eq!(served["clients"], json!(["claude-code", "codex"]));
+    assert_eq!(
+        served["clients"],
+        json!(["claude-code", "codex", "cursor", "antigravity"])
+    );
     assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
 }

@@ -2271,6 +2271,36 @@ pub(crate) async fn delegate(
         ),
         None => None,
     };
+    // Before a new thread opens, a strong overlap pauses the call (decision 144ffc24, rule 4):
+    // nothing is created, and the receipt names the existing thread to join. Chief calls again
+    // with `separate: true` only when the member confirms the work is separate. A replay of an
+    // ask that already started its thread, and new work for a Closed thread, are not paused.
+    let separate = args["separate"].as_bool().unwrap_or(false);
+    if !separate
+        && follows_from.is_none()
+        && let (Some(project), Some(conversation)) = (context.project_id, context.conversation_id)
+        && started_by(&state.pool, context.organization_id, conversation)
+            .await?
+            .is_empty()
+    {
+        let idea = [args["title"].as_str(), args["message"].as_str()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let found = crate::workspace::overlap::check(
+            state,
+            context.actor_id,
+            context.organization_id,
+            project,
+            &idea,
+            None,
+        )
+        .await;
+        if let Some(paused) = crate::workspace::overlap::paused_receipt(&found) {
+            return Ok(paused);
+        }
+    }
     let mut receipt = delegate_thread(state, context, args).await?;
     if let (Some(from), Some(thread)) = (
         follows_from,
@@ -2300,6 +2330,20 @@ pub(crate) async fn delegate(
             Ok(_) => crate::workspace::lifecycle::follows_from(state, creator, thread).await?,
             Err(error) => json!({"recorded": false, "reason": error.to_string()}),
         };
+    }
+    // The overlap check (decision 144ffc24): the receipt names other threads on the same idea,
+    // and both threads record a first-found overlap so their owners hear of it.
+    if let Some(thread) = receipt["threadId"]
+        .as_str()
+        .and_then(|t| t.parse::<Uuid>().ok())
+    {
+        receipt["overlap"] = crate::workspace::overlap::check_thread(
+            state,
+            context.actor_id,
+            context.organization_id,
+            thread,
+        )
+        .await;
     }
     Ok(receipt)
 }
