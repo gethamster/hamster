@@ -1321,6 +1321,17 @@
           }
         },
         {
+          "id": "E49",
+          "label": "See which thread a decision came from, and open it",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "open-the-thread-it-came-from"
+          }
+        },
+        {
           "id": "E10",
           "label": "Ask a teammate on the idea’s thread",
           "actor": "teammate",

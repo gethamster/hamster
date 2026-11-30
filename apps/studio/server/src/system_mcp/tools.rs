@@ -2090,6 +2090,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "proposedBy",
             "discussion",
             "waitingOn",
+            "threads",
         ],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],

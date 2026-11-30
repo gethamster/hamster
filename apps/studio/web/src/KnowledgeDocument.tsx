@@ -28,6 +28,9 @@ import { TermAnchors } from "./TermAnchors";
 import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
 
 type View = "document" | "activity" | "people" | "links" | "versions";
+/** The threads the document came from; a server without the list names only its one thread. */
+const documentThreadList = (view: DocumentView): NonNullable<DocumentView["threads"]> =>
+  view.threads ?? (view.thread ? [{ threadId: view.thread.id, title: view.thread.title, role: "proposed" }] : []);
 /** Small muted text under the document: notes, rationales, the empty Links line. */
 const meta = "text-xs text-muted-foreground wrap-anywhere";
 export function KnowledgeDocument({ view, projectId, orgId, currentUserId, currentThreadId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true, closable = true }: {
@@ -90,7 +93,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
-      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} thread={view.thread && view.thread.id !== currentThreadId ? view.thread : null} />
+      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} threads={documentThreadList(view).filter(thread => thread.threadId !== currentThreadId)} />
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
