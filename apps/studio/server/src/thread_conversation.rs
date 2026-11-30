@@ -1337,7 +1337,8 @@ pub fn summary(entry: &Value) -> String {
             Some(title) => format!(
                 "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
             ),
-            None => "This thread overlaps a private thread: the people on both threads were told".to_owned(),
+            None => "This thread overlaps a private thread: the people on both threads were told"
+                .to_owned(),
         },
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
@@ -1626,7 +1627,12 @@ mod tests {
             "The thread went idle: it has had no activity for 24 hours"
         );
         assert_eq!(
-            line("overlap", json!(null), json!([]), json!({"title": "Slack decision cards show the thread"})),
+            line(
+                "overlap",
+                json!(null),
+                json!([]),
+                json!({"title": "Slack decision cards show the thread"})
+            ),
             "This thread overlaps “Slack decision cards show the thread”: the people on both threads were told, so they can work together or drop one"
         );
         assert_eq!(

@@ -214,7 +214,12 @@ pub(crate) fn answer(answers: &crate::chat::ambient::decide::Answers, index: usi
 
 /// One line saying why a candidate overlaps.
 pub(crate) fn why(matched: MatchedBy, p: Option<f64>, shared: &[String]) -> String {
-    let words = shared.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    let words = shared
+        .iter()
+        .take(6)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     match (matched, p) {
         (MatchedBy::Meaning, Some(p)) => format!(
             "The decision model judged it the same work ({:.0}% sure); shared words: {words}.",
@@ -399,7 +404,13 @@ pub(crate) fn paused_receipt(found: &Found) -> Option<Value> {
         "overlap": found.json(),
         "note": "No thread was opened: this work overlaps a thread that exists. Tell the member who is on it and its state, and offer to join it. Call again with separate true only when the member confirms the work is separate.",
     });
-    if let Some(notice) = notice(&found.overlaps.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()) {
+    if let Some(notice) = notice(
+        &found
+            .overlaps
+            .iter()
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>(),
+    ) {
         receipt["notice"] = json!(notice);
     }
     Some(receipt)
@@ -809,7 +820,10 @@ mod tests {
     #[test]
     fn a_state_reads_in_plain_words() {
         assert_eq!(state_label(None, Some("done"), 1), "Done");
-        assert_eq!(state_label(Some("running"), None, 0), "in progress in a delivery sandbox");
+        assert_eq!(
+            state_label(Some("running"), None, 0),
+            "in progress in a delivery sandbox"
+        );
         assert_eq!(state_label(None, None, 1), "in progress in a local session");
         assert_eq!(state_label(None, None, 0), "open");
     }

@@ -487,7 +487,10 @@ pub(super) static ROUTES: [Route; 145] = [
     Route {
         verb: Verb::Search,
         body: Body::Required("idea"),
-        ..base(&[Seg::Lit("threads"), Seg::Lit("overlaps")], "threads.overlaps")
+        ..base(
+            &[Seg::Lit("threads"), Seg::Lit("overlaps")],
+            "threads.overlaps",
+        )
     },
     // Joining a thread record from a local session: lists the member and records what the
     // session works on. It needs only read on the thread and grants nothing.
