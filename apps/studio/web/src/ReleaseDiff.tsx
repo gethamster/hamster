@@ -31,7 +31,7 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
   return <div className="@container/diff min-w-0">
     {picker && <Popover open={picking} onOpenChange={setPicking}>
       <PopoverTrigger aria-label={`Changed files: ${picker.path}, ${position}`} render={<Button variant="outline" size="sm" className="mb-2 h-auto w-full justify-between gap-2.5 py-1.5 font-normal @3xl/diff:hidden" />}>
-        <span className="min-w-0 truncate" title={picker.path}><span className="font-medium">{picker.path.slice(folder.length)}</span> <span className="text-muted-foreground">{folder}</span></span>
+        <span className="flex min-w-0 items-baseline gap-1.5" title={picker.path}><span className="max-w-full shrink-0 text-left font-medium whitespace-normal wrap-anywhere">{picker.path.slice(folder.length)}</span><span className="min-w-0 truncate text-muted-foreground">{folder}</span></span>
         <span className="flex shrink-0 items-center gap-2.5 text-muted-foreground tabular-nums">+{picker.additions} −{picker.deletions}<span>{position}</span><ChevronsUpDown size={14} aria-hidden="true" /></span>
       </PopoverTrigger>
       <PopoverContent align="start" className="max-h-(--available-height) w-(--anchor-width) p-0">
