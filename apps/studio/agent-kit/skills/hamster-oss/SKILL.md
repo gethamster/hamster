@@ -353,10 +353,10 @@ lists documents in `published`, put each on the thread with
      basic self-contained HTML surface mockup captured to PNG); wired or interactive UI
      changes validate against the running stack.
    - **Backend or non-UI changes:**
-     - *Pure logic, docs, comments, or internal refactors:* targeted unit or integration
-       tests are enough. Put the exact command and pass summary (plus a small
-       before→after snippet if an output or contract changed) in the change description
-       or a change comment (`create changes/<changeId>/comments?key=<key>`).
+     - *Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
+       prompts):* targeted unit or integration tests are enough. Put the exact command and
+       pass summary (plus a small before→after snippet if an output or contract changed) in
+       the change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
      - *Crosses a runtime boundary* (DB/migrations, auth/permissions, HTTP/MCP routes,
        Slack/webhooks, background jobs/sync): live-validate against the running local
        stack and show the observed live effect — a downstream surface screenshot if
@@ -367,6 +367,18 @@ lists documents in `published`, put each on the thread with
        or message-format changes (such as Slack thread replies, parent cards, or MCP client
        cards) without booting the full stack, but it complements — and never replaces — a
        live check across a runtime boundary or requested proof from a real external client.
+   - **Skill, agent-instruction, or onboarding-prompt changes** (`SKILL.md`,
+     `references/*.md`, agent prompts, or agent-facing MCP/onboarding guides such as
+     `start.md`, `connect.signIn`, or ontology/tool guidance): **run a before-and-after
+     multi-agent behavioral eval**. String or unit tests alone only prove the prompt text
+     changed, not that agents behave better. Run the target scenario against the base
+     (**before**) instructions and the branch (**after**) instructions across multiple
+     real agents/models (for example Gemini, Claude, Codex) to confirm the intended
+     behavioral improvement and no regressions. Attach the before/after eval summary and
+     transcripts/excerpts to the thread and change description (or a change comment) before
+     raising the change — even if a text edit shows no behavioral delta, record what the
+     eval showed. If running multiple agents is blocked in the environment, state
+     explicitly which agents ran, which were blocked, and why.
    - **Never screenshot test runner output.** Keep test output as text. If a live check
      is blocked (missing credentials or an unavailable external service), state
      explicitly what was not live-checked and why instead of substituting unit-test

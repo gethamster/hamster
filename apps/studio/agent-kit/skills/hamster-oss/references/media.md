@@ -140,10 +140,11 @@ session (`media: no`, or nothing was shared yet), create the items directly with
 
 ### 2. Backend and non-UI changes
 
-- **Pure logic, docs, comments, or internal refactors:** targeted unit/integration tests
-  are enough. Put the exact command and pass summary (plus a small before→after snippet if
-  an output or contract changed) in the change description or a change comment
-  (`create changes/<changeId>/comments?key=<key>`). No terminal screenshots.
+- **Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
+  prompts):** targeted unit/integration tests are enough. Put the exact command and pass
+  summary (plus a small before→after snippet if an output or contract changed) in the
+  change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
+  No terminal screenshots.
 - **Crosses a runtime boundary** (DB/migrations, auth/permissions, HTTP/MCP routes,
   Slack/webhooks, background jobs/sync): **live-validate** against the running local stack
   and show the **observed live effect** — attach a downstream surface screenshot if
@@ -155,6 +156,27 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   visually (such as Slack cards/threads or MCP client cards), you can also attach a
   [lightweight HTML surface mockup](#lightweight-html-surface-mockups) captured to PNG to
   illustrate the before/after layout alongside — never in place of — the live check.
+
+### 3. Skill, agent-instruction, and onboarding-prompt changes
+
+Any change to a skill (`SKILL.md`, `references/*.md`), agent prompt, or agent-facing
+MCP/onboarding guide (`start.md`, `connect.signIn`, ontology/tool guidance) **must undergo
+a before-and-after multi-agent behavioral eval** as its verification:
+
+- **Unit or string tests are not enough:** they only prove the prompt text changed, not
+  that agents behave better.
+- **Run before vs. after across multiple real agents/models:** run the target scenario
+  against the base (**before**) instructions and the branch (**after**) instructions across
+  at least two real agents/models (for example Gemini, Claude, Codex) to confirm the
+  intended behavioral improvement and check for regressions.
+- **Attach the eval evidence before raising:** put the before/after behavioral eval summary
+  and key transcripts/excerpts on the thread (as a comment, or a
+  [Result note](notes.md#result) for full transcripts) and in the change description (or a
+  change comment). Even when a wording edit shows no observable behavioral difference,
+  record what the eval showed rather than treating it as "nothing to show".
+- **When multiple agents are blocked:** if the environment blocks running multiple agents,
+  state explicitly which agents ran, which were blocked, and why in the change description
+  ("Not checked here: …") or a change comment.
 
 ### Guardrails
 

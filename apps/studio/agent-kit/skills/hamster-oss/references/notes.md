@@ -135,13 +135,13 @@ that document. A revision is the session's proposal for the work, as a new propo
 Optional, at close-out, after the change is raised on the thread: the change on the
 thread already shows what came of the work.
 
-For a heavy run (a migration over real data, a load or metering run, or a long
-multi-step live check), publish a Result note on the thread with a short summary on top
-and the scrubbed output in a fenced block (no tokens, keys or customer data). Shorter
-checks — unit/integration commands and pass summaries, or a compact before→after
-response, DB state/query plan, or event payload — stay in the change description or a
-change comment (`changes/<changeId>/comments`). Never screenshot test runner output,
-never upload a `.txt` file as media, and never commit logs to the branch.
+For a heavy run (a migration over real data, a load or metering run, a multi-agent
+behavioral eval transcript, or a long multi-step live check), publish a Result note on the
+thread with a short summary on top and the scrubbed output in a fenced block (no tokens,
+keys or customer data). Shorter checks — unit/integration commands and pass summaries, or a
+compact before→after response, DB state/query plan, or event payload — stay in the change
+description or a change comment (`changes/<changeId>/comments`). Never screenshot test
+runner output, never upload a `.txt` file as media, and never commit logs to the branch.
 
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
