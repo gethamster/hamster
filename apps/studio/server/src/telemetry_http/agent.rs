@@ -1,16 +1,52 @@
-use super::{export_inference, export_system};
+use super::{export_inference, export_system, unpack_spans};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Agent and tool spans use the same signed identity as native inference.
+/// Accepts either a single span object (level 1+) or `{"spans": [...]}` (level 26+).
 pub(crate) fn native_agent(
-    context: &crate::intelligence::ExecutionContext,
+    context: &crate::intelligence::TelemetryScope,
+    session: &str,
+    binding: Option<Uuid>,
+    delivery: bool,
+    payload: Value,
+) -> crate::error::AppResult<()> {
+    use crate::error::AppError;
+    let spans = unpack_spans(payload)?;
+    let mut inference_spans = Vec::new();
+    let mut system_spans = Vec::new();
+    for span in spans {
+        let (safe, inference) = sanitize_agent_span(context, session, binding, delivery, span)?;
+        if inference {
+            inference_spans.push(safe);
+        } else {
+            system_spans.push(safe);
+        }
+    }
+    let envelope = |spans: Vec<Value>| {
+        json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":spans}]}]})
+    };
+    if !inference_spans.is_empty() && !export_inference(envelope(inference_spans)) {
+        return Err(AppError::Unavailable(
+            "Agent telemetry export is unavailable.".into(),
+        ));
+    }
+    if !system_spans.is_empty() && !export_system(envelope(system_spans)) {
+        return Err(AppError::Unavailable(
+            "Agent telemetry export is unavailable.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_agent_span(
+    context: &crate::intelligence::TelemetryScope,
     session: &str,
     binding: Option<Uuid>,
     delivery: bool,
     span: Value,
-) -> crate::error::AppResult<()> {
+) -> crate::error::AppResult<(Value, bool)> {
     use crate::error::AppError;
     let name = span["name"]
         .as_str()
@@ -244,16 +280,5 @@ pub(crate) fn native_agent(
     if hex("parentSpanId", 16) {
         safe["parentSpanId"] = span["parentSpanId"].clone();
     }
-    let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":[safe]}]}]});
-    let accepted = if inference {
-        export_inference(body)
-    } else {
-        export_system(body)
-    };
-    if !accepted {
-        return Err(AppError::Unavailable(
-            "Agent telemetry export is unavailable.".into(),
-        ));
-    }
-    Ok(())
+    Ok((safe, inference))
 }

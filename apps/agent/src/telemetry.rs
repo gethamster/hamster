@@ -83,4 +83,5 @@ pub fn integration() -> adam::Export {
 
 pub(crate) mod inference;
 
+mod batch;
 mod callback;

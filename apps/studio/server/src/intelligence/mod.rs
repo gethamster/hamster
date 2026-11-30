@@ -624,6 +624,77 @@ async fn native_operation(
     result
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TelemetryScope {
+    pub organization_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub conversation_id: Option<Uuid>,
+}
+
+/// Minimal authenticated scope for metadata-only native telemetry callbacks.
+/// Skips `operation_guard` (dedicated PG advisory lock), `sources::revalidate`,
+/// `browser_context`, `chat_audience`, and `team_work::scope` because telemetry
+/// neither reads nor mutates domain records.
+async fn native_telemetry_scope(
+    state: &AppState,
+    claims: &Claims,
+    runtime: bool,
+    binding: Option<Uuid>,
+) -> AppResult<TelemetryScope> {
+    let id = claims.conversation_id;
+    let root = claims
+        .root_session_id
+        .as_deref()
+        .unwrap_or(&claims.session_id);
+    if claims.specialist.is_some()
+        || claims.session_id != root
+        || claims.parent_session_id.is_some()
+        || claims.parent_call_id.is_some()
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = claims.external_grant_id {
+        let grant = crate::agent_access::conversation_grant(
+            state,
+            grant_id,
+            claims.organization_id,
+            id,
+        )
+        .await?;
+        if grant.actor_id != claims.actor_id || grant.org_id != claims.organization_id {
+            return Err(AppError::Forbidden);
+        }
+    }
+    let current = || {
+        sqlx::query(
+            "SELECT project_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'",
+        )
+        .bind(id)
+        .bind(claims.organization_id)
+        .bind(root)
+        .bind(runtime)
+    };
+    let mut row = current().fetch_optional(&state.pool).await?;
+    if row.is_none()
+        && let Some(binding) = binding
+        && crate::integrations::conversations::transcripts::adopt_resumed_session(
+            &state.pool,
+            id,
+            root,
+            binding,
+        )
+        .await?
+    {
+        row = current().fetch_optional(&state.pool).await?;
+    }
+    let row = row.ok_or(AppError::Forbidden)?;
+    Ok(TelemetryScope {
+        organization_id: claims.organization_id,
+        project_id: row.get("project_id"),
+        conversation_id: Some(id),
+    })
+}
+
 async fn native_operation_inner(
     state: AppState,
     id: Uuid,
@@ -635,6 +706,41 @@ async fn native_operation_inner(
     if minion.is_some() && !minion_permits(&input.capability, crate::team_work::preview::offered())
     {
         return Err(AppError::Forbidden);
+    }
+    let runtime = minion.is_some()
+        && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
+    if input.capability == "telemetry.agent" {
+        let scope = native_telemetry_scope(
+            &state,
+            &claims,
+            runtime,
+            minion.as_ref().map(|binding| binding.id),
+        )
+        .await?;
+        crate::telemetry_http::native_agent(
+            &scope,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            minion.is_some(),
+            input.arguments,
+        )?;
+        return Ok(Json(serde_json::json!({"accepted":true})));
+    }
+    if input.capability == "telemetry.inference" {
+        let scope = native_telemetry_scope(
+            &state,
+            &claims,
+            runtime,
+            minion.as_ref().map(|binding| binding.id),
+        )
+        .await?;
+        crate::telemetry_http::native_inference(
+            &scope,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            input.arguments,
+        )?;
+        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),
@@ -670,8 +776,6 @@ async fn native_operation_inner(
     } else {
         state
     };
-    let runtime = minion.is_some()
-        && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
     let mut context = native_context(
         &state,
         &claims,
@@ -686,31 +790,6 @@ async fn native_operation_inner(
         return Ok(Json(
             crate::provider_models::native(&state, &context, &input.arguments).await?,
         ));
-    }
-    if input.capability == "telemetry.agent" {
-        crate::telemetry_http::native_agent(
-            &context,
-            &claims.session_id,
-            crate::team_work::minion::requested_binding(&headers)?,
-            minion.is_some(),
-            input.arguments,
-        )?;
-        if let Some(guard) = guard {
-            guard.commit().await?;
-        }
-        return Ok(Json(serde_json::json!({"accepted":true})));
-    }
-    if input.capability == "telemetry.inference" {
-        crate::telemetry_http::native_inference(
-            &context,
-            &claims.session_id,
-            crate::team_work::minion::requested_binding(&headers)?,
-            input.arguments,
-        )?;
-        if let Some(guard) = guard {
-            guard.commit().await?;
-        }
-        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     if matches!(
         input.capability.as_str(),
