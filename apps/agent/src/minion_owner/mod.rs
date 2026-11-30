@@ -1959,8 +1959,16 @@ impl Owner {
         *count >= 3 && now.duration_since(*since) >= STARTUP_WINDOW
     }
 
-    /// The thread's Settings > Delivery, as Studio last handed it over.
+    /// The thread's Settings > Delivery, as Studio last handed it over. Chief's team
+    /// workspace is shared by every teammate and never runs Docker: Docker is off there,
+    /// so its docker command says so and the owner never moves it to Docker.
     pub(super) fn delivery_for(&self, key: &str) -> size::Delivery {
+        if key.starts_with("workspace:") {
+            return size::Delivery {
+                docker: size::DockerMode::Off,
+                ..size::Delivery::default()
+            };
+        }
         self.delivery.get(key).copied().unwrap_or_default()
     }
 
@@ -2278,9 +2286,8 @@ impl Owner {
                 .await?;
         }
         steps.mark("code_checkpoint");
-        if binding.thread_id().is_some() {
-            self.place_docker_gate(key, &authority, name, id).await?;
-        }
+        // Every sandbox learns what docker does there; Chief's workspace hears "off".
+        self.place_docker_gate(key, &authority, name, id).await?;
         steps.mark("docker_gate");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
