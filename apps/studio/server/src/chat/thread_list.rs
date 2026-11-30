@@ -2766,7 +2766,7 @@ pub(crate) async fn claim_stop_note(pool: &PgPool, install: Uuid, user: &str) ->
 }
 
 /// The list parent `dead_ts` is gone. Posts the thread's current title as a new parent
-/// and returns its ts. `None` when this message was not a list parent.
+/// and returns its ts. Returns `None` for an unknown parent, a stopped channel, or a missing thread.
 pub(crate) async fn reopen_parent(
     state: &AppState,
     install: &super::Install,
@@ -3918,6 +3918,7 @@ pub(super) mod tests {
             assert_eq!(stored.channel_id, "CSHARED");
             assert_eq!(stored.parent_ts, "7.1");
             assert_eq!(stored.parent_body_hash, "old");
+            // A real replacement parent belongs in a channel with a linked reader of the thread.
             let (reader, _) =
                 super::super::worker::tests::linked_member(&pool, org, install_id, "UREADER").await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
