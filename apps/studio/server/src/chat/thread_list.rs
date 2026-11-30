@@ -3610,7 +3610,7 @@ pub(super) mod tests {
         // SAFETY: ignored test owns the process; env is set before other threads read it.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
         studio_db::test_util::isolated("slack_thread_list_audience", |pool| async move {
-            let (_org, install_id) = super::super::worker::tests::install(&pool).await?;
+            let (org, install_id) = super::super::worker::tests::install(&pool).await?;
             let state = test_state(pool.clone()).await;
             let install = Install {
                 id: install_id,
@@ -3912,6 +3912,16 @@ pub(super) mod tests {
             calls.lock().unwrap().clear();
             show_in_list(&state, &install, "CSHARED", public, None, "Checkout",
                 "building", thread_link, &visible, &held_event).await?;
+            let creator = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reader')")
+                .bind(creator).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'thread',$3)")
+                .bind(public).bind(org).bind(creator).execute(&pool).await?;
+            sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Checkout','Fixture')")
+                .bind(public).execute(&pool).await?;
+            upsert_row(&pool, install_id, public, "CREAD", "7.1", "old").await?;
+            assert!(reopen_parent(&state, &install, "CREAD", "7.1").await?.is_some());
+            calls.lock().unwrap().clear();
             upsert_row(&pool, install_id, public, "CSHARED", "7.1", "old").await?;
             assert!(reopen_parent(&state, &install, "CSHARED", "7.1").await?.is_none());
             let (notice, _) = channel_notice(&state, &install, Some("CSHARED")).await?;
