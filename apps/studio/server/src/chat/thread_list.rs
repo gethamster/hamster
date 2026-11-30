@@ -248,14 +248,6 @@ pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
     format!("{}/#thread={thread_id}", origin.trim_end_matches('/'))
 }
 
-fn thread_url(state: &AppState, thread_id: Uuid) -> String {
-    thread_url_for_origin(&super::public_origin(state), thread_id)
-}
-
-fn first_name(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
-}
-
 /// Escapes text for Slack mrkdwn without breaking intentional `<url|label>` links added by callers.
 pub(crate) fn mrkdwn_escape_text(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -298,62 +290,19 @@ fn mrkdwn_link_label(text: &str) -> String {
     mrkdwn_escape_text(&collapsed).replace('|', "¦")
 }
 
-/// Compact live status line for line 2 of the channel root card.
-pub(crate) fn parent_status_line(phase: &str, meta: &ParentMeta) -> String {
-    let change = meta.change.as_deref();
-    let state = meta.state.as_deref();
-    let waiting_on = meta
-        .waiting_on
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-    let status = if meta.closed || phase == "closed" {
-        "Closed"
-    } else if phase == "released" || change == Some("merged") {
-        "Done"
-    } else if waiting_on.is_some() || change == Some("question") {
-        "Paused"
-    } else if change == Some("blocked") || state == Some("blocked") {
-        "Blocked"
-    } else if change == Some("failed") || state == Some("failed") {
-        "Failed"
-    } else if change == Some("stopped") || state == Some("stopped") {
-        "Stopped"
-    } else if change == Some("completed") || state == Some("completed") {
-        "Done"
-    } else if change == Some("held") {
-        "Held"
-    } else if change == Some("submitted") {
-        "In review"
-    } else if change == Some("available") {
-        "Change ready"
-    } else {
-        "Working"
-    };
-
-    let mut parts = vec![status.to_owned()];
-    if status == "Paused"
-        && let Some(waiting) = waiting_on
-    {
-        parts.push(format!("Waiting on {}", mrkdwn_escape_text(waiting)));
-    }
-    if let Some(starter) = meta
-        .starter
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        let display = if status == "Paused" && waiting_on == Some(starter) {
-            first_name(starter)
-        } else {
-            starter
-        };
-        parts.push(format!("Started by {}", mrkdwn_escape_text(display)));
-    }
-    parts.join(" · ")
+/// Builds the platform-agnostic 2-line parent thread card for Slack Block Kit (and future
+/// Microsoft Teams Adaptive Cards).
+pub(crate) fn channel_parent_card(
+    title: &str,
+    phase: &str,
+    url_or_summary: &str,
+    meta: &ParentMeta,
+    public_origin: Option<&str>,
+) -> super::thread_card::ThreadCard {
+    super::thread_card::ThreadCard::from_thread(title, phase, url_or_summary, meta, public_origin)
 }
 
-/// The channel root card in Slack mrkdwn:
+/// The channel root card in Slack mrkdwn (used as fallback when Slack refuses Block Kit blocks):
 /// - Line 1: `*<url|Thread title>*` (bold clickable link directly to the thread in Hamster)
 /// - Line 2: compact live status + owner/blocker updated in place via `chat.update`
 pub(crate) fn channel_parent(
@@ -362,21 +311,7 @@ pub(crate) fn channel_parent(
     url_or_summary: &str,
     meta: &ParentMeta,
 ) -> String {
-    let url = extract_studio_url(url_or_summary);
-    let status_line = parent_status_line(phase, meta);
-    let reserve = status_line.chars().count()
-        + 1
-        + url
-            .as_ref()
-            .map(|url| url.chars().count() + 5) // *<url|...>*
-            .unwrap_or(2);
-    let room = SLACK_FIT.saturating_sub(reserve).max(1);
-    let label = fit_slack(&mrkdwn_link_label(parent_title(title)), room);
-    let line1 = match url {
-        Some(url) => format!("*<{url}|{label}>*"),
-        None => format!("*{label}*"),
-    };
-    format!("{line1}\n{status_line}")
+    channel_parent_card(title, phase, url_or_summary, meta, None).slack_fallback_text()
 }
 
 fn is_valid_studio_url(url: &str) -> bool {
@@ -385,7 +320,7 @@ fn is_valid_studio_url(url: &str) -> bool {
         .contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>'))
 }
 
-fn extract_studio_url(input: &str) -> Option<String> {
+pub(crate) fn extract_studio_url(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if is_valid_studio_url(trimmed) {
         return Some(trimmed.to_owned());
@@ -1110,7 +1045,7 @@ pub(crate) fn with_status(text: &str, phase: &str) -> String {
 }
 
 /// Slack's markdown field stays under this, with room for the cut mark.
-const SLACK_FIT: usize = 3_000;
+pub(crate) const SLACK_FIT: usize = 3_000;
 
 /// Cuts `text` to `max` characters and ends a cut with `…`. The thread in Studio keeps
 /// the rest.
@@ -1425,13 +1360,20 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
         closed: is_closed || phase == "closed",
         change: event_change,
     };
-    let self_url = thread_url(state, thread_id);
+    let public_origin = super::public_origin(state);
+    let self_url = thread_url_for_origin(&public_origin, thread_id);
     let effective_phase = if meta.closed {
         "closed"
     } else {
         phase.as_str()
     };
-    let text = channel_parent(&title, effective_phase, &self_url, &meta);
+    let card = channel_parent_card(
+        &title,
+        effective_phase,
+        &self_url,
+        &meta,
+        Some(&public_origin),
+    );
     let installs = sqlx::query(
         "SELECT id FROM chat_installs \
          WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL \
@@ -1457,7 +1399,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
             &title,
             effective_phase,
             &self_url,
-            &text,
+            &card,
             &event,
         )
         .await
@@ -1578,7 +1520,7 @@ async fn show_in_list(
     title: &str,
     phase: &str,
     self_url: &str,
-    text: &str,
+    card: &super::thread_card::ThreadCard,
     event: &Value,
 ) -> AppResult<()> {
     let is_activity = posts_transcript(event["name"].as_str().unwrap_or(""));
@@ -1598,7 +1540,7 @@ async fn show_in_list(
     if !opens_parent(phase, existing.is_some()) {
         return Ok(());
     }
-    let hash = body_hash(text);
+    let hash = card.render_hash();
     let mut parent_ts = match parent_write(
         existing.as_ref().map(|stored| stored.channel_id.as_str()),
         existing.as_ref().map(|stored| stored.parent_ts.as_str()),
@@ -1610,17 +1552,16 @@ async fn show_in_list(
     ) {
         ParentWrite::Same(ts) => ts.to_owned(),
         ParentWrite::Edit(ts) => {
-            let edited =
-                super::slack::api::update_mrkdwn(&install.token, list_channel, ts, text).await?;
+            let edited = update_parent_card(install, list_channel, ts, card).await?;
             if edited {
                 upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
                 ts.to_owned()
             } else {
-                fresh_parent(state, install, list_channel, thread_id, text, &hash).await?
+                fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
             }
         }
         ParentWrite::Post => {
-            fresh_parent(state, install, list_channel, thread_id, text, &hash).await?
+            fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
         }
     };
 
@@ -1816,7 +1757,7 @@ async fn show_in_list(
                     install,
                     list_channel,
                     thread_id,
-                    text,
+                    card,
                     &hash,
                     &public,
                     &mut parent_ts,
@@ -1855,7 +1796,7 @@ async fn show_in_list(
                     if super::slack::api::lost_thread(&error) {
                         // The parent is gone. One new parent, then the reply under it. Not again.
                         parent_ts =
-                            fresh_parent(state, install, list_channel, thread_id, text, &hash)
+                            fresh_parent(state, install, list_channel, thread_id, card, &hash)
                                 .await?;
                         if raw_mrkdwn {
                             super::slack::api::post_in_thread_raw_mrkdwn(
@@ -2015,7 +1956,7 @@ async fn send_grouped_images(
     install: &super::Install,
     list_channel: &str,
     thread_id: Uuid,
-    parent_text: &str,
+    parent_card: &super::thread_card::ThreadCard,
     parent_hash: &str,
     public_origin: &str,
     parent_ts: &mut String,
@@ -2095,7 +2036,7 @@ async fn send_grouped_images(
                     install,
                     list_channel,
                     thread_id,
-                    parent_text,
+                    parent_card,
                     parent_hash,
                 )
                 .await?;
@@ -2585,15 +2526,68 @@ async fn drop_list_feed(state: &AppState, install_id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+async fn update_parent_card(
+    install: &super::Install,
+    list_channel: &str,
+    ts: &str,
+    card: &super::thread_card::ThreadCard,
+) -> AppResult<bool> {
+    let notification = card.notification_text();
+    match super::slack::api::update_blocks(
+        &install.token,
+        list_channel,
+        ts,
+        &notification,
+        card.slack_blocks(),
+    )
+    .await
+    {
+        Ok(edited) => Ok(edited),
+        Err(error) if super::slack::refused_blocks(&error) => {
+            tracing::warn!(%error, "Slack refused parent card blocks on update; falling back to mrkdwn");
+            super::slack::api::update_mrkdwn(
+                &install.token,
+                list_channel,
+                ts,
+                &card.slack_fallback_text(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn fresh_parent(
     state: &AppState,
     install: &super::Install,
     list_channel: &str,
     thread_id: Uuid,
-    text: &str,
+    card: &super::thread_card::ThreadCard,
     hash: &str,
 ) -> AppResult<String> {
-    let (_, ts) = super::slack::api::post_mrkdwn(&install.token, list_channel, None, text).await?;
+    let notification = card.notification_text();
+    let (_, ts) = match super::slack::api::post_blocks(
+        &install.token,
+        list_channel,
+        None,
+        &notification,
+        card.slack_blocks(),
+    )
+    .await
+    {
+        Ok(sent) => sent,
+        Err(error) if super::slack::refused_blocks(&error) => {
+            tracing::warn!(%error, "Slack refused parent card blocks on post; falling back to mrkdwn");
+            super::slack::api::post_mrkdwn(
+                &install.token,
+                list_channel,
+                None,
+                &card.slack_fallback_text(),
+            )
+            .await?
+        }
+        Err(error) => return Err(error),
+    };
     upsert_row(&state.pool, install.id, thread_id, list_channel, &ts, hash).await?;
     Ok(ts)
 }
@@ -2767,9 +2761,11 @@ pub(crate) async fn reopen_parent(
     } else {
         phase.as_str()
     };
-    let text = channel_parent(&title, effective_phase, &thread_url(state, resource), &meta);
-    let hash = body_hash(&text);
-    let ts = fresh_parent(state, install, channel_id, resource, &text, &hash).await?;
+    let public_origin = super::public_origin(state);
+    let url = thread_url_for_origin(&public_origin, resource);
+    let card = channel_parent_card(&title, effective_phase, &url, &meta, Some(&public_origin));
+    let hash = card.render_hash();
+    let ts = fresh_parent(state, install, channel_id, resource, &card, &hash).await?;
     Ok(Some(ts))
 }
 
@@ -3549,13 +3545,15 @@ pub(super) mod tests {
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             };
+            let origin = "https://foundry.tryhamster.dev";
             let thread_link = "https://foundry.tryhamster.dev/#thread=1";
             let starter_meta = ParentMeta {
                 starter: Some("Max Tuzzolino".into()),
                 ..Default::default()
             };
-            let visible = channel_parent("Checkout", "building", thread_link, &starter_meta);
-            let visible_hash = body_hash(&visible);
+            let visible =
+                channel_parent_card("Checkout", "building", thread_link, &starter_meta, Some(origin));
+            let visible_hash = visible.render_hash();
             let held_event = json!({
                 "eventId": "evt-1",
                 "name": "thread.updated",
@@ -3602,8 +3600,26 @@ pub(super) mod tests {
                 assert!(!posted[0].1.contains_key("thread_ts"));
                 assert_eq!(
                     posted[0].1.get("text").map(String::as_str),
-                    Some("*<https://foundry.tryhamster.dev/#thread=1|Checkout>*\nWorking · Started by Max Tuzzolino"),
-                    "parent message must be clickable title link + live status line"
+                    Some("Checkout — Working · Started by Max Tuzzolino"),
+                    "parent message fallback text must summarize title and live status"
+                );
+                let blocks: Vec<Value> = serde_json::from_str(
+                    posted[0].1.get("blocks").expect("parent Block Kit blocks"),
+                )
+                .expect("valid blocks JSON");
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(
+                    blocks[0]["text"]["text"],
+                    "*<https://foundry.tryhamster.dev/#thread=1|Checkout>*"
+                );
+                assert_eq!(blocks[1]["type"], "context");
+                assert_eq!(
+                    blocks[1]["elements"][0]["image_url"],
+                    "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/working.png"
+                );
+                assert_eq!(
+                    blocks[1]["elements"][1]["text"],
+                    "*Working* · Started by Max Tuzzolino"
                 );
                 assert_eq!(posted[1].0, "chat.postMessage");
                 assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
@@ -3645,7 +3661,8 @@ pub(super) mod tests {
             // A thread.updated event covered by thread.activity (merged) updates parent to
             // Done in place via chat.update but does NOT post a duplicate status reply.
             calls.lock().unwrap().clear();
-            let released = channel_parent("Checkout", "released", thread_link, &starter_meta);
+            let released =
+                channel_parent_card("Checkout", "released", thread_link, &starter_meta, Some(origin));
             let merged_event = json!({
                 "eventId": "evt-3",
                 "name": "thread.updated",
@@ -3677,7 +3694,19 @@ pub(super) mod tests {
                 assert_eq!(posted[0].0, "chat.update");
                 assert_eq!(
                     posted[0].1.get("text").map(String::as_str),
-                    Some("*<https://foundry.tryhamster.dev/#thread=1|Checkout>*\nDone · Started by Max Tuzzolino")
+                    Some("Checkout — Done · Started by Max Tuzzolino")
+                );
+                let blocks: Vec<Value> = serde_json::from_str(
+                    posted[0].1.get("blocks").expect("updated parent blocks"),
+                )
+                .expect("valid blocks JSON");
+                assert_eq!(
+                    blocks[1]["elements"][0]["image_url"],
+                    "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/done.png"
+                );
+                assert_eq!(
+                    blocks[1]["elements"][1]["text"],
+                    "Done · Started by Max Tuzzolino"
                 );
             }
 
@@ -3707,7 +3736,8 @@ pub(super) mod tests {
 
             // No linked member can read: still the real parent, including a new one.
             let secret = Uuid::new_v4();
-            let quiet = channel_parent("Quiet", "building", thread_link, &starter_meta);
+            let quiet =
+                channel_parent_card("Quiet", "building", thread_link, &starter_meta, Some(origin));
             show_in_list(
                 &state,
                 &install,
@@ -3726,7 +3756,7 @@ pub(super) mod tests {
                     .await?
                     .expect("posted with no linked reader")
                     .parent_body_hash,
-                body_hash(&quiet)
+                quiet.render_hash()
             );
 
             // A parent previously rewritten to Hidden gets the clean live status card back.
@@ -5056,7 +5086,7 @@ pub(super) mod tests {
             };
             let thread_id = Uuid::new_v4();
             let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
-            let parent_text = channel_parent(
+            let parent_text = channel_parent_card(
                 "Group images",
                 "building",
                 &thread_link,
@@ -5064,6 +5094,7 @@ pub(super) mod tests {
                     starter: Some("Edwin Chow".into()),
                     ..Default::default()
                 },
+                Some("https://foundry.tryhamster.dev"),
             );
 
             let media_event = |entry_id: &str, member_id: &str, name: &str, media_id: &str, caption: &str| {
