@@ -1825,6 +1825,55 @@ async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<Uuid> {
     assert_eq!(gap["target"], "../decisions/legal-hold.md");
     assert!(!member.to_string().contains(&hold.to_string()));
     assert!(!member.to_string().contains("uniquelegalholdneedle"));
+    let large = okf("Note", "Appendix", "", &"a".repeat(320 * 1024));
+    w.publish(
+        &w.a,
+        "paged-appendices",
+        ["a", "b"]
+            .map(|name| {
+                json!({
+                    "id": id(), "path": format!("supplements/{name}.md"), "content": large
+                })
+            })
+            .to_vec(),
+    )
+    .await?;
+    let full = w.agent(&w.b, "knowledge.read", json!({})).await?;
+    let mut paged = Vec::new();
+    let mut after = Value::Null;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let page = w
+            .agent(
+                &w.b,
+                "knowledge.read",
+                json!({
+                    "revision": full["revision"], "page": {"after": after}
+                }),
+            )
+            .await?;
+        let files = page["files"].as_array().unwrap();
+        paged.extend(
+            files
+                .iter()
+                .map(|file| file["path"].as_str().unwrap().to_owned()),
+        );
+        after = page["next"].clone();
+        if after.is_null() {
+            break;
+        }
+        assert_eq!(Some(&after), files.last().map(|file| &file["path"]));
+    }
+    let mut expected: Vec<_> = full["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    expected.sort_unstable();
+    assert!(pages > 1);
+    assert_eq!(paged, expected);
     assert!(
         required(&member, ledger).is_some(),
         "resolvable guidance stays listed"
