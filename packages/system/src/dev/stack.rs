@@ -158,6 +158,8 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".into()),
         ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
+        // The local profile names the Vertex endpoint at startup, so it needs the project.
+        ("GOOGLE_CLOUD_PROJECT", gateway::vertex_project()?),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
         (
             "SYSTEM_OBSERVATION_SPOOL",
@@ -225,16 +227,16 @@ fn local_model_policy() -> String {
 /// Studio's native Vertex binding. The service account is the binding's public identity
 /// only: the local agent authenticates with the developer's Google ADC through the
 /// `vertex-local` provider.
-fn vertex_binding() -> Value {
-    let project = gateway::vertex_project();
+fn vertex_binding() -> Result<Value> {
+    let project = gateway::vertex_project()?;
     let account = env::var("SYSTEM_VERTEX_SERVICE_ACCOUNT")
         .unwrap_or_else(|_| format!("supabuild-dev-models@{project}.iam.gserviceaccount.com"));
-    json!({"tenant_id": slot().tenant(), "binding": {
+    Ok(json!({"tenant_id": slot().tenant(), "binding": {
         "project_id": project, "location": "global", "model_id": MODEL, "service_account": account,
-    }})
+    }}))
 }
 
-fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
+fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
     let mut studio = command(&artifacts.studio);
     studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
     // A Git host on this machine can receive a Source export.
@@ -262,7 +264,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
                 "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
                 local_model_policy(),
             ),
-            ("STUDIO_VERTEX_BINDING_JSON", vertex_binding().to_string()),
+            ("STUDIO_VERTEX_BINDING_JSON", vertex_binding()?.to_string()),
             ("STUDIO_VERTEX_POLICY_JSON", local_model_policy()),
         ]);
     }
@@ -403,7 +405,7 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     if let Some(url) = env::var_os("STUDIO_SANDBOX_PREVIEW_URL") {
         studio.env("STUDIO_SANDBOX_PREVIEW_URL", url);
     }
-    studio
+    Ok(studio)
 }
 
 /// The lifecycle owner (`system-agent minion-owner`): the only component that
@@ -534,6 +536,11 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     super::preparation::retire_legacy(layout)?;
     check_ports()?;
     layout.load_dotenv()?;
+    // Settings of the developer's own cloud: stop before any build when one is missing.
+    gateway::vertex_project()?;
+    if sandboxes {
+        access::provisioner()?;
+    }
     let integrations = super::integrations::environment(layout)?;
     let secrets = secrets::ensure(layout)?;
     super::orphans::record(layout)?;
@@ -602,7 +609,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     timed("Chief's definitions", || {
         compile_chief(layout, &secrets, &artifacts)
     })?;
-    let mut studio = studio(layout, &secrets, &artifacts);
+    let mut studio = studio(layout, &secrets, &artifacts)?;
     studio.envs(integrations);
     if let Some(binary) = &artifacts.model_broker {
         let (mut broker, authority) = super::model_broker::prepare(layout, binary)?;

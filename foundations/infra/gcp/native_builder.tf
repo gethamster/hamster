@@ -1,4 +1,4 @@
-# Optional native image publisher on the separate horde-build cluster. Its KSA
+# Optional native image publisher on a separate build cluster. Its KSA
 # has GAR write permission only; ordinary ARC runners retain no publisher grant.
 variable "enable_native_adam_builder" {
   type    = bool

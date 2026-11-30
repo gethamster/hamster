@@ -90,7 +90,7 @@ in Releases.
 Source credentials do not enter settings
 responses, release configuration, or build workers.
 
-Run Releases and the `oss-sre/managed-releases/service.py` controller under the
+Run Releases and the operator's managed-releases controller under the
 installation's process supervisor, with persistent private state. Enable
 `discover_projects` in the controller and omit project identity fields from its
 runtime template. Releases reconciles the approved branch and the controller

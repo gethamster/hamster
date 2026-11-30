@@ -46,8 +46,8 @@ fn only_studios_own_proxy_on_loopback_names_the_client() {
         "a proxy Studio did not start may pass a client's header through"
     );
     assert_eq!(
-        client_address(&request("10.160.3.41:40000", client, true)),
-        address("10.160.3.41"),
+        client_address(&request("10.64.3.41:40000", client, true)),
+        address("10.64.3.41"),
         "a peer that is not loopback did not come through Studio's proxy"
     );
 }

@@ -212,18 +212,46 @@ async fn create(
     let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
-    let thread = crate::workspace::create_thread_as(
-        &state,
-        user.user_id,
-        crate::workspace::CreateThread {
-            org_id: org,
-            project_id: Some(project),
-            idea: "Telemetry investigations".into(),
-            operation_id: format!("telemetry-diagnostics:{project}"),
-            attachment_ids: vec![],
-        },
+    let idea = "Telemetry investigations";
+    let operation_id = format!("telemetry-diagnostics:{project}");
+    let with_thread_kind = json!({"orgId":org,"projectId":project,"idea":idea,"threadKind":"work","parentThreadIds":[]});
+    let mut with_scope_parent = with_thread_kind.clone();
+    with_scope_parent["scopeParentId"] = json!(project);
+    let recorded_with_thread_kind: Option<Value> = sqlx::query_scalar(
+        "SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete' AND request IN ($4,$5)",
     )
-    .await?;
+    .bind(org)
+    .bind(user.user_id)
+    .bind(&operation_id)
+    .bind(&with_thread_kind)
+    .bind(&with_scope_parent)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let thread = match recorded_with_thread_kind {
+        Some(result) => {
+            state
+                .authz
+                .check(user.user_id, org, project, "create")
+                .await?;
+            let id = crate::workspace::payload_id(&result, "id")?;
+            crate::workspace::project_thread(&state, user.user_id, id).await?
+        }
+        None => {
+            crate::workspace::create_thread_as(
+                &state,
+                user.user_id,
+                crate::workspace::CreateThread {
+                    org_id: org,
+                    project_id: Some(project),
+                    idea: idea.into(),
+                    operation_id,
+                    attachment_ids: vec![],
+                },
+            )
+            .await?
+        }
+    };
     let thread_id = thread["id"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;

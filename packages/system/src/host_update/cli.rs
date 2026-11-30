@@ -423,11 +423,11 @@ mod tests {
             fs::create_dir_all(&unsafe_parent)?;
             fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o777))?;
             let config = serde_json::json!({
-                "schema_version":1,"installation_id":"","tenant_id":"1h31c",
-                "public_origin":"https://1h31c.tryhamster.dev","state_dir":state,
+                "schema_version":1,"installation_id":"","tenant_id":"tenant-a",
+                "public_origin":"https://tenant-a.tryhamster.dev","state_dir":state,
                 "release_dir":root.join("release"),"catalog_path":root.join("release/native.json"),
                 "enrollment":"deferred","artifact_bucket":"system-test-system-artifacts",
-                "status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/1h31c/",
+                "status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/tenant-a/",
                 "update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json",
                 "trusted_public_key":root.join("public.pem")
             });

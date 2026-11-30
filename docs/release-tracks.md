@@ -1,197 +1,11 @@
 # Release tracks
 
-## Private qualification configuration
-
-The protected release workflow reads `SYSTEM_RELEASE_TEST_CONFIG` into an
-owner-only temporary JSON file. It contains the manager HTTPS origin, three
-isolated test identities (`preview`, `early-1`, and `early-2`), and the protected
-installation identities. Keep this configuration and all credentials outside
-Git. The manager must have the same trusted workflow in
-`TENANT_RELEASE_TEST_WORKFLOW` and the private protected IDs in
-`TENANT_GENERAL_RELEASE_ONLY_IDS_JSON`.
-
-Each test identity supplies an `owner` with the verified platform issuer and
-subject, and a `user` with its normal sign-in credentials. Federated sign-in
-also supplies the provider's displayed name and exact `issuer_origin`. When the
-issuer redirects to a separate login UI, supply that exact `login_origin` too;
-the browser submits credentials only to the configured login origin. Each identity must
-be distinct. The workflow uses the ordinary tenant creation and authentication
-paths. Enrollment retains its original workflow run for retry identity; each
-signed smoke also binds the executing run, attempt, and source commit in its
-private evidence. Each stage records a fixed tenant deadline. Preview
-initialization and qualification share the original two-hour reservation. Fresh early-release
-tenants receive their own two-hour lease when first enrolled after promotion;
-they do not inherit the completed preview tenant's remaining time. Retries retain the
-stage's original deadline, and an expired preview or existing early stage cannot
-be extended by retrying enrollment. Isolated dependency cohorts retain their
-separate configured expiry, which must also cover the test window.
-
-`protected_standalone` maps each separately operated protected installation to
-its operator-supplied project, `report_uri`, and expected instance and
-installation IDs. The existing private runtime collector reports the actual
-installed descriptor, artifact hashes, track, and root-owned policy. The
-workflow requires fresh evidence from that exact installation; it needs no SSH
-credential for the protected host and does not update its installed selection. A
-protected installation is never enrolled as a test tenant.
-
-For native test tenants, the manager accepts the optional
-`TENANT_RELEASE_TEST_OPERATOR_SERVICE_ACCOUNT`. Only an unexpired, explicitly
-enrolled test tenant receives temporary operator access and a TCP 22 IAP rule
-targeting that tenant's runtime service account. The rule and grants belong to
-the tenant's infrastructure state and are removed with it. Customer tenants
-and the protected installation do not receive these permissions.
-
-Production qualification uses the existing Kubernetes tenant profile, which
-provides OpenShell and preview routing. The process-backed native profile is
-verified as an artifact target but cannot qualify those public flows. The
-fixture transport verifies the enrolled namespace UID and installed digests,
-then obtains a bounded token from its existing service identity and uses the
-authenticated OpenShell API. It retains no client secrets and removes temporary
-tunnels and credentials. Browser evidence, runtime observations, and scoped
-namespace logs and restart diagnostics remain in private immutable release
-storage. Failed seed attempts preserve redacted browser diagnostics and partial
-workspace identities before temporary files are removed. Seed writes and sign-out
-use the installed client UI; any remaining API write uses the header observed
-from that authenticated client, bound to its exact installed digest. Track updates affect the enrolled tenant workloads only. Changed shared
-dependencies use separate cohort services; the protected installation's shared
-OpenShell, Access, preview, and identity services remain unchanged.
-
-For an isolated dependency cohort, supply these fields together in the existing
-private qualification configuration:
-
-Operators may instead set the JSON repository variable `SYSTEM_RELEASE_TEST_COHORT`
-to exactly these four public fields. The protected workflow overlays them on
-`SYSTEM_RELEASE_TEST_CONFIG` while preserving its private test identities, manager
-origin, and protected installations. Leave the variable unset to use the existing
-private configuration unchanged. Cohort ownership and expiry checks still apply.
-
-- `preview_host_prefix`: `pv-r` followed by the first 12 hexadecimal characters of
-  the frozen release digest, without a trailing hyphen. The preview host adds
-  `-` and its 32-character identifier. Ordinary previews retain the `pv` default.
-- `release_cohort`: the cleanup-only descriptor produced from the applied
-  cohort's resource receipt. It binds the release, enrollment workflow run,
-  expiry, cluster locations, and resource UIDs; it contains no deployment keys.
-- `release_test_services`: the matching service descriptor with cohort endpoints,
-  tenant IDs, and the public CA certificate. Do not supply the CA private key or
-  an operator's deployment configuration to the release workflow.
-- `dependency_images`: the five immutable image references from the applied
-  cohort's image configuration, keyed by `access`, `preview`, `gateway`,
-  `adapter`, and `nginx`.
-
-Use the [SRE cohort operator guide](https://github.com/gethamster/oss-sre/blob/main/sandbox-runtime/RELEASE_COHORT.md)
-to apply the isolated services and generate both descriptors. Their release,
-workflow run, expiry, and preview prefix must agree. The workflow refreshes only
-the owned cohort Preview service after all tenants in the stage are ready, then
-waits for that rollout before starting public browser checks and observation.
-It uses the tenants' normal identities and enables no authentication bypass.
-Before opening either browser, the workflow snapshots only the two cohort
-namespaces identified by the descriptor, verifies their UIDs and release/run
-ownership, and resolves every dependency image digest. Signed evidence binds
-that baseline to the test interval. Qualification also requires healthy,
-unchanged pods and container restart counts, with no unexpected pod or cloud
-log errors in those namespaces. Cohort service activity never substitutes for
-the enrolled tenants' public-URL checks or successful non-health traffic.
-
-After qualification, the workflow verifies every release-owned tenant deletion
-before invoking the SRE cohort cleanup command. That command requires the reserved team and sandbox
-namespaces for all three test tenants to be absent and checks each remaining resource's
-UID and release ownership before deleting it. Cleanup remains available after
-the two-hour expiry. An optional `network_resources` list also binds the cohort
-network publisher, inventory, and access rules to their exact names and UIDs.
-It accepts at most 16 resources in `openshell-network`, `kata-system`, or the
-explicitly allowed cluster-scoped network rules. Shared namespaces, the guard
-DaemonSet, and the guarded RuntimeClass remain operator-owned dependencies.
-Its verified result is bound into durable cleanup
-evidence; a cleanup failure leaves the release incomplete.
-
-## Replace an attempt that never enrolled tenants
-
-If an attempt stops before tenant enrollment, retire its unused dependency cohort
-through the owning cleanup commands and retain the cleanup receipt. The pending
-release is still unqualified; dependency cleanup does not make it a successful
-release or a `failed_cleaned` enrolled release.
-
-Prepare a new catalog entry with a higher source generation and unchanged
-destination entry. Check the proposed preview, early, and private-baseline digests
-against existing immutable snapshots before accepting the catalog. A previously
-signed baseline can occupy a generation above the published channels. Reuse
-verified component artifacts when their inputs are unchanged.
-
-After the replacement catalog is reviewed, merged, and signed, use the pinned
-SRE tooling to close the old unenrolled candidate:
-
-```sh
-python3 release-tools/scripts/publish-tracks.py supersede-unenrolled \
-  --digest "$OLD_CANDIDATE_DIGEST" \
-  --envelope "$NEW_SIGNED_CATALOG" --public-key "$PUBLIC_KEY" \
-  --repository "$SYSTEM_CHECKOUT" --commit "$ACCEPTED_COMMIT"
-```
-
-This command verifies the signed catalog against accepted canonical main,
-requires a newer source and the same destination, and rejects any candidate
-with tenant enrollment. Retrying the same replacement is idempotent. It marks
-only the old record `superseded`; it does not publish a channel, delete resources,
-or count qualification evidence. Enrolled attempts must finish their existing
-cleanup path instead.
-
-Reserve a new cohort with a new workflow owner, resource identities, and lease.
-Replace the retired cohort descriptor and tenant-setup bindings before starting
-qualification. Do not extend or relabel the old cohort. Run the complete preview
-and early-release observations and verify cleanup for the new attempt.
-
-An unrelated retired cohort's protected ingress can remain pending deletion
-when live readback confirms distinct resources and no routing reference from
-the new path. Keep its cleanup ownership separate; do not remove its protection
-or route traffic through it to unblock the new attempt. Coordinate shared
-manager, ingress, and guard changes through the current environment owner.
-
-## Isolated manager qualification
-
-The operator may set `SYSTEM_RELEASE_TEST_MANAGER` to a public JSON descriptor
-for a separately deployed candidate manager. The existing private
-`SYSTEM_RELEASE_TEST_CONFIG` remains unchanged. The descriptor requires
-`schema_version: 1`, `project_id: oss-dashboard-512906`, `region: us-central1`,
-`service` (a `tenant-manager-candidate-*` service), its live `uid`, canonical
-Cloud Run `url`, immutable `image`, `release_id`, `workflow_run_id`, and exactly
-the three cohort `tenant_ids`.
-
-The workflow verifies the deployed service, fully ready image/revision and
-private invocation policy before minting a token for that origin. The service
-must retain `managed-by=dashboard-manager-candidate` and `dashboard-candidate`
-labels, plus `system-release-prefix` and `system-release-suffix` containing the
-two 32-character halves of the release digest and `system-release-workflow`
-containing the enrollment run. Grant the existing release service account
-invocation only on this owned candidate.
-
-The candidate must also have its exact `TENANT_RELEASE_TEST_SERVICES_JSON`, a
-dedicated candidate state bucket, and `TENANT_PUBLICATION_SCOPE_JSON` containing
-`platform-tenant-ingress-<release-prefix>` and the three enrolled tenant IDs.
-The guard checks those public settings before any request.
-
-Only those test tenants, their observed operation IDs, and matching canary
-receipts use the candidate. Protected-installation reads retain the original
-manager URL and caller from the private configuration. Requests outside either
-scope fail before obtaining a token. This override does not change production
-manager configuration, create credentials, relax cohort expiry, or qualify a
-release by itself. Leave it unset for the existing manager route.
-
-## Tenant initialization baseline
-
-If the published general entry cannot provision the test profile, the existing
-rollout record may retain a verified initialization snapshot under
-`baseline_repair` with `tenant_only: true`. Developer-preview testing creates its
-one disposable tenant on that exact general baseline, seeds its workspace, and
-then upgrades it to the frozen preview candidate. This snapshot does not replace
-the General channel or qualify General release, and it does not change the
-protected installation's catalog, binaries, feature flags, or policy settings.
-
-The normal release path qualifies developer preview and early release from
-verified public smoke and fresh healthy request traffic. It performs no separate
-General qualification, publication, or protected-installation update. Retained
-unflagged repair records remain available for the existing verified cleanup flow.
-The protected installation must report General; its actual identities, artifact
-hashes, descriptor, and flags are compared before and after release work without
-forcing them to match a different catalog entry.
+This page is the release-track contract: the catalog, installation and status,
+packaging, feature defaults, publication and the public download mirror. How
+the Hamster team qualifies a release on its own hosting (test tenants, isolated
+dependency cohorts, the release workflow and its credentials) is an operator
+procedure for that hosting and is kept with its tooling in the team's private
+operations repository.
 
 ## Generate Kubernetes target metadata
 
@@ -477,260 +291,15 @@ release. It preserves each destination's feature defaults and uses the existing
 signed snapshots, conditional channel writes, and readback. Its progress record
 describes publication attempts, not qualification cohorts.
 
-The separately invoked SRE `publish-tracks.py` qualification procedure signs the
-accepted System manifest or an exact derived qualification snapshot. Its `cycle`
-command retains frozen source and destination entries, observations, enrolled
-test tenants, and publication receipts in the existing GCS control store. That
-procedure ends after early-release qualification and verified test-tenant
-cleanup; `cycle` does not derive or publish a general-release promotion. The
-qualification sections below describe that procedure.
+A separately invoked qualification procedure signs the accepted System manifest
+or an exact derived qualification snapshot and qualifies it on disposable test
+tenants. It ends after early-release qualification and verified test-tenant
+cleanup, and does not derive or publish a general-release promotion. That
+procedure belongs to the hosting operator.
 
-### Completion and candidate identity
-
-A release is complete only when its exact candidate covers all four supported
-targets, passes developer-preview production testing, advances to early release,
-passes early production testing, and its release-owned test tenants are deleted.
-Artifact publication, a green deployment, and configuration verification alone
-are intermediate results. General release remains unchanged throughout.
-
-Freeze application revisions, artifact digests, target metadata, and track
-feature defaults once. Retain published artifacts whose inputs remain valid and
-build only missing or incompatible packages. Tooling changes alone do not require
-rebuilding the application. Verify every target through the existing packaging
-and configuration checks; never substitute another target, relabel an old
-artifact, or discard a required target to make the candidate pass.
-
-Before observation, the protected workflow verifies signed artifact metadata
-and resolves the exact configuration through the System reader. It runs the
-Studio feature-default test with that payload, track, and digest, requiring one
-successful test. The signed configuration receipt records
-`artifact-integrity`, `configuration-validation`, and `feature-defaults`.
-Those checks execute no downloaded application binaries and do not replace
-public-URL testing. Early-release defaults are tested against the exact
-destination entry; promotion preserves artifact digests even when the entry
-hash changes because its track metadata or flags differ.
-
-### Production tenant sequence
-
-Use only explicitly enrolled, disposable production test tenants. Record the
-workflow run, release and stage digests, tenant IDs, operation IDs, and public
-URLs in the existing rollout record. Persist enrollment and initial selection
-before provisioning. Retries resume those identities and operations rather than
-creating duplicate tenants. Test tenants expire after two hours.
-
-1. Create one tenant on general release and seed a small test workspace. Switch
-   it to the frozen developer-preview candidate. Confirm its actual installed
-   digest, artifact versions, and effective flags before running the smoke.
-2. At its public URL, sign in through normal tenant authentication with an
-   isolated test identity. Test thread creation and persistence, one bounded
-   agent/OpenShell operation, preview access, and expected authorization denials.
-   Do not enable a production authentication bypass.
-3. Confirm fresh healthy activity from the enrolled preview tenant. Require
-   successful non-health traffic and no unexpected browser exceptions, failed
-   first-party resources, server errors, crashes, or restarts.
-4. Promote the same artifact digests through the protected proposal, signing,
-   and verification flow to early release. Preserve and test early-release
-   feature defaults.
-5. Create two fresh ephemeral production tenants directly on the exact early
-   candidate. Repeat the public-URL checks, verify tenant isolation, and confirm
-   fresh healthy activity from both tenants.
-6. Preserve the qualification and cleanup evidence, delete the release-owned
-   tenants through the existing deletion flow, and verify completion. Record
-   successful early qualification and cleanup as release completion. Stop;
-   general promotion requires a separate explicit decision.
-
-The protected stable installation is never a test tenant. Supply its identity
-through private operator configuration, require general release in management
-and native update paths, and verify its selection before and after each stage.
-Changed shared dependencies must be isolated or routed only to the test cohort;
-testing cannot replace services used by the stable installation.
-
-### Dependency-preparation qualification
-
-Candidates that change automatic dependency preparation use the existing public
-smoke with the private `dependency_preparation` configuration. When
-`dependency_images` contains `dependency-preparation`, the production test runner
-requires this configuration; it cannot silently skip the preparation proof.
-The owning interfaces are
-[`preparation_controller` and `cold_preparation_ready`](../scripts/release_production_tests.py)
-and the [public browser smoke](../scripts/release-public-smoke.mjs).
-
-The private object has exactly two fields:
-
-- `fixtures`: an object containing `platform` (`linux/arm64` or `linux/amd64`),
-  `timeout_seconds` (an integer from 60 through 1800), and `fixtures`, an array of
-  exactly two repository descriptors. Each descriptor contains `provider`
-  (`github` or `our_git`, one of each), `repository` (`owner/name`), `branch`, and
-  `revision` (the exact 40-character commit). Both repositories contain the
-  [qualification source fixture](../packages/dependency-preparation/fixtures/qualification/README.md)
-  at their root, including its lockfiles, toolchain pins, and `.gitignore`.
-- `controller`: an object containing `script` (the absolute path to the pinned
-  SRE `managed-releases/tenant_service.py`), `sha256` (that script's exact digest),
-  and `config` (the absolute path to its private runtime configuration). Keep its
-  sibling SRE modules available. That runtime configuration supplies the explicit
-  Kubernetes context and kubeconfig, worker/runtime pins, and a `namespaces`
-  allowlist equal to the enrolled stage's provisioned `team_namespace` values.
-  Qualification rejects `discover_tenants: true` and any unrelated namespace.
-  The preview stage names one namespace; the early stage names both fresh test
-  tenants. Keep repository authorization and controller credentials outside Git.
-
-The browser selects each repository through normal project Source settings and
-requests a new thread through the installed agent's accepted
-`create_thread` flow. It requires runtime-recorded validation of
-`python3 qualification.py --phase cold --platform <platform>` against the pinned,
-clean source revision. A cold thread must use the standard image and report
-ordinary installation. The runner starts its preparation controller only after
-both source fixtures have successful cold receipts in every browser in the stage.
-This prevents background builds from turning the cold observation into reuse;
-no other controller should dispatch jobs for these isolated test namespaces.
-
-The browser then waits for successful Python, Node, Rust, and Go preparations on
-the selected platform and requests a second fresh thread for the corresponding
-`--phase warm` command. Warm proof must bind the runtime validation generation to
-the standard image and successful artifact receipts. The fixture verifies native
-Python wheel reuse, offline npm installation with a checkout-local installation
-script, Rust compiler-cache hits over its Unix socket, and Go compiled-package
-reuse. Customer repositories need no preparation recipe or application Releases
-enrollment.
-
-Signed browser evidence retains `observed.dependency_preparation`, containing
-`platform` and `fixtures`. Each entry records the source descriptor and selected
-binding, project, cold and warm thread/delegation identities, runtime validation
-operation and command, clean source revisions, start-image provenance, fixture
-metrics, and preparation results. The private
-`dependency-preparation-cold.json` checkpoint also binds its release, tenant, and
-manifest digest before the controller starts. A successful smoke includes the
-`dependency-preparation` check in its existing receipt.
-
-The smoke requires lower warm `startup_to_passing_test_ms` and lower measured
-Python, Rust, and Go install/test times. Startup timing begins before the thread
-creation request and ends at runtime-recorded validation completion; cold
-`source_to_passing_test_ms` also includes Source selection. Fixture `elapsed_ms`
-measures each install/test operation, while `disk_bytes` counts allocated file
-blocks without counting hardlinks twice. Receipt `artifact_bytes` measures staged
-artifact sizes and restoration `bytes` measures expanded files; neither claims a
-separately measured network transfer. Local direct-container fixture results
-support compiler/cache correctness but do not replace these Delivery timings or
-hosted public-URL evidence. Qualify Linux ARM64 locally before the existing
-Linux AMD64 developer-preview upgrade and fresh early-release tenant sequence.
-
-The runner stops its scoped controller on success or failure. Fixture projects,
-threads, and their owned worker resources remain under the release-owned tenant
-cleanup path; preserve its receipts and verify deletion through the existing
-workflow. Preparation qualification does not add a promotion bypass: completion
-still ends after qualified early release and verified cleanup, with general
-promotion a separate decision.
-
-### Durable test operations
-
-The SRE publisher extends the existing candidate record rather than creating a
-second release controller. A schema-3 record retains a `production_test` object
-with its workflow run, stage deadlines, enrollments, observations, signed
-public smoke, and ordinary verified cleanup receipts. The preview stage binds the frozen source
-entry digest; the early stage binds the destination entry digest.
-
-The workflow uses these existing publisher entrypoints with private payloads:
-
-```sh
-python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" enroll-tests --digest "$RELEASE_DIGEST" --payload enrollment.json
-python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" bind-tests --digest "$RELEASE_DIGEST" --payload installations.json
-python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" public-smoke --digest "$RELEASE_DIGEST" --envelope public-smoke.json --public-key KEY.pem
-python3 "$SRE_CHECKOUT/scripts/publish-tracks.py" complete-cleanup --digest "$RELEASE_DIGEST" --payload cleanup.json
-```
-
-`RELEASE_DIGEST` is the frozen destination record identity. Enroll before creating
-infrastructure, then bind the returned operation and runtime identities. Submit
-signed public smoke only after the real public-URL checks. Complete cleanup only
-after all enrolled tenants are verified deleted. Cleanup reads existing deletion
-results before issuing a delete, and preserves ownership and absence evidence
-without an additional signing operation. A successful record moves
-through `qualifying`, `qualified`, `promoted`, `early_qualifying`, and
-`early_qualified` to `release_complete`. Cleanup after failure records
-`failed_cleaned` and never qualifies the release.
-
-### Qualification evidence and recovery
-
-Extend the existing canary receipt with the workflow run, enrolled tenant and
-installation identity, instance identity, public URL, installed track digest,
-artifact versions, feature flags, and test interval. A success flag without
-those bindings does not qualify a release. Retain a verifiable reference and
-hash for supporting evidence; keep credentials and raw private diagnostics out
-of the repository and public release records.
-
-The hosted runtime collector writes complete snapshots to
-`runtime-status/release-tracks.json`. Qualification uses only the explicitly
-enrolled stage cohort, together with cloud logs scoped to the candidate and test
-interval. Unrelated tenant traffic cannot substitute for its tests. Check actual
-installed track and digest, versions, flags, readiness, and process-specific HTTP
-counters. Missing, stale, failed, or empty cohort reports hold advancement.
-Qualification never bridges a report gap longer than 90 seconds.
-
-A failed public smoke, unexpected error, restart, population change, counter
-regression, or digest mismatch stops advancement and starts no successful window.
-Preserve diagnostics, fix forward, and rerun the affected stage with a fresh
-healthy observation interval. Do not force a downgrade or waive the failure.
-The scheduled workflow resumes durable records after an interruption; expiry
-uses the same ownership-checked deletion flow. Delete only tenants enrolled to
-that release, and require completed deletion evidence before marking it complete.
-
-New candidates add no elapsed-time delay after successful qualification. Set
-`SYSTEM_RELEASE_PREVIEW_SECONDS` or `SYSTEM_RELEASE_EARLY_SECONDS` explicitly
-when an observation interval is required. Existing candidates retain their
-frozen policy through retries. Incomplete observations are persisted for the
-next scheduled attempt. Ordinary
-local/self-hosted installations gain no cloud credentials or mandatory reporter.
-
-The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for
-read-only contents access to the private `oss-sre` tooling checkout. The shared
-CI app does not need write permissions. The public R2 mirror reads release
-assets from `gethamster/oss-system` with the workflow token's contents read
-permission.
-
-Proposal and publication operations require a separate app configured as
-`SYSTEM_RELEASE_APP_ID` and `SYSTEM_RELEASE_APP_PRIVATE_KEY`. Its installation
-is limited to `oss-system`, with contents and pull-request write permissions and
-read access to Actions, Checks, and Commit statuses to verify integration runs
-and the remaining checks. This allows unattended
-pull-request checks on automated proposals. Pull requests opened, synchronized,
-or reopened with the built-in workflow token require human approval before
-those workflows run. Missing dedicated app
-credentials or permissions stop mutating operations before source writes. The
-workflow never changes app installation permissions or bypasses required checks.
-
-Creating a proposal does not enable GitHub auto-merge. Each scheduled retry
-reuses its existing pull request and verifies the exact head's completed
-`.github/workflows/check.yml` run, including successful `system`, `studio`, and
-`agent` jobs and no pending or unsuccessful checks. If main has advanced beyond
-the proposal, automation requests GitHub's normal guarded branch update and
-waits for integration on the new head. It rechecks head and main immediately
-before a normal merge with `--match-head-commit`.
-
-GitHub's merge API cannot atomically guard the base SHA. Before signing or
-publishing, the next cycle therefore also requires successful integration of
-the exact accepted main commit. Missing, pending, or failed main integration
-holds publication. Preflight remains exempt because it does not publish.
-
-Configure the workflow's existing Google identity through repository variables
-`SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER` and
-`SYSTEM_RELEASE_SERVICE_ACCOUNT`. Set `SYSTEM_KATA_RESOURCE_PROFILE` to the
-`sandbox.resource_profile` in the signed native target. Keep credentials out of
-the manifest and repository variables. Repository checks
-and release authorization remain required; workflow dispatch alone cannot
-authorize an unsigned artifact or bypass protected source integration.
-
-Both component-event handling and promotion authenticate to Google Cloud:
-component events and target metadata can reside in the private artifact store.
-An explicit component event uses its immutable
-`releases/component-events/<sha256>.json` object, with size, generation, digest,
-and signature verification before a proposal is created.
-
-The SRE publication cycle writes and reads back the signed private GCS channel.
-System automation reports that outcome without creating a public GitHub release
-or changing repository visibility. Repositories and artifacts remain private;
-this workflow makes no licensing decision.
-
-After qualified GCS publication, automation mirrors the exact verified catalog
-to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It first
+After qualified publication, the public mirror (`scripts/mirror-public-releases.py`)
+copies the exact verified catalog to the operator's public R2 download bucket,
+served at `https://dl.tryhamster.dev`. It first
 copies each track's downloadable target manifests and component artifacts to
 `releases/<release_id>/<original-file-name>`. Every
 asset of a `gethamster/oss-system` or `gethamster/system` GitHub release is
@@ -747,32 +316,17 @@ channel metadata and `install.sh` have short cache lifetimes. The mirror never
 signs, selects, or promotes a track: an R2 failure fails the post-publication
 mirror step but cannot cause a GitHub-triggered promotion.
 
-The same workflow also has a mirror-only path. It reads the already signed
-`channels/tracks.json` from the private artifact bucket, verifies that exact
-object, and publishes the objects it references. Its only GCS operations are
-`gcloud storage cat` for the channel and `gcloud storage cp` from an object to
-a local file. It does not run reconcile, create a proposal, or write to GCS.
-Dispatch **Release tracks** manually with **Mirror only** set to true, or let
-its `*/15 * * * *` schedule run. That schedule does not consult
-`SYSTEM_RELEASE_AUTOMATION_ENABLED`. It uses this same
-`.github/workflows/release-tracks.yml` file, so the existing workload-identity
-provider and service account continue to match a trust condition pinned to this
-workflow filename. No IAM change is required for the mirror schedule.
-
-The protected workflow reads the JSON GCP Secret Manager secret
-`oss-r2-dl-writer` in project `oss-foundry`. It must contain exactly
-`account_id`, `access_key_id`, `secret_access_key`, `bucket`, and `endpoint`.
-The required public identifiers are account ID
-`c4f45ee61843660e3099d69196a2c1c6`, bucket `oss-downloads`, and endpoint
-`https://c4f45ee61843660e3099d69196a2c1c6.r2.cloudflarestorage.com`; the mirror
-rejects a secret that names another destination.
-The existing Workload Identity service account
-`system-release-automation@oss-foundry.iam.gserviceaccount.com` needs
-`secretmanager.versions.access` on that secret; the secret's R2 credentials need
-object read/write permission for the configured bucket. GitHub release assets,
-including catalog URLs that still name the retired `gethamster/system`
-repository, are read from `gethamster/oss-system` with the workflow token. The
-mirror does not create an app token for that retired repository.
+The mirror reads its destination and writer from operator settings and refuses to
+start without them: `SYSTEM_R2_ACCOUNT_ID` and `SYSTEM_R2_BUCKET` name the R2
+account and bucket, and `SYSTEM_R2_SECRET_PROJECT` and `SYSTEM_R2_SECRET_NAME`
+name the Secret Manager secret that holds the writer. That secret is one JSON object
+with exactly `account_id`, `access_key_id`, `secret_access_key`, `bucket` and
+`endpoint`; the mirror rejects a secret that names another account, bucket or
+endpoint than the settings. The reading identity needs
+`secretmanager.versions.access` on that secret, and the R2 credentials need object
+read and write on the bucket. GitHub release assets, including catalog URLs that
+still name the retired `gethamster/system` repository, are read from
+`gethamster/oss-system`.
 
 Users can install the exact bootstrap for the selected track with:
 
@@ -804,23 +358,6 @@ manifest reuses the digest-tagged release instead of creating another one.
 Mirror publication refuses a public repository and verifies the downloaded
 signed payload before reporting success.
 
-Manual workflow dispatch defaults to `validate_only=true`. That preflight uses
-the built-in read-only System token, shared CI app's read-only SRE token, and
-existing Google identity to sign the accepted source into a temporary envelope,
-verify it, and fetch and validate its target metadata. It does not publish a
-channel, create a proposal, enroll a canary, or request the dedicated write token.
-Use it to verify private access and signing before the reader-first rollout
-permits new-format publication.
-
-Scheduled promotion remains disabled unless
-`SYSTEM_RELEASE_AUTOMATION_ENABLED=true`. The five-minute schedule is the only
-schedule subject to that flag. After the supported readers and hosted
-telemetry collector are installed, an explicitly non-validation dispatch or the
-enabled schedule can perform the normal cycle. Missing configuration or public
-smoke evidence, an unenrolled population, or incomplete cleanup holds the release.
-The existing workflow owns this sequence; no separate scheduler is needed.
-Setting **Mirror only** skips that cycle even when validation is disabled.
-
 The checked-in manifest is the current source of component and target versions.
 Introducing a target requires its exact immutable metadata and artifacts before
 it can be selected. Installation and update checks remain adapter-specific;
@@ -828,20 +365,13 @@ missing artifacts or an incompatible forward update hold the installation.
 
 Metadata coverage alone does not establish runtime health. A new release's four
 targets need artifact and configuration verification; live public-URL qualification uses the
-production tenant profile and the enrolled cohorts above. A release remains
+production tenant profile and the operator's enrolled test cohorts. A release remains
 incomplete until early qualification and verified cleanup succeed.
-
-The optional `SYSTEM_RELEASE_TENANT_SETUP` repository secret supplies the current
-cohort's per-tenant Knowledge storage and Vertex/broker setup without replacing
-`SYSTEM_RELEASE_TEST_CONFIG` or exporting its test identities. The workflow
-requires the exact release ID, workflow run, all three derived test tenant IDs,
-and an unexpired cohort before merging this private setup. Use the
-`release_tenant_setup.py` schema; credentials stay in the private workflow file.
 
 The publication worker can select the public R2 origin with the operator variable
 `SYSTEM_RELEASE_ORIGIN=https://dl.tryhamster.dev`. Set `SYSTEM_R2_SECRET_PROJECT`
 and `SYSTEM_R2_SECRET_NAME` to the dedicated writer's Secret Manager reference;
-credential bytes are resolved only inside the publisher process. The workflow
+credential bytes are resolved only inside the publisher process. The publisher
 installs the pinned storage client and gives multipart uploads a private journal.
 Private qualification evidence and mutation locks keep their configured GCS
 locations. The native catalog producer also accepts this origin through

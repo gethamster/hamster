@@ -1625,7 +1625,7 @@ async fn dependency<E: Effects>(
     }
     let path = match holder(effects, wanted, commit).await {
         Ok(Some(path)) => path,
-        // edwin-org, 17 November 2026: a GitHub dependency no project repository had made
+        // A hosted team, 17 November 2026: a GitHub dependency no project repository had made
         // the thread ask the member and wait, though what was installed built and checked
         // the change.
         Ok(None) => {

@@ -15,7 +15,7 @@
 //!
 //! The agents use the same Vertex model as Chief (`gemini-4-argon`), with your gcloud
 //! application-default credentials. Run (spends model tokens; about 40-80 requests):
-//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=oss-tenant-team-systems] \
+//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 GOOGLE_CLOUD_PROJECT=<your Vertex project> \
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib roleplay_eval -- --ignored --nocapture
 use super::tests::{Callback, listen, member, received, sweep_and_settle, work};
@@ -29,7 +29,6 @@ pub(crate) mod setup_eval;
 
 /// Chief's Vertex model (`system-agent`'s `VERTEX_MODEL`), so the eval tests what ships.
 const DEFAULT_MODEL: &str = "gemini-4-argon";
-const DEFAULT_PROJECT: &str = "oss-tenant-team-systems";
 /// Tool rounds one persona may take for one event before the eval calls it stuck.
 const MAX_ROUNDS: usize = 8;
 
@@ -131,8 +130,9 @@ struct Vertex {
 
 impl Vertex {
     fn from_env() -> anyhow::Result<Self> {
-        let project =
-            std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| DEFAULT_PROJECT.into());
+        let project = std::env::var("GOOGLE_CLOUD_PROJECT").map_err(|_| {
+            anyhow::anyhow!("GOOGLE_CLOUD_PROJECT must name the Vertex project the eval calls")
+        })?;
         let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
         let model = std::env::var("EVAL_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
         let host = if location == "global" {

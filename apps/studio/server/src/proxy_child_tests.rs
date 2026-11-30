@@ -151,7 +151,7 @@ fn settings_that_would_change_the_configuration_are_refused() {
     assert!(proxy(&no_origin).is_err());
 }
 
-const TRUSTED: &str = "10.160.0.0/14, 35.191.0.0/16,130.211.0.0/22, 2400:cb00::/32 ,136.81.1.2";
+const TRUSTED: &str = "10.64.0.0/14, 35.191.0.0/16,130.211.0.0/22, 2400:cb00::/32 ,192.0.2.10";
 const SECRET: &str = "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9";
 
 fn render_with_trusted(trusted: Option<&str>) -> String {
@@ -199,11 +199,11 @@ fn the_public_listener_believes_x_forwarded_for_only_from_trusted_hops() {
     let config = render_with_trusted(Some(TRUSTED));
     let (plain, tls) = servers(&config);
     let real_ip = "
-  set_real_ip_from 10.160.0.0/14;
+  set_real_ip_from 10.64.0.0/14;
   set_real_ip_from 35.191.0.0/16;
   set_real_ip_from 130.211.0.0/22;
   set_real_ip_from 2400:cb00::/32;
-  set_real_ip_from 136.81.1.2;
+  set_real_ip_from 192.0.2.10;
   real_ip_header X-Forwarded-For;
   real_ip_recursive on;
 ";

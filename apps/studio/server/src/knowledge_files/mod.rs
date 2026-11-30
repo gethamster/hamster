@@ -611,31 +611,84 @@ async fn readable_files(
     authority: &Authority<'_>,
     ids: Vec<Uuid>,
 ) -> AppResult<BTreeSet<Uuid>> {
-    // A file with no resource is readable to every reader of the project (`authorize_file`),
-    // so one read finds the few files that have their own resource, and only those are checked.
-    let governed: BTreeSet<Uuid> = sqlx::query_scalar("SELECT id FROM resources WHERE id=ANY($1)")
+    authorized_files(state, authority, ids, "read").await
+}
+
+/// Set-based equivalent of running [`authorize_file`] over `ids`: files with no row in
+/// `resources` inherit project access, and governed files are checked in one resource read,
+/// one `filter_visible` call for the actor, and (for native contexts) one set-based
+/// `authz_permitted_resources` query across the conversation audience.
+async fn authorized_files(
+    state: &AppState,
+    authority: &Authority<'_>,
+    ids: Vec<Uuid>,
+    action: &str,
+) -> AppResult<BTreeSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows = sqlx::query("SELECT id,org_id,project_id,kind,data FROM resources WHERE id=ANY($1)")
         .bind(&ids)
         .fetch_all(&state.pool)
-        .await?
-        .into_iter()
-        .collect();
-    let checked: Vec<Option<Uuid>> =
-        futures::stream::iter(ids.iter().copied().filter(|id| governed.contains(id)))
-            .map(|id| async move {
-                match authorize_file(state, authority, id, "read").await {
-                    Ok(()) => Ok(Some(id)),
-                    Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-                    Err(error) => Err(error),
-                }
-            })
-            .buffer_unordered(8)
-            .try_collect()
-            .await?;
-    Ok(ids
+        .await?;
+    let mut governed = BTreeSet::new();
+    let mut candidates = Vec::new();
+    for row in rows {
+        let id: Uuid = row.get("id");
+        governed.insert(id);
+        if row.get::<Uuid, _>("org_id") == authority.org_id
+            && row.get::<Option<Uuid>, _>("project_id") == Some(authority.project_id)
+            && row.get::<String, _>("kind") == "document"
+            && row.get::<Value, _>("data")["format"] == "okf"
+        {
+            candidates.push(id);
+        }
+    }
+    let mut allowed: BTreeSet<Uuid> = ids
         .into_iter()
         .filter(|id| !governed.contains(id))
-        .chain(checked.into_iter().flatten())
-        .collect())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(allowed);
+    }
+    let mut actor_visible = Vec::with_capacity(candidates.len());
+    for chunk in candidates.chunks(500) {
+        let mut visible = state
+            .authz
+            .filter_visible(authority.actor_id, authority.org_id, chunk.to_vec(), action)
+            .await?;
+        actor_visible.append(&mut visible);
+    }
+    if actor_visible.is_empty() {
+        return Ok(allowed);
+    }
+    if let Some(context) = authority.native {
+        let audience: Vec<Uuid> = context
+            .audience
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !audience.is_empty() {
+            let needed = audience.len() as i64;
+            for chunk in actor_visible.chunks(500) {
+                let shared: Vec<Uuid> = sqlx::query_scalar(
+                    "WITH allowed AS (SELECT actor.id AS actor_id,r.id AS resource_id FROM unnest($3::uuid[]) AS actor(id) CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') AS r(id)) SELECT resource_id FROM allowed GROUP BY resource_id HAVING count(DISTINCT actor_id)=$4",
+                )
+                .bind(authority.org_id)
+                .bind(chunk)
+                .bind(&audience)
+                .bind(needed)
+                .fetch_all(&state.pool)
+                .await?;
+                allowed.extend(shared);
+            }
+            return Ok(allowed);
+        }
+    }
+    allowed.extend(actor_visible);
+    Ok(allowed)
 }
 
 async fn filter_snapshot(

@@ -879,7 +879,7 @@ async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out()
 
 #[tokio::test]
 async fn a_dependency_no_repository_has_is_the_members_question() {
-    // edwin-org, 17 November 2026: thread 717c52bf could not fetch a GitHub dependency no
+    // A hosted team, 17 November 2026: thread 717c52bf could not fetch a GitHub dependency no
     // project repository had, asked the member, and waited 20 minutes. The prepared
     // dependencies were enough to build and check the change. The session is told once to
     // continue without it; only a second blocked report on it is the member's question.

@@ -383,7 +383,7 @@ mod tests {
     fn cookie_formatting_matches_cross_repo_contract() {
         let id = "11111111-2222-4333-8444-555555555555";
         assert_eq!(
-            build_set_cookie(id, Some("edwin-org.tryhamster.dev"), true),
+            build_set_cookie(id, Some("team-b.tryhamster.dev"), true),
             format!(
                 "hamster_osid={id}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000; Secure; Domain=.tryhamster.dev"
             )

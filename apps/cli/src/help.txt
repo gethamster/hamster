@@ -43,7 +43,6 @@ Component setup:
 
 Artifacts:
   system build <request.json>
-  system build cloud <request.json>
   system promote <request.json>
 
 Release tracks:

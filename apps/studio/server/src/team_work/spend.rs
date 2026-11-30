@@ -22,9 +22,8 @@
 //! site charges sandbox time, `sandboxCharging` is false and nothing of it is charged.
 use super::*;
 
-/// The hosted billing authority's price for inference, oss-dashboard
-/// `cmd/dashboard/migrations/0014_billing.sql` (price version 1), also served by its
-/// `GET /api/v1/instance-sizes`: per million input plus output tokens, whatever the model.
+/// The hosted billing authority's price for inference (its price version 1), also served
+/// by its `GET /api/v1/instance-sizes`: per million input plus output tokens, whatever the model.
 // ponytail: a copy of the authority's price; read it from that route if it changes.
 const HOSTED_USD_PER_MILLION: f64 = 0.15;
 
@@ -71,8 +70,8 @@ fn is_billed(
         || env("STUDIO_FEDERATION_MODE").as_deref() == Some("tenant")
 }
 
-/// This instance's settings on the account site, where its size is changed (oss-dashboard
-/// `/tenants/{id}/settings`), or nothing outside a hosted instance.
+/// This instance's settings on the account site, where its size is changed
+/// (`/tenants/{id}/settings`), or nothing outside a hosted instance.
 pub(crate) fn instance_settings_page(state: &AppState) -> Option<String> {
     instance_settings_from(&state.config.federation, env)
 }
@@ -98,7 +97,7 @@ fn instance_settings_from(
 }
 
 /// The account site page with this instance's balance, auto top-up and monthly limit: its
-/// organization's Billing page (oss-dashboard `pages/TenantBilling.tsx`), else the account
+/// organization's Billing page, else the account
 /// site's organization list without a tenant id, or nothing without an account site.
 pub(super) fn billing_page(state: &AppState) -> Option<String> {
     billing_page_from(&state.config.federation, env)

@@ -2,23 +2,23 @@
   "schema_version": 1,
   "components": {
     "adam": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-branch-agent@sha256:c35658231ba79950b776002de0f5b1007e51062e4464f249a5334935673026b6",
+      "image": "registry.example/example-project/system/adam-branch-agent@sha256:c35658231ba79950b776002de0f5b1007e51062e4464f249a5334935673026b6",
       "source_revision": "6137dabfa7b8807ee3c0c095353704c2dc75b8b7"
     },
     "adam-runs": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/adam-runs@sha256:acc64321e07459045d36485b2b4a464f466c2eaf176bb613b7eaedce0e4a1f23",
+      "image": "registry.example/example-project/system/adam-runs@sha256:acc64321e07459045d36485b2b4a464f466c2eaf176bb613b7eaedce0e4a1f23",
       "source_revision": "6137dabfa7b8807ee3c0c095353704c2dc75b8b7"
     },
     "horde": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde@sha256:348d9e8d5333f2943cb2eba995e5e900b0efdba5d23a9fcbe5470e4e2ca72d3c",
+      "image": "registry.example/example-project/system/horde@sha256:348d9e8d5333f2943cb2eba995e5e900b0efdba5d23a9fcbe5470e4e2ca72d3c",
       "source_revision": "18718650381a2ed0de82d6ec2bc39ccd25ad9ba8"
     },
     "releases": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/releases@sha256:3ec748ec3194be8d254aff5bc6c2375cf69b24a2721f3edb24e05cbc57a99453",
+      "image": "registry.example/example-project/system/releases@sha256:3ec748ec3194be8d254aff5bc6c2375cf69b24a2721f3edb24e05cbc57a99453",
       "source_revision": "4377ce8eb3a881f2fbb4767668952c2279daf961"
     },
     "signals": {
-      "image": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:3c7739f27d6af6c3ac001e38928252d998d6a5396306484305940dba1293b042",
+      "image": "registry.example/example-project/releases/signals@sha256:3c7739f27d6af6c3ac001e38928252d998d6a5396306484305940dba1293b042",
       "source_revision": "3e7e3bfeb01c0bdfe0617e18f448c12eb940f51a"
     }
   },
@@ -26,14 +26,14 @@
     "revision": "d8ed0fe38bceb7842d3c47817d53d16ccdfcb601",
     "substrate_revision": "672533541dbfcd29084e4de2475267088bda3651",
     "controller_patch_sha256": "e4a120d80c9a9927e37d147528ec4cf95bbc9ae2c34cf1a3b0eda88903aad844",
-    "runner_image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde-ax-runner@sha256:840555f4916202a9cb3526989913dcf4262109c5a0e905d7b45fa034476e7cc0",
-    "controller_image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/ax-controller@sha256:2629d56df17b2851d3f464e6d9ca03776b25add2b080313e5e05ca00e9ed8455",
-    "server_image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/ax-server@sha256:bb65402de89c080b4be3e22778d5c23c0393e5bf0ff1e5eb4dcf5f261a26804e",
-    "worker_image": "us-central1-docker.pkg.dev/horde-fleet/horde-workers/substrate-worker@sha256:7118e033b856a2160649269cfb96d781b636b42d830d516224a5c9e208bcc94d"
+    "runner_image": "registry.example/example-project/system/horde-ax-runner@sha256:840555f4916202a9cb3526989913dcf4262109c5a0e905d7b45fa034476e7cc0",
+    "controller_image": "registry.example/example-project/system/ax-controller@sha256:2629d56df17b2851d3f464e6d9ca03776b25add2b080313e5e05ca00e9ed8455",
+    "server_image": "registry.example/example-project/system/ax-server@sha256:bb65402de89c080b4be3e22778d5c23c0393e5bf0ff1e5eb4dcf5f261a26804e",
+    "worker_image": "registry.example/example-project/workers/substrate-worker@sha256:7118e033b856a2160649269cfb96d781b636b42d830d516224a5c9e208bcc94d"
   },
   "dependencies": {
     "walgit": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/walgit@sha256:58dc6f736dd76214604a41c1916ff9184b7cabb09208a387d4977e63286ac110",
+      "image": "registry.example/example-project/system/walgit@sha256:58dc6f736dd76214604a41c1916ff9184b7cabb09208a387d4977e63286ac110",
       "source_revision": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5"
     },
     "clickhouse": {
@@ -42,8 +42,8 @@
     }
   },
   "bridge": {
-    "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde-bridge@sha256:6fae0c63bb856400ed19904cc6616b4d1979df0d01c0b191356f924e8be3956a",
+    "image": "registry.example/example-project/system/horde-bridge@sha256:6fae0c63bb856400ed19904cc6616b4d1979df0d01c0b191356f924e8be3956a",
     "source_revision": "436e0bd38a84bfc2c6dc45c2480e58bab64a94eb",
-    "horde_image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/horde@sha256:348d9e8d5333f2943cb2eba995e5e900b0efdba5d23a9fcbe5470e4e2ca72d3c"
+    "horde_image": "registry.example/example-project/system/horde@sha256:348d9e8d5333f2943cb2eba995e5e900b0efdba5d23a9fcbe5470e4e2ca72d3c"
   }
 }

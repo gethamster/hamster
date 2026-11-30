@@ -18,7 +18,8 @@ native:
   applicationRevision: ""
   deploymentId: ""
   storageGi: 20
-  sandboxEndpoint: https://sandbox-access.internal.tryhamster.dev
+  # Required: the TLS origin of the private sandbox access proxy.
+  sandboxEndpoint: ""
   workspace: ""
   workloadTemplate: system-agent
   workloadTemplateVersion: ""

@@ -2,7 +2,7 @@
 //! the account site's rate without or with Docker (decision "Delivery sandboxes have a size
 //! and a Docker setting", phase 3). The account site owns the prices as a price version and
 //! serves them, with whether sandbox time is charged yet, at `GET /api/v1/sandbox-prices`
-//! (oss-dashboard `pricing::sandbox_rates`). Studio reads them from there, keeps them an
+//! Studio reads them from there, keeps them an
 //! hour, and falls back to price version 2 when the account site cannot be reached.
 use super::*;
 use std::sync::Mutex;
@@ -33,7 +33,7 @@ pub(crate) struct Rates {
     pub with_docker: Rate,
 }
 
-/// Price version 2 (oss-dashboard migration 0056): today's hosted price for both kinds, not
+/// Price version 2 (the account site's second sandbox price version): today's hosted price for both kinds, not
 /// charged, and not known to be current.
 pub(crate) const BUILT_IN: Rates = Rates {
     version: 2,

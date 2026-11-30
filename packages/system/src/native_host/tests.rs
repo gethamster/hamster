@@ -1,6 +1,6 @@
 use super::*;
 fn config() -> Config {
-    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"1h31c","public_origin":"https://1h31c.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"system-test-system-artifacts","status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/1h31c/","update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
+    serde_json::from_value(json!({"schema_version":1,"installation_id":"","tenant_id":"tenant-a","public_origin":"https://tenant-a.tryhamster.dev","state_dir":"/var/lib/system","release_dir":"/opt/system/distribution","catalog_path":"/opt/system/distribution/native.json","enrollment":"deferred","artifact_bucket":"system-test-system-artifacts","status_bucket":"system-test-tenant-state","status_prefix":"runtime-status/tenant-a/","update_manifest_uri":"gs://system-test-system-artifacts/channels/stable.json","trusted_public_key":"/etc/system/releases-public-key.pem"})).unwrap()
 }
 
 #[test]
@@ -327,9 +327,9 @@ fn host_fixture() -> Result<(tempfile::TempDir, PathBuf, Config)> {
     services["identity"]["ports"] = json!({"http":18883});
     services["identity"]["arguments"] = json!([
         "--studio-origin",
-        "https://1h31c.tryhamster.dev",
+        "https://tenant-a.tryhamster.dev",
         "--issuer",
-        "https://1h31c.tryhamster.dev"
+        "https://tenant-a.tryhamster.dev"
     ]);
     let catalog = json!({"schemaVersion":1,"completeSystem":true,"profile":{"schemaVersion":1,"name":"host-test","artifacts":{"service":artifact,"zitadel":artifact},"services":services},"order":names,"readiness":{"identity":{"tcpPort":"http"}}});
     let mut config = config();
