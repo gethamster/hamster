@@ -342,8 +342,8 @@ async fn workers_left_by_a_stopped_nginx_are_stopped_before_it_starts_again() {
     let text = pids();
     let first: libc::pid_t = text.lines().next().expect("first worker").parse().unwrap();
     assert!(text.lines().count() >= 2, "started again: {text}");
-    #[allow(unsafe_code)]
-    // SAFETY: signal 0 only checks that the process exists.
-    let alive = unsafe { libc::kill(first, 0) } == 0;
-    assert!(!alive, "the first worker was stopped");
+    assert!(
+        !crate::process_fixture::running(first),
+        "the first worker was stopped"
+    );
 }

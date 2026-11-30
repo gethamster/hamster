@@ -255,6 +255,8 @@ mod agent_access_capacity_smoke;
 mod agent_access_smoke;
 #[cfg(test)]
 mod identity_fixture;
+#[cfg(test)]
+mod process_fixture;
 
 #[cfg(test)]
 mod web_routes_tests {
