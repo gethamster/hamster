@@ -231,3 +231,7 @@ mod tests {
         assert_eq!(revisers(&found), vec![reviser]);
     }
 }
+
+#[cfg(test)]
+#[path = "origin_threads_tests.rs"]
+mod database_tests;
