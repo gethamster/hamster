@@ -32,7 +32,7 @@ pub const SEED: [(&str, &str); 5] = [
     ),
     (
         "Plan",
-        "The ordered steps and dependencies for delivering a piece of agreed work.",
+        "An ordered list of steps for a piece of work, written only when someone asks for one; no work needs a plan to start or be delivered.",
     ),
     (
         "Task",

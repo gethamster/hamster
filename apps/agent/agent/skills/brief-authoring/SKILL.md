@@ -9,4 +9,4 @@ Read the existing write-up or capture instruction and relevant evidence first. C
 
 Preserve settled decisions and separate assumptions from observed facts. Recommend a clear outcome when the evidence supports one. Request a decision only when the unresolved choice materially changes that outcome; otherwise produce the useful draft. Use the current document version and actual editing contract. Replace or withdraw superseded proposals when supported instead of creating competing copies.
 
-Inspect the persistence result and report the actual reference, version, state, and material unresolved choices. Continue the next action when already authorized; a draft alone is not acceptance or a new execution grant. Involve design or planning only when that work contributes to the requested result.
+Inspect the persistence result and report the actual reference, version, state, and material unresolved choices. Continue the next action when already authorized; a draft alone is not acceptance or a new execution grant. Involve design only when that work contributes to the requested result.
