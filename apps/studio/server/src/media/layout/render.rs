@@ -74,12 +74,12 @@ pub(crate) const FULL_VIDEO: i64 = 10 << 20;
 fn wanted(entry: &Entry) -> Vec<ItemFile> {
     let item = &entry.item;
     let original = match item.kind {
-        Kind::Image => true,
+        Kind::Image | Kind::Html => true,
         Kind::Video => item.size <= FULL_VIDEO,
     };
     let preview = match item.kind {
         Kind::Image => item.preview_object.is_some(),
-        Kind::Video => entry.poster_ready,
+        Kind::Video | Kind::Html => entry.poster_ready,
     };
     let mut files = Vec::with_capacity(2);
     if original {

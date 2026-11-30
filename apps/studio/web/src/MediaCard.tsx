@@ -4,15 +4,21 @@ import { ImageLightbox } from "./components/ImageLightbox";
 import type { MediaCardModel, MediaTileImage } from "./media-card.mjs";
 import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
+import { HtmlFrame } from "./components/HtmlFrame";
 
-/** "2 images and 1 video". */
+/** "2 images, 1 video and 1 HTML page". */
 function countLabel(rows: MediaTileImage[][]) {
   const tiles = rows.flat();
   const videos = tiles.filter(tile => tile.kind === "video").length;
-  const images = tiles.length - videos;
+  const pages = tiles.filter(tile => tile.kind === "html").length;
+  const images = tiles.length - videos - pages;
   const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  return [images && part(images, "image"), videos && part(videos, "video")].filter(Boolean).join(" and ");
+  const parts = [images && part(images, "image"), videos && part(videos, "video"), pages && part(pages, "HTML page")].filter(Boolean);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts.join("");
 }
+
+/** An item on a line of its own: a video plays in place, an HTML page runs in place. */
+const ownLine = (tile: MediaTileImage) => tile.kind === "video" || tile.kind === "html";
 
 /** A video in place: with a poster it shows the still and its controls; without one a play tile stands in until it
  * is started, so no browser shows an empty frame. */
@@ -32,7 +38,7 @@ function VideoTile({ tile }: { tile: MediaTileImage }) {
 const FRAME = "block w-full overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong";
 
 /** A thread's media as one row on the timeline rail: who shared what, then the images as thumbnails in a row that
- * wraps, each at one height in its own proportions, in a tile wide enough for its caption on one line (smaller on a phone, so two sit side by side) (in full on hover). An image opens
+ * wraps (an HTML page runs in place, full width, on its own line), each at one height in its own proportions, in a tile wide enough for its caption on one line (smaller on a phone, so two sit side by side) (in full on hover). An image opens
  * full size, and the viewer moves through the card's images; a video plays in place, on its own line. A
  * walkthrough's card says "Walkthrough"; a message's own media (`bare`) show without a heading. */
 export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?: boolean }) {
@@ -40,14 +46,22 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
   const label = card.label ?? `${card.by ?? "Someone"} shared ${countLabel(card.rows)}`;
   const Icon = card.label ? Camera : Images;
   const tiles = card.rows.flat();
-  const images = tiles.filter(tile => tile.kind !== "video");
+  const images = tiles.filter(tile => tile.kind === "image");
   const runs: MediaTileImage[][] = [];
   for (const tile of tiles) {
     const last = runs.at(-1);
-    if (tile.kind !== "video" && last && last[0].kind !== "video") last.push(tile);
+    if (!ownLine(tile) && last && !ownLine(last[0])) last.push(tile);
     else runs.push([tile]);
   }
-  const rows = runs.map(run => run[0].kind === "video"
+  const rows = runs.map(run => run[0].kind === "html"
+    ? <figure key={run[0].key} className="m-0 flex min-w-0 flex-col gap-1.5">
+      <HtmlFrame src={run[0].src} title={run[0].name} />
+      <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-secondary-foreground wrap-anywhere">
+        <span dir="auto">{run[0].name}</span>
+        <a className="underline hover:text-foreground" href={run[0].src} target="_blank" rel="noopener noreferrer">Open in full</a>
+      </figcaption>
+    </figure>
+    : run[0].kind === "video"
     ? <div key={run[0].key} className="grid grid-cols-[minmax(0,43rem)]">
       <figure className="m-0 flex min-w-0 flex-col gap-1.5">
         <VideoTile tile={run[0]} />

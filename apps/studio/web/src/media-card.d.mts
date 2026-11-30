@@ -4,7 +4,7 @@ import type { Walkthrough } from "./walkthrough-line.mjs";
 export type ThreadMedia = {
   id: string;
   attachmentId: string;
-  kind: "image" | "video";
+  kind: "image" | "video" | "html";
   mediaType: string;
   caption: string;
   width?: number | null;
@@ -19,7 +19,7 @@ export type ThreadMedia = {
   by?: string | null;
   at: string;
 };
-export type MediaTileImage = { key: string; kind: "image" | "video"; name: string; src: string; poster?: string };
+export type MediaTileImage = { key: string; kind: "image" | "video" | "html"; name: string; src: string; poster?: string };
 export type MediaCardModel = { key: string; label: string | null; by: string | null; count: number; rows: MediaTileImage[][] };
 export const GROUP_WINDOW_MS: number;
 export function mediaTile(item: unknown): { side?: "Before" | "After"; pair?: string; image: MediaTileImage } | null;

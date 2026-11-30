@@ -1,8 +1,10 @@
-//! `media`: images and short videos on threads, changes and releases (accepted decision
-//! 622a0587, section 4.1), under the member's own access in the grant's project.
+//! `media`: images, short videos and HTML pages on threads, changes and releases (accepted
+//! decisions 622a0587, section 4.1, and 8ca7f39e), under the member's own access in the
+//! grant's project.
 //!
 //! - `create media?key=` records an item and returns a one-time upload link on the Studio
-//!   origin, or takes one small image inline as a `data:` URL and returns it ready. The
+//!   origin, or takes one small image or HTML page inline as a `data:` URL and returns it
+//!   ready. The
 //!   item's id derives from the key, so a retry finds the same item: still uploading, it gets a
 //!   fresh link; uploaded, it is returned as it is.
 //! - `read media/<mediaId>` returns the item and where it shows.
@@ -41,7 +43,11 @@ pub async fn execute(
         GET => {
             let item = visible(&member, grant, id("mediaId")?).await?;
             let attachments = media::attachments(&member, item.id).await?;
-            Ok(json!({ "media": item, "attachments": attachments }))
+            let mut result = json!({ "media": item, "attachments": attachments });
+            if item.kind == media::Kind::Html && item.state == State::Ready {
+                result["page"] = page_text(&member, grant, item.id).await;
+            }
+            Ok(result)
         }
         ATTACH => {
             let item = visible(&member, grant, id("mediaId")?).await?;
@@ -60,6 +66,28 @@ pub async fn execute(
         }
         _ => Err(AppError::NotFound),
     }
+}
+
+/// The most characters of an HTML page a read returns as text, so the result stays within a
+/// chat client's tool result.
+const PAGE_CHARACTERS: usize = 100_000;
+
+/// An HTML item's page as text for agents (decision 8ca7f39e): its source, or a note to open
+/// its `url` when it is longer than [`PAGE_CHARACTERS`]. Null when it cannot be read now.
+async fn page_text(state: &AppState, grant: &Grant, media: Uuid) -> Value {
+    let read = media::read(state, grant.actor_id, media, media::Rendition::Original).await;
+    let bytes = match read {
+        Ok(served) => served.bytes,
+        Err(error) => {
+            tracing::debug!(%media, ?error, "An HTML page can't be read as text");
+            return Value::Null;
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if text.chars().count() > PAGE_CHARACTERS {
+        return json!({"omitted": "The page is too long to show here. Open it from its url in a thread or change read."});
+    }
+    json!({"html": text})
 }
 
 /// The item, in the grant's project, when the member may see it: its uploader while it is
@@ -140,7 +168,7 @@ async fn create(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Valu
         None => {
             let missing = || {
                 AppError::Invalid(
-                    "Name the file's type, size and sha256 in the path (type=image/png&size=<bytes>&sha256=<hex>), or send one image of at most 1 MiB as a data URL in the body.".into(),
+                    "Name the file's type, size and sha256 in the path (type=image/png&size=<bytes>&sha256=<hex>), or send one image or HTML page of at most 1 MiB as a data URL in the body.".into(),
                 )
             };
             (

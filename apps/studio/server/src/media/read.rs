@@ -9,8 +9,8 @@ use crate::{
 use axum::{
     Router,
     body::Body,
-    extract::{Path, State as Extract},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{Path, Query, State as Extract},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -27,7 +27,8 @@ pub(super) fn routes() -> Router<AppState> {
 pub(crate) enum Rendition {
     /// The uploaded file.
     Original,
-    /// An image's JPEG preview, or a video's poster's preview.
+    /// An image's JPEG preview, or the preview of a video's poster or an HTML page's
+    /// picture.
     Preview,
 }
 
@@ -98,8 +99,9 @@ pub(super) async fn bytes(
     let (object, media_type) = match (rendition, item.kind) {
         (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),
         (Rendition::Preview, Kind::Image) => (item.preview_object.clone(), "image/jpeg"),
-        (Rendition::Preview, Kind::Video) => {
-            // The poster is the video's own still: it is shown under the video's access.
+        (Rendition::Preview, Kind::Video | Kind::Html) => {
+            // The poster is the video's own still, or the page's picture: it is shown under
+            // the item's own access.
             let poster = match item.poster {
                 Some(poster) => Some(super::item(state, poster).await?),
                 None => None,
@@ -126,13 +128,22 @@ pub(super) async fn bytes(
     Ok(Served { bytes, media_type })
 }
 
+/// `?theme=light|dark`: Studio's theme, which an HTML page follows (see [`super::html`]).
+#[derive(serde::Deserialize)]
+struct Shown {
+    theme: Option<String>,
+}
+
 async fn original(
     Extract(state): Extract<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    Query(shown): Query<Shown>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    serve(&state, user.user_id, id, Rendition::Original, &headers).await
+    let served = read(&state, user.user_id, id, Rendition::Original).await?;
+    let theme = shown.theme.as_deref().and_then(super::html::Theme::parse);
+    respond_themed(served, &headers, theme)
 }
 
 async fn preview(
@@ -158,6 +169,18 @@ async fn serve(
 /// whole file, with the stored type, `nosniff`, `inline` and `Content-Security-Policy:
 /// sandbox`. Callers set `Cache-Control`.
 pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response> {
+    respond_themed(served, request, None)
+}
+
+/// [`respond`], with Studio's theme for an HTML page.
+fn respond_themed(
+    served: Served,
+    request: &HeaderMap,
+    theme: Option<super::html::Theme>,
+) -> AppResult<Response> {
+    if served.media_type == super::MediaType::Html.as_str() {
+        return Ok(page(&served.bytes, theme));
+    }
     let total = served.bytes.len();
     let range = request
         .get(header::RANGE)
@@ -206,6 +229,38 @@ pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response
     );
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     Ok(response)
+}
+
+/// An HTML page in its shell, isolated as [`super::html`] says. It is served whole: a page
+/// needs no ranges.
+fn page(bytes: &[u8], theme: Option<super::html::Theme>) -> Response {
+    let mut response = super::html::shell(bytes, theme).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("inline"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(super::html::POLICY),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-dns-prefetch-control"),
+        HeaderValue::from_static("off"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 
 fn header_value(value: &str) -> AppResult<HeaderValue> {

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chart from a CDN library</title>
+<style>
+  :root { color-scheme: light dark; --ink: #18181b; --bar: #2563eb; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --ink: #f4f4f5; --bar: #60a5fa; } }
+  :root[data-theme="dark"] { --ink: #f4f4f5; --bar: #60a5fa; }
+  body { margin: 0; padding: 16px; font: 14px system-ui, sans-serif; color: var(--ink); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/test-bars@1.0.0/bars.js"></script>
+</head>
+<body>
+<h1>Callback timings</h1>
+<div id="chart"></div>
+<script>
+  window.TestBars.draw(document.getElementById('chart'), [120, 480, 260, 90]);
+  document.body.dataset.scheme = getComputedStyle(document.documentElement).getPropertyValue('--bar').trim() === '#60a5fa' ? 'dark' : 'light';
+</script>
+</body>
+</html>

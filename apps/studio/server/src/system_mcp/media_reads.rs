@@ -11,7 +11,9 @@
 //! of the items people added, after their captions, within claude.ai's 150,000 characters of
 //! a tool result ([`with_images`]). A card gets every shown item in widget-only `_meta`
 //! (`mcp_apps::MEDIA_META`): images as `data:` URLs, a video as its member link, which plays
-//! in the card under the view's `media-src`.
+//! in the card under the view's `media-src`. An HTML page (decision 8ca7f39e) shows to the
+//! model and the card as its picture, when it has one; its `url` opens the page itself,
+//! isolated.
 use crate::{AppState, agent_access::Grant, media, team_work::screenshot::jpeg};
 use base64::Engine;
 use futures::{StreamExt, stream};
@@ -153,10 +155,10 @@ fn caption_line(item: &Value, number: usize, count: usize) -> String {
             "Walkthrough image {number} of {count}, captioned by the delivery agent: {caption}"
         );
     }
-    let what = if item["kind"] == "video" {
-        "the poster of a video (it plays from its url)"
-    } else {
-        "an image"
+    let what = match item["kind"].as_str() {
+        Some("video") => "the poster of a video (it plays from its url)",
+        Some("html") => "the picture of an HTML page (open the page from its url)",
+        _ => "an image",
     };
     let by = item["by"].as_str().unwrap_or("someone");
     format!("Media {number} of {count}, {what} {by} added, captioned: {caption}")
@@ -194,8 +196,9 @@ async fn previews(state: &AppState, actor: Uuid, chosen: &[&Value]) -> Vec<Optio
 /// One chosen item's preview, fitted to `share`.
 async fn preview(state: &AppState, actor: Uuid, item: &Value, share: usize) -> Option<Vec<u8>> {
     let id = item_id(item)?;
-    let video_without_poster = item["kind"] == "video" && item["previewUrl"].is_null();
-    if video_without_poster {
+    // A video without a poster, or an HTML page without a picture, has no preview.
+    let without_preview = item["kind"] != "image" && item["previewUrl"].is_null();
+    if without_preview {
         return None;
     }
     let bytes = match media::read(state, actor, id, media::Rendition::Preview).await {

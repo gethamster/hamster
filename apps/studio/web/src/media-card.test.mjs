@@ -109,3 +109,14 @@ test('a walkthrough screenshot that is a media item shows once, from media; one 
   assert.equal(cards[0].card.label, 'Walkthrough');
   assert.deepEqual(names(cards[0]).flat(), ['Shot w0', 'Shot w1']);
 });
+
+test('an HTML page opens Studio\'s shell from its id, with its picture only when it has one', () => {
+  const [placed] = mediaCards([], [
+    item('h', 1, { kind: 'html', posterId: 'p' }),
+    item('g', 1, { kind: 'html' }),
+  ]);
+  assert.deepEqual(placed.card.rows, [
+    [{ key: 'h', kind: 'html', name: 'Shot h', src: '/api/v1/media/h', poster: '/api/v1/media/h/preview' }],
+    [{ key: 'g', kind: 'html', name: 'Shot g', src: '/api/v1/media/g' }],
+  ]);
+});
