@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recoveryNotice, recoveryDividerIndex, recoveryDividerText, redoesLostWork } from './recovery-notice.mjs';
-import { workRecoveryNotice } from './work-summary-text.mjs';
+import { workRecoveryNotice, workSummaryText } from './work-summary-text.mjs';
+import { timelineEvents } from './thread-timeline.mjs';
+import { sandboxSummary } from './sandbox-summary.mjs';
+import { statusCard } from './status-card.mjs';
 
 // The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
 // so both are set or both are null.
@@ -79,3 +82,32 @@ test('after a recovery, only work the server continued is told it continues', ()
   // What the recovery did stays recorded once the restored work is validated again.
   assert.equal(workRecoveryNotice({ state: 'blocked', recovery: { ...base, reconciledAt: '2026-01-01T00:05:00Z' } }).quiet, true);
 });
+
+// Foundry, 30 November 2026: generation 1 was lost and its replacement moved to Docker. The
+// server's progress line names generations, a timestamp and the capture window; the notice
+// already says what happened in plain words, so the page says it there and nowhere else.
+test('a replaced sandbox is told once: a timeline line that says replaced, the notice, and a short status', () => {
+  const raw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-11-30T17:36:29.357960Z, and work after it was not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+  const recovery = { ...base, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false, captureWindowSeconds: 0,
+    checkpointSavedAt: '2026-11-30T17:36:29.357960Z', restoreLostAt: '2026-11-30T17:36:29Z', lostAt: '2026-11-30T17:36:29Z' };
+  const work = {
+    state: 'running', progress: raw, updatedAt: '2026-11-30T17:37:00Z', recovery,
+    attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+    startImages: [
+      { sandboxId: 'sb-1', generation: 1, source: 'thread-image', reason: 'standard-image', at: '2026-11-30T17:20:00Z' },
+      { sandboxId: 'sb-2', generation: 2, promoted: true, source: 'thread-image', reason: 'standard-image', dependencyPreparation: { status: 'installing_normally' }, at: '2026-11-30T17:37:00Z' },
+    ],
+  };
+  const starts = timelineEvents({ id: 't', title: 'T', teamWork: work }).filter(event => event.key.startsWith('start:')).map(event => event.text);
+  assert.deepEqual(starts, ['Delivery sandbox started', 'Delivery sandbox replaced']);
+  assert.deepEqual(sandboxSummary(work), { summary: null, report: null });
+  assert.equal(workRecoveryNotice(work).detail, 'Code was restored to a checkpoint from about 0 seconds before the loss. The agent is redoing the work after that.');
+  const label = workSummaryText(work).headline;
+  assert.equal(label, 'Execution in progress · Delivery sandbox replaced');
+  assert.equal(statusCard(label, work).title, 'Delivery sandbox replaced');
+  // Once the agent reports again, its own words are the status.
+  const moved = { ...work, progress: 'Rerunning the tests.' };
+  assert.equal(workSummaryText(moved).headline, 'Execution in progress · Rerunning the tests.');
+  assert.equal(sandboxSummary(moved).summary, 'Rerunning the tests.');
+});
+

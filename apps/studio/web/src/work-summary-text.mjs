@@ -1,4 +1,4 @@
-import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
+import { recoveryNotice, redoesLostWork, shownProgress } from './recovery-notice.mjs';
 
 /**
  * Text for the shared-work panel. For failed work the server's own message
@@ -16,7 +16,7 @@ export function workSummaryText(work) {
   const retry = failed && waiting?.kind === 'failed' && waiting.message;
   const merged = work?.attention?.stage === 'Merged';
   return {
-    headline: [work?.attention?.stage, retry || merged ? null : work?.progress].filter(Boolean).join(' · '),
+    headline: [work?.attention?.stage, retry || merged ? null : shownProgress(work)].filter(Boolean).join(' · '),
     detail: retry ? waiting.message : merged && work.progress ? (work.attention.progressBeforeMerge ? `Last progress: ${work.progress}` : work.progress) : null,
   };
 }
