@@ -30,6 +30,13 @@ BASELINE_VERSION = 1
 # Studio migrations run in a transaction under a session lock_timeout (studio_db::migrate);
 # re-runnability comes from sqlx recording each migration atomically.
 SQUAWK_EXCLUDE = "prefer-robust-stmts,require-lock-timeout,require-statement-timeout"
+# Merged migrations moved to a new number before any installation applied them, as
+# {old name: new name}. The guard accepts the old name's removal only while the new file
+# holds exactly the old bytes. Two changes merged 0232 twice on 2026-12-01; no installation
+# had applied either (Foundry and every hosted tenant stopped at 0231), so the later one moved.
+RENUMBERED = {
+    "0232_optimize_chief_callbacks_and_polling_indexes.sql": "0233_optimize_chief_callbacks_and_polling_indexes.sql",
+}
 
 
 def run(*args, capture=True, **kwargs):
@@ -108,10 +115,25 @@ def verified_rewrites(base, directory, changes):
     return accepted
 
 
+def renumbered(base, relative, changes):
+    """Old names in RENUMBERED whose removal is a pure move to their new number."""
+    fork = git("merge-base", base, "HEAD").strip()
+    accepted = set()
+    for old, new in RENUMBERED.items():
+        if changes.get(old) != "D" or not (MIGRATIONS / new).exists():
+            continue
+        previous = git("show", f"{fork}:{relative.as_posix()}/{old}")
+        if (MIGRATIONS / new).read_text() == previous:
+            accepted.add(old)
+    return accepted
+
+
 def guard(args):
     current = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
     relative = MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
     changes, merged = git_changes(args.base, relative)
+    moved = renumbered(args.base, relative, changes)
+    changes = {name: status for name, status in changes.items() if name not in moved}
     problems, added = problems_for(current, changes, merged, verified_rewrites(args.base, MIGRATIONS, changes))
     legacy = sorted(path.name for path in LEGACY_MIGRATIONS.glob("*.sql"))
     legacy_relative = LEGACY_MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
