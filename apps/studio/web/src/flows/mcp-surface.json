@@ -3982,6 +3982,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D99": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "On a fresh local stack, a coding agent's first thread comment and join over MCP succeed like any later call; Studio's worker threads have room for them.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "first-calls-land-on-a-fresh-stack"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D88": {
         "moves": [
           {
