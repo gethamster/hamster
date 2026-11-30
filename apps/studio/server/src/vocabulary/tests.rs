@@ -216,9 +216,9 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
         assert!(!texts.iter().any(|t| t.contains("Nightjar")), "another person's private text is never offered");
         let shared = World::evidence_id(&snapshot, "pitch");
 
-        // A batch with any invalid item is rejected whole; its evidence is released.
+        // A batch with nothing sound left is rejected whole; its evidence is released. (A sound
+        // operation beside a refused one is kept: verify.rs tests that.)
         let rejected = w.propose(json!({"runId":run.id,"operations":[
-            {"op":"createTerm","term":{"preferred":"Pitch","definition":"The agreed thing we build, split into tasks."},"evidence":[shared]},
             {"op":"createTerm","term":{"preferred":"RC","definition":"An invented name."},"evidence":[shared]}]})).await?;
         assert_eq!(rejected["outcome"], "rejected");
         assert_eq!(rejected["reasons"][0]["code"], "name_not_in_evidence");

@@ -374,6 +374,18 @@ async fn document(
     // Who proposed it, and who it waits on and was shared with, as `read knowledge/<id>` says.
     let found_with =
         retrieval::with_provenance(&state, project, found, &Storage::configured()?).await?;
+    let found_with = origin_threads::with_threads(
+        &state,
+        &Authority {
+            actor_id: user.user_id,
+            org_id: org,
+            project_id: project,
+            grant: None,
+            native: None,
+        },
+        found_with,
+    )
+    .await?;
     let mut found = with_discussion(&state, org, found_with).await?;
     found["sharedWith"] = json!(
         crate::thread_conversation::operations::shared_with(
@@ -429,6 +441,11 @@ async fn document(
         }
     }
     found["contributors"] = json!(contributors);
+    if let Some((thread_id, thread_title)) =
+        crate::thread_conversation::document_thread_summary(&state, user.user_id, org, id).await?
+    {
+        found["thread"] = json!({"id": thread_id, "title": thread_title});
+    }
     Ok(Json(found))
 }
 

@@ -141,16 +141,22 @@ export function ThreadArtifacts({
     ...jobArtifacts,
     ...thread.records.artifacts.filter((a: {id:string}) => !jobArtifacts.some((b: {id:string}) => a.id === b.id)),
   ];
-  const selected = !browsing && documents.find(document => document.id === selectedRecordId);
+  const selected = !browsing && documents.find(document => document.id === selectedRecordId || document.documentId === selectedRecordId);
   const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
   // A run of revisions opens under its latest revision's id, as its timeline line does.
   const selectedRevision = revisionId ? revisionRuns(thread.conversation).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
   if (selectedRevision && thread.projectId) return <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision}
     onClose={onCloseDocument} onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />;
-  const documentId = selected ? selected.documentId || selected.id : !browsing && selectedRecordId?.startsWith("guidance:") ? selectedRecordId.slice("guidance:".length) : undefined;
+  const documentId = selected
+    ? selected.documentId || selected.id
+    : !browsing && selectedRecordId?.startsWith("guidance:")
+      ? selectedRecordId.slice("guidance:".length)
+      : !browsing && selectedRecordId && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(selectedRecordId)
+        ? selectedRecordId
+        : undefined;
   return documentId && thread.projectId ? <ThreadKnowledgeDocument key={documentId}
-    projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId}
+    projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId} currentThreadId={thread.id}
     onClose={onCloseDocument} onOpen={id => onOpenRecord(documents.find(record => (record.documentId || record.id) === id)?.id ?? `guidance:${id}`)} />
     : <section className="work-panel-ui artifact-workspace">{list}</section>;
 }

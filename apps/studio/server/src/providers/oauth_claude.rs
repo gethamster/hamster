@@ -276,6 +276,10 @@ pub(super) mod tests {
             post(move |Json(body): Json<Value>| {
                 let record = record.clone();
                 async move {
+                    // A code the member stopped waiting for: Claude answers after the wait.
+                    if body["code"] == "late" {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
                     let good = body["code"] == "good";
                     record.lock().unwrap().push(body);
                     if good {
@@ -428,7 +432,7 @@ pub(super) mod tests {
         entry.wait = Duration::ZERO;
         let completion = tokio::spawn(login.completion);
         assert!(matches!(
-            entry.submit(format!("bad#{state}")).await.unwrap(),
+            entry.submit(format!("late#{state}")).await.unwrap(),
             CodeOutcome::Submitted
         ));
         let result = completion.await.unwrap();

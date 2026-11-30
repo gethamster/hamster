@@ -242,6 +242,30 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
     )
 }
 
+/// The thread a document belongs to — its ID and title — when a thread the `actor` can read
+/// contributed it: the first of its threads in role order (proposed, revised, brought), from the
+/// same reader-filtered list the document read gives (`knowledge_files::origin_threads`). A
+/// decision recorded on a thread keeps that thread after the proposal is decided.
+pub async fn document_thread_summary(
+    state: &crate::AppState,
+    actor: Uuid,
+    org: Uuid,
+    document: Uuid,
+) -> AppResult<Option<(Uuid, String)>> {
+    let threads =
+        crate::knowledge_files::origin_threads::contributing(state, actor, org, document, &[])
+            .await?;
+    Ok(threads.into_iter().next().map(|link| {
+        let title = link.title.trim().to_owned();
+        let title = if title.is_empty() {
+            "Untitled thread".to_owned()
+        } else {
+            title
+        };
+        (link.thread, title)
+    }))
+}
+
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
 /// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(

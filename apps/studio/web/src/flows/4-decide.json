@@ -264,6 +264,67 @@
       "when": "her {bot} revises the hold with the reason \"Support asked for a lower bar during Resolve week\"",
       "then": "the hold's page shows Changes proposed with the changed sections and lines, \"Proposed by Priya\" and her reason, View diff shows the full diff, and the accepted text stays current until Marcus accepts or rejects it",
       "falsifier": "the panel shows the hold's rationale or a run of \"Amended:\" text instead of what changes, or the change applies before a decision"
+    },
+    {
+      "id": "open-the-thread-it-came-from",
+      "title": "Priya sees the hold came from the Frankfurt rollout thread and opens it in one click",
+      "label": "Open its thread",
+      "who": "Priya",
+      "cast": "claude",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "v1",
+            "head": "v1",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "frankfurt-hold",
+              "type": "decision",
+              "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+              "standing": "accepted",
+              "status": "accepted",
+              "revision": "v1",
+              "path": "decisions/hold-eu-frankfurt.md",
+              "content": "---\ntype: decision\ntitle: Hold EU-Frankfurt at the 25% step through Resolve week\nsupabuild:\n  status: accepted\n  rationale: Resolve week is the busiest week of the year for EU customers; a rollback there costs the most.\n---\n\n# Hold EU-Frankfurt at the 25% step through Resolve week\n\n## Decision\n\nHold EU-Frankfurt at the 25% step until Resolve week ends.\n\n## Rollback\n\nRoll back at once if the error rate passes 2%.\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [
+              {
+                "revision": "v1",
+                "path": "decisions/hold-eu-frankfurt.md",
+                "actor": "Jordan",
+                "actorId": "jordan",
+                "at": "2026-11-26T09:00:00Z",
+                "status": "accepted"
+              }
+            ],
+            "historyComplete": true,
+            "threads": [
+              {
+                "threadId": "frankfurt-rollout",
+                "title": "Roll out the new router to EU-Frankfurt",
+                "role": "proposed"
+              },
+              {
+                "threadId": "resolve-week-support",
+                "title": "Support plan for Resolve week",
+                "role": "revised"
+              }
+            ],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "the hold was proposed on the Frankfurt rollout thread and accepted, and Priya reads it later without knowing where it came from",
+      "when": "she asks {bot} \"where did the Frankfurt hold come from?\", or opens the hold's page",
+      "then": "the read lists the rollout thread as where it was proposed, with its link, and the page says \"From thread: Roll out the new router to EU-Frankfurt\" under the title; one click opens that thread. A Slack decision card for it links the thread in its grey first line",
+      "falsifier": "the hold shows no thread, names a thread Priya cannot read, or the link opens something other than the thread"
     }
   ],
   "observed": {

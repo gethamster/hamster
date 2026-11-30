@@ -243,6 +243,18 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
         match sweep_grant(state, grant, group, now).await {
             Ok(outgoing) => {
                 for event in outgoing {
+                    // The thread-list mirror has its own subscription (`chat-thread-list`).
+                    // Routing only it to `thread_list::project` stops per-member DM/webhook
+                    // subscriptions from re-projecting actor-personalized copies of the same
+                    // event (e.g. both "Asked a teammate" and "Needs your answer").
+                    if event.subscription.origin == super::thread_list_feed::ORIGIN {
+                        if let Err(error) =
+                            crate::chat::thread_list::project(state, &event.body).await
+                        {
+                            tracing::warn!(%error, "thread list did not get the bridge event");
+                        }
+                        continue;
+                    }
                     if let Err(error) =
                         crate::chat::worker::post_bridge_event(state, &event.body).await
                     {
@@ -746,11 +758,46 @@ pub(super) async fn observe<K: Observed>(
                         public_origin.trim_end_matches('/')
                     ));
                 } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
-                    data["studioUrl"] = json!(links::document(
-                        &origin,
-                        grant.project_id,
-                        &resource.to_string()
-                    ));
+                    let thread_info = match crate::thread_conversation::document_thread_summary(
+                        &scope.state,
+                        grant.actor_id,
+                        grant.org_id,
+                        resource,
+                    )
+                    .await
+                    {
+                        Ok(info) => info,
+                        Err(error) => {
+                            tracing::debug!(%resource, %error, "decision thread lookup skipped");
+                            None
+                        }
+                    };
+                    if let Some((thread_id, thread_title)) = thread_info {
+                        let thread_id_str = thread_id.to_string();
+                        data["thread"] = json!({
+                            "threadId": thread_id_str,
+                            "title": thread_title,
+                            "studioUrl": links::thread(&origin, &thread_id_str),
+                        });
+                        if let Some(untrusted) = data["untrusted"].as_array_mut() {
+                            if !untrusted.iter().any(|field| field == "thread") {
+                                untrusted.push(json!("thread"));
+                            }
+                        } else {
+                            data["untrusted"] = json!(["thread"]);
+                        }
+                        data["studioUrl"] = json!(links::thread_document(
+                            &origin,
+                            &thread_id_str,
+                            &resource.to_string()
+                        ));
+                    } else {
+                        data["studioUrl"] = json!(links::document(
+                            &origin,
+                            grant.project_id,
+                            &resource.to_string()
+                        ));
+                    }
                 }
                 finish_summary(&mut data);
             }

@@ -12222,6 +12222,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E49": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A document's read lists the threads that proposed, revised or brought it in, each with its link; the document page says \"From thread\" under the title and a Slack decision card links the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "open-the-thread-it-came-from"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E36": {
         "moves": [
           {

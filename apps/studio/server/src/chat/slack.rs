@@ -825,9 +825,35 @@ fn context(text: String) -> Value {
     json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
 }
 
-/// A card's grey first line: what it is, who and where, then when.
+/// A Slack mrkdwn hyperlink with label characters escaped so user text cannot break link syntax.
+fn slack_link(url: &str, label: &str) -> String {
+    let label = escaped(label).replace('|', "∣");
+    format!("<{url}|{label}>")
+}
+
+/// A card's grey first line: what it is, who and where (with clickable thread link when known),
+/// then when.
 fn card_context(card: &Value) -> Option<Value> {
     let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    if let Some(thread_title) = card["thread"]["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        let short = cut(thread_title, 60);
+        let thread_part = match card["thread"]["url"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+        {
+            Some(url) => format!("on {}", slack_link(url, &short)),
+            None => format!("on “{}”", escaped(&short)),
+        };
+        line = [line, thread_part]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
     if let Some(at) = card["at"].as_i64() {
         line = [line, ago(at)]
             .into_iter()

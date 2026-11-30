@@ -47,5 +47,10 @@ export type DocumentView = {
   waitingOn?: { members: { memberId: string; name: string }[] };
   /** Who the document was shared with, newest share per person; `review` when they were asked to review a proposal. */
   sharedWith?: SharedWith[];
+  /** The threads that contributed the document and that the viewer can read: where it was proposed, revised or brought in. */
+  threads?: DocumentThread[];
+  /** The thread this document belongs to, when attached to one the viewer can read. */
+  thread?: { id: string; title: string } | null;
 };
+export type DocumentThread = { threadId: string; title: string; studioUrl?: string; role: "proposed" | "revised" | "brought" };
 export type SharedWith = { memberId: string; name: string | null; review: boolean; at: string };

@@ -1625,16 +1625,10 @@ async fn remember_deliveries(
 }
 
 /// Shows one `thread.updated` event in the chat thread that started that delivery, as its live
-/// status card ([`super::notice`]).
+/// status card ([`super::notice`]). Thread-list projection runs from the dedicated
+/// `chat-thread-list` feed subscription in `sweep.rs`, not from per-member subscriptions.
 pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
-    // The list is its own feed. A notice that Slack refused must not drop the list post.
-    let notice = super::notice::deliver(state, body).await;
-    let list = super::thread_list::project(state, body).await;
-    if let Err(error) = &list {
-        tracing::warn!(%error, "thread list did not get the bridge event");
-    }
-    notice?;
-    list
+    super::notice::deliver(state, body).await
 }
 
 /// One post per change, shared by every subscription that observes it.
@@ -2143,7 +2137,10 @@ pub(in crate::chat) mod tests {
         });
         let msg = super::read_message(&install, &plain_reply).expect("plain reply parsed");
         assert!(msg.in_thread);
-        assert!(!msg.mention, "plain-word Hamster must not set mention before thread-list routing");
+        assert!(
+            !msg.mention,
+            "plain-word Hamster must not set mention before thread-list routing"
+        );
         assert!(!msg.direct);
         assert_eq!(msg.text, "Hamster, we should rename this button");
         assert!(
