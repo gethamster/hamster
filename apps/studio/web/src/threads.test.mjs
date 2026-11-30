@@ -39,7 +39,7 @@ test('multiple status selections are combined and intersect with search', () => 
   assert.equal(filterThreads(items,[],'').length,3);
 });
 
-import { filterByOwner, formatUpdated, sortThreads } from './threads.mjs';
+import { filterByOwner, formatUpdated, sortThreads, threadHash, threadRoute } from './threads.mjs';
 test('owner filter keeps the chosen creators and nothing is chosen keeps all', () => {
   const rows = [{id:'1',creatorId:'a'},{id:'2',creatorId:'b'},{id:'3',creatorId:null}];
   assert.deepEqual(filterByOwner(rows, ['a']).map(row => row.id), ['1']);
@@ -67,4 +67,15 @@ test('status and owner sorts use the displayed values and keep equal rows stable
  const rows=[{title:'a',status:'Open',creator:'Zoe'},{title:'b',status:'In progress',creator:'Amy'},{title:'c',status:'Open',creator:'Amy'}];
  assert.deepEqual(sortThreads(rows,{key:'status',direction:'asc'}).map(row=>row.title),['b','a','c']);
  assert.deepEqual(sortThreads(rows,{key:'creator',direction:'desc'}).map(row=>row.title),['a','b','c']);
+});
+
+test('threadRoute and threadHash round-trip thread and optional document deep links', () => {
+ const thread = '76bc04c9-9880-4a82-a9eb-41dd2a350a2c';
+ const doc = '28f4858c-7ba5-4d29-ace6-71955e566dec';
+ assert.deepEqual(threadRoute(`#thread=${thread}&doc=${doc}`), { thread, doc });
+ assert.deepEqual(threadRoute(`#thread=${thread}`), { thread, doc: null });
+ assert.deepEqual(threadRoute(`#thread=${thread}&doc=not-a-uuid`), { thread, doc: null });
+ assert.deepEqual(threadRoute(`#doc=${doc}`), { thread: null, doc: null });
+ assert.equal(threadHash({ thread, doc }), `thread=${thread}&doc=${doc}`);
+ assert.equal(threadHash({ thread }), `thread=${thread}`);
 });

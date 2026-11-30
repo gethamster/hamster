@@ -298,13 +298,33 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                         Some(by) => format!("Decision for you · proposed by {by}"),
                         None => "Decision for you".to_owned(),
                     };
+                    let mut card = json!({
+                        "kind": "decision",
+                        "context": context,
+                        "title": title,
+                        "why": reason,
+                        "source": source,
+                        "hint": "Or reply with a reason",
+                    });
+                    if let Some(thread_title) = data["thread"]["title"]
+                        .as_str()
+                        .map(flat)
+                        .filter(|t| !t.is_empty())
+                    {
+                        let thread_url = data["thread"]["studioUrl"]
+                            .as_str()
+                            .filter(|u| !u.is_empty());
+                        card["thread"] = match thread_url {
+                            Some(url) => json!({"title": thread_title, "url": url}),
+                            None => json!({"title": thread_title}),
+                        };
+                    }
                     vec![Item {
                         kind: "proposal",
                         target: document,
                         request: data["revision"].as_str().unwrap_or_default().to_owned(),
                         detail: json!({"text": summary, "link": link, "options": DECIDE_OPTIONS.clone(), "freeform": true, "decide": true,
-                            "card": {"kind": "decision", "context": context, "title": title, "why": reason,
-                                "source": source, "hint": "Or reply with a reason"}}),
+                            "card": card}),
                     }]
                 }
                 None => Vec::new(),
@@ -1268,10 +1288,23 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
-/// What a card says where blocks do not show (a notification): its context and its title.
+/// What a card says where blocks do not show (a notification): its context (with thread title
+/// when present) and its title.
 pub(crate) fn card_text(card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
-    let text = [words("context"), words("title").or(words("quote"))]
+    let context = match (
+        words("context"),
+        card["thread"]["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty()),
+    ) {
+        (Some(ctx), Some(thread)) => Some(format!("{ctx} · on “{}”", cut_to(thread, 60))),
+        (Some(ctx), None) => Some(ctx.to_owned()),
+        (None, Some(thread)) => Some(format!("on “{}”", cut_to(thread, 60))),
+        (None, None) => None,
+    };
+    let text = [context.as_deref(), words("title").or(words("quote"))]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()

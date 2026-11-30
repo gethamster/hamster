@@ -13,11 +13,12 @@ import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
 
 /** A thread opens the same authorized document and complete editor used by Knowledge. */
-export function ThreadKnowledgeDocument({ projectId, orgId, documentId, currentUserId, onOpen, onClose }: {
+export function ThreadKnowledgeDocument({ projectId, orgId, documentId, currentUserId, currentThreadId, onOpen, onClose }: {
   projectId: string;
   orgId: string;
   documentId: string;
   currentUserId: string;
+  currentThreadId?: string;
   onOpen: (id: string) => void;
   onClose: () => void;
 }) {
@@ -82,7 +83,7 @@ export function ThreadKnowledgeDocument({ projectId, orgId, documentId, currentU
     }
     finally { setPending(false); }
   }
-  return <QueryClientProvider client={client}>{view ? <KnowledgeDocument key={documentId} view={view} projectId={projectId} orgId={orgId} currentUserId={currentUserId}
+  return <QueryClientProvider client={client}>{view ? <KnowledgeDocument key={documentId} view={view} projectId={projectId} orgId={orgId} currentUserId={currentUserId} currentThreadId={currentThreadId}
     onClose={onClose} onShared={() => setReload(value => value + 1)} onSaved={setView}
     rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={onOpen} decide={decide} />
     : <section className="flex min-h-0 flex-1 flex-col gap-4">

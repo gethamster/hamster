@@ -52,6 +52,11 @@ pub(crate) fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
 }
 
+/// `{origin}/#thread=…&doc=…`: a document opened in the context of its thread.
+pub(crate) fn thread_document(origin: &str, thread_id: &str, doc_id: &str) -> String {
+    format!("{origin}/#thread={thread_id}&doc={doc_id}")
+}
+
 /// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
 pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
     format!("{origin}/#signals&view=issues&signal={id}&project={project}")
@@ -269,6 +274,17 @@ mod tests {
         assert_eq!(
             threads[0]["studioUrl"],
             format!("https://studio.example/#thread={thread_id}")
+        );
+        assert_eq!(
+            thread_document("https://studio.example", &thread_id.to_string(), &doc.to_string()),
+            format!("https://studio.example/#thread={thread_id}&doc={doc}")
+        );
+        assert_eq!(
+            pin_origin(
+                &format!("https://wrong.example/#thread={thread_id}&doc={doc}"),
+                ORIGIN
+            ),
+            format!("https://studio.example/#thread={thread_id}&doc={doc}")
         );
         let shot = Uuid::new_v4();
         let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"index":0,"caption":"Saved plan","side":"after","path":format!("/api/v1/threads/{thread_id}/screenshots/{shot}")}],

@@ -30,10 +30,10 @@ import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshnes
 type View = "document" | "activity" | "people" | "links" | "versions";
 /** Small muted text under the document: notes, rationales, the empty Links line. */
 const meta = "text-xs text-muted-foreground wrap-anywhere";
-export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true, closable = true }: {
+export function KnowledgeDocument({ view, projectId, orgId, currentUserId, currentThreadId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true, closable = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
   /** Whether the pane draws its own close; a phone's Back to knowledge closes it instead. */ closable?: boolean;
-  /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; onShared: () => void;
+  /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; currentThreadId?: string; onShared: () => void;
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
   /** The link named a revision, as links did before: the page notes it shows the current version. */ pinned?: boolean;
@@ -90,7 +90,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
-      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} />
+      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} thread={view.thread && view.thread.id !== currentThreadId ? view.thread : null} />
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
