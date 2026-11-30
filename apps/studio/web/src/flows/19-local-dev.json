@@ -170,6 +170,21 @@
       "falsifier": "The join only shows later, merged into her first comment or change"
     },
     {
+      "id": "first-calls-land-on-a-fresh-stack",
+      "label": "First calls land",
+      "title": "On a fresh local stack, the first comment and join over MCP land",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "A coding agent's first thread comment and first join over MCP on a newly started local stack succeed like any later call; Studio stays up, so nobody sets a stack size by hand."
+        }
+      ],
+      "given": "Priya starts a fresh local stack to check her work and her coding agent connects over MCP",
+      "when": "the agent posts its first comment on a thread and joins it",
+      "then": "both calls succeed and show on the thread, and later calls keep working without a restart",
+      "falsifier": "The first comment or join gets a 502 and Studio stops with a stack overflow, or it works only after a hand-set stack size or build setting"
+    },
+    {
       "id": "ask-chief-for-a-thread-without-delivery",
       "label": "Ask Chief",
       "title": "With no thread for the idea, the agent asks Chief to open one without delivery",
@@ -4576,6 +4591,41 @@
           "at": "2026-11-30",
           "on": "test instance",
           "build": "oss-system 09e9f4b6"
+        }
+      },
+      {
+        "step": "first-calls-land-on-a-fresh-stack",
+        "title": "The first comment and join over MCP on a fresh stack land, and Studio stays up",
+        "who": "Priya",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "First calls on a fresh stack",
+              "elements": [
+                "Before, main's code on a fresh stack: create threads/<id>/comments → 502; Studio log “thread 'tokio-rt-worker' has overflowed its stack”; the stack stops",
+                "After, a fresh stack with the fix: create threads/<id>/comments → the comment, first try",
+                "create threads/<id>/participants → joined; People shows the local session on oss-system maxtuzz/kraken",
+                "20 more comments → each ok; read threads/<id>/conversation → all 21; Studio still up"
+              ],
+              "actions": [
+                "create threads/<id>/comments",
+                "create threads/<id>/participants",
+                "read threads/<id>/conversation"
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack without sandboxes, reset and started fresh, with one record thread",
+        "when": "the founder's MCP client posts its first comment on the thread, joins it, then posts 20 more comments",
+        "then": "before the fix the first comment crashed Studio and stopped the stack; with the fix every call succeeded, the join showed under People and the 21 comments showed on the thread in light, dark and phone width",
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes",
+        "departs": "The thread was seeded in the stack's database because Chief needs a sandbox to open one",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 3b9f1b56"
         }
       },
       {
