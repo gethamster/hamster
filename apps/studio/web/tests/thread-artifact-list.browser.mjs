@@ -33,6 +33,27 @@ try {
   await sandbox.getByText('Cost on your bill: about $0.51 · models about $0.03 (184k tokens) · delivery sandbox about $0.48 (3.0 h) · estimate', { exact: true }).waitFor();
   assert.equal(await panel('waiting').getByText(/^Cost on your bill:/).count(), 0, 'Work without metered calls shows no cost');
 
+  // A move to Docker is said as a move, in a plain line; a real loss keeps its notice.
+  for (const name of ['moved', 'lost']) await panel(name).getByRole('button', { name: 'Details', exact: true }).click();
+  const moved = panel('moved').locator('.recovery-notice');
+  assert.equal(await moved.innerText(), 'Moved to Docker. The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.');
+  assert.equal(await moved.evaluate(el => el.classList.contains('recovery-notice-quiet')), true, 'a move is not a warning');
+  assert.match(await panel('lost').locator('.recovery-notice').innerText(), /^Delivery sandbox replaced\. Code was restored to a checkpoint from about 40 seconds before the loss/);
+  const shots = process.env.MOVE_SHOTS;
+  const shot = async name => { if (shots) await page.screenshot({ path: `${shots}/${name}.png`, clip: await box() }); };
+  const box = async () => {
+    const [a, b] = await Promise.all([panel('moved').boundingBox(), panel('lost').boundingBox()]);
+    return { x: 0, y: a.y, width: page.viewportSize().width, height: b.y + b.height - a.y };
+  };
+  await shot('moved-to-docker-light');
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await shot('moved-to-docker-dark');
+  await page.setViewportSize({ width: 390, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+  await shot('moved-to-docker-phone');
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await page.setViewportSize({ width: 1280, height: 720 });
+
   // The status line lives above the thread composer, not here.
   assert.equal(await page.locator('[data-thread-activity]').count(), 0, 'The artifacts list does not repeat the status line');
   // Stop lives on the composer or in the thread header menu, never here.

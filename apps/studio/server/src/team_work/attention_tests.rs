@@ -584,6 +584,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         proposals: vec![],
         environment: None,
         lost_reason: None,
+        moving: false,
         wake_requested: false,
         held_for_capacity: false,
         question: Some((
@@ -619,6 +620,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         proposals: vec![],
         environment: None,
         lost_reason: None,
+        moving: false,
         wake_requested: false,
         held_for_capacity: false,
         question: None,
@@ -1098,6 +1100,28 @@ fn activity_starting_and_serving_outrank_capacity_and_backoff() {
     assert_eq!(derive_activity(&s, now)["reason"], "continuation");
     s.state = "completed".into();
     assert_eq!(derive_activity(&s, now)["kind"], "terminal");
+}
+
+/// A planned move to Docker waits as a move: the thread never says the environment
+/// stopped serving or is being recovered.
+#[test]
+fn a_move_to_docker_waits_as_a_move_not_a_recovery() {
+    let signals = Signals {
+        environment: Some("lost".into()),
+        lost_reason: Some("Docker requested; this sandbox cannot copy its workspace".into()),
+        moving: true,
+        ..failed(false, true)
+    };
+    let waiting = environment(&signals).unwrap();
+    let message = waiting["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("The delivery environment is moving to a sandbox that can run Docker."),
+        "{message}"
+    );
+    assert!(
+        !message.contains("recovering") && !message.contains("stopped serving"),
+        "{message}"
+    );
 }
 
 /// An owner that stopped restarting an environment says so in its loss reason. The

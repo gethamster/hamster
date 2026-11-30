@@ -159,3 +159,33 @@ test('blocked work has no recovery notice, so the status and Details keep the se
   assert.equal(workRecoveryNotice(work), null);
   assertServerLineShown(work, 'Blocked');
 });
+
+// A planned move to Docker by replacement (`recovery::MOVED_TO_DOCKER`) is said as a move.
+const movedRaw = 'Delivery sandbox moved to Docker after generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z.';
+const movedWork = { state: 'running', progress: movedRaw, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+  recovery: { ...base, moved: true, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false,
+    checkpointSavedAt: '2026-12-01T19:29:10Z', restoreLostAt: '2026-12-01T19:29:50Z', lostAt: '2026-12-01T19:29:50Z' } };
+
+test('a move to Docker reads as a move, never as a loss or a recovery', () => {
+  const notice = recoveryNotice(movedWork.recovery);
+  assert.equal(notice.title, 'Moved to Docker');
+  assert.equal(notice.quiet, true);
+  assert.doesNotMatch(notice.detail, /lost|loss|recover/i);
+  assert.equal(recoveryNotice({ ...movedWork.recovery, reconciledAt: '2026-12-01T19:40:00Z' }).title, 'Moved to Docker');
+  assert.equal(workRecoveryNotice({ ...movedWork, state: 'failed' }).title, 'Moved to Docker');
+  assert.equal(recoveryDividerText(movedWork), 'Work after this point was not carried to the Docker sandbox and is being redone.');
+  const label = workSummaryText(movedWork).headline;
+  assert.equal(label, 'Execution in progress · Moved to Docker');
+  const [start] = timelineEvents({ teamWork: { ...movedWork, startImages: [{ generation: 2, at: '2026-12-01T19:31:00Z', image: null }] } })
+    .filter(event => event.text === 'Moved to Docker');
+  assert.ok(start);
+  // A real loss folded in before the move still warns about its files.
+  assert.equal(recoveryNotice({ ...movedWork.recovery, filesLost: true }).quiet, false);
+});
+
+test('a move that folds in an earlier loss is still recognised as the server line', () => {
+  const raw = 'Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+  assert.equal(workSummaryText({ ...movedWork, progress: raw }).headline, 'Execution in progress · Moved to Docker');
+  assert.equal(workSummaryText({ ...movedWork, progress: 'Delivery sandbox moved to Docker but more' }).headline,
+    'Execution in progress · Delivery sandbox moved to Docker but more');
+});

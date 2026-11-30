@@ -26,6 +26,9 @@ struct Signals {
     proposals: Vec<Uuid>,
     environment: Option<String>,
     lost_reason: Option<String>,
+    /// The current generation ended in a planned move to Docker, not a loss
+    /// (`recovery::MOVED_TO_DOCKER`).
+    moving: bool,
     wake_requested: bool,
     /// The environment wants to run but waits for the tenant's sandbox budget (`capacity`).
     held_for_capacity: bool,
@@ -64,6 +67,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
  EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
+ EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.revoke_reason='moved_to_docker') AS moving,\
  EXISTS(SELECT 1 FROM team_deliveries x WHERE x.thread_id=w.thread_id AND x.recovery_generation=e.generation AND x.state='queued') AS continuation,\
  (SELECT v.event->>'type' FROM conversation_sessions cs JOIN conversation_events v ON v.conversation_id=cs.conversation_id AND v.generation=cs.generation WHERE cs.conversation_id=w.conversation_id AND cs.state='active' AND cs.harness_session_id=c.harness_session_id AND v.event->>'type' IN ('turn.started','turn.completed','turn.failed') ORDER BY v.harness_index DESC LIMIT 1) AS last_turn,\
  q.id AS question_id,q.question,q.respondent_id,\
@@ -160,6 +164,7 @@ async fn signals(
                 proposals: r.get("proposals"),
                 environment: r.get("phase"),
                 lost_reason: r.get("lost_reason"),
+                moving: r.get("moving"),
                 wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
                 held_for_capacity: held.contains(&r.get::<Uuid, _>("thread_id")),
                 question,
@@ -520,6 +525,7 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
+        "lost" if s.moving => "The delivery environment is moving to a sandbox that can run Docker. A move usually takes a few minutes. It has not finished.".to_owned(),
         "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
