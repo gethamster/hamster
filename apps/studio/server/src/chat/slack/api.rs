@@ -1032,7 +1032,7 @@ mod tests {
         });
 
         let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
-        // SAFETY: only non-ignored unit test that sets STUDIO_SLACK_API_URL.
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
 
         let url = "https://foundry.tryhamster.dev/#thread=abc";
@@ -1104,6 +1104,147 @@ mod tests {
         assert!(
             !update_fields.contains_key("markdown_text"),
             "chat.update for root card must use Slack mrkdwn text, not markdown_text: {update_fields:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn parent_card_blocks_post_and_update_in_place_over_slack_api() {
+        use axum::{Json, Router, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+
+        let app = Router::new().fallback(move |uri: Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let payload: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                    let map: serde_json::Map<String, Value> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .map(|(k, v)| (k, Value::String(v)))
+                            .collect();
+                    Value::Object(map)
+                });
+                recorded.lock().unwrap().push((method, payload));
+                Json(json!({"ok": true, "channel": "C9", "ts": "2.1"}))
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let origin = "https://foundry.tryhamster.dev";
+        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let working = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            ..Default::default()
+        };
+        let done = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            change: Some("merged".into()),
+            ..Default::default()
+        };
+        let initial_card = crate::chat::thread_list::channel_parent_card(
+            "Qualify Docker",
+            "building",
+            url,
+            &working,
+            Some(origin),
+        );
+        let done_card = crate::chat::thread_list::channel_parent_card(
+            "Qualify Docker",
+            "released",
+            url,
+            &done,
+            Some(origin),
+        );
+
+        let posted = post_blocks(
+            "xoxb-test",
+            "C9",
+            None,
+            &initial_card.notification_text(),
+            initial_card.slack_blocks(),
+        )
+        .await;
+        let edited = update_blocks(
+            "xoxb-test",
+            "C9",
+            "2.1",
+            &done_card.notification_text(),
+            done_card.slack_blocks(),
+        )
+        .await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
+        assert_eq!(edited.unwrap(), true);
+
+        let parse_blocks = |payload: &Value| -> Vec<Value> {
+            match &payload["blocks"] {
+                Value::Array(arr) => arr.clone(),
+                Value::String(s) => serde_json::from_str(s).expect("blocks JSON string"),
+                other => panic!("unexpected blocks field: {other:?}"),
+            }
+        };
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
+
+        let (post_method, post_payload) = &calls[0];
+        assert_eq!(post_method, "chat.postMessage");
+        assert_eq!(
+            post_payload["text"].as_str(),
+            Some("Qualify Docker — Working · Started by Max Tuzzolino")
+        );
+        let post_blocks = parse_blocks(post_payload);
+        assert_eq!(post_blocks[0]["type"], "section");
+        assert_eq!(
+            post_blocks[0]["text"]["text"],
+            format!("*<{url}|Qualify Docker>*")
+        );
+        assert_eq!(post_blocks[1]["type"], "context");
+        assert_eq!(
+            post_blocks[1]["elements"][0]["image_url"],
+            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/working.png"
+        );
+        assert_eq!(
+            post_blocks[1]["elements"][1]["text"],
+            "*Working* · Started by Max Tuzzolino"
+        );
+
+        let (update_method, update_payload) = &calls[1];
+        assert_eq!(update_method, "chat.update");
+        assert_eq!(
+            update_payload["text"].as_str(),
+            Some("Qualify Docker — Done · Started by Max Tuzzolino")
+        );
+        let update_blocks = parse_blocks(update_payload);
+        assert_eq!(
+            update_blocks[1]["elements"][0]["image_url"],
+            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/done.png"
+        );
+        assert_eq!(
+            update_blocks[1]["elements"][1]["text"],
+            "Done · Started by Max Tuzzolino"
         );
     }
 }

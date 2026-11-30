@@ -63,6 +63,7 @@ pub mod prompts;
 pub mod setup;
 pub mod slack;
 pub mod surface;
+pub mod thread_card;
 pub mod thread_list;
 pub mod update;
 pub mod worker;
@@ -987,6 +988,7 @@ pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
         .merge(channels::router())
+        .merge(thread_card::router())
         .merge(thread_list::router())
         .merge(ambient::router())
         .merge(app::router())
