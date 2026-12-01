@@ -1,0 +1,28 @@
+[package]
+name = "system-otlp-export"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+publish = false
+description = "The OTLP client a service sends its own telemetry with: it trusts a private Signals origin's CA when OTEL_EXPORTER_OTLP_CERTIFICATE names one, and batches queued requests with bounded concurrency"
+
+[workspace]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"

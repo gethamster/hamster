@@ -27,6 +27,7 @@
     ".dagger/src",
     ".dockerignore",
     "LICENSE",
+    "apps/agent/extensions/otlp-export",
     "apps/agent/extensions/sandbox-network-profile",
     "apps/agent/extensions/sandbox-placement-policy",
     "apps/agent/extensions/service-lifecycle",

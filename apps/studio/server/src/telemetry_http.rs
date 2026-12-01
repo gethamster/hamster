@@ -6,7 +6,7 @@ use std::{
     io::Read,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     sync::OnceLock,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -73,39 +73,9 @@ fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
     file.take(512).read_to_string(&mut token)?;
     let token = token.trim().to_string();
     anyhow::ensure!(token.len() == 43, "invalid telemetry token");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = system_otlp_export::client_from_env()?;
     let endpoint = format!("{}/v1/traces", origin.trim_end_matches('/'));
-    let (send, mut receive) = mpsc::channel::<Value>(1024);
-    tokio::spawn(async move {
-        while let Some(body) = receive.recv().await {
-            let result = client
-                .post(&endpoint)
-                .bearer_auth(&token)
-                .json(&body)
-                .send()
-                .await;
-            match result {
-                Ok(response) if !response.status().is_success() => {
-                    tracing::warn!(
-                        status = response.status().as_u16(),
-                        "Studio telemetry export failed"
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        timeout = error.is_timeout(),
-                        connect = error.is_connect(),
-                        "Studio telemetry export failed"
-                    );
-                }
-                _ => {}
-            }
-        }
-    });
+    let send = system_otlp_export::spawn(client, endpoint, token, "studio");
     Ok(send)
 }
 

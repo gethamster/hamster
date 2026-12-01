@@ -31,27 +31,11 @@ impl Telemetry {
             let token = crate::config::private_text(std::path::Path::new(&path), 512)?;
             let token = zeroize::Zeroizing::new(token.trim().to_string());
             anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(5))
-                .build()?;
+            let client = system_otlp_export::client_from_env()?;
             let destination = format!("{}/v1/traces", endpoint.as_str().trim_end_matches('/'));
-            let (send, mut receive) = mpsc::channel::<Value>(1024);
-            tokio::runtime::Handle::try_current()?.spawn(async move {
-                while let Some(batch) = receive.recv().await {
-                    match client
-                        .post(&destination)
-                        .bearer_auth(token.as_str())
-                        .json(&batch)
-                        .send()
-                        .await
-                    {
-                        Ok(reply) if reply.status().is_success() => {}
-                        _ => tracing::warn!("Model telemetry export failed; sample unavailable"),
-                    }
-                }
-            });
+            tokio::runtime::Handle::try_current()?;
+            let send =
+                system_otlp_export::spawn(client, destination, token.to_string(), "model-broker");
             Ok(Self(Some(send)))
         };
         setup().unwrap_or_else(|_| {
