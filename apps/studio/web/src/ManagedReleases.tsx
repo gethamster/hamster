@@ -23,6 +23,7 @@ import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
+import { PRODUCT_NAME } from './product-name.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import { ReleaseNotice } from './release-parts';
@@ -250,14 +251,14 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           else setDetailCycle(value => value + 1);
         }}>Review latest revision</Button>}>A newer revision is available.</ReleaseNotice>}
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
-          message={`Reject ${detail.title}? Studio records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
+          message={`Reject ${detail.title}? ${PRODUCT_NAME} records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
         {acceptable && <p className="text-sm text-muted-foreground">{detail.state === 'held'
-          ? `Accept this change and Studio brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
+          ? `Accept this change and ${PRODUCT_NAME} brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone="destructive">{blocker}</ReleaseNotice>)}
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
-        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>}
+        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. {PRODUCT_NAME} retired {detail.branch}.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
         <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={() => setSection('evidence')} />
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">

@@ -53,7 +53,7 @@ try {
   const stop = form.getByRole('button', { name: 'Stop work', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
   const rows = text => pane.locator('.chat-message').filter({ hasText: text });
-  const unconfirmed = pane.getByRole('status').filter({ hasText: 'Studio has not confirmed this message.' });
+  const unconfirmed = pane.getByRole('status').filter({ hasText: 'Hamster has not confirmed this message.' });
   const undelivered = pane.getByRole('status').filter({ hasText: 'Chief has not received this message.' });
   // The composer's error slot.
   const composerError = form.locator('p.chat-composer-error[role="alert"]');
@@ -490,7 +490,7 @@ try {
       stop: tabForm.getByRole('button', { name: 'Stop work', exact: true }),
       confirmation: tab.getByRole('dialog', { name: 'Stop work', exact: true }),
       pin: tab.getByRole('button', { name: 'Pin to menu' }),
-      unconfirmed: tabPane.getByRole('status').filter({ hasText: 'Studio has not confirmed this message.' }),
+      unconfirmed: tabPane.getByRole('status').filter({ hasText: 'Hamster has not confirmed this message.' }),
       undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
       rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
       shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),

@@ -128,7 +128,7 @@ try {
     const frame = page.frames().find(candidate => candidate.url().includes('/media-test/reload'));
     shellState = await frame?.evaluate(() => ({ page: Boolean(document.getElementById('page')), stopped: document.getElementById('stopped')?.textContent ?? '' })).catch(() => null);
   }
-  assert.deepEqual(shellState, { page: false, stopped: '“Callback timings” tried to open another address, so Studio stopped it.' });
+  assert.deepEqual(shellState, { page: false, stopped: '“Callback timings” tried to open another address, so Hamster stopped it.' });
   await page.goto(`${base}tests/html-media.html?frames=raw-reload`);
   await page.locator('[data-html-frame="stopped"]').waitFor({ timeout: 5000 });
   assert.equal(await page.locator('[data-case="raw-reload"] iframe').count(), 0);
