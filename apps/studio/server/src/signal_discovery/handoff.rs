@@ -28,6 +28,7 @@ use std::{
 use uuid::Uuid;
 
 const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
+const NO_REPOSITORY: &str = "Select a repository in Source to start work automatically.";
 
 const SIGNALS_READ: Duration = Duration::from_secs(3);
 
@@ -148,6 +149,7 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
         "on":true,"operator":false,"canManage":can_manage,"active":stopped.is_none(),
         "stopped":stopped,"startWork":start_work,
         "canStartWork":can_manage && by == actor,
+        "repository":super::source_selected(state, org, project).await?,
         "turnedOnBy":{"id":by,"name":name,"at":at},
     }))
 }
@@ -407,6 +409,9 @@ pub(super) async fn set_start_work(
     }
     if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
+    }
+    if input.on && !super::source_selected(&state, org, project).await? {
+        return Err(AppError::Conflict(NO_REPOSITORY.into()));
     }
     let member: Option<Uuid> = sqlx::query_scalar(
         "UPDATE signals_discovery_settings s SET start_work=CASE WHEN s.updated_by=$4 THEN $3

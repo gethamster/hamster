@@ -181,6 +181,23 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         }
         *signals.lock().unwrap() = "up";
 
+        // Start work changes code, so it turns on only once a repository is selected in Source.
+        assert_eq!(on["repository"], json!(false));
+        match start_work(owner, true).await {
+            Err(AppError::Conflict(message)) => assert_eq!(message, "Select a repository in Source to start work automatically."),
+            other => panic!("Start work turned on without a repository: {:?}", other.map(|_| ())),
+        }
+        assert_eq!(starts_work().await?, json!(false));
+        let repository = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state,public_config) VALUES($1,'signals-handoff','our-git','token',$2,'organization',$3,$4,'Our Git','our-git','default','active',$5)")
+            .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+            .bind(json!({"remote":"https://git.example.test/shop/web.git"})).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'shop/web','main',true)")
+            .bind(repository).bind(project).execute(&state.pool).await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "signals-handoff") };
+        assert_eq!(body(read(owner).await?).await?["repository"], json!(true));
+
         // Start work is off until the member who may manage the hand-off turns it on, stays
         // with that member's hand-off, and goes when the hand-off goes or changes hands.
         assert_eq!((on["startWork"].clone(), on["canStartWork"].clone()), (json!(false), json!(true)));

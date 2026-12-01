@@ -283,11 +283,13 @@ pub(crate) async fn work_for(
 ) -> AppResult<Value> {
     let link = crate::signal_discovery::incident_link(state, actor, org, project, id).await?;
     let analysis_outcome = link.analysis_outcome;
+    let no_start_reason = link.no_start_reason;
     let shipping = shipping_for(state, actor, org, project, incident).await?;
     let Some(thread) = link.thread_id else {
         return Ok(json!({
             "releases": [],
             "analysis_outcome": analysis_outcome,
+            "no_start_reason": no_start_reason,
             "shipping": shipping,
         }));
     };
@@ -299,6 +301,7 @@ pub(crate) async fn work_for(
             "thread_id": thread,
             "releases": releases,
             "analysis_outcome": analysis_outcome,
+            "no_start_reason": no_start_reason,
             "shipping": shipping,
         })),
         Err(error) => {
@@ -308,6 +311,7 @@ pub(crate) async fn work_for(
                 "releases": [],
                 "status": "unavailable",
                 "analysis_outcome": analysis_outcome,
+                "no_start_reason": no_start_reason,
                 "shipping": shipping,
             }))
         }
