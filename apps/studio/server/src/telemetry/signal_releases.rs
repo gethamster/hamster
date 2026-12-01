@@ -173,7 +173,12 @@ pub(super) async fn for_thread(
         _ => None,
     };
     let releases = match (client, revisions) {
-        (Ok(None), _) => Ok(Vec::new()),
+        (Ok(None), revisions) => {
+            if let Err(error) = revisions {
+                tracing::warn!(%error, %thread, "Incident fix merge verification unavailable");
+            }
+            Ok(Vec::new())
+        }
         (Err(error), _) | (_, Err(error)) => Err(error),
         (Ok(Some(client)), Ok(revisions)) => stream::iter(revisions)
             .map(|revision| {
@@ -415,7 +420,8 @@ async fn approved_github(
         return Ok(None);
     };
     Ok(sqlx::query_as(
-        "SELECT repository_id,NULL::uuid AS our_git_repository,branch_ref,commit_sha,tree_sha FROM source_merged_revisions
+        "SELECT repository_id,NULL::uuid AS our_git_repository,branch_ref,commit_sha,tree_sha
+         FROM source_merged_revisions
          WHERE project_id=$1 AND provider='github' AND repository_id=$2 AND branch_ref=$3
          AND approval_reference=$4 AND commit_sha=$5",
     )

@@ -130,7 +130,7 @@ try {
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
   await activity.getByText("No repository was selected in Source.", { exact: true }).waitFor();
   assert.equal(await activity.getByRole("link", { name: "Source", exact: true }).count(), 0);
-  assert.equal(await activity.getByText("Fix merged", { exact: true }).count(), 0);
+  assert.equal(await activity.getByText("Linked change merged", { exact: true }).count(), 0);
 
   fixWork = {
     thread_id: "thread-1", releases: [],
@@ -152,22 +152,32 @@ try {
       });
     }
   }
-  const fix = activity.getByRole("listitem").filter({ hasText: "Fix merged" });
+  const fix = activity.getByRole("listitem").filter({ hasText: "Linked change merged" });
   assert.equal(await fix.count(), 1, "the incident shows the verified fix merge separately");
   assert.equal(await fix.getByText("b".repeat(40), { exact: true }).count(), 1);
   await activity.getByText("Merge that shipped the failing revision", { exact: true }).waitFor();
-  await activity.getByText("Recovery is recorded after enough successful observations on this route.").waitFor();
+  await activity.getByText(/^Recovery is recorded after enough successful observations/).waitFor();
   assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
   assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
 
   fixWork.shipping = { status: "unknown" };
-  fixWork.releases = [{ stage: "deployed", build_id: "build-1", commit_sha: fixWork.fix_merge_commit, artifacts: [] }];
+  fixWork.releases = [{
+    stage: "deployed", build_id: "build-1", commit_sha: fixWork.fix_merge_commit, artifacts: [],
+  }];
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.reload();
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
   await activity.getByText("Couldn’t verify which merge shipped the failing revision.").waitFor();
   await activity.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await fix.count(), 1);
+
+  fixWork.shipping = { status: "verified", commit: fixWork.fix_merge_commit, thread_id: fixWork.thread_id };
+  await page.reload();
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  await activity.getByText("Merge that shipped the failing revision", { exact: true }).waitFor();
+  assert.equal(await fix.count(), 1, "a recurrence can be running the linked change");
+  assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
+  assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
 
   assert.deepEqual(errors, []);
   console.log("Verified fix merge appears separately and leaves the incident open.");

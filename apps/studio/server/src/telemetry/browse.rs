@@ -1099,7 +1099,11 @@ mod tests {
             tx.commit().await?;
 
             let work = work_for(&state, actor, org, project, incident, &evidence).await?;
-            assert_eq!(work["fix_merge_commit"], json!(fix), "use the landed commit, not the approved head");
+            assert_eq!(
+                work["fix_merge_commit"],
+                json!(fix),
+                "use the landed commit, not the approved head"
+            );
             assert_eq!(work["shipping"]["commit"], json!(shipped));
             let unreadable = work_for(&state, reader, org, project, incident, &evidence).await?;
             assert!(unreadable.get("fix_merge_commit").is_none(), "repository access is required");
