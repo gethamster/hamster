@@ -54,7 +54,7 @@ your own machine or server, with the models you choose.
 - **Your team's words are learned.** Hamster OSS learns the names your team uses
   for its own concepts from conversations, threads, changes and code, and agents
   then use those names. It learns in the background; people can undo or correct
-  any term, and an admin can pause it for a project.
+  any term, and learning can be paused for a project.
 - **Your agent remembers you.** Each person has a private memory of their
   preferences and facts about their work. You can ask it to remember or forget
   something, and it also picks up facts from your own private conversations in
