@@ -247,8 +247,11 @@ def _servers_in(mapping):
         return []
     found = []
     for name, server in mapping.items():
-        if isinstance(server, dict) and isinstance(server.get("url"), str):
-            found.append((name, server["url"]))
+        if not isinstance(server, dict) or server.get("disabled") is True:
+            continue
+        url = server.get("url") or server.get("serverUrl")
+        if isinstance(url, str) and url.strip():
+            found.append((name, url))
     return found
 
 
@@ -318,7 +321,8 @@ def client_servers(client, root, home):
     if client == "cursor":
         return json_servers(root / ".cursor" / "mcp.json", Path(home) / ".cursor" / "mcp.json")
     if client == "antigravity":
-        return json_servers(Path(home) / ".gemini" / "antigravity" / "mcp_config.json",
+        return json_servers(Path(home) / ".gemini" / "config" / "mcp_config.json",
+                            Path(home) / ".gemini" / "antigravity" / "mcp_config.json",
                             Path(home) / ".gemini" / "settings.json")
     return claude_servers(root, home)
 
@@ -767,13 +771,13 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
 
 # -------------------------------------------------------------------- start
 
-# The instance offers "Where should updates reach you?" only until the member has somewhere for
-# updates or declined, and records a no itself, so the offer is made once across sessions.
+# The instance suggests setting up updates only until the member has somewhere for updates or
+# declined, and records a no itself, so the step runs once across sessions.
 UPDATES_LINE = (
-    "If the instance root carries a suggestion about where updates should reach the "
-    "developer, ask it once, in plain words, with only the choices this client can do, and "
-    "follow it to its test round trip; a no is recorded on the instance, so it is never asked "
-    "again."
+    "If the instance root carries an updates setup suggestion, lead directly into setting it up "
+    "once in plain words using only the destinations this client can do (never frame it as an "
+    "open choice), and follow it to its test round trip; a no is recorded on the instance, so it "
+    "is never asked again."
 )
 
 # Local sessions reach their own developer directly, never through Chief (decision "A question
@@ -1055,19 +1059,34 @@ def tool_event(payload):
     for a git commit or push, ("media", candidate paths) for a call that may have saved a
     screenshot or recording, or None. Candidate paths are files with an image or video
     suffix the call named; a command that commits may also have saved one."""
-    name = str(payload.get("tool_name") or "")
-    raw = payload.get("tool_input")
-    given = raw if isinstance(raw, dict) else {}
-    reply = payload.get("tool_response")
+    call = payload.get("toolCall")
+    if isinstance(call, dict):  # Antigravity
+        name = str(call.get("name") or "")
+        raw = call.get("args")
+        given = raw if isinstance(raw, dict) else {}
+        if name == "call_mcp_tool":
+            name = str(given.get("ToolName") or "")
+            mcp_args = given.get("Arguments")
+            given = mcp_args if isinstance(mcp_args, dict) else {}
+        reply = payload.get("tool_response")
+        error = payload.get("error")
+        if reply is None and isinstance(error, str) and error.strip():
+            reply = {"error": {"code": "tool_error", "message": error}}
+    else:
+        name = str(payload.get("tool_name") or "")
+        raw = payload.get("tool_input")
+        given = raw if isinstance(raw, dict) else {}
+        reply = payload.get("tool_response")
     reply_text = reply if isinstance(reply, str) else json.dumps(reply, default=str)
     path = given.get("path")
     if isinstance(path, str) and re.search(r"(?:^|__|[./:])create$", name):
         return ("posted", path, reply_text, str(given.get("body") or ""))
-    command = given.get("command") or given.get("cmd") or ""
+    command = given.get("command") or given.get("cmd") or given.get("CommandLine") or ""
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     command = str(command)
-    written = given.get("file_path") or given.get("path") or ""
+    written = (given.get("file_path") or given.get("path") or given.get("Path")
+               or given.get("TargetFile") or "")
     found = []
     if isinstance(written, str) and written.lower().endswith(MEDIA_SUFFIXES):
         found.append(written)
@@ -1187,7 +1206,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
         line = " ".join(part for part in (line, design) if part) or None
     if not line and event[1]:
         line, state = media_nudge(root, work, thread, now, state, event[1],
-                                  Path(payload.get("cwd") or root))
+                                  Path(payload.get("cwd") or workspace_of(payload) or root))
     if not line:
         line = idle_nudge(root, work, thread, now)
     if line:
@@ -1314,8 +1333,9 @@ CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
 # --------------------------------------------------------------------- pre-edit gate
 
 # The tools that edit files, per client. The gate reads their target paths only.
-EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_to_file",
-              "replace_file_content", "multi_replace_file_content"}
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file",
+              "edit_file", "write_to_file", "replace_file_content",
+              "multi_replace_file_content"}
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE)
 
 
@@ -1339,7 +1359,7 @@ def edited_paths(payload, client="claude"):
         if isinstance(patch, list):
             patch = "\n".join(str(part) for part in patch)
         return PATCH_FILE.findall(str(patch)) or None
-    for key in ("file_path", "notebook_path", "path", "target_file", "TargetFile",
+    for key in ("file_path", "notebook_path", "path", "Path", "target_file", "TargetFile",
                 "AbsolutePath"):
         value = args.get(key) or payload.get(key)
         if isinstance(value, str) and value:
@@ -1652,7 +1672,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     except ValueError:
         payload = {}
     if args.event == "post" and tool_event(payload) is None and not idle_due(
-            payload.get("cwd") or os.getcwd(), now):
+            payload.get("cwd") or workspace_of(payload) or os.getcwd(), now):
         return None  # most tool calls: decided without git or files
     root = repo_root(payload.get("cwd") or workspace_of(payload) or os.getcwd())
     if root is None:
@@ -1674,12 +1694,15 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         context = post_context(args.client, root, home, now, payload, args.project_hook)
         if not context:
             return None
+        if args.client == "antigravity":
+            return {}
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                        "additionalContext": context}}
-    if payload.get("stop_hook_active") or payload.get("loop_count"):
+    if (payload.get("stop_hook_active") or payload.get("continuationActive")
+            or payload.get("loop_count")):
         return None
     reasons = stop_reasons(args.client, root, home, now, args.project_hook)
-    session = str(payload.get("session_id") or "unknown")
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     fresh = unseen(root, session, reasons) if reasons else []
     if not fresh:
         return None
