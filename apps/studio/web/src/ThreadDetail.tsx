@@ -52,6 +52,7 @@ import { ComposerAttachments, useComposerAttachments } from "./components/Compos
 import { MessageAttachments, type MessageAttachment } from "./components/MessageAttachments";
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { sameMessageAuthor } from "./message-author.mjs";
 import { timestampBefore } from "./chat-timestamp.mjs";
 import { CHAT_TIMESTAMP, ChatTimestamp } from "./components/ChatTimestamp";
@@ -510,6 +511,24 @@ export function Detail({
     (part: { text: string; mention: boolean }, partIndex: number) =>
       part.mention ? <span className="member-mention" key={partIndex}>{part.text}</span> : part.text,
   );
+  function renderMessageText(message: (typeof displayedConversation.messages)[number]) {
+    const { text, assistant, exchange } = message;
+    const analysis = ownConversation && message.id === thread.messages[0]?.id
+      ? signalsOpeningSummary(message)
+      : null;
+    if (analysis) {
+      return <div className="grid gap-1">
+        <div>{mentionText(analysis)}</div>
+        <EvidenceDisclosure label="Details">
+          <div>{mentionText(text)}</div>
+        </EvidenceDisclosure>
+      </div>;
+    }
+    if (!assistant && !exchange) return mentionText(text);
+
+    const body = <MarkdownView compact frontmatter={false} content={text} />;
+    return assistant ? body : <ClampedText>{body}</ClampedText>;
+  }
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -804,11 +823,7 @@ export function Detail({
                         }
                       </button>
                     )}
-                    {m.assistant ? (
-                      <MarkdownView compact frontmatter={false} content={m.text} />
-                    ) : (
-                      m.exchange ? <ClampedText><MarkdownView compact frontmatter={false} content={m.text} /></ClampedText> : mentionText(m.text)
-                    )}
+                    {renderMessageText(m)}
                     <ArtifactMessageLinks
                       files={m.files || []}
                       onOpen={openDocument}
@@ -1005,6 +1020,16 @@ const START_DELIVERY = "Start delivery for this idea.";
 
 /** A sent message with what the person typed since, as one draft. */
 const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
+
+function signalsOpeningSummary({ operationId, text }: { operationId?: string; text: string }) {
+  if (!operationId?.startsWith("signals-thread:")) return null;
+
+  const [headline, summary, detail] = text.split("\n\n", 3);
+  if (!headline?.trim() || !summary?.trim() || summary.includes("\n")) return null;
+  const section = detail === "Observations" || detail === "Hypotheses";
+  const reference = /^Signals (incident|suggestion) [\da-f-]{36}$/i.test(detail ?? "");
+  return section || reference ? summary : null;
+}
 
 /** A message's delivery notice, under its bubble at the bubble's side. */
 const UNDELIVERED = "message-undelivered mb-3 flex flex-wrap items-center justify-end gap-2 text-xs text-destructive";
