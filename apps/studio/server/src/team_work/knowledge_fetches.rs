@@ -104,15 +104,24 @@ pub(crate) async fn log(
             generation = binding.generation, kind = fetch.kind, target = %target,
             document = ?fetch.document, results = ?fetch.results, "delivery knowledge fetch");
     }
-    // Files the session opened in its copy: each lesson the thread was served counts as opened
-    // (`knowledge_files::lesson_uses`), kept past this log's retention.
-    let opened: Vec<&str> = fetches
-        .iter()
-        .zip(&targets)
-        .filter(|(fetch, _)| fetch.kind == "opened")
-        .map(|(_, target)| target.as_str())
-        .collect();
-    crate::knowledge_files::lesson_uses::opened_in_copy(state, binding.thread, &opened).await;
+    // Files the session opened in its copy, or named in a command it ran there: each lesson the
+    // thread was served counts as opened (`knowledge_files::lesson_uses`), kept past this log's
+    // retention.
+    let of_kind = |kind: &str| -> Vec<&str> {
+        fetches
+            .iter()
+            .zip(&targets)
+            .filter(|(fetch, _)| fetch.kind == kind)
+            .map(|(_, target)| target.as_str())
+            .collect()
+    };
+    crate::knowledge_files::lesson_uses::opened_in_copy(
+        state,
+        binding.thread,
+        &of_kind("opened"),
+        &of_kind("searched"),
+    )
+    .await;
     Ok(())
 }
 
