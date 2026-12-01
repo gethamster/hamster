@@ -139,6 +139,7 @@ whether to share these summaries. For unattended installations, pass
 Use `system telemetry status`, `system telemetry enable`, or
 `system telemetry disable` against the same state directory. Disabling stops
 capture and clears queued summaries as the running Studio observes the change.
+Hamster OSS turns OpenShell's upstream telemetry off.
 
 Each installation keeps its own traces in local Signals. System traces describe
 the platform, Inference traces describe model execution, and Product traces
