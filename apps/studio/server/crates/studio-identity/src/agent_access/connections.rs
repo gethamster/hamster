@@ -439,11 +439,7 @@ pub async fn end_internal(
 /// have fewer than 15 days left (or have already lapsed without being revoked), so long-lived
 /// Studio feeds stay alive while their backing install is active. Revoked connections and
 /// connections whose user or project is inactive are left alone.
-pub async fn renew_internal(
-    pool: &sqlx::PgPool,
-    ids: &[Uuid],
-    client_id: &str,
-) -> AppResult<u64> {
+pub async fn renew_internal(pool: &sqlx::PgPool, ids: &[Uuid], client_id: &str) -> AppResult<u64> {
     if ids.is_empty() {
         return Ok(0);
     }

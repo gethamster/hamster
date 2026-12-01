@@ -89,6 +89,8 @@
 mod access;
 mod composer;
 mod html;
+#[cfg(test)]
+mod html_tests;
 mod kind;
 pub(crate) mod layout;
 mod listing;
@@ -97,8 +99,6 @@ mod read;
 mod session;
 mod store;
 mod sweep;
-#[cfg(test)]
-mod html_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 mod upload;

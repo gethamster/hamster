@@ -17,12 +17,7 @@ use tracing::{
     field::{Field, Visit},
     span::{Attributes, Id, Record},
 };
-use tracing_subscriber::{
-    EnvFilter, Layer,
-    layer::Context,
-    prelude::*,
-    registry::LookupSpan,
-};
+use tracing_subscriber::{EnvFilter, Layer, layer::Context, prelude::*, registry::LookupSpan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogFormat {
@@ -274,8 +269,10 @@ mod tests {
     fn json_layer_emits_top_level_severity_and_span_fields() {
         let buf = SharedBuf::default();
         let writer_buf = buf.clone();
-        let subscriber = tracing_subscriber::registry()
-            .with(CloudLoggingJsonLayer::with_writer(move || writer_buf.clone()));
+        let subscriber =
+            tracing_subscriber::registry().with(CloudLoggingJsonLayer::with_writer(move || {
+                writer_buf.clone()
+            }));
 
         tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(
@@ -331,8 +328,10 @@ mod tests {
     fn mcp_trace_finish_emits_linked_onboarding_json_log() {
         let buf = SharedBuf::default();
         let writer_buf = buf.clone();
-        let subscriber = tracing_subscriber::registry()
-            .with(CloudLoggingJsonLayer::with_writer(move || writer_buf.clone()));
+        let subscriber =
+            tracing_subscriber::registry().with(CloudLoggingJsonLayer::with_writer(move || {
+                writer_buf.clone()
+            }));
 
         let osid = "22222222-3333-4444-8555-666666666666";
         let grant_id = uuid::Uuid::new_v4();
@@ -410,7 +409,9 @@ mod tests {
                     "ok"
                 }),
             )
-            .layer(axum::middleware::from_fn(studio_core::onboarding::middleware));
+            .layer(axum::middleware::from_fn(
+                studio_core::onboarding::middleware,
+            ));
 
         let resp = app
             .oneshot(
