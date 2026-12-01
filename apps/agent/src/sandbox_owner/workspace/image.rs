@@ -46,7 +46,7 @@
 use crate::sandbox_owner::delivery::docker_move::MOVE_COPY_FAILURES;
 use crate::sandbox_owner::placement::HelperRefused;
 use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent, cleanup, state};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -203,6 +203,31 @@ impl Owner {
         if !self.image_copy_fits(key, &record).await {
             return false;
         }
+        // Its transcripts are copied into Studio first, as sleep does: the harness
+        // session store does not move with the workspace. Until they are, it keeps
+        // serving, held for [`RETRY`].
+        if let Err(error) = self.copy_transcripts(key).await {
+            let revision = self
+                .config
+                .workspace_image_revision
+                .clone()
+                .unwrap_or_default();
+            let cause = format!("its transcripts were not copied: {error:#}");
+            if let Err(saved) = self.hold_image_update(
+                key,
+                &record,
+                revision,
+                Some(RETRY.as_secs()),
+                "workspace_image_update_held",
+                &cause,
+            ) {
+                self.store.record(
+                    json!({"event": "workspace_image_hold_unsaved", "subject": key,
+                    "error": format!("{saved:#}")}),
+                );
+            }
+            return false;
+        }
         self.image_replacement = Some((key.to_owned(), Instant::now()));
         let reason = "workspace image revision changed";
         self.lose(key, &record, generation, reason, Loss::Uncounted)
@@ -301,6 +326,40 @@ impl Owner {
             );
         }
         false
+    }
+
+    /// Asks Studio to copy every transcript of the workspace (ADR 0008) before it is
+    /// ended for its image. The error names each conversation it could not copy. A
+    /// Studio without this action (before `studio-owner-api` level 12) refuses it, and
+    /// the update waits for it.
+    pub(in crate::sandbox_owner) async fn copy_transcripts(&self, key: &str) -> Result<()> {
+        let project = key.strip_prefix("workspace:").context("not a workspace")?;
+        let answer = self
+            .api(json!({"action": "workspace_transcripts_sync", "projectId": project}))
+            .await?;
+        if answer["synced"] == json!(true) {
+            return Ok(());
+        }
+        let unsynced: Vec<String> = answer["unsynced"]
+            .as_array()
+            .map(|unsynced| {
+                unsynced
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{} ({})",
+                            item["conversationId"].as_str().unwrap_or("?"),
+                            item["error"].as_str().unwrap_or("unknown")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        anyhow::bail!(
+            "{} conversation transcripts not copied: {}",
+            unsynced.len(),
+            unsynced.join("; ")
+        )
     }
 
     /// Holds a workspace on its current image and alerts (`alert.rs`).

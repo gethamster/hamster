@@ -346,3 +346,86 @@ async fn a_copy_check_that_did_not_answer_holds_the_update_for_an_hour() {
     assert_eq!(hold.and_then(|hold| hold.seconds), Some(60 * 60));
     assert_eq!(image_losses(&h).await, 0);
 }
+
+fn transcripts_unsynced() -> Mock {
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(
+            json!({"action": "workspace_transcripts_sync"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"synced": false,
+            "unsynced": [{"conversationId": "c-1", "error": "harness unavailable"}]})),
+        )
+}
+
+async fn transcript_syncs(h: &Harness) -> usize {
+    h.system
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+        .filter(|body| body["action"] == "workspace_transcripts_sync")
+        .count()
+}
+
+/// Jeremiah's review, 1 Dec 2026: the session store no longer moves, so a workspace is
+/// ended for its image only after Studio copied its transcripts, as sleep does.
+#[tokio::test]
+async fn a_quiet_workspace_is_ended_for_its_image_only_after_its_transcripts_are_copied() {
+    let (mut h, key) = behind().await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(transcript_syncs(&h).await, 1);
+    assert_eq!(image_losses(&h).await, 1);
+
+    let (mut h, key2) = behind().await;
+    h.system.register(transcripts_unsynced()).await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(image_losses(&h).await, 0, "it keeps serving");
+    let hold = h.owner.store.get(&key2).unwrap().image_update_held.clone();
+    assert_eq!(hold.and_then(|hold| hold.seconds), Some(60 * 60));
+    assert!(journal(&h).iter().any(|event| {
+        event["event"] == "workspace_image_update_held"
+            && event["cause"]
+                .as_str()
+                .is_some_and(|cause| cause.contains("c-1"))
+    }));
+    let _ = key;
+}
+
+/// A lost workspace whose transcripts cannot be copied boots in place and records
+/// which conversations were not copied; it is not held, so the update follows once
+/// it serves quiet.
+#[tokio::test]
+async fn a_lost_workspace_whose_transcripts_are_not_copied_boots_in_place() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.system.register(transcripts_unsynced()).await;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    h.owner.provision_workspace(&work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.promotion.is_none());
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(h.owner.workspace_steps.contains_key(&key));
+    assert!(record.image_update_held.is_none());
+    assert!(journal(&h).iter().any(|event| {
+        event["event"] == "workspace_transcripts_unsynced"
+            && event["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("c-1"))
+    }));
+}
+
+/// A Studio without the transcript action answers 400; the update waits for it.
+#[tokio::test]
+async fn an_older_studio_holds_the_image_update() {
+    let (mut h, key) = behind().await;
+    h.system
+        .register(lifecycle("workspace_transcripts_sync", 400))
+        .await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(image_losses(&h).await, 0);
+    assert!(h.owner.store.get(&key).unwrap().image_update_held.is_some());
+}
