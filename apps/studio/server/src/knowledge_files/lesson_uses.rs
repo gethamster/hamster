@@ -25,6 +25,9 @@ const UNUSED_AFTER: i64 = 5;
 const FAILING_AFTER: i64 = 3;
 /// A title shorter than this is too common to count as a citation by itself.
 const TITLE_CITE_CHARS: usize = 16;
+/// A member's lesson read counts as their session's use within this many hours of the guidance
+/// read that served it.
+const LOCAL_READ_HOURS: i32 = 12;
 /// Longest path and title a row keeps, as the columns allow.
 const PATH_CHARS: usize = 512;
 const TITLE_CHARS: usize = 500;
@@ -172,17 +175,20 @@ pub(crate) async fn opened(
 }
 
 /// A member read a lesson over MCP. It counts as opened on the thread whose guidance served it
-/// to that member most recently, when there is one.
+/// to that member most recently, within [`LOCAL_READ_HOURS`] of that guidance read: a session at
+/// work, not a person reviewing the lesson's counts later.
 pub(crate) async fn read_locally(state: &AppState, actor: Uuid, project: Uuid, document: Uuid) {
     let recorded = sqlx::query(&format!(
         "INSERT INTO thread_lesson_uses(thread_id,project_id,document_id,kind,via,path,title,actor_id) \
          SELECT s.thread_id,s.project_id,s.document_id,'opened','local',s.path,s.title,s.actor_id \
          FROM thread_lesson_uses s WHERE s.actor_id=$1 AND s.project_id=$2 AND s.document_id=$3 \
-         AND s.kind='served' AND s.via='guidance' ORDER BY s.last_at DESC LIMIT 1 {UPSERT}"
+         AND s.kind='served' AND s.via='guidance' AND s.last_at > now()-make_interval(hours => $4) \
+         ORDER BY s.last_at DESC LIMIT 1 {UPSERT}"
     ))
     .bind(actor)
     .bind(project)
     .bind(document)
+    .bind(LOCAL_READ_HOURS)
     .execute(&state.pool)
     .await;
     if let Err(error) = recorded {

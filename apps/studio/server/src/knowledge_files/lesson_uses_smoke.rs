@@ -103,6 +103,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // guidance served to him counts nowhere.
     lesson_uses::read_locally(&state, max, project, hosts).await;
     lesson_uses::read_locally(&state, max, project, zombies).await;
+    // A guidance read from long ago: a later read of the lesson is a review, not the session's use.
+    lesson_uses::served(
+        &mut conn,
+        threads[6],
+        Served::Guidance,
+        Some(max),
+        &json!({"lessons": [zombies_lesson]}),
+    )
+    .await?;
+    sqlx::query("UPDATE thread_lesson_uses SET last_at=now()-interval '2 days' WHERE thread_id=$1")
+        .bind(threads[6])
+        .execute(&pool)
+        .await?;
+    lesson_uses::read_locally(&state, max, project, zombies).await;
     // Thread 2's delivery cites the hosts lesson by its short id; thread 3's comment names a
     // lesson it was never served.
     let comment = |thread: Uuid, body: &'static str, key: &str| Entry {
@@ -173,7 +187,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     tx.commit().await?;
 
     let measured = lesson_uses::measure(&state, project, zombies).await?;
-    assert_eq!(measured["threads"]["served"], 5, "{measured}");
+    assert_eq!(measured["threads"]["served"], 6, "{measured}");
     assert_eq!(measured["threads"]["opened"], 0, "{measured}");
     assert_eq!(
         measured["worthALook"][0]["reason"], "never_used",
@@ -181,7 +195,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         measured["worthALook"][0]["text"],
-        "Served to 5 threads, and none of them opened or cited it."
+        "Served to 6 threads, and none of them opened or cited it."
     );
 
     let measured = lesson_uses::measure(&state, project, hosts).await?;
