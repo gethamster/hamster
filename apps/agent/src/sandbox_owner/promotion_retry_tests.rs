@@ -497,6 +497,67 @@ async fn owned_target_retry_source_not_ready_keeps_the_untouched_target() {
     assert!(h.placement.delete_requests.lock().unwrap().is_empty());
 }
 
+/// Hosted p55f, 1 Dec 2026: three copy targets in a row waited for a node the cluster
+/// was still adding (each workspace needs 4 CPU), every wait counted as a failed copy,
+/// and the image update gave up. A target that waits for a node keeps its place for
+/// the capacity window and only then counts as a failed copy.
+#[tokio::test]
+async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
+    let (mut h, key, work) = pending(true).await;
+    h.placement
+        .unschedulable_starts
+        .lock()
+        .unwrap()
+        .insert("tw-project1-4".into());
+    for _ in 0..4 {
+        let error = complete_promotion(&mut h, &work).await.unwrap_err();
+        assert!(backoff::awaiting_capacity(&error), "{error:#}");
+    }
+    let waiting = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert_eq!(waiting.target_name, "tw-project1-4");
+    assert!(waiting.refused_targets.is_empty(), "{waiting:?}");
+    assert!(waiting.create.as_ref().unwrap().reusable);
+    assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    assert!(journal.contains("promotion_target_waiting_for_capacity"));
+
+    // The node arrives: the same target takes the copy.
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    let _ = complete_promotion(&mut h, &work).await;
+    assert_eq!(h.owner.store.get(&key).unwrap().name, "tw-project1-4");
+    assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+}
+
+/// A target that waits for a node beyond the capacity window counts as a failed copy.
+#[tokio::test]
+async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy() {
+    let (mut h, key, work) = pending(true).await;
+    h.placement
+        .unschedulable_starts
+        .lock()
+        .unwrap()
+        .insert("tw-project1-4".into());
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let target = h
+        .owner
+        .store
+        .get(&key)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap()
+        .target_id
+        .unwrap();
+    h.owner.capacity_waits.insert(
+        target.clone(),
+        Instant::now() - CAPACITY_WINDOW - Duration::from_secs(1),
+    );
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let refused = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert_eq!(refused.refused_targets, [target]);
+    assert!(!refused.create.unwrap().reusable);
+}
+
 #[tokio::test]
 async fn owned_target_retry_ambiguous_create_replays_original_request_before_cleanup() {
     for stale_image in [false, true] {

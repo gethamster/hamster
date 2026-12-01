@@ -24,11 +24,15 @@ impl std::fmt::Display for SourceNotReady {
 }
 
 /// Whether a failed attempt says nothing against its target: the source was not
-/// ready, or Access refused a call because the tenant's calls for the minute were
-/// spent. Any other failure may have left the target in a state a second copy
-/// should not build on, so that target is discarded.
+/// ready, Access refused a call because the tenant's calls for the minute were
+/// spent, or the target waits for a node (the cluster is adding one). Any other
+/// failure may have left the target in a state a second copy should not build on, so
+/// that target is discarded. The owner bounds the wait for a node
+/// (`Owner::bound_capacity_wait`).
 pub(super) fn leaves_target_usable(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<SourceNotReady>().is_some() || crate::openshell::rpc::rate_limited(error)
+    error.downcast_ref::<SourceNotReady>().is_some()
+        || crate::openshell::rpc::rate_limited(error)
+        || super::backoff::awaiting_capacity(error)
 }
 
 /// How one attempt ended without a committed copy.

@@ -687,6 +687,12 @@ impl Owner {
                 false,
             ),
         };
+        let target_usable = target_usable
+            && pending
+                .source
+                .promotion
+                .as_ref()
+                .is_none_or(|intent| self.bound_capacity_wait(key, intent, &result));
         if !target_usable
             && let Some(intent) = &pending.source.promotion
             && let Some(target_id) = &intent.target_id
@@ -707,6 +713,40 @@ impl Owner {
             self.commit_promotion(work, key, pending.source).await?;
         }
         Ok(true)
+    }
+
+    /// Whether an attempt whose target waits for a node still leaves the target usable:
+    /// for [`CAPACITY_WINDOW`] from the first such attempt, while the cluster adds a
+    /// node. Hosted p55f, 1 Dec 2026: three targets in a row waited for a node the
+    /// autoscaler was still adding, each counted as a failed copy, and the update gave
+    /// up. Past the window the wait counts as a failed copy into that target. Any other
+    /// outcome ends the wait.
+    fn bound_capacity_wait(&mut self, key: &str, intent: &Promotion, result: &Result<()>) -> bool {
+        let Some(target) = intent.target_id.clone() else {
+            return true;
+        };
+        let waiting = result
+            .as_ref()
+            .err()
+            .is_some_and(super::backoff::awaiting_capacity);
+        if !waiting {
+            self.capacity_waits.remove(&target);
+            return true;
+        }
+        let since = *self
+            .capacity_waits
+            .entry(target.clone())
+            .or_insert_with(std::time::Instant::now);
+        let waited = since.elapsed();
+        let within = waited < super::CAPACITY_WINDOW;
+        self.store
+            .record(json!({"event": "promotion_target_waiting_for_capacity",
+            "subject": key, "sandboxName": intent.target_name, "sandboxId": target,
+            "waitedSeconds": waited.as_secs(), "withinWindow": within}));
+        if !within {
+            self.capacity_waits.remove(&target);
+        }
+        within
     }
 
     /// Records a failed copy that its transfer task noted and this loop did not settle.

@@ -194,6 +194,9 @@ struct Owner {
     /// The generation this owner last adopted per environment (`adopt_served_boot`),
     /// so a generation is adopted once: if that wait fails, it is reported lost.
     adopted_boots: HashMap<String, i64>,
+    /// Since when each move target, by identity, has waited for a node
+    /// (`Owner::bound_capacity_wait`).
+    capacity_waits: HashMap<String, Instant>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -494,6 +497,7 @@ impl Owner {
             store,
             failed_copies,
             adopted_boots: HashMap::new(),
+            capacity_waits: HashMap::new(),
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
