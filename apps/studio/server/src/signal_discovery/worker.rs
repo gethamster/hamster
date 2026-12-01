@@ -1006,28 +1006,7 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
         "feedback" => {
             json!({"reportedText":clipped(evidence["body"].as_str().unwrap_or(""), 2_500)})
         }
-        "trace" => {
-            let spans: Vec<_> = evidence["spans"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(20)
-                .map(|span| {
-                    json!({
-                        "operation": clipped(span["operation"].as_str().unwrap_or(""), 120),
-                        "service": clipped(span["service"].as_str().unwrap_or(""), 100),
-                        "status": span["status"], "duration_ms": span["duration_ms"],
-                        "timestamp":span["timestamp"], "span_id":span["span_id"],
-                    })
-                })
-                .collect();
-            if evidence["spans"].is_array() {
-                json!({"spans":spans,"partial": evidence["spans"].as_array().is_some_and(|spans| spans.len()>20)
-                    || evidence["next_cursor"].as_str().is_some_and(|cursor| !cursor.is_empty())})
-            } else {
-                evidence
-            }
-        }
+        "trace" => crate::telemetry::trace_snapshot::sanitize(&evidence),
         "metric" => {
             let series: Vec<_> = evidence["series"].as_array().into_iter().flatten().take(6)
                 .map(|series| {
@@ -1680,20 +1659,48 @@ mod tests {
         let url = std::env::var("TEST_DATABASE_URL")?;
         let identity = crate::identity_fixture::Fixture::start().await?;
         identity.enable_management();
-        // Signals answers each incident read from the records the test sets.
-        let records: Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>> =
-            Default::default();
-        let served = records.clone();
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Log::default();
+        let writer = logs.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish()
+        )?;
+        let records = Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::<String, Value>::new(),
+        ));
+        let trace_reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (served, seen) = (records.clone(), trace_reads.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
         let routes = axum::Router::new().fallback(move |uri: axum::http::Uri| {
             let served = served.clone();
+            let seen = seen.clone();
             async move {
                 let id = uri.path().rsplit('/').next().unwrap_or_default().to_owned();
-                match served.lock().unwrap().get(&id).cloned() {
-                    Some(record) => axum::Json(record).into_response(),
-                    None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                if uri.path().starts_with("/v1/telemetry/traces/") {
+                    let query: std::collections::HashMap<_, _> =
+                        url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                            .into_owned().collect();
+                    seen.lock().unwrap().push((id.clone(), query));
                 }
+                let Some(record) = served.lock().unwrap().get(&id).cloned() else {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
+                };
+                let status = if record["refused"] == true {
+                    axum::http::StatusCode::FORBIDDEN
+                } else {
+                    axum::http::StatusCode::OK
+                };
+                (status, axum::Json(record)).into_response()
             }
         });
         tokio::spawn(axum::serve(listener, routes).into_future());
@@ -1979,7 +1986,19 @@ mod tests {
                     .bind(project).bind(repository.to_string()).bind(commit).bind(&tree).bind(approval).bind(age)
                     .execute(&state.pool).await?;
             }
-            let stale = json!({"status":"open","evidence":{"product":{"errors":[{"source_revision":older}]}}});
+            let trace_id = "a".repeat(32);
+            records.lock().unwrap().insert(trace_id.clone(), json!({
+                "trace_id": trace_id, "spans": [{"trace_id": trace_id, "span_id":"b".repeat(16),
+                    "operation":"snapshot-fixture-span", "attributes":{"secret":"raw-fixture-attribute"}}]
+            }));
+            let groups = [
+                json!({"source_revision":older,"trace_id":"not-a-trace"}),
+                json!({"source_revision":older,"trace_id":trace_id,"last_seen":"2026-11-27T12:30:00Z"}),
+            ];
+            let stale = json!({
+                "status":"open", "trace_id":"d".repeat(32),
+                "evidence":{"product":{"errors":groups}}
+            });
             let (_, held, notice) = incident("checkout", stale.clone(), true).await?;
             assert_eq!((held, notice), (first, None), "the fix has not reached the failing instances");
 
@@ -1996,6 +2015,40 @@ mod tests {
             let analysed = crate::signal_discovery::load_job(&state, job).await?;
             let (scope, opening) = texts(next).await?;
             assert_eq!(opening, crate::signal_discovery::thread_request(&analysed).idea.trim());
+            let delivery: String = sqlx::query_scalar(
+                "SELECT text FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence LIMIT 1",
+            ).bind(next).fetch_one(&state.pool).await?;
+            assert!(delivery.contains("snapshot-fixture-span"), "Start work gets the linked trace");
+            assert!(!delivery.contains("raw-fixture-attribute"));
+            assert!(!scope.contains("snapshot-fixture-span"));
+            assert!(!opening.contains("snapshot-fixture-span"));
+            {
+                let trace_reads = trace_reads.lock().unwrap();
+                let [(read_id, query)] = trace_reads.as_slice() else {
+                    panic!("only the incident's linked trace should be read");
+                };
+                assert_eq!(read_id, &trace_id);
+                assert_eq!(query.get("start").map(String::as_str), Some("2026-11-27T11:30:00+00:00"));
+                assert_eq!(query.get("end").map(String::as_str), Some("2026-11-27T13:30:00+00:00"));
+            }
+            let memory: i64 = sqlx::query_scalar(
+                "SELECT (SELECT count(*) FROM memory_evidence WHERE org_id=$1)
+                      + (SELECT count(*) FROM memory_fact_index WHERE org_id=$1)",
+            ).bind(org).fetch_one(&state.pool).await?;
+            assert_eq!(memory, 0, "Start work does not write memory");
+
+            let raw_trace = records.lock().unwrap()[&trace_id].clone();
+            let manual = crate::signal_discovery::investigate(
+                &state, owner, org, project, Uuid::new_v4(), "trace",
+                json!({"traceId":trace_id}), raw_trace.clone(),
+            ).await?;
+            let manual_id = serde_json::from_value(manual["id"].clone())?;
+            let manual = crate::signal_discovery::load_job(&state, manual_id).await?;
+            let snapshot = crate::telemetry::trace_snapshot::sanitize(&raw_trace);
+            assert_eq!(manual.analysis_input, Some(snapshot.clone()));
+            assert!(delivery.contains(&snapshot.to_string()));
+            sqlx::query("UPDATE signals_discovery_jobs SET state='failed' WHERE id=$1")
+                .bind(manual.id).execute(&state.pool).await?;
             assert_eq!(
                 scope,
                 format!(
@@ -2012,6 +2065,7 @@ mod tests {
             let repaired = crate::team_work::start_in_thread(
                 &state, &grant, next, &format!("signals-incident:{}", job.id), &job.title,
                 &crate::signal_discovery::work_scope(&job, Some(&record)),
+                job.incident_id,
             )
             .await?;
             assert_eq!((repaired, work(next).await?), (crate::team_work::ThreadStart::Started, 1));
@@ -2054,6 +2108,29 @@ mod tests {
             // failing past the job's age limit. Each incident records why.
             sqlx::query("UPDATE team_work SET state='completed' WHERE project_id=$1")
                 .bind(project).execute(&state.pool).await?;
+            let refused_trace = "c".repeat(32);
+            const REFUSAL_MARKER: &str = "private-trace-error-fixture";
+            records.lock().unwrap().insert(refused_trace.clone(), json!({
+                "refused":true, "error":REFUSAL_MARKER,
+                "spans":[{"operation":REFUSAL_MARKER}]
+            }));
+            let (_, fallback, notice) = incident("trace-refused", json!({
+                "status":"open","evidence":{"product":{"errors":[{
+                    "trace_id":refused_trace,"last_seen":"2026-11-27T12:30:00Z"
+                }]}}
+            }), true).await?;
+            assert_eq!((work(fallback).await?, notice), (1, None));
+            let message: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
+                .bind(fallback).fetch_one(&state.pool).await?;
+            assert!(message.contains("No linked trace snapshot is available. Ask a person for the specific evidence you still need."));
+            assert!(!message.contains("Linked incident trace"));
+            assert!(!message.contains(REFUSAL_MARKER));
+            assert_eq!(trace_reads.lock().unwrap().last().map(|(id, _)| id), Some(&refused_trace));
+            let output = String::from_utf8(logs.0.lock().unwrap().clone())?;
+            assert!(output.contains("Agent rejected authenticated request"));
+            for content in [REFUSAL_MARKER, &refused_trace, "snapshot-fixture-span", "raw-fixture-attribute"] {
+                assert!(!output.contains(content), "telemetry content reached Studio logs");
+            }
             let editor = Uuid::new_v4();
             let no_approve = Uuid::new_v4();
             let actions: Vec<&str> = crate::authz::ACTIONS.iter().copied()
