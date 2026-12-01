@@ -2508,28 +2508,28 @@ fn calls_that_moved_to_another_verb_name_it() {
             "feedback/tools?kind=broken&tool=read%20threads".to_owned(),
             Some("read threads returned 500."),
             "create",
-            "create with path feedback/hamster?kind=<kind>&about=tool&tool=<tool and path>, carrying over the old tool name.",
+            "create with path feedback/hamster?kind=<kind>&about=tool&tool=<tool and path>, carrying over the old tool name. If the name was absent or blank,",
         ),
         (
             Verb::Create,
             "feedback/tools?kind=broken&tool=%20".to_owned(),
             Some("The tool returned 500."),
             "create",
-            "If the name was absent or blank, create with path feedback/hamster?kind=<kind>&about=tool.",
+            "If the name was absent or blank, create with path feedback/hamster?kind=<kind>&about=tool. Keep the same kind and body",
         ),
         (
             Verb::Create,
             "feedback/tools?kind=missing".to_owned(),
             Some("No way to list releases."),
             "create",
-            "If the name was absent or blank, create with path feedback/hamster?kind=<kind>&about=tool.",
+            "If the name was absent or blank, create with path feedback/hamster?kind=<kind>&about=tool. Keep the same kind and body",
         ),
         (
             Verb::Create,
             "feedback/supabuild?kind=confusing".to_owned(),
             Some("The account site is clunky."),
             "create",
-            "create with path feedback/hamster?kind=<kind>&about=product and the same body",
+            "create with path feedback/hamster?kind=<kind>&about=product and the same body, keeping any projects/<project>/ prefix",
         ),
     ] {
         let error = refused(verb, &path, body);
