@@ -218,8 +218,14 @@ fn the_feedback_path_selects_a_tool_or_product_report() {
         let Ok((EntryPoint::Product, fields)) = select(&arguments) else {
             panic!("{arguments} was not a product report");
         };
-        assert_eq!(fields, json!({"kind":"confusing","body":"The account site is clunky."}));
-        assert!(matches!(request_supabuild(&fields).unwrap().about, About::Product));
+        assert_eq!(
+            fields,
+            json!({"kind":"confusing","body":"The account site is clunky."})
+        );
+        assert!(matches!(
+            request_supabuild(&fields).unwrap().about,
+            About::Product
+        ));
     }
     for (arguments, says) in [
         (
@@ -236,7 +242,10 @@ fn the_feedback_path_selects_a_tool_or_product_report() {
         };
         let error = &refused["structuredContent"]["error"];
         assert_eq!(error["code"], "invalid_input", "{refused}");
-        assert!(error["message"].as_str().unwrap().contains(says), "{refused}");
+        assert!(
+            error["message"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
     }
 }
 
@@ -245,10 +254,7 @@ fn failures_say_whether_to_retry() {
     let error = |outcome: AppResult<Value>, entry| {
         super::outcome(outcome, entry)["structuredContent"]["error"].clone()
     };
-    let limited = error(
-        Err(AppError::TooMany("Too many.".into())),
-        EntryPoint::Tool,
-    );
+    let limited = error(Err(AppError::TooMany("Too many.".into())), EntryPoint::Tool);
     assert_eq!(
         (&limited["code"], &limited["status"], &limited["retryable"]),
         (&json!("rate_limited"), &json!(429), &json!(false))
