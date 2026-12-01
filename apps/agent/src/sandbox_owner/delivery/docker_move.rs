@@ -152,6 +152,7 @@ impl Owner {
                 admission_started: Some(false),
                 refused_targets: Vec::new(),
                 trigger: trigger.filter(|_| !step_up),
+                capacity_wait: None,
             };
             let create = self.promotion_create_for(
                 &record,

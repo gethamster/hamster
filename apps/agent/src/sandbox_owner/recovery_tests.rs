@@ -3850,6 +3850,7 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -3943,6 +3944,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
                 record
             })
@@ -3997,6 +3999,7 @@ async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_req
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4076,6 +4079,7 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4146,6 +4150,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4243,6 +4248,7 @@ async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on(
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4366,6 +4372,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4406,6 +4413,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -6598,6 +6606,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -6912,6 +6921,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -7145,6 +7155,7 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -7246,6 +7257,7 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             admission_started: None,
                             refused_targets: Vec::new(),
                             trigger: None,
+                            capacity_wait: None,
                         });
                         record
                     })

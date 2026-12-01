@@ -56,6 +56,7 @@ async fn pending(workspace: bool) -> (Harness, String, Value) {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -521,6 +522,17 @@ async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
     let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
     assert!(journal.contains("promotion_target_waiting_for_capacity"));
 
+    let saved = waiting.capacity_wait.clone().expect("the wait is saved");
+    assert_eq!(Some(saved.target_id.as_str()), waiting.target_id.as_deref());
+    // An owner restart keeps the start of the wait.
+    let mut h = reopen(h);
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let after = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert_eq!(
+        after.capacity_wait.map(|wait| wait.since),
+        Some(saved.since)
+    );
+
     // The node arrives: the same target takes the copy.
     h.placement.unschedulable_starts.lock().unwrap().clear();
     let _ = complete_promotion(&mut h, &work).await;
@@ -548,10 +560,20 @@ async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy()
         .unwrap()
         .target_id
         .unwrap();
-    h.owner.capacity_waits.insert(
-        target.clone(),
-        Instant::now() - CAPACITY_WINDOW - Duration::from_secs(1),
-    );
+    let since = super::workspace::image::now() - CAPACITY_WINDOW.as_secs() - 1;
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            promotion: record.promotion.map(|intent| state::Promotion {
+                capacity_wait: Some(state::CapacityWait {
+                    target_id: target.clone(),
+                    since,
+                }),
+                ..intent
+            }),
+            ..record
+        })
+        .unwrap();
     let _ = complete_promotion(&mut h, &work).await.unwrap_err();
     let refused = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
     assert_eq!(refused.refused_targets, [target]);
