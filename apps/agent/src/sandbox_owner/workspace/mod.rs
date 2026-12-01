@@ -199,7 +199,8 @@ impl Owner {
             && match prior.as_ref() {
                 Some(record) => self.image_copy_fits(&key, record).await,
                 None => false,
-            };
+            }
+            && self.transcripts_copied_at_start(&key).await;
         if replace_image
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
@@ -240,6 +241,28 @@ impl Owner {
             }
         }
         self.create_workspace(work, prior, generation).await
+    }
+
+    /// Whether a lost workspace's transcripts were copied into Studio before it is
+    /// replaced for its image. What could not be copied is recorded, and the
+    /// workspace boots in place instead: the replacement follows when it next serves
+    /// quiet, after its transcripts are copied (`replace_workspace_image`).
+    async fn transcripts_copied_at_start(&mut self, key: &str) -> bool {
+        match self.copy_transcripts(key).await {
+            Ok(()) => true,
+            Err(error) => {
+                let error = format!("{error:#}").chars().take(400).collect::<String>();
+                tracing::warn!(
+                    subject = key,
+                    error,
+                    "workspace boots in place: its transcripts were not copied before an image update"
+                );
+                self.store
+                    .record(json!({"event": "workspace_transcripts_unsynced",
+                    "subject": key, "error": error}));
+                false
+            }
+        }
     }
 
     /// After an in-place start or reboot of a workspace failed: replace it only when
