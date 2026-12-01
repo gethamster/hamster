@@ -57,7 +57,7 @@ try {
   const off = await open({ on: false, canManage: true });
   await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
   await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
-  await off.section.getByText('Chief records each analysis on the incident’s issue thread.', { exact: true }).waitFor();
+  await off.section.getByText('When Signals opens an incident, Chief records its analysis on the issue’s thread.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
   await capture(off, 'analysis-off');
@@ -91,12 +91,12 @@ try {
   await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText('Starts the work Chief recommends on an incident.', { exact: true }).waitFor();
+  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
   await starting.section.getByText(/^When Chief recommends work .* as you\. It uses your edit and approve permission\./).waitFor();
   await capture(starting, 'analysis-and-work-on');
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText('Starts the work Chief recommends on an incident.', { exact: true }).waitFor();
+  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
