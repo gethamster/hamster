@@ -378,7 +378,7 @@ impl Refresh {
     }
 }
 
-async fn release_replaced(
+pub(super) async fn release_replaced(
     placement: &dyn Placement,
     record: &Record,
     keep: &[String],

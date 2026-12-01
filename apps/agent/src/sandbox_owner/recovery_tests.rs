@@ -4072,6 +4072,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
     // The connection is unselected: Studio's desired state no longer lists it.
     let mut work = desired("run", "lost");
     work["modelProviders"] = json!([CHOSEN]);
+    work["providerRevision"] = json!(2);
     let renewed = h.owner.converge(&work).await;
     assert!(
         renewed.is_ok(),
@@ -4111,6 +4112,17 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
             .unwrap()
             .contains_key("tm-thread1-5"),
         "the move places its successor with today's providers"
+    );
+    // The source lets go of the revoked provider too: it blocks its deletion otherwise.
+    let released: Vec<String> = h
+        .placement
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with(&format!("release {NAME} [")))
+        .collect();
+    assert!(
+        !released.is_empty() && released.iter().all(|call| !call.contains(REVOKED)),
+        "{released:?}"
     );
 }
 
