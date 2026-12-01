@@ -45,6 +45,18 @@ export async function loadChange(org: string, project: string, id: string, signa
   }
 }
 
+/** The project change `id` belongs to, when the member may read it there, or null: a link
+ * from an agent or a copied address can name the wrong project. */
+export async function changeProject(org: string, id: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const value = await request<{ projectId: string }>(`/api/v1/admin/organizations/${encodeURIComponent(org)}/releases/changes/${encodeURIComponent(id)}/project`, { signal });
+    return value.projectId;
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.status === 404) return null;
+    throw failure;
+  }
+}
+
 /** What the review says about merging the head into the base branch as it is now, or nothing to say. */
 export function mergeNote(change: ReleaseChange): { text: string; conflict: boolean } | null {
   if (!change.merge || !['pending', 'held', 'approved'].includes(change.state)) return null;
