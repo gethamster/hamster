@@ -62,7 +62,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
       <SettingsRow label="Analyze new incidents" description={<>
-        <p className="m-0">Chief records each analysis on the incident’s issue thread.</p>
+        <p className="m-0">When Signals opens an incident, Chief records its analysis on the issue’s thread.</p>
         <p className="m-0">{state}</p>
       </>}
         control={handoff.canManage && <>
@@ -73,8 +73,8 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         </>} />
       {member && <SettingsRow label="Start work" description={<>
         {member.startWork
-          ? (member.repository ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
-          : member.canStartWork ? 'Starts the work Chief recommends on an incident.'
+          ? (member.repository ? `When Chief recommends work and the issue’s thread has none, a delivery sandbox starts work there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
+          : member.canStartWork ? 'Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.'
           : 'Off. Chief analyzes incidents without starting work.'}
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'
