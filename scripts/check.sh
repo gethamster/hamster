@@ -29,6 +29,7 @@ python3 scripts/native-local-darwin-release-test.py
 python3 scripts/track_catalog_test.py
 python3 scripts/package-kubernetes-track-test.py
 python3 scripts/native-local-darwin-smoke-test.py
+python3 scripts/openshell-telemetry-check.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse
 helm lint signals/charts/clickstack
