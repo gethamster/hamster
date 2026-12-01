@@ -9,7 +9,11 @@ use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use prost::Message;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, PartialEq, Message)]
 struct PlacementSpec {
@@ -569,6 +573,32 @@ while :; do
   echo "$stored"
 done"#;
 
+/// Appends stdin to `$1.part` (started again by the first part) and writes the size of
+/// each block it stored, as STAGE_PART does for a transfer. It removes nothing else.
+const STAGE_FILE: &str = r#"set -eu
+umask 077
+mkdir -p "${1%/*}"
+if [ "$3" != append ]; then : > "$1.part"; fi
+while :; do
+  stored=$(head -c "$2" | tee -a "$1.part" | wc -c)
+  [ "$stored" -gt 0 ] || exit 0
+  echo "$stored"
+done"#;
+
+/// Moves a staged upload into place once it holds every byte; removes it otherwise.
+const COMMIT_FILE: &str = r#"set -eu
+stored=$(wc -c < "$1.part")
+if [ "$stored" -ne "$2" ]; then
+  rm -f "$1.part"
+  echo "staged upload holds $stored of $2 bytes" >&2
+  exit 1
+fi
+mv "$1.part" "$1""#;
+
+/// The largest upload sent as one command's stdin. The provider ends an exec whose
+/// unread stdin passes 4 MiB, so a larger file goes block by block (`Staging::file`).
+const INLINE_UPLOAD: usize = STAGING_WINDOW;
+
 /// Imports the staged archive once it holds every byte, and removes it either way.
 const IMPORT_STAGED: &str = r#"set -eu
 stored=$(wc -c < "$1")
@@ -582,15 +612,28 @@ status=0
 rm -f "$1"
 exit "$status""#;
 
-pub(super) fn stage_part_command(first: bool) -> Vec<String> {
+pub(super) fn stage_part_command(script: &str, path: &str, first: bool) -> Vec<String> {
     [
         "/bin/sh",
         "-c",
-        STAGE_PART,
+        script,
         "stage",
-        STAGED_ARCHIVE,
+        path,
         &STAGING_BLOCK.to_string(),
         if first { "new" } else { "append" },
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn commit_file_command(path: &str, bytes: usize) -> Vec<String> {
+    [
+        "/bin/sh",
+        "-c",
+        COMMIT_FILE,
+        "commit",
+        path,
+        &bytes.to_string(),
     ]
     .map(str::to_owned)
     .to_vec()
@@ -738,17 +781,31 @@ impl Part {
     }
 }
 
-/// The archive on its way into the target's staged file, one bounded request at a time.
+/// Bytes on their way into a file in the target, one bounded request at a time.
 struct Staging {
     target: String,
+    script: &'static str,
+    path: String,
     part: Option<Part>,
     parts: usize,
 }
 
 impl Staging {
+    /// A transfer's archive, staged for `import_staged_command`.
     fn new(target: &str) -> Self {
+        Self::staged(target, STAGE_PART, STAGED_ARCHIVE)
+    }
+
+    /// One uploaded file, staged beside `path` for `commit_file_command`.
+    fn file(target: &str, path: &str) -> Self {
+        Self::staged(target, STAGE_FILE, path)
+    }
+
+    fn staged(target: &str, script: &'static str, path: &str) -> Self {
         Self {
             target: target.to_owned(),
+            script,
+            path: path.to_owned(),
             part: None,
             parts: 0,
         }
@@ -762,7 +819,10 @@ impl Staging {
         if self.part.is_none() {
             let (stdin, events) = admit(
                 rpc,
-                request(&self.target, stage_part_command(self.parts == 0)),
+                request(
+                    &self.target,
+                    stage_part_command(self.script, &self.path, self.parts == 0),
+                ),
             )
             .await?;
             self.parts += 1;
@@ -925,6 +985,76 @@ mod staging_tests {
         stage(&archive, "append", b"efgh");
         assert_eq!(std::fs::read(&archive).unwrap(), b"abcdefgh");
         assert!(cut.exists());
+    }
+}
+
+#[cfg(test)]
+mod upload_staging_tests {
+    use super::{COMMIT_FILE, STAGE_FILE};
+    use std::io::{Read, Write};
+
+    /// Stages `bytes` as one part with a 4-byte block; returns the acknowledged sizes.
+    fn stage(file: &std::path::Path, mode: &str, bytes: &[u8]) -> Vec<usize> {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", STAGE_FILE, "stage"])
+            .arg(file)
+            .args(["4", mode])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run sh");
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let mut acknowledged = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut acknowledged)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        acknowledged
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect()
+    }
+
+    fn commit(file: &std::path::Path, bytes: usize) -> bool {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", COMMIT_FILE, "commit"])
+            .arg(file)
+            .arg(bytes.to_string())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn a_file_is_acknowledged_block_by_block_and_moved_into_place_whole() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let file = sandbox.path().join("nested/.system-agent.tar.gz");
+        let part = sandbox.path().join("nested/.system-agent.tar.gz.part");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&part, "left by a cut upload").unwrap();
+        // One block per call: macOS `head` reads ahead from a pipe, the sandbox's does not.
+        assert_eq!(stage(&file, "new", b"abcd"), [4]);
+        assert_eq!(stage(&file, "append", b"efgh"), [4]);
+        assert_eq!(stage(&file, "append", b"ij"), [2]);
+        assert_eq!(stage(&file, "append", b"klm"), [3]);
+        assert!(!file.exists(), "nothing is in place before the commit");
+        assert!(commit(&file, 13));
+        assert_eq!(std::fs::read(&file).unwrap(), b"abcdefghijklm");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_short_upload_is_removed_and_never_moved_into_place() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let file = sandbox.path().join("agent.tar.gz");
+        std::fs::write(&file, "the agent already there").unwrap();
+        stage(&file, "new", b"abc");
+        assert!(!commit(&file, 4));
+        assert_eq!(std::fs::read(&file).unwrap(), b"the agent already there");
+        assert!(!sandbox.path().join("agent.tar.gz.part").exists());
     }
 }
 
@@ -1818,6 +1948,66 @@ impl Placement for SandboxAccess {
         self.execute(authority, name, id, command, stdin, 1024 * 1024)
             .await
             .map(|_| ())
+    }
+
+    /// As the default, but a file larger than one window (the agent bundle is tens of
+    /// MiB) goes block by block, each acknowledged by the target: sent as one stdin,
+    /// it failed with exit 74 whenever the sandbox wrote more slowly than the owner
+    /// sent, as on a busy host.
+    async fn upload(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        local: &Path,
+        remote: &str,
+    ) -> Result<()> {
+        ensure!(
+            remote.starts_with("/sandbox/") && !remote.split('/').any(|part| part == ".."),
+            "uploads stay inside /sandbox"
+        );
+        let started = std::time::Instant::now();
+        let bytes = tokio::fs::read(local).await?;
+        if bytes.len() <= INLINE_UPLOAD {
+            let script = r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
+            let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
+            self.exec(authority, name, id, command.to_vec(), bytes.clone())
+                .await?;
+        } else {
+            let rpc = self.rpc(authority, Some(id));
+            let request = |target: &str, command: Vec<String>| wire::Exec {
+                sandbox: target.into(),
+                command,
+                workdir: "/sandbox".into(),
+                no_login_shell: true,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                workspace_scope: self.rpc.scope(),
+                execution_timeout: Some(wire::Duration {
+                    seconds: 300,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            };
+            let mut staging = Staging::file(name, remote);
+            staging.write(&rpc, &request, &bytes).await?;
+            staging.finish(&rpc, &request).await?;
+            let (stdin, events) = admit(
+                &rpc,
+                request(name, commit_file_command(remote, bytes.len())),
+            )
+            .await?;
+            drop(stdin);
+            drain(events, 4096, None).await?;
+        }
+        tracing::info!(
+            target: "step_timing",
+            flow = "upload",
+            remote,
+            bytes = bytes.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "step timing"
+        );
+        Ok(())
     }
 
     async fn forward(
