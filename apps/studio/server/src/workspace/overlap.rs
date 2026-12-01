@@ -358,7 +358,6 @@ const SETTLED_AT_SQL: &str = "GREATEST(CASE WHEN c.kind='done' THEN c.set_at END
 /// itself, so a stopped delivery's question is withdrawn here exactly as in the Threads list;
 /// every change settled counts as finished here too.
 fn finished_sql() -> String {
-    let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
     let open_work = crate::team_work::attention::open_work("t.id");
     format!(
         "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
