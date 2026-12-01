@@ -178,9 +178,7 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
         {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
         {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </TimelineRow>}
-      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
-        <strong className="font-medium">Couldn’t verify which merge shipped the failing revision.</strong>
-      </TimelineRow>}
+      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">No verified merge thread</strong></TimelineRow>}
       {data?.thread_id && <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
         <strong className="font-medium">Thread linked</strong>
         <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>

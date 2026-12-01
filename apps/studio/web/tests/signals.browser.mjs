@@ -488,7 +488,7 @@ try {
   failReloads = false;
   shipping = { status: "unknown" };
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
-  await detailPanel.getByText("Couldn’t verify which merge shipped the failing revision.", { exact: true }).waitFor();
+  await detailPanel.getByText("No verified merge thread", { exact: true }).waitFor();
   assert.equal(await shippingLink.count(), 0);
   assert.equal(await mergeBrief.count(), 0);
   assert.equal(await detailPanel.getByText("Analysis recommends work", { exact: true }).count(), 1);

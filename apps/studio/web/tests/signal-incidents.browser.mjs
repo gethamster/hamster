@@ -167,7 +167,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.reload();
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
-  await activity.getByText("Couldn’t verify which merge shipped the failing revision.").waitFor();
+  await activity.getByText("No verified merge thread").waitFor();
   await activity.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await fix.count(), 1);
 
