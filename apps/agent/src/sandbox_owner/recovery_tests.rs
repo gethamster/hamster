@@ -1948,6 +1948,33 @@ async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
     );
 }
 
+/// Hosted, 1 Dec 2026: a team revoked an OpenRouter connection while its team workspace
+/// was stopped. The stopped workspace kept it attached, OpenShell refused to delete an
+/// attached provider, and the revoke stayed "revoking" for days. A stopped workspace now
+/// detaches what it no longer wants, as a stopped thread does, and keeps what it does.
+#[tokio::test]
+async fn a_stopped_workspace_releases_a_revoked_provider() {
+    const CHOSEN: &str = "system-provider-0123456789abcdef0123456789abcdef";
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    let key = state::workspace_key("project-1");
+    let record = h.owner.store.get(THREAD).unwrap().clone();
+    h.owner.store.put(&key, record).unwrap();
+    let env = json!({"kind":"workspace","projectId":"project-1","organizationId":"org-1",
+        "want":"stop","phase":"suspended","generation":3,"providerRevision":2,
+        "modelProviders":[CHOSEN]});
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(
+        h.placement.calls(),
+        vec![format!("release {NAME} [{CHOSEN}]")]
+    );
+    h.placement.calls.lock().unwrap().clear();
+    h.owner.converge(&env).await.unwrap();
+    assert!(
+        h.placement.calls().is_empty(),
+        "unchanged providers stay put"
+    );
+}
+
 // Next generation: first boot, wake or recovery, reusing the sandbox when it exists.
 
 /// What the owner did to bring up the next generation from `phase`.
@@ -4121,6 +4148,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
     // The connection is unselected: Studio's desired state no longer lists it.
     let mut work = desired("run", "lost");
     work["modelProviders"] = json!([CHOSEN]);
+    work["providerRevision"] = json!(2);
     let renewed = h.owner.converge(&work).await;
     assert!(
         renewed.is_ok(),
@@ -4160,6 +4188,17 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
             .unwrap()
             .contains_key("tm-thread1-5"),
         "the move places its successor with today's providers"
+    );
+    // The source lets go of the revoked provider too: it blocks its deletion otherwise.
+    let released: Vec<String> = h
+        .placement
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with(&format!("release {NAME} [")))
+        .collect();
+    assert!(
+        !released.is_empty() && released.iter().all(|call| !call.contains(REVOKED)),
+        "{released:?}"
     );
 }
 

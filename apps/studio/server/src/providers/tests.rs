@@ -935,3 +935,80 @@ async fn postgres_import_all_legacy_moves_every_member_once() -> anyhow::Result<
     })
     .await
 }
+
+/// Hosted, 1 Dec 2026: an OpenRouter connection stayed "revoking" for four days, as the
+/// request that began the revoke gave up while a stopped sandbox still held the provider.
+/// The background pass tries it again until the gateway deletes it, then marks it revoked;
+/// a revoke still in a member's own 40 s window is left to that request.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_stuck_revocation_finishes_once_the_provider_is_free() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("provider_revocations", 12).await?;
+    let result = stuck_revocation(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+async fn stuck_revocation(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use crate::sandbox_access::Error;
+    use std::sync::{Arc, Mutex};
+    studio_db::migrate(&pool).await?;
+    // This database test runs alone in the repository's existing test runner.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
+    }
+    let (state, _, _, session) = seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let stuck = insert(&pool, Some(actor), "personal", "Stuck").await?;
+    sqlx::query("UPDATE provider_connections SET state='revoking',selected=false,revision=2,updated_at=now()-interval '4 days' WHERE id=$1")
+        .bind(stuck).execute(&pool).await?;
+    let fresh = insert(&pool, Some(actor), "personal", "Fresh").await?;
+    sqlx::query(
+        "UPDATE provider_connections SET state='revoking',selected=false,revision=2 WHERE id=$1",
+    )
+    .bind(fresh)
+    .execute(&pool)
+    .await?;
+    let state_of = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT state FROM provider_connections WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let answer = Arc::new(Mutex::new(Some(tonic::Code::FailedPrecondition)));
+    let delete = |target: revocations::Target, member: Uuid, _org: Uuid| {
+        let asked = asked.clone();
+        let answer = answer.clone();
+        async move {
+            assert_eq!(member, actor, "acts as the member who owns it");
+            asked.lock().unwrap().push(target.provider);
+            match *answer.lock().unwrap() {
+                Some(code) => Err(Error::Status(code)),
+                None => Ok(()),
+            }
+        }
+    };
+    // Still attached: it waits, and the revocation inside its request's window is not tried.
+    assert_eq!(revocations::finish(&state, delete).await?, 0);
+    assert_eq!(state_of(stuck).await?, "revoking");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [system_provider_library::connection_name(
+            &stuck.simple().to_string()
+        )]
+    );
+    // The owner detached it: the gateway deletes it and the revoke is finished.
+    *answer.lock().unwrap() = None;
+    assert_eq!(revocations::finish(&state, delete).await?, 1);
+    assert_eq!(state_of(stuck).await?, "revoked");
+    assert_eq!(state_of(fresh).await?, "revoking");
+    // Nothing is left to try.
+    asked.lock().unwrap().clear();
+    assert_eq!(revocations::finish(&state, delete).await?, 0);
+    assert!(asked.lock().unwrap().is_empty());
+    Ok(())
+}
