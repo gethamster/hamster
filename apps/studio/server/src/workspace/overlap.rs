@@ -377,7 +377,8 @@ fn finished_sql() -> String {
     )
 }
 
-/// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude`.
+/// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude` and the
+/// threads it follows from or that follow from it (one hop): a declared follow-up is not an overlap.
 pub(crate) async fn candidates(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -401,7 +402,8 @@ pub(crate) async fn candidates(
            AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
-         WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
+         WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR (t.id<>$3 AND t.follows_from IS DISTINCT FROM $3 \
+              AND NOT EXISTS(SELECT 1 FROM workspace_threads x WHERE x.id=$3 AND x.follows_from=t.id))) \
          AND ({closed_as}) IS NULL \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
