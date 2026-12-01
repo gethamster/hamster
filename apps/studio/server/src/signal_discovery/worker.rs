@@ -706,19 +706,21 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
             evidence = json!({"measurement":evidence,"related_traces":traces});
         }
         // The original dispatch may have succeeded after a lost response. Freeze
-        // its full evidence before reserving the stable native operation.
+        // its full evidence before reserving the stable native operation, and send
+        // the stored copy: a retry reads that copy, whose keys PostgreSQL reorders,
+        // and must send the same request.
         let title = (job.kind == "incident")
             .then(|| analysed_incident_title(&evidence))
             .flatten();
-        sqlx::query(
-            "UPDATE signals_discovery_jobs SET analysis_input=$2,title=COALESCE($3,title) WHERE id=$1",
+        sqlx::query_scalar(
+            "UPDATE signals_discovery_jobs SET analysis_input=$2,title=COALESCE($3,title) WHERE id=$1
+             RETURNING analysis_input",
         )
         .bind(job.id)
         .bind(&evidence)
         .bind(title)
-            .execute(&state.pool)
-            .await?;
-        evidence
+        .fetch_one(&state.pool)
+        .await?
     };
     let conversation = conversations::ensure_isolated(
         state,
@@ -1731,8 +1733,8 @@ mod tests {
                 );
             }
 
-            // One incident of the issue, with Signals' record, analysed by Chief.
-            let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
+            // One incident of the issue, with Signals' record, waiting for analysis.
+            let opened = async |issue: &str, record: Value| -> anyhow::Result<Job> {
                 let id = Uuid::new_v4();
                 let mut record = record;
                 record["id"] = json!(id.to_string());
@@ -1751,6 +1753,11 @@ mod tests {
                 let mut tx = state.pool.begin().await?;
                 let job = insert_job(&mut tx, &event_job(org, project, event).unwrap()).await?;
                 tx.commit().await?;
+                Ok(job)
+            };
+            // ... analysed by Chief.
+            let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
+                let job = opened(issue, record).await?;
                 let analysis = parse_analysis(
                     r#"{"outcome":"suggested","summary":"Checkout fails","observations":["Orders fail"],"hypotheses":["A recent change"],"evidenceIds":["evidence-1"]}"#,
                 )
@@ -1791,6 +1798,19 @@ mod tests {
                     .bind(thread).fetch_one(&state.pool).await?;
                 Ok((scope, opening))
             };
+
+            // An analysis whose first send reserved its operation and found the runtime
+            // unreachable: the reservation accepts the replay while the runtime stays unreachable.
+            let waking = opened("waking", open.clone()).await?;
+            let first = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            assert!(matches!(first, Err(AppError::AgentUnreachable)), "{first:?}");
+            let reserved: Option<String> = sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id=$1")
+                .bind(format!("signals-analysis:{}", waking.id))
+                .fetch_optional(&state.pool)
+                .await?;
+            assert_eq!(reserved.as_deref(), Some("rejected"));
+            let retry = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            assert!(matches!(retry, Err(AppError::AgentUnreachable)), "{retry:?}");
 
             // Start work changes code: with no repository selected in Source nothing starts, and
             // the incident records why without telling the member's agents.
