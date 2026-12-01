@@ -68,7 +68,26 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         Err(error) => return Err(error),
     };
     let token = app.pull_request_token(&grant).await?.token;
-    let pull = app.pull_request(&token, &full_name, number).await?;
+    publish_walkthrough(
+        state,
+        &app,
+        thread,
+        (&full_name, repository, number),
+        &token,
+        shots,
+    )
+    .await
+}
+
+pub(super) async fn publish_walkthrough(
+    state: &AppState,
+    app: &GitHubApp,
+    thread: Uuid,
+    (full_name, repository, number): (&str, u64, u64),
+    token: &str,
+    shots: Vec<(Value, Vec<u8>)>,
+) -> AppResult<()> {
+    let pull = app.pull_request(token, full_name, number).await?;
     // Only the thread's own pull request, from its branch in this repository: the summary is
     // the agent's text, and names nothing Studio would otherwise change.
     if pull.head_repository != repository
@@ -78,11 +97,16 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         return Ok(());
     }
     // The walkthrough is also the change's evidence, as each item's uploader.
+    let member = AppState {
+        authz: std::sync::Arc::new(state.authz.across_projects()),
+        ..state.clone()
+    };
     super::to_change(
-        state,
+        &member,
         None,
         thread,
         crate::media::TargetRef::Change(format!("github:{repository}:{number}")),
+        Some(&pull.head_sha),
     )
     .await;
     let files: Vec<(String, &[u8])> = shots
@@ -95,8 +119,8 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         .collect();
     let commit = app
         .store_files(
-            &token,
-            &full_name,
+            token,
+            full_name,
             &format!("refs/system/screenshots/{thread}"),
             &format!("Walkthrough of thread {thread}"),
             &files,
@@ -105,15 +129,15 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     let images: Vec<(Value, String)> = shots
         .into_iter()
         .map(|(item, _)| {
-            let url = app.file_url(&full_name, &commit, &format!("{}.png", item["index"]));
+            let url = app.file_url(full_name, &commit, &format!("{}.png", item["index"]));
             (item, url)
         })
         .collect();
     // The description as it is now, after the uploads, so an edit made meanwhile is kept.
-    let current = app.pull_request(&token, &full_name, number).await?.body;
+    let current = app.pull_request(token, full_name, number).await?.body;
     let body = with_section(&current, &section(&images));
     if body != current {
-        app.set_pull_request_body(&token, &full_name, number, &body)
+        app.set_pull_request_body(token, full_name, number, &body)
             .await?;
     }
     Ok(())
