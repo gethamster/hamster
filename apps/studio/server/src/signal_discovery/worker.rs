@@ -1687,7 +1687,10 @@ mod tests {
             async move {
                 let id = uri.path().rsplit('/').next().unwrap_or_default().to_owned();
                 if uri.path().starts_with("/v1/telemetry/traces/") {
-                    seen.lock().unwrap().push(id.clone());
+                    let query: std::collections::HashMap<_, _> =
+                        url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                            .into_owned().collect();
+                    seen.lock().unwrap().push((id.clone(), query));
                 }
                 let Some(record) = served.lock().unwrap().get(&id).cloned() else {
                     return axum::http::StatusCode::NOT_FOUND.into_response();
@@ -1990,7 +1993,7 @@ mod tests {
             }));
             let groups = [
                 json!({"source_revision":older,"trace_id":"not-a-trace"}),
-                json!({"source_revision":older,"trace_id":trace_id}),
+                json!({"source_revision":older,"trace_id":trace_id,"last_seen":"2026-11-27T12:30:00Z"}),
             ];
             let stale = json!({
                 "status":"open", "trace_id":"d".repeat(32),
@@ -2019,7 +2022,15 @@ mod tests {
             assert!(!delivery.contains("raw-fixture-attribute"));
             assert!(!scope.contains("snapshot-fixture-span"));
             assert!(!opening.contains("snapshot-fixture-span"));
-            assert_eq!(*trace_reads.lock().unwrap(), [trace_id.clone()]);
+            {
+                let trace_reads = trace_reads.lock().unwrap();
+                let [(read_id, query)] = trace_reads.as_slice() else {
+                    panic!("only the incident's linked trace should be read");
+                };
+                assert_eq!(read_id, &trace_id);
+                assert_eq!(query.get("start").map(String::as_str), Some("2026-11-27T11:30:00+00:00"));
+                assert_eq!(query.get("end").map(String::as_str), Some("2026-11-27T13:30:00+00:00"));
+            }
             let memory: i64 = sqlx::query_scalar(
                 "SELECT (SELECT count(*) FROM memory_evidence WHERE org_id=$1)
                       + (SELECT count(*) FROM memory_fact_index WHERE org_id=$1)",
@@ -2104,7 +2115,9 @@ mod tests {
                 "spans":[{"operation":REFUSAL_MARKER}]
             }));
             let (_, fallback, notice) = incident("trace-refused", json!({
-                "status":"open","evidence":{"product":{"errors":[{"trace_id":refused_trace}]}}
+                "status":"open","evidence":{"product":{"errors":[{
+                    "trace_id":refused_trace,"last_seen":"2026-11-27T12:30:00Z"
+                }]}}
             }), true).await?;
             assert_eq!((work(fallback).await?, notice), (1, None));
             let message: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
@@ -2112,7 +2125,7 @@ mod tests {
             assert!(message.contains("No linked trace snapshot is available. Ask a person for the specific evidence you still need."));
             assert!(!message.contains("Linked incident trace"));
             assert!(!message.contains(REFUSAL_MARKER));
-            assert_eq!(trace_reads.lock().unwrap().last(), Some(&refused_trace));
+            assert_eq!(trace_reads.lock().unwrap().last().map(|(id, _)| id), Some(&refused_trace));
             let output = String::from_utf8(logs.0.lock().unwrap().clone())?;
             assert!(output.contains("Agent rejected authenticated request"));
             for content in [REFUSAL_MARKER, &refused_trace, "snapshot-fixture-span", "raw-fixture-attribute"] {

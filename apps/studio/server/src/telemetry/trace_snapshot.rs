@@ -1,11 +1,23 @@
 use super::{Browse, Search, browse, read_incident};
 use crate::{AppState, agent_access};
+use chrono::{DateTime, TimeDelta, Utc};
+use regex::Regex;
 use serde_json::{Map, Value, json};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 const MAX_SPANS: usize = 24;
 const MAX_BYTES: usize = 8_192;
 const MAX_EXCEPTION_BYTES: usize = 256;
+static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s"'<>@]+@"#).expect("URL userinfo pattern")
+});
+static NAMED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(\b(?:api[_-]?key|access_token|refresh_token|client_secret|password)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&]+)"#,
+    )
+    .expect("named secret pattern")
+});
 
 pub(crate) async fn linked(
     state: &AppState,
@@ -28,16 +40,24 @@ pub(crate) async fn linked(
     } else {
         &incident["evidence"]["fleet"]
     };
-    let trace = groups["errors"]
-        .as_array()?
-        .iter()
-        .find_map(|group| {
-            group["trace_id"]
-                .as_str()
-                .filter(|trace| super::browse::check_trace_id(trace).is_ok())
-        })?
-        .to_ascii_lowercase();
-    let filters: Search = ["scope", "environment"]
+    let (group, trace) = groups["errors"].as_array()?.iter().find_map(|group| {
+        group["trace_id"]
+            .as_str()
+            .filter(|trace| super::browse::check_trace_id(trace).is_ok())
+            .map(|trace| (group, trace.to_ascii_lowercase()))
+    })?;
+    let now = Utc::now();
+    let hour = TimeDelta::hours(1);
+    let (start, end) = group["last_seen"]
+        .as_str()
+        .and_then(|seen| DateTime::parse_from_rfc3339(seen).ok())
+        .map(|seen| {
+            let seen = seen.with_timezone(&Utc);
+            let end = now.min(seen + hour);
+            ((seen - hour).min(end - hour), end)
+        })
+        .unwrap_or((now - TimeDelta::days(30), now));
+    let mut filters: Search = ["scope", "environment"]
         .into_iter()
         .filter_map(|key| {
             incident[key]
@@ -46,6 +66,8 @@ pub(crate) async fn linked(
                 .map(|value| (key.to_owned(), value.to_owned()))
         })
         .collect();
+    filters.insert("start".into(), start.to_rfc3339());
+    filters.insert("end".into(), end.to_rfc3339());
     let data = browse(
         state,
         live.actor_id,
@@ -110,7 +132,9 @@ pub(crate) fn sanitize(trace: &Value) -> Value {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            let masked = crate::log_redact::redact(value);
+            let without_userinfo = URL_USERINFO.replace_all(value, "${1}[redacted]@");
+            let without_assignments = NAMED_SECRET.replace_all(&without_userinfo, "${1}[redacted]");
+            let masked = crate::log_redact::redact(&without_assignments);
             let text = masked
                 .split(['?', '#', '\r', '\n', '\0'])
                 .next()
@@ -189,6 +213,22 @@ mod tests {
                 "operation":"GET /orders/{id}", "service":"checkout", "route":"/orders/{id}",
                 "status":"error", "duration_ms":512.5, "timestamp":"2026-12-01T13:00:00Z",
                 "span_id":"1111111111111111", "parent_span_id":"2222222222222222", "error_type":"Timeout"
+            })
+        );
+    }
+
+    #[test]
+    fn masks_credentials_in_urls_and_assignments() {
+        let trace = json!({"spans":[{
+            "operation":"connect postgres://fixture-user:fixture-pass@db.example.test/orders",
+            "attributes":{"exception.message": r#"Checkout timed out API-KEY="two fixture words" password='quoted \' value' access_token=sample-token. Retry the payment."#}
+        }]});
+        let snapshot = sanitize(&trace);
+        assert_eq!(
+            snapshot["spans"][0],
+            json!({
+                "operation":"connect postgres://[redacted]@db.example.test/orders",
+                "exception_message":"Checkout timed out API-KEY=[redacted] password=[redacted] access_token=[redacted] Retry the payment."
             })
         );
     }
