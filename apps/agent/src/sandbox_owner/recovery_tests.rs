@@ -31,6 +31,8 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
     unschedulable: Mutex<bool>,
+    /// Sandboxes, by name, whose start waits for a node no cluster has yet.
+    unschedulable_starts: Mutex<std::collections::HashSet<String>>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -482,6 +484,9 @@ impl Placement for Scripted {
             }
         }
         self.log(format!("start {name}"));
+        if self.unschedulable_starts.lock().unwrap().contains(name) {
+            return Err(backoff::no_capacity("OpenShell readiness wait returned"));
+        }
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
             gate.notified().await;
