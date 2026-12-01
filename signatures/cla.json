@@ -1,3 +1,12 @@
 {
-   "signedContributors": []
+  "signedContributors": [
+    {
+      "name": "idilsaglam",
+      "id": 39597780,
+      "comment_id": 7329904146,
+      "created_at": "2026-12-01T23:54:00Z",
+      "repoId": 1386282506,
+      "pullRequestNo": 852
+    }
+  ]
 }
