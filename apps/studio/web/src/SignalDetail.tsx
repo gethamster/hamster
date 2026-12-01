@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, MessagesSquare, SearchCheck } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, SearchCheck } from "lucide-react";
 import { apiSession, canOpenProjectSource, post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -73,8 +73,17 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
     .sort((left, right) => Date.parse(right.observed_at) - Date.parse(left.observed_at));
   const lastFailure = item.last_failure_at ?? observations.find(observation => observation.failed)?.observed_at;
   const summary = detail?.finding.summary;
+  const overviewSummary = summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>;
   const context = [signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ");
   const canReadLegacyFixes = view === "issues" && !!detail?.resolutions.length;
+  const nextAction = incident && work.data && <IncidentNextAction data={work.data} project={project} />;
+  const issueNotice = <>
+    {issue.error && <div role="alert" className="grid justify-items-start gap-2">
+      <p className="text-sm text-destructive">{issue.error}</p>
+      <Button variant="outline" size="sm" onClick={issue.refresh}>Retry evidence</Button>
+    </div>}
+    {issue.loading && <p role="status" className="text-sm text-muted-foreground">Loading evidence…</p>}
+  </>;
 
   return <section className="signal-detail" aria-label={`${title} details`}>
     <DocumentToolbar documentLabel="Overview" documentIcon={inference ? Activity : CircleAlert} documentActive={section === "overview"}
@@ -87,11 +96,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       trailing={[{ label: inference ? "Copy trace ID" : "Copy signal ID", icon: Copy, onClick: () => void copyId() }]} />
     <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || status} />} />
     {context && <p className="signal-context">{context}</p>}
-    {issue.error && <div role="alert" className="grid justify-items-start gap-2">
-      <p className="text-sm text-destructive">{issue.error}</p>
-      <Button variant="outline" size="sm" onClick={issue.refresh}>Retry evidence</Button>
-    </div>}
-    {issue.loading && <p role="status" className="text-sm text-muted-foreground">Loading evidence…</p>}
+    {(!incident || section !== "overview") && issueNotice}
     {section === "overview" && (inference ? <>
       <dl className="signal-metrics"><div><dt>First token</dt><dd>{signalDuration(item.first_token_ms)}</dd></div><div><dt>Total duration</dt><dd>{signalDuration(item.duration_ms)}</dd></div></dl>
       <dl className="signal-properties">
@@ -101,11 +106,14 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       </dl>
       {item.trace_id && <Button className="self-start" size="sm" variant="outline" onClick={() => onInference(signalKey(item), item)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
     </> : <>
-      {summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>}
-      {incident && <IncidentMilestones item={item} status={status} work={work} project={project} />}
-      {item.evidence && ("product" in item.evidence
-        ? <ProductIncident evidence={item.evidence} onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
-        : <IncidentMetric evidence={item.evidence} project={project} />)}
+      {(!incident || !item.evidence) && overviewSummary}
+      {item.evidence ? ("product" in item.evidence
+        ? <ProductIncident evidence={item.evidence} nextAction={nextAction}
+          onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
+        : <IncidentMetric evidence={item.evidence} project={project} nextAction={nextAction} />) : nextAction}
+      {incident && item.evidence && overviewSummary}
+      {incident && issueNotice}
+      {incident && <IncidentMilestones item={item} status={status} work={work} />}
       <dl className="signal-properties">
         {item.model && <div><dt>Model</dt><dd>{item.model}</dd></div>}
         {detail?.finding.severity && <div><dt>Severity</dt><dd>{signalLabel(detail.finding.severity)}</dd></div>}
@@ -156,32 +164,62 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   </section>;
 }
 
-function IncidentMilestones({ item, status, work, project }: { item: SignalRecord; status?: string; work: ReturnType<typeof useSignalRead<IncidentWork>>; project: string }) {
+function IncidentNextAction({ data, project }: { data: IncidentWork; project: string }) {
+  const reason = data.no_start_reason;
+  const explanation = reason && noStartNextStep(reason);
+  const canOpenSource = reason === "no_repository" && canOpenProjectSource(apiSession(), project);
+  if (!reason && !data.thread_id) return null;
+  return <div className="grid justify-items-start gap-2">
+    {reason && <div>
+      <strong className="font-medium">Work did not start</strong>
+      {explanation && <p className="m-0">{explanation}</p>}
+    </div>}
+    {canOpenSource && <a className={buttonVariants({ size: "sm", variant: "outline" })}
+      href={`#settings/projects/${encodeURIComponent(project)}/source`}>
+      Source <ArrowUpRight aria-hidden="true" />
+    </a>}
+    {data.thread_id && <div className="flex flex-wrap items-center gap-2">
+      <a className={buttonVariants({ size: "sm", variant: canOpenSource ? "ghost" : "outline" })}
+        href={`#thread=${encodeURIComponent(data.thread_id)}`}>
+        Open Thread <ArrowUpRight aria-hidden="true" />
+      </a>
+      {data.work_state && <span className="flex items-center gap-1">
+        <span className="sr-only">Delivery status:</span><SignalStatus value={data.work_state} />
+      </span>}
+    </div>}
+  </div>;
+}
+
+function IncidentMilestones({ item, status, work }: { item: SignalRecord; status?: string; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
   const route = item.kind === "service.http_5xx" && item.evidence && "product" in item.evidence && item.evidence.product.route?.trim();
-  return <section aria-label="Incident activity">
+  const verificationNotice = error || (data?.merge_verification_unavailable
+    ? (data.status === "unavailable"
+      ? "Merge and release verification are temporarily unavailable."
+      : "Merge verification is temporarily unavailable.")
+    : data?.status === "unavailable" && "Release verification is temporarily unavailable.");
+  return <>
+    {verificationNotice && <div className="flex flex-wrap items-center gap-2">
+      <p className="signal-evidence" role={error ? "alert" : "status"}>{verificationNotice}</p>
+      <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
+    </div>}
+    <section aria-label="Incident activity">
     <h3>Activity</h3>
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
       <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <time dateTime={item.opened_at}>{formatHistoryDate(item.opened_at)}</time>}><strong className="font-medium">Opened</strong></TimelineRow>
-      {data && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong></TimelineRow>}
-      {data?.no_start_reason && <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />}>
-        <strong className="font-medium">Work did not start</strong>
-        <p className="m-0">{data.no_start_reason === "no_repository"
-          ? <>No repository was selected in {canOpenProjectSource(apiSession(), project)
-            ? <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(project)}/source`}>Source</a> : "Source"}.</>
-          : noStartNextStep(data.no_start_reason)}</p>
-      </TimelineRow>}
+      {data?.analysis_outcome && data.analysis_outcome !== "unknown" && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong></TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
-        <strong className="font-medium">Recorded merge</strong>
+        <strong className="font-medium">Merge that shipped the failing revision</strong>
         {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}
         {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
         {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </TimelineRow>}
-      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">No verified merge thread</strong></TimelineRow>}
-      {data?.thread_id && <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
-        <strong className="font-medium">Thread linked</strong>
-        <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
+      {data?.fix_merge_commit && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
+        <strong className="font-medium">Linked change merged</strong>
+        <p className="signal-evidence">
+          Revision <code className="break-all">{data.fix_merge_commit}</code>
+        </p>
       </TimelineRow>}
       {releases.map(receipt => <TimelineRow key={`${receipt.stage}:${receipt.build_id}`} role="listitem" icon={<SearchCheck aria-hidden="true" />}
         date={receipt.verified_at && <time dateTime={receipt.verified_at}>{formatHistoryDate(receipt.verified_at)}</time>}>
@@ -193,7 +231,6 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
           {receipt.artifacts.map(artifact => <p className="signal-evidence" key={artifact.name}>{artifact.name} <code>{artifact.sha256}</code></p>)}
         </details>
       </TimelineRow>)}
-      {data?.thread_id && !releases.length && data.status !== "unavailable" && !error && <TimelineRow role="listitem" icon={<History aria-hidden="true" />}><strong className="font-medium">No verified release recorded</strong></TimelineRow>}
       {item.recovered_at && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />} date={<time dateTime={item.recovered_at}>{formatHistoryDate(item.recovered_at)}</time>}><strong className="font-medium">Recovery observed</strong></TimelineRow>}
       {item.closed_at && <TimelineRow role="listitem" icon={<History aria-hidden="true" />} date={<time dateTime={item.closed_at}>{formatHistoryDate(item.closed_at)}</time>}>
         <strong className="font-medium">Closed by operator</strong>{item.closure_reason && <p className="m-0">{item.closure_reason}</p>}
@@ -201,14 +238,11 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
     </TimelineRun>
     {status === "open" && <p className="signal-evidence">Recovery is recorded after enough successful observations {route ? "on this route" : "in the affected scope"}.</p>}
     {loading && <p className="signal-evidence" role="status">Loading linked work…</p>}
-    {(error || data?.status === "unavailable") && <div className="flex flex-wrap items-center gap-2">
-      <p className="signal-evidence" role={error ? "alert" : "status"}>{error || "Release verification is temporarily unavailable."}</p>
-      <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
-    </div>}
-  </section>;
+    </section>
+  </>;
 }
 
-function noStartNextStep(reason: Exclude<IncidentWork["no_start_reason"], "no_repository" | null | undefined>) {
+function noStartNextStep(reason: NonNullable<IncidentWork["no_start_reason"]>) {
   switch (reason) {
     case "capacity":
       return "Start work keeps at most 3 incidents’ work open at once. Work can be started from this incident’s thread.";
@@ -216,6 +250,10 @@ function noStartNextStep(reason: Exclude<IncidentWork["no_start_reason"], "no_re
       return "The member who turned on Start work lacks the edit or approve permission it needs. A project admin can grant it.";
     case "timed_out":
       return "Work kept failing to start, so Start work stopped trying. It can be started from this incident’s thread.";
+    case "no_repository":
+      return "No repository was selected in Source.";
+    case "blocked":
+      return null;
   }
 }
 
@@ -227,12 +265,10 @@ function analysisLabel(outcome: IncidentWork["analysis_outcome"]) {
       return "Analysis found insufficient evidence";
     case "failed":
       return "Analysis could not be completed";
-    default:
-      return "No analysis outcome is recorded";
   }
 }
 
-function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; project: string }) {
+function IncidentMetric({ evidence, project, nextAction }: { evidence: MetricEvidence; project: string; nextAction: ReactNode }) {
   const { name, type, unit, service, aggregation, start, end, scope, environment, value, threshold, operator } = evidence;
   const href = `#${signalsHash("metrics", metricKey({ name, type, unit }), { project, start, end, scope, environment, service, aggregation })}`;
   const format = (number: number) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 }).format(number);
@@ -241,18 +277,20 @@ function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; proje
     <h3>Metric evidence</h3>
     <p><code>{name}</code> · {signalLabel(aggregation)}</p>
     <p>{format(value)} {displayUnit} · {thresholdComparison(operator) || "Against"} threshold of {format(threshold)} {displayUnit}</p>
+    {nextAction}
     <a className={buttonVariants({ size: "sm", variant: "outline" })} href={href}>View metric <ArrowUpRight aria-hidden="true" /></a>
   </section>;
 }
 
 /** A failing route or error logs in the project's own software: the failure and each error group Signals stored. */
-function ProductIncident({ evidence, onTrace }: { evidence: ProductEvidence; onTrace: (traceId: string, seen: string) => void }) {
+function ProductIncident({ evidence, onTrace, nextAction }: { evidence: ProductEvidence; onTrace: (traceId: string, seen: string) => void; nextAction: ReactNode }) {
   const errors = evidence.product.errors ?? [];
   const target = evidence.product.route || errors.find(group => group.error_type)?.error_type;
   return <section className="signal-incident-metric" aria-label="Error evidence">
     <h3>Error evidence</h3>
     <p>{evidence.service}{target && <> · <code>{target}</code></>}</p>
     <p>{productFailure(evidence)}</p>
+    {nextAction}
     {errors.length > 0 && <>
       <h4>Error groups</h4>
       <ul className="signal-timeline">{errors.map(group => {

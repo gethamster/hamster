@@ -28,6 +28,7 @@ fn exact_build_matches_thread_revision_and_incident_environment() {
     let mut detail = build_detail("deploy");
     let revision = SourceRevision {
         repository_id: "repo".into(),
+        our_git_repository: None,
         branch_ref: "refs/heads/main".into(),
         commit_sha: "b".repeat(40),
         tree_sha: "c".repeat(40),

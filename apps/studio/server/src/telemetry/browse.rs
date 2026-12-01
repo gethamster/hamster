@@ -282,40 +282,53 @@ pub(crate) async fn work_for(
     incident: &Value,
 ) -> AppResult<Value> {
     let link = crate::signal_discovery::incident_link(state, actor, org, project, id).await?;
-    let analysis_outcome = link.analysis_outcome;
-    let no_start_reason = link.no_start_reason;
-    let shipping = shipping_for(state, actor, org, project, incident).await?;
+    let mut work = json!({
+        "releases": [],
+        "analysis_outcome": link.analysis_outcome,
+    });
+    if link.thread_id.is_some() || link.no_start_reason.is_some() {
+        work["no_start_reason"] = json!(link.no_start_reason);
+    }
+    match shipping_for(state, actor, org, project, incident).await {
+        Ok(shipping) => work["shipping"] = shipping,
+        Err(error) => {
+            tracing::warn!(%error, %id, "Incident failing revision merge verification unavailable");
+            work["merge_verification_unavailable"] = json!(true);
+        }
+    }
     let Some(thread) = link.thread_id else {
-        return Ok(json!({
-            "releases": [],
-            "analysis_outcome": analysis_outcome,
-            "no_start_reason": no_start_reason,
-            "shipping": shipping,
-        }));
+        return Ok(work);
     };
+    work["thread_id"] = json!(thread);
+    if let Some(work_state) = link.work_state {
+        work["work_state"] = json!(work_state);
+    }
     let environment = incident["environment"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
-    match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
-        Ok(releases) => Ok(json!({
-            "thread_id": thread,
-            "releases": releases,
-            "analysis_outcome": analysis_outcome,
-            "no_start_reason": no_start_reason,
-            "shipping": shipping,
-        })),
+    let (fix_merge_commit, fix_merge_unavailable, releases) =
+        match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
+            Ok(evidence) => (
+                evidence.fix_merge_commit,
+                evidence.fix_merge_unavailable,
+                evidence.releases,
+            ),
+            Err(error) => (None, true, Err(error)),
+        };
+    if let Some(commit) = fix_merge_commit {
+        work["fix_merge_commit"] = json!(commit);
+    }
+    if fix_merge_unavailable {
+        work["merge_verification_unavailable"] = json!(true);
+    }
+    match releases {
+        Ok(releases) => work["releases"] = json!(releases),
         Err(error) => {
             tracing::warn!(%error, %id, "Incident release evidence unavailable");
-            Ok(json!({
-                "thread_id": thread,
-                "releases": [],
-                "status": "unavailable",
-                "analysis_outcome": analysis_outcome,
-                "no_start_reason": no_start_reason,
-                "shipping": shipping,
-            }))
+            work["status"] = json!("unavailable");
         }
     }
+    Ok(work)
 }
 
 /// The approved change that shipped this incident's source revisions, or `unknown`: what
@@ -1073,10 +1086,133 @@ mod tests {
             assert_eq!(not_deployed(&[&github_only]).await?, None, "not an earlier merge on the fix's branch");
             assert_eq!(not_deployed(&[]).await?, None, "no revision proves nothing");
 
+            assert!(authorized.get("fix_merge_commit").is_none(), "the work thread has no merge");
+            let mut tx = state.pool.begin().await?;
+            let fix = "77".repeat(20);
+            approved_merge(
+                &mut tx,
+                project,
+                issue,
+                repository,
+                actor,
+                &fix,
+                &tree,
+                "refs/heads/main",
+                true,
+            )
+            .await?;
+            sqlx::query("UPDATE source_submissions SET head_sha=$1 WHERE thread_id=$2")
+                .bind("88".repeat(20))
+                .bind(issue)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+
+            let work = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert_eq!(
+                work["fix_merge_commit"],
+                json!(fix),
+                "use the landed commit, not the approved head"
+            );
+            assert_eq!(work["shipping"]["commit"], json!(shipped));
+            let unreadable = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert!(unreadable.get("fix_merge_commit").is_none(), "repository access is required");
+
+            sqlx::query("UPDATE source_submissions SET thread_id=$1 WHERE thread_id=$2")
+                .bind(issue)
+                .bind(nearby)
+                .execute(&state.pool)
+                .await?;
+            let ambiguous = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert!(ambiguous.get("fix_merge_commit").is_none(), "two merged changes are ambiguous");
+
+            let handoff = crate::agent_access::create_internal(
+                &state, reader, project, "incident-handoff", "Incident hand-off",
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE signals_discovery_jobs SET grant_id=$1,no_start_reason='capacity'
+                 WHERE incident_id=$2",
+            )
+            .bind(handoff.id)
+            .bind(incident)
+            .execute(&state.pool)
+            .await?;
+            let recipient = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert_eq!(recipient["no_start_reason"], "capacity");
+            let peer = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert_eq!(peer["no_start_reason"], "blocked");
+
             let deliveries: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM team_work")
                 .fetch_one(&state.pool)
                 .await?;
             assert_eq!(deliveries, 0);
+
+            let conversation = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+                 VALUES($1,$2,$3,$4,'conversation',$5)",
+            )
+            .bind(conversation)
+            .bind(org)
+            .bind(project)
+            .bind(issue)
+            .bind(reader)
+            .execute(&state.pool)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO agent_conversations(
+                    id,org_id,project_id,thread_id,creator_id,creation_operation
+                 ) VALUES($1,$2,$3,$4,$5,'incident-delivery-fixture')",
+            )
+            .bind(conversation)
+            .bind(org)
+            .bind(project)
+            .bind(issue)
+            .bind(reader)
+            .execute(&state.pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO team_work(
+                    thread_id,org_id,project_id,conversation_id,actor_id,grant_id,
+                    start_operation,request_sha256,state
+                 ) VALUES($1,$2,$3,$4,$5,$6,'incident-delivery-fixture',$7,'running')",
+            )
+            .bind(issue)
+            .bind(org)
+            .bind(project)
+            .bind(conversation)
+            .bind(reader)
+            .bind(handoff.id)
+            .bind("a".repeat(64))
+            .execute(&state.pool)
+            .await?;
+            let running = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert_eq!(running["work_state"], "running");
+            assert!(running["no_start_reason"].is_null(), "a saved refusal no longer asks for action");
+
+            sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+                .bind(issue)
+                .execute(&state.pool)
+                .await?;
+            sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+                .bind(org)
+                .execute(&state.pool)
+                .await?;
+            assert_eq!(
+                crate::signal_discovery::visible_thread(&state, reader, org, Some(issue)).await?,
+                None,
+                "the reader cannot open the linked thread"
+            );
+            let hidden = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert!(hidden.get("thread_id").is_none());
+            assert!(hidden.get("work_state").is_none());
+            assert!(
+                hidden.get("no_start_reason").is_none(),
+                "an older refusal is stale even if the reader cannot see the delivery: {hidden}"
+            );
+
             Ok(())
         })
         .await
