@@ -43,6 +43,29 @@ pub(super) async fn read(
     Ok(row.map(|(files, diff)| (files.0, diff)))
 }
 
+/// The `(repository, head, base)` of each kept patch among `heads` that changes no file: a
+/// thread at that head adds nothing to that base.
+pub(super) async fn empty_heads(
+    state: &AppState,
+    (repositories, heads): (Vec<Uuid>, Vec<String>),
+) -> AppResult<std::collections::HashSet<(String, String, String)>> {
+    if heads.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT repository_id,head_sha,base_sha FROM source_change_patches WHERE repository_id=ANY($1) AND head_sha=ANY($2) AND format=$3 AND jsonb_array_length(files)=0",
+    )
+    .bind(&repositories)
+    .bind(&heads)
+    .bind(FORMAT)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(repository, head, base)| (repository.to_string(), head, base))
+        .collect())
+}
+
 /// Keep the patch of `head` against `base`, unless it is kept already: a kept patch is the same
 /// one, so it is not sent again. A patch that can't be kept is read from Git again next time,
 /// so the failure is only logged.

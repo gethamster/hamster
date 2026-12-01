@@ -1188,7 +1188,19 @@ async fn our_git_change(
                 Err(AppError::NotFound | AppError::Forbidden) => None,
                 Err(error) => return Err(error),
             };
+            // A live branch whose own changes are empty has nothing to offer: its work is
+            // already on the base, however it got there.
+            let live = live.filter(|live| {
+                live.state != "available"
+                    || live.files.as_ref().is_none_or(|files| !files.is_empty())
+            });
             match (live, submission) {
+                // The Git host may keep a rejected branch: its head stays rejected.
+                (Some(live), Some(submission))
+                    if submission.state == "rejected" && live.head_sha == submission.head_sha =>
+                {
+                    Some(submission)
+                }
                 (Some(live), None) => Some(live),
                 (Some(live), Some(submission))
                     if live.state == "available" || submission.state == "pending" =>
