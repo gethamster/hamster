@@ -40,6 +40,8 @@ const TEST_MARKERS: &[&str] = &[
     ".test.",
     ".spec.",
     "_tests.rs",
+    "/tests.rs",
+    "/test.rs",
     "/e2e/",
 ];
 /// The description line that states why a live check could not run.
@@ -267,6 +269,10 @@ mod tests {
             "apps/studio/server/src/source/change_title.rs"
         ));
         assert!(!is_boundary("apps/studio/server/tests/mcp_raise.rs"));
+        // A module's own test file (`mod tests;`), as in hosted_feedback/tests.rs.
+        assert!(!is_boundary(
+            "apps/studio/server/src/system_mcp/hosted_feedback/tests.rs"
+        ));
         assert!(!is_boundary("README.md"));
     }
 
