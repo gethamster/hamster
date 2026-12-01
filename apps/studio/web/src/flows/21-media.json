@@ -1749,6 +1749,10 @@
               "No evidence. This change crosses a runtime boundary (…), so it needs real observed output from a live check; it has none.",
               "View evidence",
               "Approve and merge"
+            ],
+            "actions": [
+              "View evidence",
+              "Approve and merge"
             ]
           }
         }
@@ -3046,6 +3050,10 @@
                 "evidenceCheck: { state: missing, label: No evidence, missing, howToAdd }",
                 "evidenceCheck: { state: blocked, reason }",
                 "evidenceCheck: { state: attached, attached: 2, required: 2 }"
+              ],
+              "actions": [
+                "create threads/<threadId>/changes",
+                "read changes/<changeId>"
               ]
             }
           }
