@@ -273,7 +273,10 @@ try {
     await assertOwnMark(true, 'Actual thinking is shown beside the shared mark.');
     await consumed(fixture, event('message.appended', 'own-turn', { messageDelta: 'The reply has begun.' }));
     await page.getByText('The reply has begun.', { exact: true }).waitFor();
-    await assertOwnMark(true, 'First assistant text does not finish the confirmed turn.');
+    await assertOwnMark(false, 'Streaming assistant text hides the working indicator.');
+    assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).isDisabled(), true, 'First assistant text does not finish the confirmed turn.');
+    await consumed(fixture, event('action.started', 'own-turn'));
+    await assertOwnMark(true, 'A subsequent tool call resumes the working indicator.');
     const genericLabels = await page.locator(ownActivity).getByText('Working on it…', { exact: true }).evaluateAll(elements => elements.map(element => {
       const box = element.getBoundingClientRect();
       return { width: box.width, height: box.height };
@@ -414,7 +417,7 @@ try {
     event('session.failed', undefined),
     event('session.started', undefined, { sessionId: 'active-session' }),
     event('turn.started', 'current-session-turn'),
-    event('message.completed', 'current-session-turn', { message: 'Current session snapshot consumed' }),
+    event('message.completed', 'barrier', { message: 'Current session snapshot consumed' }),
   ]);
   await page.getByText('Current session snapshot consumed', { exact: true }).waitFor();
   await settle();
