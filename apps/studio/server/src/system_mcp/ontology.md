@@ -404,8 +404,8 @@ ChatGPT, which shows private links as unverified images.
 The project's connected repositories and their base branches. Chief can research them
 with the conversation's permissions, and threads can check them out as needed. An
 admin of this instance connects the requested source (GitHub installations, exports). A member who can merge Git changes in the project (a Contributor or an Admin) chooses and creates its repositories. Reuse selected
-repositories. Accept a host the person names without listing every provider; an empty project's
-`provider: github` is a default, not a request to connect GitHub. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is {productName}'s own Git server: a
+repositories. Accept a host the person names without listing every provider. When `ourGitCreationAvailable` is true, an empty project's
+`provider: github` is a default, not a request to connect GitHub: when none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. When `ourGitCreationAvailable` is false and `provider` is `github` (and the person has not named another Git host such as GitLab, Bitbucket, Gitea, or Our Git), start GitHub authorization directly during initial onboarding by calling `update github/installations` when `githubNextStep` calls for it — do not ask the person to confirm before starting — and present the install/auth link or device code directly in that turn while letting them say skip to leave code unconnected for now. Our Git is {productName}'s own Git server: a
 project needs no GitHub connection or account to use it, and a person can deliver on it without connecting GitHub or any other git provider. When no repository is selected, do not start a delivery that needs one, including a README edit. Creating the Our Git repository is an admin's step, already expected to be done: read `teammates?grantors=git_merge`, offer to message an admin or a member who can merge Git changes in the project (a Contributor or an Admin), and send it with `message teammates/<memberId>` only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. They create it on the project's Source page (`studioUrl`), or, when `ourGitCreationAvailable` is
 true, with `create source/our-git/repositories?key=<key>`. A name is required. The base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of the delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository starts without one; a README edit needs a repository. GitHub can be connected through the paths below when the person asks for GitHub. Do not ask which repository: on GitHub, the person picks it on GitHub's install page. Importing a repository from GitLab, Bitbucket, Gitea
 or another Git host stays in the project's Source settings at the returned `studioUrl`,
@@ -821,9 +821,11 @@ A guide to connecting this instance, working as a team, and choosing the right t
 
 During initial onboarding right after connecting a new instance, ask one setup question or action
 per turn and wait for the person's answer before introducing the next step:
-1. Confirm the connection briefly and call `read updates` (lead directly into setting up
-   updates, then wait for their answer).
-2. Call `read source` (ask only about connecting code, then wait for their answer).
+1. Confirm the connection briefly and call `read updates` (start setting up updates directly
+   without asking for pre-confirmation, while letting them say no or skip, then wait).
+2. Call `read source` (when GitHub is this instance's configured source and `ourGitCreationAvailable`
+   is false, start GitHub authorization right away with `update github/installations` and present
+   the link/code directly while letting them say skip — do not ask to confirm first; then wait).
 3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
 4. Ask for their first task.
 Never combine updates, code/GitHub, and local coding agents in one message. Keep connection
@@ -965,7 +967,7 @@ and references first; open an available decision card only on request.
 
 ## github
 
-Connecting the GitHub App is a step for an admin of this instance. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
+Connecting the GitHub App is a step for an admin of this instance. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization. During initial onboarding when GitHub is this instance's configured code connection (`ourGitCreationAvailable` is false and the person has not named another Git host), call `update github/installations` right away instead of asking the person to confirm first, and present the install/auth link or device code directly while letting them say skip.
 When it returns `userCode`, send one short message, two or three sentences: why, in a few
 words ({productName} works on their code in GitHub, so it needs access to their repositories);
 install the App with `installUrl` on the account that owns the code and pick the repositories there (leave this out when the person says it
@@ -1166,9 +1168,10 @@ Updates are teammates' messages, questions and decisions waiting for the person,
 completion and failures of their work. A destination is a connection's webhook (a Claude
 routine, a Cursor or other webhook automation), a client's own events subscription (ChatGPT), or direct
 messages from the instance's Slack app. Until the person has a destination or declined, `read /`,
-`read help`, and `read updates` carry `suggestion`: a directive prompt leading straight into setting up
-updates with the `choices` this client can use (never framed as an open choice like "Choose whether you
-want..." or "Where should updates reach you?"), with a brief passive "say no" opt-out. Once it is set up
+`read help`, and `read updates` carry `suggestion`: a directive prompt that starts setting up updates
+directly with the `choices` this client can use (never framed as an open choice like "Choose whether you
+want..." or "Where should updates reach you?", and without asking for pre-confirmation when one
+destination applies), with a brief passive "say no" or "skip" opt-out. Once it is set up
 or declined, no client offers it again. During initial onboarding, handle only this updates setup step in
 that turn and wait for the person's answer before introducing code setup or local coding agents.
 
