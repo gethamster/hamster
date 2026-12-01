@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Circle, X } from 'lucide-react';
-import { request } from './api';
+import { ApiError, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
 import { Button } from './components/ui/button';
@@ -23,7 +23,8 @@ import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
-import { changeAction, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { PRODUCT_NAME } from './product-name.mjs';
+import { changeAction, changeProject, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import { ReleaseNotice } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
@@ -87,6 +88,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
+  // The change is not in this project, nor in another the member may read: trying again cannot help.
+  const [detailMissing, setDetailMissing] = useState(false);
   const [uncertain, setUncertain] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -188,10 +191,21 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     const controller = new AbortController();
     if (frozen.current?.id !== selected) { frozen.current = null; setDetail(null); }
     setDetailError('');
+    setDetailMissing(false);
+    const missing = () => { frozen.current = null; loadedReview.current = ""; setDetail(null); setDetailMissing(true); };
     if (selected) void loadChange(orgId, projectId, selected, controller.signal).then(value => {
       if (!controller.signal.aborted) { loadedReview.current = reviewKey; frozen.current = value; setDetail(value); }
     }).catch(failure => {
       if (controller.signal.aborted) return;
+      // A link can name the wrong project: open the change in its own project when the member may read it there.
+      if (failure instanceof ApiError && failure.status === 404) {
+        void changeProject(orgId, selected, controller.signal).then(owner => {
+          if (controller.signal.aborted) return;
+          if (owner && owner !== projectId) navigateReleases(owner, { change: selected }, true);
+          else missing();
+        }).catch(() => { if (!controller.signal.aborted) missing(); });
+        return;
+      }
       // A repeat of a key that already failed is a tab return, not the person asking again.
       const started = failedReview.current !== reviewKey;
       failedReview.current = reviewKey;
@@ -236,7 +250,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const acceptable = !!detail && detail.provider === 'our_git' && detail.id.startsWith('thread:') && (detail.state === 'available' || detail.state === 'held') && detail.canReview;
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 [&>*]:min-w-0">
     {loadError && <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => void refresh(true)}>Try again</Button>}>{loadError}</ReleaseNotice>}
-    {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
+    {warnings.map((warning, i) => <ReleaseNotice key={i} role="status" tone="warning">{warning}</ReleaseNotice>)}
     {reviewHost && createPortal(imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section aria-label="Change review" className="flex h-full min-h-0 flex-1 flex-col" aria-busy={busy}>
         <DocumentPaneToolbar title={<PageTabs ariaLabel="Change review views" value={section} onChange={setSection}
@@ -250,14 +264,14 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           else setDetailCycle(value => value + 1);
         }}>Review latest revision</Button>}>A newer revision is available.</ReleaseNotice>}
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
-          message={`Reject ${detail.title}? Studio records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
+          message={`Reject ${detail.title}? ${PRODUCT_NAME} records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
         {acceptable && <p className="text-sm text-muted-foreground">{detail.state === 'held'
-          ? `Accept this change and Studio brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
+          ? `Accept this change and ${PRODUCT_NAME} brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone="destructive">{blocker}</ReleaseNotice>)}
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
-        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>}
+        {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. {PRODUCT_NAME} retired {detail.branch}.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
         <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={() => setSection('evidence')} />
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
@@ -285,8 +299,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         </div>
         <ChangeReviewActions change={detail} busy={busy} acceptable={acceptable} onApprove={() => void act('approve')} onAccept={() => void act('review')}
           onReject={rejecting ? undefined : () => setRejecting(true)} />
-      </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{(detailError || loadError) && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
-        {detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
+      </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailMissing ? 'Change not found.' : (detailError || loadError) && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
+        {detailMissing ? <ReleaseNotice role="status">This change wasn’t found in this project. Check the link, or open a change from the list.</ReleaseNotice>
+          : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected}

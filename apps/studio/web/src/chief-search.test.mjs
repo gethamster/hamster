@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { groupResults, matches, relativeTime, starterLabel } from './chief-search.mjs';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 test('every word must appear, in any case and order', () => {
   assert.equal(matches('Opened thread: A quieter thread timeline', 'TIMELINE quieter'), true);
@@ -17,7 +18,7 @@ test('times read as minutes, hours, then the date', () => {
 });
 
 test('the starter reads as who it was, with the agent connection when known', () => {
-  assert.equal(starterLabel('studio', null), 'You, in Studio');
+  assert.equal(starterLabel('studio', null), `You, in ${PRODUCT_NAME}`);
   assert.equal(starterLabel('own_agent', 'Claude Code'), 'Your agent (Claude Code)');
   assert.equal(starterLabel('own_agent', null), 'Your agent');
   assert.equal(starterLabel('automation', null), 'An automation');

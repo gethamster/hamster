@@ -562,6 +562,61 @@ pub(crate) async fn readable(
     }
 }
 
+/// The project of this organization that change `id` belongs to, when `actor` may read it
+/// there: a link that names the wrong project still finds its change. Says nothing of a change
+/// the member cannot read, nor of a pull request, which no single project owns.
+pub(crate) async fn owning_project(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: &str,
+) -> AppResult<Option<Uuid>> {
+    let Ok(parsed) = ChangeId::parse(id) else {
+        return Ok(None);
+    };
+    let project: Option<Uuid> = match parsed {
+        ChangeId::Github(..) => None,
+        ChangeId::Thread(thread, _) => sqlx::query_scalar(
+            "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread'",
+        )
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?,
+        ChangeId::Submission(submission) => sqlx::query_scalar(
+            "SELECT s.project_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND p.org_id=$2",
+        )
+        .bind(submission)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?,
+        ChangeId::Revision(revision) => sqlx::query_scalar(
+            "SELECT s.project_id FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND p.org_id=$2",
+        )
+        .bind(revision)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?,
+    };
+    match project {
+        Some(project) if readable(state, actor, org, project, id).await? => Ok(Some(project)),
+        _ => Ok(None),
+    }
+}
+
+/// `GET .../organizations/{org}/releases/changes/{id}/project`: where a change link that
+/// named the wrong project should go. Not found unless the member may read the change.
+pub(super) async fn project_of(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, id)): Path<(Uuid, String)>,
+) -> AppResult<Json<Value>> {
+    let project = owning_project(&state, user.user_id, org, &id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(json!({"projectId": project})))
+}
+
 /// Which of `change_ids` `actor` may read in `project`, checking project permissions once
 /// and resolving submission repositories in a single query instead of per-change N+1 checks.
 pub(crate) async fn readable_batch(

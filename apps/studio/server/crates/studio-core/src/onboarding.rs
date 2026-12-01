@@ -83,7 +83,7 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         AppError::Forbidden
         | AppError::ForbiddenBecause(_)
         | AppError::ThreadMessagePermission { .. } => ("rejected", "forbidden"),
-        AppError::NotFound => ("rejected", "not_found"),
+        AppError::NotFound | AppError::NotFoundWithRecovery { .. } => ("rejected", "not_found"),
         AppError::Invalid(_) => ("rejected", "invalid_input"),
         AppError::PasswordPolicy(_) => ("rejected", "password_policy"),
         AppError::AuthenticatorCode => ("rejected", "invalid_credentials"),

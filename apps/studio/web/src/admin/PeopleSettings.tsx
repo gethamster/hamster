@@ -21,6 +21,7 @@ import { useIdentitySettings } from './useIdentitySettings';
 import { revokeMemberGitConnections } from '@/git-connections';
 import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
+import { PRODUCT_NAME } from '@/product-name.mjs';
 
 /** How regular members get in, beside the hosted recovery-account form. Where the instance's identity service can
  * send mail it emails new invitations, so there is nothing to add. */
@@ -159,7 +160,7 @@ export function PeopleSettings({
         });
         return;
       }
-      if (!('signInUrl' in result)) throw new Error('Studio returned no invitation link. Refresh the page.');
+      if (!('signInUrl' in result)) throw new Error(`${PRODUCT_NAME} returned no invitation link. Refresh the page.`);
       const notice = 'Invitation created.';
       setPrivateLink({
         label: 'Invitation link', url: result.signInUrl, notice, invitationId: result.invitationId,

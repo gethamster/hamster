@@ -1287,6 +1287,38 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
     })
 }
 
+/// Strips both `<@BOT>` and `<@BOT|label>` mentions of `bot_user` from `raw`, returning the
+/// cleaned string and whether at least one bot mention was present.
+fn strip_bot_mention(raw: &str, bot_user: &str) -> (String, bool) {
+    if bot_user.is_empty() {
+        return (raw.to_owned(), false);
+    }
+    let prefix = format!("<@{bot_user}");
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let mut found = false;
+    while let Some(idx) = rest.find(&prefix) {
+        let after_prefix = &rest[idx + prefix.len()..];
+        let matched_len = if after_prefix.starts_with('>') {
+            Some(prefix.len() + 1)
+        } else if after_prefix.starts_with('|') {
+            after_prefix.find('>').map(|end| prefix.len() + end + 1)
+        } else {
+            None
+        };
+        if let Some(len) = matched_len {
+            out.push_str(&rest[..idx]);
+            rest = &rest[idx + len..];
+            found = true;
+        } else {
+            out.push_str(&rest[..idx + prefix.len()]);
+            rest = after_prefix;
+        }
+    }
+    out.push_str(rest);
+    (out, found)
+}
+
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
 /// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
 /// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
@@ -1306,25 +1338,25 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     let user = e["user"]
         .as_str()
         .filter(|u| !u.is_empty() && *u != bot_user)?;
-    let mention_tag = format!("<@{bot_user}>");
     let raw = strip_footer(e["text"].as_str().unwrap_or_default());
+    let (stripped, mentions_bot) = strip_bot_mention(raw, bot_user);
     let direct = kind == "message" && e["channel_type"] == "im";
-    let mention = kind == "app_mention";
+    let mention = kind == "app_mention" || (direct && mentions_bot);
     let thread_ts = e["thread_ts"].as_str();
     let threaded_reply =
-        kind == "message" && !direct && thread_ts.is_some() && !raw.contains(&mention_tag);
+        kind == "message" && !direct && thread_ts.is_some() && !mentions_bot;
     if !(direct || mention || threaded_reply) {
         return None;
     }
     let ts = e["ts"].as_str()?;
-    let mentions_other = raw.replace(&mention_tag, "").contains("<@");
+    let mentions_other = stripped.contains("<@");
     Some(Message {
         mentions_other,
         user: user.to_owned(),
         conversation: e["channel"].as_str()?.to_owned(),
         thread: thread_ts.unwrap_or(ts).to_owned(),
         in_thread: thread_ts.is_some(),
-        text: unescape(&raw.replace(&mention_tag, "")).trim().to_owned(),
+        text: unescape(&stripped).trim().to_owned(),
         direct,
         mention,
         files: shared_files(e),
@@ -1500,7 +1532,11 @@ mod tests {
     #[test]
     fn acts_on_dms_mentions_and_thread_replies_only() {
         let dm = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.1","text":"hi"})).unwrap();
-        assert!(dm.direct && dm.thread == "1.1" && !dm.in_thread && dm.text == "hi");
+        assert!(dm.direct && !dm.mention && dm.thread == "1.1" && !dm.in_thread && dm.text == "hi");
+        let dm_mention = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.2","thread_ts":"1.1","text":"<@UBOT> check this"})).unwrap();
+        assert!(dm_mention.direct && dm_mention.mention && dm_mention.in_thread && dm_mention.text == "check this");
+        let dm_labeled_mention = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.3","thread_ts":"1.1","text":"<@UBOT|hamster> check this too"})).unwrap();
+        assert!(dm_labeled_mention.direct && dm_labeled_mention.mention && dm_labeled_mention.text == "check this too");
         let mention = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.2","text":"<@UBOT> what is X?"})).unwrap();
         assert!(mention.mention && mention.text == "what is X?");
         let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();

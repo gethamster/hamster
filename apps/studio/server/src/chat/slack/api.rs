@@ -109,7 +109,7 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
         .send()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Could not reach Slack. Try again in a moment.".into())
         })?;
     if !sent.status().is_success() {
         return Err(slack_refused("a command answer", sent.status()));

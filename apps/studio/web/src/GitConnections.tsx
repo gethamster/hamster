@@ -16,6 +16,7 @@ import {
 } from './git-connections';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 const LABEL_MAX = 120;
 const ceilings = [{ id: 'write', name: 'Read and push' }, { id: 'read', name: 'Read only' }];
@@ -109,7 +110,7 @@ export function GitConnections() {
         <SettingsActions busy={busy} disabled={!label.trim()} submitLabel="Create access token" busyLabel="Creating…" />
       </> : <fieldset aria-label="New Git access token">
         <SettingsRow label="Token" control={<CopyValue value={access.token} label="Token" secret disabled={busy} toastId="git:copy-token" />} />
-        <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
+        <p className="text-muted-foreground">Copy the token now. {PRODUCT_NAME} shows the token only one time.</p>
         <p>Copy the clone address from the project's Source page. Then run:</p>
         <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{gitSetupLines(data.gitUrl).join('\n')}</pre>
         <p className="text-muted-foreground">Use the token as your Git password. It expires on {day(access.connection.expiresAt)}.</p>

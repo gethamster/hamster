@@ -1421,7 +1421,7 @@ async fn postgres_standalone_invitation_is_emailed_where_identity_has_mail() -> 
         let sent = calls_ending(&calls, "/invite_code");
         assert_eq!(sent.len(), 1, "{calls:?}");
         let named = &sent[0]["body"]["sendCode"]["applicationName"];
-        assert_eq!(named, "Studio", "no display name is configured");
+        assert_eq!(named, studio_core::PRODUCT_NAME, "no display name is configured");
         assert!(
             calls_ending(&calls, "/password_reset").is_empty(),
             "{calls:?}"
@@ -2438,7 +2438,7 @@ async fn postgres_dead_reset_link_says_so() -> anyhow::Result<()> {
             .request(HttpMethod::POST, "/v2/users/human", Some(person))
             .await?;
         let dead = json!({
-            "error": "The verification code is invalid or expired. Request a new code.",
+            "error": "This verification code no longer works or has expired. Request a new code.",
             "code": "code_invalid_or_expired",
         });
         for code in ["wrong-reset-code", "expired-reset-code", "spent-reset-code"] {

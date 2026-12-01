@@ -43,7 +43,7 @@ function hold(key) {
   answers.set(key, { gate: new Promise(resolve => { release = resolve; }) });
   return release;
 }
-const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
+const unavailable = 'Hamster is temporarily unavailable. Try again in a few minutes.';
 
 const failures = [];
 async function check(label, run) {

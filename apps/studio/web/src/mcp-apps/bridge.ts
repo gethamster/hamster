@@ -117,7 +117,7 @@ app.onhostcontextchanged = patch => applyHostContext(patch);
 function guard<T>(request: Promise<T>): Promise<T | undefined> {
   return request.catch(error => {
     console.warn("The host refused a request from the card.", error);
-    setState({ failure: "The host couldn't complete that. Try again." });
+    setState({ failure: "The host couldn’t complete that. Try again." });
     return undefined;
   });
 }
@@ -125,7 +125,7 @@ function guard<T>(request: Promise<T>): Promise<T | undefined> {
 window.addEventListener("unhandledrejection", event => {
   event.preventDefault();
   console.warn("The card hit an unexpected error.", event.reason);
-  setState({ failure: "Something went wrong in this card. Try again." });
+  setState({ failure: "This card couldn’t finish that action. Try again." });
 });
 
 app.onteardown = async () => {

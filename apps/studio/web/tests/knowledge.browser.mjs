@@ -111,7 +111,7 @@ try{
   // A failed Load more keeps the loaded page and reports in a toast.
   moreStatus=503;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
-  await toastWith(page, 'Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
+  await toastWith(page, 'Hamster is temporarily unavailable. Try again in a few minutes.').waitFor();
   assert.ok(await page.getByRole('button',{name:/Keep internal services private/}).isVisible(),'a failed Load more keeps the loaded page');
   assert.equal(await page.getByRole('button',{name:/Local development notes/}).count(),0);
   assert.equal(await page.getByRole('alert').count(),0,'a failed Load more replaces nothing');
@@ -312,7 +312,7 @@ try{
   assert.equal(await toastWith(page, 'This proposal changed since you opened it.').count(),0,'a refused decision is not a toast');
   decideStatus=200;
   // A decision whose reload fails still shows its result, and a toast says the screen may be out of date.
-  await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
+  await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Hamster is temporarily unavailable')));
   listStatus=503;
   await review.getByRole('button',{name:'Accept',exact:true}).click();
   await review.getByRole('button',{name:'Accept',exact:true}).waitFor({state:'detached'});
@@ -323,7 +323,7 @@ try{
   assert.equal(await page.getByText('Stopping keeps its history.',{exact:true}).count(),0);
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
-  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
+  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Hamster is temporarily unavailable. Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
   listStatus=200;
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.

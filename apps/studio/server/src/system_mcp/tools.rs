@@ -2220,7 +2220,8 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             // A refusal that names its own next step keeps it: the route's general one
             // (read, then retry) would contradict the message.
             let own = match &error {
-                AppError::ConflictWithRecovery { recovery, .. } => Some(recovery.clone()),
+                AppError::ConflictWithRecovery { recovery, .. }
+                | AppError::NotFoundWithRecovery { recovery, .. } => Some(recovery.clone()),
                 // An answer the ended session never received: a new ask carries it.
                 AppError::AnswerSessionEnded => Some(ANSWER_SESSION_ENDED.into()),
                 _ => None,

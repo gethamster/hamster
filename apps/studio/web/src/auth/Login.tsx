@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CircleAlert, CircleCheck, KeyRound } from 'lucide-react';
+import { ArrowLeft, CircleAlert, CircleCheck, KeyRound, TriangleAlert } from 'lucide-react';
 import { HamsterLogo } from '../components/HamsterLogo';
 import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
@@ -8,6 +8,7 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 import { sendOnboardingEvent } from '../onboarding-beacon';
+import { PRODUCT_NAME } from '../product-name.mjs';
 
 /** The server's sentences for a join link it will not take, for the redirected sign-ins. */
 const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
@@ -23,7 +24,7 @@ function providerFailureMessage(code: string): string {
     case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
     case 'invitationLinkDead': return INVITATION_LINK_DEAD;
     case 'invitationOtherAccount': return INVITATION_OTHER_ACCOUNT;
-    default: return code ? 'Provider sign-in could not finish. Start sign-in again.' : '';
+    default: return code ? 'Sign-in couldn’t finish. Start sign-in again.' : '';
   }
 }
 function signInReturnPath(): string {
@@ -337,7 +338,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   }
   // A refused invitation or reset code leaves its password entry; the person returns to sign-in.
   const backToSignIn = flow || screen === 'recover' || Boolean(recovery && error);
-  const instanceName = config?.instance?.name || 'Studio';
+  const instanceName = config?.instance?.name || PRODUCT_NAME;
   const recoveryTitle = invitation ? `You’re invited to ${instanceName}` : 'Reset password';
   const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : joining ? `Join ${instanceName}` : `Sign in to ${instanceName}`;
   const recoverySubtitle = invitation ? 'Choose a password to finish signing in.' : 'Choose a new password to finish signing in.';
@@ -371,12 +372,15 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
     {!passwordError && !codeError && (error || sessionMessage) &&
-      <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
+      <AuthMessage
+        id="signin-error"
+        tone={error || sessionError ? 'error' : 'warning'}
+        icon={error || sessionError ? CircleAlert : TriangleAlert}>
         {error || sessionMessage}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
-    {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
+    {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link no longer works. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>
