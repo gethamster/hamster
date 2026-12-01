@@ -36,6 +36,12 @@
 //!   (Foundry, 1 Dec 2026: Chief's workspace parked for an hour on a copy over the
 //!   helper's limits). The update is retried after [`HOLD`], or at once for another
 //!   installed revision;
+//! - an update is also given up after its creates were refused three times in a
+//!   row, or its source did not start in [`SOURCE_NOT_READY_LIMIT`] attempts in a row
+//!   (hosted p2923bad and p55f, 30 Nov 2026). A source that never starts is replaced
+//!   from scratch instead of restarted, and its disk is kept for 7 days (`cleanup.rs`).
+//!   Each move has its own request identity, so its target names wrap within the
+//!   provider's bound instead of running out;
 //! - before it ends a workspace for its image, at a quiet check or at a start, the
 //!   owner checks that the files fit one copy (`image_copy_fits`). A workspace that
 //!   does not fit keeps serving on its image, held, and the owner alerts. A
