@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { apiSession, request } from './api';
+import { apiSession, canOpenProjectSource, request } from './api';
 import { SettingsRow, SettingsSection } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
@@ -15,7 +15,7 @@ type Stopped = 'access' | 'connection' | 'signals' | null;
 export type Handoff = { on: false; canManage: boolean }
   | { on: true; operator: true; canManage: false; active: boolean; stopped: Stopped }
   | { on: true; operator: false; canManage: boolean; active: boolean; stopped: Stopped; startWork: boolean; canStartWork: boolean;
-      turnedOnBy: { id: string; name: string; at: string } };
+      repository: boolean; turnedOnBy: { id: string; name: string; at: string } };
 
 /** The incident hand-off of one project, in Settings > Telemetry. Mounted once per project (`key`). */
 export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId: string }) {
@@ -43,6 +43,9 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const you = !!member && member.turnedOnBy.id === apiSession()?.user.id;
   const actor = you ? 'you' : member?.turnedOnBy.name;
   const their = you ? 'your' : 'their';
+  const source = canOpenProjectSource(apiSession(), projectId)
+    ? <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(projectId)}/source`}>Source</a> : 'Source';
+  const noRepository = <>Work won’t start until a repository is selected in {source}.</>;
   const state = !handoff ? '' : !handoff.on ? (handoff.canManage
     ? 'Runs with your project access.'
     : 'Off. Ask a member who manages this project’s access to turn this on.')
@@ -70,14 +73,15 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         </>} />
       {member && <SettingsRow label="Start work" description={<>
         {member.startWork
-          ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.`
+          ? (member.repository ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
           : member.canStartWork ? 'Starts the work Chief recommends on an incident.'
           : 'Off. Chief analyzes incidents without starting work.'}
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'
           : ` Only ${member.turnedOnBy.name} can change this setting.`)}
+        {!member.startWork && !member.repository && <p className="m-0">{noRepository}</p>}
       </>}
-        control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy} aria-pressed={member.startWork}
+        control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy || (!member.startWork && !member.repository)} aria-pressed={member.startWork}
           aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}
           onClick={() => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on: !member.startWork })}>
           {member.startWork ? 'Turn off' : 'Turn on'}</Button>} />}
