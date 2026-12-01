@@ -1142,7 +1142,8 @@ async fn our_git_change(
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)")
+    // Work whose sandbox the owner gave up on is not mid-turn: its branch is read.
+    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as(&format!("SELECT (SELECT CASE WHEN {} THEN 'stalled' ELSE state END FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)", crate::team_work::minion::given_up_sql("$1")))
         .bind(thread).bind(project).bind(repository).fetch_one(&member.pool).await?;
     // Still working with nothing submitted in this repository: its branch is mid-turn, so Git isn't read.
     if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {

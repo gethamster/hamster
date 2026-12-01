@@ -7054,6 +7054,9 @@ mod promotion_retry_tests;
 #[path = "delivery/docker_move_tests.rs"]
 mod docker_move_tests;
 
+#[path = "parked_report_tests.rs"]
+mod parked_report_tests;
+
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
