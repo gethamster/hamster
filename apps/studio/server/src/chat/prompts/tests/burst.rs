@@ -585,8 +585,9 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
                 anyhow::Ok((prompt, recipient))
             }
         };
-        // Words under the first card go to Chief, not to the prompt step.
-        let words = under("1.000100", "tell her all three are done");
+        // An explicit @mention under the first card hands off to Chief, not to the prompt step.
+        let mut words = under("1.000100", "tell her all three are done");
+        words.mention = true;
         assert!(reply(&state, &installed, &words, &bob, "e1").await?.is_none());
         let context = message_context(&state, &installed, &words, &bob).await?.expect("context");
         let newest = cards[0][2];
