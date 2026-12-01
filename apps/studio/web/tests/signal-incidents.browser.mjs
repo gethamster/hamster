@@ -33,17 +33,21 @@ const fleet = {
 const logsWithRoute = { ...logs, id: "product-logs-route", issue_id: "issue-product-logs-route", service: "queue",
   evidence: { ...logs.evidence, service: "queue", product: { ...logs.evidence.product, route: "GET /jobs" } } };
 const incidents = [route, logs, empty, metric, fleet, logsWithRoute];
+// Why Start work started nothing, saved on each incident whose analysis recommended work.
+const noStart = { [route.id]: "no_repository", [logs.id]: "capacity" };
 
 await page.route("**/api/**", request => reply(request, []));
+// Project Source opens only for a member who manages the project's repositories.
+let canManageSource = true;
 await page.route("**/auth/session", request => reply(request, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture", organizations: [{ id: "org-1", name: "Fixture" }],
-  projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true }],
+  projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true, canManageSource }],
 }));
 await page.route(url => url.pathname.startsWith(base), request => {
   const url = new URL(request.request().url());
   const path = url.pathname.slice(base.length);
   if (path === "" && url.searchParams.get("view") === "incidents") return reply(request, { items: incidents });
-  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [] });
+  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [], no_start_reason: noStart[path.split("/")[2]] ?? null });
   const incident = incidents.find(item => path === `/incidents/${item.id}`);
   if (incident) return reply(request, incident);
   if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
@@ -64,6 +68,26 @@ try {
   assert.equal(await detailPanel.getByRole("link", { name: "View metric" }).count(), 0);
   await detailPanel.getByText("No verified release recorded", { exact: true }).waitFor();
   await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).waitFor();
+  // A start held back for want of a repository shows once in Activity, with the way to Source.
+  const activity = detailPanel.getByRole("region", { name: "Incident activity" });
+  const sourceLink = activity.getByRole("link", { name: "Source", exact: true });
+  await sourceLink.waitFor();
+  assert.equal(await activity.getByText("Work did not start", { exact: true }).count(), 1);
+  assert.equal(await sourceLink.getAttribute("href"), `#settings/projects/${projectId}/source`);
+  assert.equal(await sourceLink.locator("xpath=..").innerText(), "No repository was selected in Source.");
+  await page.setViewportSize({ width: 1280, height: 850 });
+  const [link, panel] = await Promise.all([sourceLink.boundingBox(), detailPanel.boundingBox()]);
+  assert.ok(link.x + link.width <= panel.x + panel.width, `Source link ends at ${link.x + link.width}, past the panel's right edge at ${panel.x + panel.width}`);
+  if (process.env.SIGNAL_INCIDENT_SCREENSHOTS) {
+    for (const [width, theme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]]) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      await activity.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.SIGNAL_INCIDENT_SCREENSHOTS}/activity-${theme}-${width}.png`, animations: "disabled" });
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  }
   await evidence.getByRole("button", { name: "View trace" }).click();
   await page.waitForURL(/view=traces/);
   assert.match(page.url(), /0af7651916cd43dd8448eb211c80319c/);
@@ -73,9 +97,11 @@ try {
   await detailPanel.getByText("3 error logs, at or above 1", { exact: true }).waitFor();
   await detailPanel.getByText("Signals kept only some of this minute’s error groups.", { exact: true }).waitFor();
   await detailPanel.getByText("Recovery is recorded after enough successful observations in the affected scope.", { exact: true }).waitFor();
+  await detailPanel.getByText("Start work keeps at most 3 incidents’ work open at once. Work can be started from this incident’s thread.", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Open mailer", exact: true }).click();
   await detailPanel.getByText("1 error log, at or above 1", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByText("Work did not start", { exact: true }).count(), 0, "an incident that started work, or never would, says nothing");
   assert.equal(await detailPanel.getByText("Error groups", { exact: true }).count(), 0, "no groups, no group list");
 
   await page.getByRole("button", { name: "Open queue: GET /jobs", exact: true }).click();
@@ -90,6 +116,14 @@ try {
   await detailPanel.getByText(/· At or above threshold of 3\b/).waitFor();
   assert.deepEqual(errors, []);
   console.log("Product and metric incident pages passed.");
+
+  // A reader who cannot open Project Source reads the same line without a link.
+  canManageSource = false;
+  await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
+  await page.reload();
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  await activity.getByText("No repository was selected in Source.", { exact: true }).waitFor();
+  assert.equal(await activity.getByRole("link", { name: "Source", exact: true }).count(), 0);
 } finally {
   await browser.close();
   await server.close();

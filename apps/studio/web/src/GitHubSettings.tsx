@@ -454,7 +454,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
           if (data.repositoriesUnavailable && !current.length) return null;
           if (data.linkToListRepositories && !current.length) return null;
           return <DividedList card><DetailRow icon={<FolderGit2 size={16} />} title="Repositories"
-            meta={editing === project.id && !current.length ? undefined : current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
+            meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : !data.repositories.length ? 'No repositories available' : editing === project.id ? undefined : 'No repositories selected'}
             actions={editing !== project.id && canOpen && <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setFormError(''); setEditing(project.id); }}>Select repositories</Button>}>
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
