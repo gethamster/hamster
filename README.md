@@ -43,6 +43,23 @@ your own machine or server, with the models you choose.
 - **Your tools.** Use Hamster OSS from Claude Code, Codex, Cursor or any other
   MCP client, as well as from the Studio web app and Slack.
 
+## It gets better the more your team uses it
+
+- **Decisions become guidance.** When someone proposes a rule or a design choice
+  and a person accepts it, it becomes guidance. Later research and deliveries
+  look it up and follow it before they start.
+- **Lessons carry forward.** When a person corrects delivered work, or a result
+  shows a better way, the agent saves a lesson. Later deliveries read the
+  lessons that apply to their work.
+- **Your team's words are learned.** Hamster OSS learns the names your team uses
+  for its own concepts from conversations, threads, changes and code, and agents
+  then use those names. It learns in the background; people can undo or correct
+  any term, and an admin can pause it for a project.
+- **Your agent remembers you.** Each person has a private memory of their
+  preferences and facts about their work. You can ask it to remember or forget
+  something, and it also picks up facts from your own private conversations in
+  the background. No teammate or other agent can see it.
+
 ## Quickstart
 
 You need macOS on Apple Silicon, or Linux on x86_64 or arm64, with Docker running
