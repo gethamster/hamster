@@ -29,6 +29,14 @@ machine or server, with the models you choose.
 
 ## What you get
 
+- **The coding agent you already use, on the team.** A native plugin, delivered
+  over MCP, connects Claude Code, Codex, Cursor or Antigravity. Install it once,
+  and your agent works on the same threads, with the same knowledge, as your
+  teammates, Chief and the delivery agents.
+- **Hamster OSS in Slack.** Mention Chief in a channel or a direct message to
+  ask a question or start work. Questions, decisions and teammates' messages
+  reach you in Slack, and thread cards show progress where your team already
+  talks.
 - **Chief, the team's agent.** It answers from your team's knowledge, does
   research, and starts work when you ask for it.
 - **Delivery sandboxes.** When a thread needs code, a coding agent works in its
