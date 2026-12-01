@@ -451,3 +451,343 @@ async fn identity_transport_reuses_connections_without_caching_credentials() -> 
     server.abort();
     Ok(())
 }
+
+/// The session check `active` makes every 30 seconds says when the identity service gave
+/// no answer (a restart): only then may a recent check stand in. A refusal or a missing
+/// session is an answer.
+#[tokio::test]
+async fn a_session_check_tells_an_unanswered_identity_service_from_an_answer() -> anyhow::Result<()>
+{
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let session_status = Arc::new(AtomicU16::new(200));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let status = session_status.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v2/sessions/session-id",
+            axum::routing::get(move || {
+                let code = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
+                async move {
+                    (code, Json(json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":"subject"}}}})))
+                }
+            }),
+        )
+        .route(
+            "/v2/users/subject",
+            axum::routing::get(|| async { Json(json!({"user":{"state":"USER_STATE_ACTIVE"}})) }),
+        )
+        // A restarting service's front page, and an answer too large to read.
+        .route(
+            "/v2/sessions/html-session",
+            axum::routing::get(|| async { (StatusCode::OK, "<html>Restarting</html>") }),
+        )
+        .route(
+            "/v2/sessions/huge-session",
+            axum::routing::get(|| async { (StatusCode::OK, "x".repeat(600 * 1024)) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    use std::io::Write;
+    writeln!(
+        credential,
+        "disposable-mock-service-token-no-provider-authority"
+    )?;
+    let client = |port: u16| {
+        identity::ZitadelClient::new(identity::IdentityConfig {
+            api_url: format!("http://127.0.0.1:{port}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "mock-client".into(),
+            client_secret_file: None,
+            org_id: "mock-org".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })
+    };
+    let z = client(address.port())?;
+    let check = || identity::provider_session_and_user_active(&z, "session-id", "subject");
+    assert!(matches!(check().await, Ok(true)));
+    for (code, unanswered) in [
+        (503, true),
+        (502, true),
+        (504, true),
+        (401, false),
+        (500, false),
+    ] {
+        session_status.store(code, Ordering::SeqCst);
+        let failed = check().await.expect_err("a failed check");
+        assert_eq!(failed.unanswered, unanswered, "{code}");
+    }
+    session_status.store(404, Ordering::SeqCst);
+    assert!(
+        matches!(check().await, Ok(false)),
+        "a missing session is an answer"
+    );
+    // A 200 Studio cannot read is no answer, never a pass.
+    for unreadable in ["html-session", "huge-session"] {
+        let failed = identity::provider_session_and_user_active(&z, unreadable, "subject")
+            .await
+            .expect_err(unreadable);
+        assert!(failed.unanswered, "{unreadable} must be no answer");
+    }
+    // Nothing listens: no answer.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?
+        .port();
+    let gone = client(closed)?;
+    let failed = identity::provider_session_and_user_active(&gone, "session-id", "subject")
+        .await
+        .expect_err("no identity service");
+    assert!(failed.unanswered);
+    server.abort();
+    Ok(())
+}
+
+/// Jeremiah's conditions (decision 37008aac), for browser sessions: with a recent pass
+/// remembered, every answer refuses and only no answer rides through; a negative answer
+/// or a refusal clears the pass at once; the pass is the exact session's and subject's.
+#[test]
+fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let answered = |error: AppError| Failed {
+        error,
+        unanswered: false,
+    };
+    let unanswered = || Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    let user = Uuid::new_v4();
+    let pass = |session: Uuid| {
+        assert_eq!(
+            settle_session_check(
+                session,
+                user,
+                "subject",
+                std::time::Instant::now(),
+                Ok(true)
+            )
+            .unwrap(),
+            SessionCheck::Passed
+        );
+    };
+    // Each answer during a remembered pass refuses, and clears the pass: a later outage refuses.
+    for (case, checked) in [
+        (
+            "500",
+            Err(answered(AppError::Unavailable("identity 500".into()))),
+        ),
+        ("refusal", Err(answered(AppError::Unauthorized))),
+        ("missing or ended session", Ok(false)),
+        ("inactive user", Ok(false)),
+    ] {
+        let session = Uuid::new_v4();
+        pass(session);
+        let settled =
+            settle_session_check(session, user, "subject", std::time::Instant::now(), checked);
+        assert!(
+            !matches!(
+                settled,
+                Ok(SessionCheck::Passed | SessionCheck::RodeThrough)
+            ),
+            "{case} must refuse"
+        );
+        assert!(
+            settle_session_check(
+                session,
+                user,
+                "subject",
+                std::time::Instant::now(),
+                Err(unanswered())
+            )
+            .is_err(),
+            "{case}: then an outage"
+        );
+    }
+    // No answer rides through a recent pass of the same session and subject only.
+    let session = Uuid::new_v4();
+    pass(session);
+    assert_eq!(
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .unwrap(),
+        SessionCheck::RodeThrough
+    );
+    assert!(
+        settle_session_check(
+            session,
+            user,
+            "another-subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
+        "wrong subject"
+    );
+    assert!(
+        settle_session_check(
+            Uuid::new_v4(),
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
+        "another session"
+    );
+    // The window runs from the last real pass and ends at 120 seconds.
+    let old = Uuid::new_v4();
+    identity::remember_session_pass_at(
+        old,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(119),
+    );
+    assert_eq!(
+        settle_session_check(
+            old,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .unwrap(),
+        SessionCheck::RodeThrough
+    );
+    identity::remember_session_pass_at(
+        old,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(121),
+    );
+    assert!(
+        settle_session_check(
+            old,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
+        "past 120 seconds"
+    );
+}
+
+/// A ride-through never extends the pass: the 120 seconds run from the last real pass.
+/// Re-arming the pass when it stands in makes the second unanswered check pass.
+#[tokio::test]
+async fn a_session_ride_through_never_extends_the_pass() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let unanswered = || Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    let (session, user) = (Uuid::new_v4(), Uuid::new_v4());
+    identity::remember_session_pass_at(
+        session,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(120)
+            + std::time::Duration::from_millis(500),
+    );
+    let check = || {
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered()),
+        )
+    };
+    assert_eq!(check().unwrap(), SessionCheck::RodeThrough);
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(
+        check().is_err(),
+        "the 120 seconds end at the last real pass"
+    );
+}
+
+/// A pass answering a question asked before a refusal never brings the session back.
+#[test]
+fn a_late_session_pass_does_not_outrun_a_refusal() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let (session, user) = (Uuid::new_v4(), Uuid::new_v4());
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Ok(false)
+        )
+        .unwrap(),
+        SessionCheck::Refused
+    );
+    assert_eq!(
+        settle_session_check(session, user, "subject", asked, Ok(true)).unwrap(),
+        SessionCheck::Refused,
+        "the refusal is the newer answer"
+    );
+    let unanswered = Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    assert!(
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered)
+        )
+        .is_err()
+    );
+}
+
+/// A refusal also clears the 30-second shortcut on the session, so `active` cannot keep a
+/// refused session through it; a pass sets it and a ride-through leaves it alone.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_a_refused_session_check_clears_the_shortcut() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_ride_through", |pool| async move {
+        use identity::{Failed, apply_session_check};
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Ride-through test')").bind(user).execute(&pool).await?;
+        let shortcut = |session: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT provider_verified_at FROM browser_sessions WHERE id=$1")
+                    .bind(session).fetch_one(&pool).await
+            }
+        };
+        for (case, checked, kept) in [
+            ("refused", Ok(false), false),
+            ("500", Err(Failed { error: AppError::Unavailable("identity 500".into()), unanswered: false }), false),
+        ] {
+            let session = Uuid::new_v4();
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,provider_verified_at) VALUES($1,$2,$3,'csrf','oidc',now()+interval '1 hour',now())")
+                .bind(session).bind(user).bind(session.to_string()).execute(&pool).await?;
+            let active = apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), checked).await;
+            assert!(!matches!(active, Ok(true)), "{case} must refuse");
+            assert_eq!(shortcut(session).await?.is_some(), kept, "{case}: the shortcut is cleared");
+        }
+        // A pass sets the shortcut; a ride-through then leaves it as it was.
+        let session = Uuid::new_v4();
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'csrf','oidc',now()+interval '1 hour')")
+            .bind(session).bind(user).bind(session.to_string()).execute(&pool).await?;
+        assert!(apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), Ok(true)).await?);
+        let passed = shortcut(session).await?.expect("a pass sets the shortcut");
+        let unanswered = Failed { error: AppError::Unavailable("no answer".into()), unanswered: true };
+        assert!(apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), Err(unanswered)).await?);
+        assert_eq!(shortcut(session).await?, Some(passed), "a ride-through does not move it");
+        Ok(())
+    }).await
+}

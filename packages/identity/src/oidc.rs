@@ -17,6 +17,20 @@ const CACHE_TTL: Duration = Duration::from_secs(30);
 /// asks for it, live introspection still apply.
 const STALE_LIMIT: Duration = Duration::from_secs(600);
 
+/// How long an introspection answer that a token is active stands in for a new one while
+/// the identity service gives no answer (no connection, no reply in time, or a 502-504):
+/// long enough to ride out a restart of the identity service, short enough that a token
+/// revoked just before it keeps working only that long. A negative answer is never
+/// stood in for, and the token's own expiry still applies (`verify`).
+pub const RIDE_THROUGH: Duration = Duration::from_secs(120);
+/// The most introspection answers kept for [`RIDE_THROUGH`]; the oldest go first.
+const RIDE_THROUGH_ENTRIES: usize = 4096;
+
+/// Recent introspection answers by token digest: when an active answer's question was
+/// asked and for whom (`Some`), or when the token was last refused (`None`), so an
+/// active answer to an older question cannot put a refused token back.
+type Introspected = std::collections::HashMap<[u8; 32], (Instant, Option<String>)>;
+
 /// OIDC access token whose value is never included in debug output.
 #[derive(Clone)]
 pub struct Token {
@@ -69,6 +83,9 @@ pub struct Authority {
     issuer_ca: Option<Arc<[u8]>>,
     client: reqwest::Client,
     metadata: Arc<Mutex<Option<Metadata>>>,
+    /// When the identity service last said a token was active, by the token's digest,
+    /// with the subject it named ([`RIDE_THROUGH`]).
+    introspected: Arc<std::sync::Mutex<Introspected>>,
 }
 
 impl Authority {
@@ -99,6 +116,7 @@ impl Authority {
             issuer_ca: ca_pem.map(Arc::from),
             client: client(ca_pem, |builder| builder)?,
             metadata: Arc::new(Mutex::new(None)),
+            introspected: Arc::default(),
         })
     }
 
@@ -327,8 +345,14 @@ impl Authority {
 
     /// Verify a token and ask its issuer whether its authorization remains active.
     ///
+    /// While the issuer gives no answer ([`Error::Unavailable`]), an answer that this
+    /// token was active for the same subject, received within [`RIDE_THROUGH`], stands
+    /// in for a new one, and the use is logged. A negative answer always refuses and is
+    /// forgotten.
+    ///
     /// # Errors
-    /// Rejects revoked tokens, a changed introspected subject, and issuer outages.
+    /// Rejects revoked tokens, a changed introspected subject, and issuer outages longer
+    /// than the ride-through.
     pub async fn verify_active(
         &self,
         token: &str,
@@ -338,6 +362,49 @@ impl Authority {
         client_secret: &str,
     ) -> Result<VerifiedToken, Error> {
         let verified = self.verify(token, audience, max_lifetime_seconds).await?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
+        let subject = verified.principal.subject().to_owned();
+        // Stamped before the question goes out: an answer that settles late is no fresher
+        // than its question, and never outruns a refusal given meanwhile.
+        let asked = Instant::now();
+        match self.introspect(token, client_id, client_secret).await {
+            Ok((true, Some(answered))) if answered == subject => {
+                self.remember_active(key, subject, asked);
+                Ok(verified)
+            }
+            Ok(_) => {
+                self.forget_active(key);
+                Err(Error::InvalidToken)
+            }
+            // A ride-through is not a new answer: the pass keeps its time and is never
+            // extended.
+            Err(Error::Unavailable) => match self.recently_active(&key, &subject) {
+                Some(age) => {
+                    tracing::warn!(
+                        subject = %subject,
+                        answered_seconds_ago = age.as_secs(),
+                        "identity service gave no answer; the token's recent active answer stands in"
+                    );
+                    Ok(verified)
+                }
+                None => Err(Error::Unavailable),
+            },
+            // A refusal or a failed answer (a 4xx, a 500) is an answer too: it clears the pass.
+            Err(error) => {
+                self.forget_active(key);
+                Err(error)
+            }
+        }
+    }
+
+    /// The issuer's introspection answer: whether the token is active, and its subject.
+    async fn introspect(
+        &self,
+        token: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<(bool, Option<String>), Error> {
         let endpoint = self
             .metadata()
             .await?
@@ -353,17 +420,63 @@ impl Authority {
             )
             .form(&[("token", token), ("token_type_hint", "access_token")]),
         )
-        .await?;
+        .await
+        // A connection closed or cut off before a reply is no answer either; an
+        // untrusted certificate (`InvalidTrust`) is not.
+        .map_err(|error| match error {
+            Error::Failed => Error::Unavailable,
+            error => error,
+        })?;
         #[derive(Deserialize)]
         struct Status {
             active: bool,
             sub: Option<String>,
         }
-        let status: Status = self.read(response).await?;
-        if !status.active || status.sub.as_deref() != Some(verified.principal.subject()) {
-            return Err(Error::InvalidToken);
+        // A status is an answer (a 4xx refuses, a 500 fails). A success whose reply is
+        // cut off, too large or not the expected JSON says nothing about the token: it
+        // counts as no answer, never as a pass.
+        if !response.status().is_success() {
+            return Err(Error::from_status(response.status()));
         }
-        Ok(verified)
+        let status: Status = self.read(response).await.map_err(|_| Error::Unavailable)?;
+        Ok((status.active, status.sub))
+    }
+
+    /// Remembers an active answer to a question asked at `asked`, unless the token was
+    /// refused after that question went out or a newer pass is already kept.
+    fn remember_active(&self, key: [u8; 32], subject: String, asked: Instant) {
+        let mut entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, (at, _)| at.elapsed() <= RIDE_THROUGH);
+        if entries.get(&key).is_some_and(|(at, _)| *at >= asked) {
+            return;
+        }
+        if entries.len() >= RIDE_THROUGH_ENTRIES
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| *key)
+        {
+            entries.remove(&oldest);
+        }
+        entries.insert(key, (asked, Some(subject)));
+    }
+
+    /// Forgets a token's pass, and records when, so an older question's late active
+    /// answer cannot bring it back.
+    fn forget_active(&self, key: [u8; 32]) {
+        self.introspected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (Instant::now(), None));
+    }
+
+    /// How long ago the question was asked whose answer said this token was active for
+    /// `subject`, within [`RIDE_THROUGH`].
+    fn recently_active(&self, key: &[u8; 32], subject: &str) -> Option<Duration> {
+        let entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, answered) = entries.get(key)?;
+        let age = at.elapsed();
+        (age <= RIDE_THROUGH && answered.as_deref() == Some(subject)).then_some(age)
     }
 
     fn client_auth(
