@@ -10,42 +10,87 @@ const MAX_SPANS: usize = 24;
 const MAX_BYTES: usize = 8_192;
 const MAX_EXCEPTION_BYTES: usize = 256;
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s"'<>@]+@"#).expect("URL userinfo pattern")
+    // The password may hold `/`, `?` or `#`: userinfo runs to the last `@` of the token.
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^\s"'<>/?#@:]*(?::[^\s"'<>]*)?@"#)
+        .expect("URL userinfo pattern")
 });
-static NAMED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(\b(?:api[_-]?key|access_token|refresh_token|client_secret|password)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&]+)"#,
-    )
-    .expect("named secret pattern")
+static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+        .expect("email pattern")
 });
+
+/// Why no snapshot was linked; logged as a code, never with trace content.
+#[derive(Clone, Copy, Debug)]
+enum Missing {
+    AccessRevoked,
+    GrantMismatch,
+    IncidentUnreadable,
+    NoTraceGroup,
+    TraceUnreadable,
+    TraceMismatch,
+    NoSpans,
+}
+
+impl Missing {
+    fn code(self) -> &'static str {
+        match self {
+            Self::AccessRevoked => "access_revoked",
+            Self::GrantMismatch => "grant_mismatch",
+            Self::IncidentUnreadable => "incident_unreadable",
+            Self::NoTraceGroup => "no_trace_group",
+            Self::TraceUnreadable => "trace_read_error",
+            Self::TraceMismatch => "trace_mismatch",
+            Self::NoSpans => "no_spans",
+        }
+    }
+}
 
 pub(crate) async fn linked(
     state: &AppState,
     grant: &agent_access::Grant,
     id: Uuid,
 ) -> Option<Value> {
+    match read_linked(state, grant, id).await {
+        Ok(snapshot) => Some(snapshot),
+        Err(missing) => {
+            tracing::info!(incident = %id, reason = missing.code(), "Start work has no linked trace snapshot");
+            None
+        }
+    }
+}
+
+async fn read_linked(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    id: Uuid,
+) -> Result<Value, Missing> {
     let project = grant.project_id;
     let live = agent_access::active_grant(state, grant.id, project)
         .await
-        .ok()?;
+        .map_err(|_| Missing::AccessRevoked)?;
     if live.actor_id != grant.actor_id || live.org_id != grant.org_id {
-        return None;
+        return Err(Missing::GrantMismatch);
     }
     let incident = read_incident(state, live.actor_id, live.org_id, project, id)
         .await
-        .ok()?;
+        .map_err(|_| Missing::IncidentUnreadable)?;
     let product = &incident["evidence"]["product"];
     let groups = if product.is_object() {
         product
     } else {
         &incident["evidence"]["fleet"]
     };
-    let (group, trace) = groups["errors"].as_array()?.iter().find_map(|group| {
-        group["trace_id"]
-            .as_str()
-            .filter(|trace| super::browse::check_trace_id(trace).is_ok())
-            .map(|trace| (group, trace.to_ascii_lowercase()))
-    })?;
+    let (group, trace) = groups["errors"]
+        .as_array()
+        .and_then(|errors| {
+            errors.iter().find_map(|group| {
+                group["trace_id"]
+                    .as_str()
+                    .filter(|trace| super::browse::check_trace_id(trace).is_ok())
+                    .map(|trace| (group, trace.to_ascii_lowercase()))
+            })
+        })
+        .ok_or(Missing::NoTraceGroup)?;
     let now = Utc::now();
     let hour = TimeDelta::hours(1);
     let (start, end) = group["last_seen"]
@@ -77,17 +122,20 @@ pub(crate) async fn linked(
         &filters,
     )
     .await
-    .ok()?;
-    if data["trace_id"] != trace
-        || data["spans"]
-            .as_array()?
-            .iter()
-            .any(|span| span["trace_id"] != trace)
-    {
-        return None;
+    .map_err(|_| Missing::TraceUnreadable)?;
+    let spans = data["spans"].as_array().ok_or(Missing::TraceUnreadable)?;
+    if data["trace_id"] != trace || spans.iter().any(|span| span["trace_id"] != trace) {
+        return Err(Missing::TraceMismatch);
     }
     let snapshot = sanitize(&data);
-    (!snapshot["spans"].as_array()?.is_empty()).then_some(snapshot)
+    if snapshot["spans"]
+        .as_array()
+        .is_some_and(|spans| !spans.is_empty())
+    {
+        Ok(snapshot)
+    } else {
+        Err(Missing::NoSpans)
+    }
 }
 
 pub(crate) fn sanitize(trace: &Value) -> Value {
@@ -133,8 +181,8 @@ pub(crate) fn sanitize(trace: &Value) -> Value {
                 continue;
             };
             let without_userinfo = URL_USERINFO.replace_all(value, "${1}[redacted]@");
-            let without_assignments = NAMED_SECRET.replace_all(&without_userinfo, "${1}[redacted]");
-            let masked = crate::log_redact::redact(&without_assignments);
+            let without_email = EMAIL.replace_all(&without_userinfo, "[redacted]");
+            let masked = crate::log_redact::redact(&without_email);
             let text = masked
                 .split(['?', '#', '\r', '\n', '\0'])
                 .next()
@@ -231,6 +279,92 @@ mod tests {
                 "exception_message":"Checkout timed out API-KEY=[redacted] password=[redacted] access_token=[redacted] Retry the payment."
             })
         );
+    }
+
+    /// Runs `message` through both fields the snapshot keeps as text and returns the snapshot.
+    fn sanitized(message: &str) -> String {
+        let snapshot = sanitize(&json!({"spans":[{
+            "operation":"op", "route":message,
+            "attributes":{"exception.message":message}
+        }]}));
+        snapshot["spans"][0].to_string()
+    }
+
+    macro_rules! hides {
+        ($name:ident, $message:expr, $secret:expr) => {
+            #[test]
+            fn $name() {
+                let out = sanitized($message);
+                assert!(!out.contains($secret), "{} leaked in {out}", $secret);
+            }
+        };
+    }
+
+    hides!(
+        hides_email,
+        "Order failed for jane.doe+x@example.com today",
+        "jane.doe"
+    );
+    hides!(
+        hides_json_password,
+        r#"bad body {"password":"hunter2-fixture","user":"a"}"#,
+        "hunter2-fixture"
+    );
+    hides!(
+        hides_token_assignment,
+        "refused token=tok-fixture-123 for call",
+        "tok-fixture-123"
+    );
+    hides!(
+        hides_password_colon,
+        "login failed password: pw-fixture-456 retry",
+        "pw-fixture-456"
+    );
+    hides!(
+        hides_bare_jwt,
+        "bad session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlZml4dHVyZQ ok",
+        "eyJhbGciOiJIUzI1NiJ9"
+    );
+    hides!(
+        hides_aws_key,
+        "denied AKIAIOSFODNN7EXAMPLE for role",
+        "AKIAIOSFODNN7EXAMPLE"
+    );
+    hides!(
+        hides_secret_assignment,
+        "config secret=sec-fixture-789 loaded",
+        "sec-fixture-789"
+    );
+    hides!(
+        hides_cookie_session,
+        "Cookie: session=sess-fixture-abc; theme=dark",
+        "sess-fixture-abc"
+    );
+    hides!(
+        hides_api_key_colon,
+        "call failed api_key: key-fixture-def now",
+        "key-fixture-def"
+    );
+    hides!(
+        hides_stripe_key,
+        "charge failed sk_live_fixture1234567890 now",
+        "sk_live_fixture1234567890"
+    );
+    hides!(
+        hides_slack_token,
+        "post failed xoxb-1234-fixture-5678 now",
+        "xoxb-1234-fixture-5678"
+    );
+    hides!(
+        hides_url_password_with_slash,
+        "connect postgres://fixture-user:pa/ss-fixture@db.example.test/orders",
+        "ss-fixture"
+    );
+
+    #[test]
+    fn keeps_plain_text_around_redactions() {
+        let out = sanitized("Checkout timed out for order 42. Retry later.");
+        assert!(out.contains("Checkout timed out for order 42. Retry later."));
     }
 
     #[test]
