@@ -106,7 +106,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       } catch (failure) {
         if (requestGeneration !== generation.current) return
         if (isTransientError(failure)) {
-          setError('Reconnecting to Studio…')
+          setError('Reconnecting…')
           schedule(retryDelay.current)
           retryDelay.current = Math.min(retryDelay.current * 2, MAX_RETRY_DELAY)
         } else {

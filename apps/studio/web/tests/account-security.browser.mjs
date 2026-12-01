@@ -188,7 +188,7 @@ try {
     assert.equal(await toastWith(page, 'Passkey registered.').count(), 0, 'No separate success toast sits beside the warning.');
     assert.ok(await page.getByText('Laptop', { exact: true }).isVisible(), 'The list on screen stays after the reload fails.');
     assert.equal(await inlineAlert(page, 'Passkeys are unavailable. Try reopening Security.').count(), 0, 'The reload failure does not replace the list.');
-    assert.equal(await toastWith(page, 'The change could not be completed.').count(), 0, 'The reload failure is not reported as the add failing.');
+    assert.equal(await toastWith(page, 'Your security settings couldn’t be updated. Try again.').count(), 0, 'The reload failure is not reported as the add failing.');
     await page.close();
   }
   {
@@ -260,7 +260,7 @@ try {
     });
     await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
     await page.getByRole('button', { name: 'Set up', exact: true }).click();
-    await page.getByText('Sign in again to continue managing identity security.', { exact: true }).waitFor();
+    await page.getByText('Sign in again to manage your account security.', { exact: true }).waitFor();
     await settle(page);
     assert.equal(await toastWith(page, 'Sign in again to continue.').count(), 0, 'The reauthentication refusal does not toast as well.');
     await page.getByRole('button', { name: 'Sign in again', exact: true }).click();

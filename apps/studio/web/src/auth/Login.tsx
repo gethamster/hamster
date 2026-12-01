@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CircleAlert, CircleCheck, KeyRound } from 'lucide-react';
+import { ArrowLeft, CircleAlert, CircleCheck, KeyRound, TriangleAlert } from 'lucide-react';
 import { HamsterLogo } from '../components/HamsterLogo';
 import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
@@ -23,7 +23,7 @@ function providerFailureMessage(code: string): string {
     case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
     case 'invitationLinkDead': return INVITATION_LINK_DEAD;
     case 'invitationOtherAccount': return INVITATION_OTHER_ACCOUNT;
-    default: return code ? 'Provider sign-in could not finish. Start sign-in again.' : '';
+    default: return code ? 'Sign-in couldn’t finish. Start sign-in again.' : '';
   }
 }
 function signInReturnPath(): string {
@@ -371,12 +371,15 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
     {!passwordError && !codeError && (error || sessionMessage) &&
-      <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
+      <AuthMessage
+        id="signin-error"
+        tone={error || sessionError ? 'error' : 'warning'}
+        icon={error || sessionError ? CircleAlert : TriangleAlert}>
         {error || sessionMessage}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
-    {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
+    {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link no longer works. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>

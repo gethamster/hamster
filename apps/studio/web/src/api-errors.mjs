@@ -1,7 +1,9 @@
-/** fetch() rejected: the network dropped or Studio was unreachable. It is not an ApiError,
+import { PRODUCT_NAME } from "./product-name.mjs";
+
+/** fetch() rejected: the network dropped or the server was unreachable. It is not an ApiError,
  * because the outcome of a mutation is unknown and pending operations must keep their identity. */
 export class NetworkError extends Error {
-  constructor(options) { super("You’re offline or Studio can’t be reached. Check your connection, then try again.", options); this.name = "NetworkError"; }
+  constructor(options) { super(`You’re offline or ${PRODUCT_NAME} can’t be reached. Check your connection, then try again.`, options); this.name = "NetworkError"; }
 }
 
 const transientStatuses = new Set([502, 503, 504]);
@@ -32,7 +34,7 @@ export function failedReadOutcome(error, { shown, started }) {
 }
 
 const engineErrors = [TypeError, SyntaxError, RangeError, ReferenceError, EvalError, URIError];
-const genericFailure = "Studio couldn’t finish that. Refresh the page.";
+const genericFailure = `${PRODUCT_NAME} couldn’t finish that. Refresh the page.`;
 /** The text a person sees for a failure. Studio and local errors carry written messages. A
  * browser engine error (a TypeError, a JSON SyntaxError, a DOMException) has no meaning for a person. */
 export function userMessage(error, fallback = genericFailure) {

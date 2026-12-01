@@ -7,7 +7,7 @@ import type { EvidenceCheck } from './release-changes';
 export function evidenceSentence(check: EvidenceCheck): string | null {
   if (check.state === 'missing') {
     if (check.needs.length === 1 && check.needs[0] === 'runtime') {
-      return "Attach a screenshot or recording of a live check's output, such as a log line or API response.";
+      return "Attach a screenshot or recording of a live check’s output, such as a log line or API response.";
     }
     return check.missing ?? 'This change has less evidence than its files need.';
   }
@@ -29,7 +29,7 @@ export function EvidenceCheckNotice({ check, onOpen }: { check?: EvidenceCheck; 
   if (!check) return null;
   const sentence = evidenceSentence(check);
   if (!sentence) return null;
-  return <ReleaseNotice role="status" tone={check.state === 'missing' ? 'destructive' : 'default'}
+  return <ReleaseNotice role="status" tone={check.state === 'missing' ? 'destructive' : 'warning'}
     action={onOpen && <Button variant="outline" size="sm" onClick={onOpen}>View evidence</Button>}>
     <span className="font-medium">{check.label}.</span> {sentence}
   </ReleaseNotice>;

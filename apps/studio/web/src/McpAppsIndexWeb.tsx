@@ -266,7 +266,7 @@ export function ToastSpecimen() {
   return <div className="mcp-web-row">
     <Button variant="outline" onClick={() => toast.error("The update request could not be saved. Refresh the page.", { id: "gallery:error" })}>Show error</Button>
     <Button variant="outline" onClick={saved}>Show success</Button>
-    <Button variant="outline" onClick={() => toast.error("Studio is temporarily unavailable (503). Try again in a few minutes.", {
+    <Button variant="outline" onClick={() => toast.error("Hamster is temporarily unavailable. Try again in a few minutes.", {
       id: "gallery:retry", duration: Infinity, closeButton: true, action: { label: "Try again", onClick: saved },
     })}>Show error with retry</Button>
   </div>;

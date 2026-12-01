@@ -573,7 +573,7 @@ try {
     await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
     fixture.agentSessionId = null;
     fixture.streams.at(-1).end();
-    await conversationAlert(`${stopped} Studio couldn’t finish that. Refresh the page.`).waitFor();
+    await conversationAlert(`${stopped} Hamster couldn’t finish that. Refresh the page.`).waitFor();
     await checkAgain.waitFor();
     await sendEnabled('The session ended while a reply was awaited: Send is released');
   }
@@ -593,7 +593,7 @@ try {
     await endLease(fixture);
     assert.equal(await conversationAlert(stopped).count(), 0, 'One quiet lease is not yet a give-up');
     fixture.streams.at(-1).end(leaseEnd);
-    await conversationAlert(`${stopped} Studio couldn’t finish that. Refresh the page.`).waitFor();
+    await conversationAlert(`${stopped} Hamster couldn’t finish that. Refresh the page.`).waitFor();
     await checkAgain.waitFor();
     await sendEnabled('Two quiet leases while the message is unreceived: Send is released');
   }

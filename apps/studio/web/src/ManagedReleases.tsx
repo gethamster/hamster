@@ -236,7 +236,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const acceptable = !!detail && detail.provider === 'our_git' && detail.id.startsWith('thread:') && (detail.state === 'available' || detail.state === 'held') && detail.canReview;
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 [&>*]:min-w-0">
     {loadError && <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => void refresh(true)}>Try again</Button>}>{loadError}</ReleaseNotice>}
-    {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
+    {warnings.map((warning, i) => <ReleaseNotice key={i} role="status" tone="warning">{warning}</ReleaseNotice>)}
     {reviewHost && createPortal(imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section aria-label="Change review" className="flex h-full min-h-0 flex-1 flex-col" aria-busy={busy}>
         <DocumentPaneToolbar title={<PageTabs ariaLabel="Change review views" value={section} onChange={setSection}

@@ -2438,7 +2438,7 @@ async fn postgres_dead_reset_link_says_so() -> anyhow::Result<()> {
             .request(HttpMethod::POST, "/v2/users/human", Some(person))
             .await?;
         let dead = json!({
-            "error": "The verification code is invalid or expired. Request a new code.",
+            "error": "This verification code no longer works or has expired. Request a new code.",
             "code": "code_invalid_or_expired",
         });
         for code in ["wrong-reset-code", "expired-reset-code", "spent-reset-code"] {

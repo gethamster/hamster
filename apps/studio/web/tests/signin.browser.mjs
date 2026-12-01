@@ -628,7 +628,7 @@ try {
   {
     const { context, page } = await fixture(false, true);
     await page.goto(`${origin}/#invite=not-a-link`);
-    await page.getByText('This recovery link is invalid. Request a new link to reset your password.', { exact: true }).waitFor();
+    await page.getByText('This recovery link no longer works. Request a new link to reset your password.', { exact: true }).waitFor();
     await context.close();
   }
   // A link pasted while another step is open replaces that step with the password entry.

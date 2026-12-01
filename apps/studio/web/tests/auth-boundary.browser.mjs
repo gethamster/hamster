@@ -71,7 +71,7 @@ try {
       ? route.fulfill({ json: session })
       : status === 'network' ? route.abort('connectionrefused') : route.fulfill({ status, json: {} }));
     try {
-      await page.getByText('Reconnecting to Studio…', { exact: true }).waitFor({ state: 'attached' });
+      await page.getByText('Reconnecting…', { exact: true }).waitFor({ state: 'attached' });
       assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
       recovering = true;
       await page.clock.runFor(1100);
