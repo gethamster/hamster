@@ -570,7 +570,25 @@ impl Reports {
     }
 }
 
-/// Mirror every tenant once a minute. Run only beside a standard runtime.
+/// Copy the primary's expiry onto the standard record as soon as a suspended tenant
+/// resumes, so a sandbox started right after its wake resolves the token the wake's
+/// enrollment renewed, without waiting up to a `PASS`. A miss is left to the next pass.
+pub(crate) async fn resume_tenant(app: &App, binding: &Binding) {
+    if app.config.standard_runtime.is_none() {
+        return;
+    }
+    if let Err(missed) = mirror(app, binding).await {
+        tracing::warn!(
+            tenant = %binding.tenant_id,
+            step = missed.step,
+            code = %missed.code,
+            "hosted Vertex expiry not copied at resume; the next pass tries again"
+        );
+    }
+}
+
+/// Mirror every tenant once a minute, except suspended ones. Run only beside a standard
+/// runtime.
 pub async fn follow_hosted_vertex_renewals(app: App) {
     let mut interval = tokio::time::interval(PASS);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -601,6 +619,15 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
                     continue;
                 }
             };
+            // A suspended tenant's Studio is scaled to zero, so its token endpoint answers
+            // the shared ingress's 404 and the primary cannot renew: every pass would be
+            // refused. Its sandboxes are stopped. Its wake enrolls the provider again, which
+            // renews at once, and `resume_tenant` copies that renewal. A gate that cannot be
+            // read is mirrored as before.
+            if app.store.compute_suspended(tenant).unwrap_or(false) {
+                reports.clear(tenant);
+                continue;
+            }
             match mirror(&app, &binding).await {
                 Ok(()) => {
                     if reports.clear(tenant) {
@@ -822,6 +849,46 @@ mod tests {
         assert!(standard.credentials[0].refresh.is_none());
         assert!(standard.credentials[0].stable_placeholder);
         assert_eq!(standard.credentials[0].env_vars, [super::KEY]);
+    }
+
+    #[tokio::test]
+    async fn follower_leaves_a_suspended_tenant_alone() {
+        let (fixture, app, binding) = enrolled().await;
+        // Due, so an awake tenant's pass asks for a renewal and nudges its sandboxes.
+        let expiry = in_minutes(10);
+        hold(&fixture, &binding, "docker", expiry).await;
+        hold(&fixture, &binding, "standard", expiry).await;
+        app.store
+            .set_compute_suspended(&binding.tenant_id, true)
+            .expect("valid test fixture");
+        let follower = tokio::spawn(super::follow_hosted_vertex_renewals(app));
+        // Its first pass starts at once and walks one tenant.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        follower.abort();
+        assert!(
+            fixture
+                .state
+                .credential_reads
+                .lock()
+                .expect("valid test fixture")
+                .is_empty(),
+            "no renewal asked"
+        );
+        assert!(writes(&fixture).is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_copies_the_renewed_expiry_at_once() {
+        let (fixture, app, binding) = enrolled().await;
+        // The standard record still holds the expiry from before the suspension; the
+        // wake's enrollment has renewed the primary.
+        hold(&fixture, &binding, "standard", in_minutes(-7 * 24 * 60)).await;
+        let renewed = in_minutes(55);
+        hold(&fixture, &binding, "docker", renewed).await;
+        super::resume_tenant(&app, &binding).await;
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], renewed);
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
     }
 
     #[tokio::test]

@@ -110,10 +110,16 @@ pub(crate) async fn resume(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&app, &headers, &tenant).await?;
-    let _guard = app.store.mutation.lock().await;
-    app.store
-        .set_compute_suspended(&tenant, false)
-        .map_err(store_error)?;
+    let binding = {
+        let _guard = app.store.mutation.lock().await;
+        app.store
+            .set_compute_suspended(&tenant, false)
+            .map_err(store_error)?;
+        app.store.binding(&tenant).map_err(store_error)?
+    };
+    if let Some(binding) = binding {
+        crate::hosted_vertex::resume_tenant(&app, &binding).await;
+    }
     // Sandboxes remain stopped until their owner explicitly starts them.
     Ok(Json(json!({"tenant_id":tenant,"admission_enabled":true})))
 }
