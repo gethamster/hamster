@@ -118,6 +118,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
+          setData(previous => previous?.selection === selection ? { ...previous, confirmed: previous.confirmed.filter(row => row.id !== item.id) } : previous);
           setRevoking(null);
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}

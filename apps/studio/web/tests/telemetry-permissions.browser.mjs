@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -92,16 +91,6 @@ try {
     await addApplication('checkout');
     await reloadRequested;
     await copy.waitFor();
-    if (process.env.TELEMETRY_SCREENSHOTS) {
-      for (const theme of ['light', 'dark']) {
-        await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
-        for (const [device, width] of [['desktop', 1280], ['phone', 390]]) {
-          await page.setViewportSize({ width, height: 1000 });
-          await page.screenshot({ path: join(process.env.TELEMETRY_SCREENSHOTS, `${device}-${theme}.png`), animations: 'disabled' });
-        }
-      }
-      await page.setViewportSize({ width: 1280, height: 1000 });
-    }
     assert.ok(await checkout.isVisible(), 'the confirmed application is listed before the reload responds');
     await copy.click();
     await copied.waitFor();
