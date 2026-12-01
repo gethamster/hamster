@@ -819,6 +819,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,'running','Which queue?',$3,true)")
                 .bind(Uuid::new_v4()).bind(thread).bind(owner).execute(&pool).await?;
             assert!(!candidate().await?.expect("asked candidate").finished);
+            sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+            assert!(!candidate().await?.expect("running candidate").finished);
         }
     }
 
