@@ -102,6 +102,11 @@ fn command_checked(
         environment.insert("ADAM_SANDBOX".to_owned(), backend.into());
         environment.insert("SYSTEM_AGENT_SANDBOX_BACKEND".to_owned(), backend.into());
     }
+    // Verified artifacts must stay byte-identical: a Python launcher that wrote
+    // `__pycache__` beside itself would make the next start refuse the artifact.
+    environment
+        .entry("PYTHONDONTWRITEBYTECODE".to_owned())
+        .or_insert_with(|| "1".into());
     let mut command = if service
         .environment
         .contains_key("SYSTEM_IDENTITY_CONFIG_FILE")

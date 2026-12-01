@@ -11,7 +11,8 @@ release and the private artifact bucket). Run the steps in order:
 ``receipts``  write an owning receipt for each built Mac payload
 ``assemble``  add the local sandbox overlay when missing, assemble the Mac
               catalog and write its unsigned update metadata
-``linux``     archive the Linux helper and write its unsigned update metadata
+``linux``     archive the Linux helper, add the local sandbox overlay when missing
+              and write its unsigned update metadata
 ``sign``      sign both payloads with the release KMS key and write envelopes
 ``stage``     print (or, with ``--execute``, perform) the asset uploads
 ``tracks``    stage the new targets in developer-preview only
@@ -321,6 +322,12 @@ def linux(release):
     staged.rename(output / archive)
     base = release.path("baseline", "linux")
     catalog = read_json(base / "catalog.json")
+    version = release.version("system-helper") if "system-helper" in release.components else release.system_version
+    overrides_value = {"system-helper": {"version": version}}
+    # Like the Mac, the Linux catalog gains local sandbox access once; later releases keep it.
+    if not {"openshell-gateway", "sandbox-access"} <= set(catalog["profile"]["services"]):
+        catalog = overlay.compose(catalog, "linux-x86_64")
+        overrides_value.update(linux_sandbox(release, catalog, output))
     catalog["profile"]["artifacts"]["system-helper"] = {
         "archive": archive, "bytes": (output / archive).stat().st_size,
         "platform": {"architecture": "x86_64", "os": "linux"}, "sha256": digest,
@@ -330,8 +337,7 @@ def linux(release):
         applications["assets"] = {item["archive"]: {"sha256": item["sha256"], "bytes": item["bytes"]}
                                   for item in catalog["profile"]["artifacts"].values()}
     write_json(output / "catalog-input.json", catalog)
-    version = release.version("system-helper") if "system-helper" in release.components else release.system_version
-    write_json(output / "overrides.json", {"system-helper": {"version": version}})
+    write_json(output / "overrides.json", overrides_value)
     previous = signed_payload((base / "manifest.json").read_bytes())
     command = [sys.executable, SCRIPTS / "portable-native-release.py",
                "--catalog", output / "catalog-input.json", "--scope", "local", "--platform", "linux-x86_64",
@@ -342,6 +348,33 @@ def linux(release):
                "--public-key", PUBLIC_KEY, "--native-tools-dir", release.tools, "--output", output / "metadata"]
     run(command, env=release.tools_environment())
     write_json(release.path("linux-metadata.command.json"), [str(part) for part in command])
+
+
+def linux_sandbox(release, catalog, output):
+    """Bind the Linux sandbox archives named in ``release.json`` (``linux.sandbox``).
+
+    Each of ``openshell`` (the gateway with its Docker driver), ``local-sandbox-access``
+    and ``sandbox-images`` (from ``native-local-sandbox-images.py``) names an
+    ``archive`` path, its ``source_commit``, ``version`` and ``kind``.
+    """
+    sandbox = release.linux.get("sandbox") or {}
+    missing = [name for name in SANDBOX_COMPONENTS if name not in sandbox]
+    require(not missing, f"the Linux sandbox overlay needs archives for {missing}")
+    overrides_value = {}
+    for name in SANDBOX_COMPONENTS:
+        item = sandbox[name]
+        require(set(item) == {"archive", "source_commit", "version", "kind"}, f"linux.sandbox.{name} is incomplete")
+        require(COMMIT.fullmatch(item["source_commit"]) is not None, f"linux.sandbox.{name} needs a full source commit")
+        require(item["kind"] in ("application", "dependency"), f"linux.sandbox.{name} kind is unknown")
+        source = Path(item["archive"]).resolve()
+        digest = sha(source)
+        archive = f"system-native-local-linux-x86_64-{name}-{digest[:16]}.tar.gz"
+        shutil.copyfile(source, output / archive)
+        catalog["profile"]["artifacts"][name] = {
+            "archive": archive, "bytes": (output / archive).stat().st_size, "sha256": digest,
+            "platform": {"architecture": "x86_64", "os": "linux"}, "sourceCommit": item["source_commit"]}
+        overrides_value[name] = {"version": item["version"], "kind": item["kind"]}
+    return overrides_value
 
 
 def metadata(release):

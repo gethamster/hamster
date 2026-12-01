@@ -1,0 +1,118 @@
+{
+ "id": "just-run",
+ "title": "Install Hamster OSS on a clean Linux machine and get Chief's first answer",
+ "story": "Sam finds Hamster OSS on GitHub, follows only the README's quickstart on a fresh Ubuntu server, picks a model for Chief and gets an answer.",
+ "done": {
+  "given": "A fresh Ubuntu 24.04 x86_64 machine with nothing but the README's prerequisites, and Sam signed in as a normal user in the docker group",
+  "when": "Sam runs the README's one command, creates the first account and picks Chief's model",
+  "then": "Studio is signed in and Chief answers through the model Sam chose; the run records the time, the download and the disk used",
+  "falsifier": "Any step needs something the README does not say, the install stops after downloading, Studio exits, or Chief never answers"
+ },
+ "steps": [
+  {
+   "id": "read-the-prerequisites",
+   "label": "Prerequisites",
+   "title": "The README names everything the machine needs before the one command",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "The quickstart lists the platform, Docker Engine with the user in the docker group, curl, openssl, python3 and tar, the download size, the disk space and the memory, as the clean-machine run measured them."
+    }
+   ],
+   "given": "A fresh Ubuntu 24.04 x86_64 machine",
+   "when": "Sam reads the quickstart and installs what it lists",
+   "then": "every program the installer and System need is on the list, with the command that installs it, and the sizes match the last clean-machine run",
+   "falsifier": "The installer stops for a program the README does not name, or the sizes differ from the measured ones by more than 10%"
+  },
+  {
+   "id": "root-is-refused-before-the-download",
+   "label": "Refuse root",
+   "title": "Run as root, the installer stops before it downloads and says how to run it",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "install: do not run this installer as root or with sudo. Its database refuses to run as root. Run it as a normal user who is in the docker group."
+    }
+   ],
+   "given": "Sam is root on the fresh machine",
+   "when": "Sam runs the README's command",
+   "then": "the installer exits at once, downloads nothing, and says to run it as a normal user in the docker group with the exact command to add one",
+   "falsifier": "It downloads System first, or fails later at the database with only a log path"
+  },
+  {
+   "id": "missing-programs-are-named-at-once",
+   "label": "Name missing",
+   "title": "A missing prerequisite is named before anything is downloaded, with the command that installs it",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "install: these programs are required and missing: python3\ninstall: install them with: sudo apt-get install -y python3 ca-certificates"
+    }
+   ],
+   "given": "python3 (or another prerequisite) is not installed",
+   "when": "Sam runs the README's command",
+   "then": "the installer names every missing program in one message with the install command for this machine's package manager",
+   "falsifier": "It names one program per run, or stops mid-install"
+  },
+  {
+   "id": "one-command-reaches-a-running-studio",
+   "label": "Install",
+   "title": "The one command installs and starts Studio with working sandboxes",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "[1/3] Installing the system CLI… [2/3] Checking that Docker is running… [3/3] Installing System… Studio is ready, with the sign-in address and the model step."
+    }
+   ],
+   "given": "The prerequisites are installed and Sam is a normal user in the docker group",
+   "when": "Sam runs the README's one-line install command",
+   "then": "it finishes without another command; Studio, sandbox access and the OpenShell gateway run on Docker; the run records the minutes taken, the bytes downloaded and the disk used",
+   "falsifier": "Any service exits during startup, Studio says sandbox access is missing, or a second command is needed"
+  },
+  {
+   "id": "create-the-first-account",
+   "label": "First account",
+   "title": "Sam creates the first account, which administers the installation",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "Studio's sign-in page on this machine's address, then the first-run model step."
+    }
+   ],
+   "given": "Studio is running",
+   "when": "Sam opens the address the installer printed and creates the first account",
+   "then": "Sam is signed in as the installation's administrator",
+   "falsifier": "Sign-in needs another identity provider, a setup token from a log, or a second account"
+  },
+  {
+   "id": "choose-chiefs-model",
+   "label": "Choose model",
+   "title": "Studio asks once for Chief's model, checks it and lets Sam skip with the way back",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "Choose Chief's model: connect an OpenRouter key, an Anthropic or OpenAI key, a Claude or OpenAI subscription, or a local model through an OpenAI-compatible endpoint; then pick Chief's model. Skip for now: To add a model later, open Settings → Providers and connect one, then choose Chief's model in Settings → Models."
+    }
+   ],
+   "given": "Sam is the administrator and no model is connected",
+   "when": "Sam enters a wrong key, then a valid key from the eval's secret, and picks Chief's model",
+   "then": "the wrong key is refused at once with the provider's name, the valid key connects, and Chief's model is saved; skipping instead shows the exact way back",
+   "falsifier": "Chief silently uses a subscription nobody connected, a wrong key is saved, or skipping leaves no way back"
+  },
+  {
+   "id": "chief-answers",
+   "label": "Ask Chief",
+   "title": "Chief answers Sam's first question through the chosen model",
+   "who": "Sam",
+   "screens": [
+    {
+     "missing": "Chief's reply in Studio, from the team workspace sandbox on this machine's Docker."
+    }
+   ],
+   "given": "Chief's model is set",
+   "when": "Sam asks Chief \"What can you do for this team?\"",
+   "then": "Chief replies within two minutes, and the reply came through the chosen provider",
+   "falsifier": "No reply, a failed turn, or a reply from a different provider"
+  }
+ ]
+}
