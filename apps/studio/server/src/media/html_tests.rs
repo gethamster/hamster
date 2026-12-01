@@ -91,6 +91,15 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
         // Agents read the page itself as text.
         assert_eq!(read(&state, reader, page.id, Rendition::Original).await?.bytes, PAGE);
 
+        // A key retried for another item that names the first as its poster is a conflict.
+        let reused = create_with_id(
+            &state,
+            picture.id,
+            new(org, project, owner, PAGE, "text/html", Some(picture.id), vec![]),
+        )
+        .await;
+        assert!(matches!(reused, Err(AppError::Conflict(_))), "{reused:?}");
+
         // Refusals: too large, not a page, a poster that is not an image.
         let big = NewMedia { size: (2 << 20) + 1, ..new(org, project, owner, PAGE, "text/html", None, vec![]) };
         assert!(refused(create(&state, big).await).contains("2 MiB"));

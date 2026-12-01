@@ -74,6 +74,12 @@ pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) ->
         ));
     }
     if let Some(poster) = new.poster {
+        if poster == id {
+            // A retried key that made the poster: this call declares another item.
+            return Err(AppError::Conflict(
+                "This key was already used for another media item. Use a new key.".into(),
+            ));
+        }
         check_poster(state, &new, media_type, poster).await?;
     }
     let draft = Item {
