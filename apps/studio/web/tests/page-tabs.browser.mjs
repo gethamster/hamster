@@ -6,7 +6,8 @@ import { createServer } from 'vite';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
-const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || process.env.AGENT_BROWSER_EXECUTABLE_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  args: (process.env.AGENT_BROWSER_ARGS || '').split(',').filter(Boolean), headless: true });
 const page = await browser.newPage();
 page.setDefaultTimeout(10000);
 const errors = [];
@@ -53,8 +54,8 @@ const cases = [
 let current;
 let navigation = 0;
 try {
-  for (const width of [1440, 600, 390]) for (const dark of [false, true]) for (const item of cases) {
-    if (width === 600 && item.title !== 'Signals') continue;
+  for (const width of [1440, 600, 390, 375, 360]) for (const dark of [false, true]) for (const item of cases) {
+    if (width !== 1440 && width !== 390 && item.title !== 'Signals') continue;
     current = { ...item, width, dark };
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}${item.hash}`);

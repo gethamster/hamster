@@ -15,7 +15,7 @@ const created = (turnId = 'created-turn', id = threadId, toolName = 'create_thre
   turnId, stepIndex: 0, result: { toolName, output: { threadId: id } },
 });
 const history = (ending = 'turn.completed') => [
-  event('session.started', { sessionId: 'chief-session' }),
+  event('session.started', {}),
   event('turn.started', { turnId: 'created-turn' }),
   event('message.received', { turnId: 'created-turn', message: 'Start this work' }),
   created(),
