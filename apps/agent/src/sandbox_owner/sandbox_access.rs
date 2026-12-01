@@ -991,7 +991,55 @@ mod staging_tests {
 
 #[cfg(test)]
 mod upload_staging_tests {
-    use super::{COMMIT_FILE, STAGE_FILE};
+    use super::{COMMIT_FILE, Chunks, STAGE_FILE, UPLOAD_READ, stdin_overflowed};
+
+    #[test]
+    fn only_an_overflowed_stdin_sends_an_upload_again_in_blocks() {
+        let overflow =
+            anyhow::anyhow!("sandbox command exited 74: ").context("uploading the sandbox agent");
+        assert!(stdin_overflowed(&overflow));
+        assert!(!stdin_overflowed(&anyhow::anyhow!(
+            "sandbox command exited 1: no space"
+        )));
+        assert!(!stdin_overflowed(&anyhow::anyhow!(
+            "OpenShell access returned Unavailable"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_large_upload_is_never_held_whole() {
+        // The agent archive is about 40 MB; the owner's limit on hosted is 64 MiB.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let size = 9 * 1024 * 1024 + 7;
+        std::fs::write(file.path(), vec![7u8; size]).unwrap();
+        let mut chunks = Chunks::open(file.path(), size).await.unwrap();
+        let (mut largest, mut total) = (0, 0);
+        while let Some(chunk) = chunks.next().await.unwrap() {
+            largest = largest.max(chunk.len());
+            total += chunk.len();
+        }
+        assert_eq!(total, size);
+        assert!(largest <= UPLOAD_READ, "held {largest} bytes at once");
+        assert_eq!(
+            chunks.buffer.len(),
+            UPLOAD_READ,
+            "the only copy is one buffer"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_changed_size_is_refused() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), vec![1u8; 3 * UPLOAD_READ]).unwrap();
+        let mut chunks = Chunks::open(file.path(), 4 * UPLOAD_READ).await.unwrap();
+        let ended = loop {
+            match chunks.next().await {
+                Ok(Some(_)) => continue,
+                other => break other,
+            }
+        };
+        assert!(format!("{:#}", ended.unwrap_err()).contains("changed while it was read"));
+    }
     use std::io::{Read, Write};
 
     /// Stages `bytes` as one part with a 4-byte block; returns the acknowledged sizes.
@@ -1441,7 +1489,93 @@ mod scheduling_tests {
 /// How much of a file a streamed upload reads at once.
 const UPLOAD_READ: usize = 64 * 1024;
 
+/// Writes stdin beside `$1` and moves it into place once the command's stdin ended.
+const UPLOAD_SCRIPT: &str =
+    r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
+
+/// Whether the provider ended a command because its unread stdin passed its limit.
+fn stdin_overflowed(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("sandbox command exited 74")
+}
+
+/// A file read a buffer of [`UPLOAD_READ`] bytes at a time, so an upload never holds
+/// more than one buffer of it.
+struct Chunks {
+    file: tokio::fs::File,
+    buffer: Vec<u8>,
+    size: usize,
+    read: usize,
+}
+
+impl Chunks {
+    async fn open(local: &Path, size: usize) -> Result<Self> {
+        Ok(Self {
+            file: tokio::fs::File::open(local).await?,
+            buffer: vec![0u8; UPLOAD_READ],
+            size,
+            read: 0,
+        })
+    }
+
+    /// The next buffer; `None` at the end, which fails when the file changed size.
+    async fn next(&mut self) -> Result<Option<&[u8]>> {
+        use tokio::io::AsyncReadExt;
+        let read = self.file.read(&mut self.buffer).await?;
+        if read == 0 {
+            ensure!(
+                self.read == self.size,
+                "the uploaded file changed while it was read ({} of {} bytes)",
+                self.read,
+                self.size
+            );
+            return Ok(None);
+        }
+        self.read += read;
+        Ok(Some(&self.buffer[..read]))
+    }
+}
+
 impl SandboxAccess {
+    /// Sends `local` as the stdin of `command`, streamed from disk a buffer at a time.
+    async fn upload_streamed(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        local: &Path,
+        size: usize,
+    ) -> Result<()> {
+        let rpc = self.rpc(authority, Some(id));
+        let request = wire::Exec {
+            sandbox: name.into(),
+            command,
+            workdir: "/sandbox".into(),
+            no_login_shell: true,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            workspace_scope: self.rpc.scope(),
+            execution_timeout: Some(wire::Duration {
+                seconds: 300,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        let (stdin, events) = admit(&rpc, request).await?;
+        let mut chunks = Chunks::open(local, size).await?;
+        while let Some(chunk) = chunks.next().await? {
+            let input = wire::Input {
+                payload: Some(wire::input::Payload::Stdin(chunk.to_vec())),
+            };
+            // A closed request ended the command; its exit status says why.
+            if stdin.send(input).await.is_err() {
+                break;
+            }
+        }
+        drop(stdin);
+        drain(events, 4096, None).await?;
+        Ok(())
+    }
+
     /// Streams `local` from disk beside `remote` in acknowledged blocks
     /// (`Staging::file`), one read buffer at a time, and moves the file into place once
     /// every byte of its `size` arrived.
@@ -1454,7 +1588,6 @@ impl SandboxAccess {
         local: &Path,
         size: usize,
     ) -> Result<()> {
-        use tokio::io::AsyncReadExt;
         let rpc = self.rpc(authority, Some(id));
         let request = |target: &str, command: Vec<String>| wire::Exec {
             sandbox: target.into(),
@@ -1470,22 +1603,11 @@ impl SandboxAccess {
             ..Default::default()
         };
         let mut staging = Staging::file(name, remote);
-        let mut file = tokio::fs::File::open(local).await?;
-        let mut buffer = vec![0u8; UPLOAD_READ];
-        let mut sent = 0;
-        loop {
-            let read = file.read(&mut buffer).await?;
-            if read == 0 {
-                break;
-            }
-            staging.write(&rpc, &request, &buffer[..read]).await?;
-            sent += read;
+        let mut chunks = Chunks::open(local, size).await?;
+        while let Some(chunk) = chunks.next().await? {
+            staging.write(&rpc, &request, chunk).await?;
         }
-        ensure!(
-            sent == size,
-            "{} changed while it was uploaded",
-            local.display()
-        );
+        let sent = chunks.read;
         staging.finish(&rpc, &request).await?;
         let (stdin, events) = admit(&rpc, request(name, commit_file_command(remote, sent))).await?;
         drop(stdin);
@@ -2008,9 +2130,11 @@ impl Placement for SandboxAccess {
     }
 
     /// A file of at most one window is sent as one stdin, as the default does. A larger
-    /// one streams from disk block by block, each acknowledged by the target, so the
-    /// provider never ends it for 4 MiB of unread stdin (exit 74, a sandbox that writes
-    /// more slowly than the owner sends) and the owner holds one window of it at most.
+    /// one streams from disk as one stdin, read a buffer at a time, so the owner never
+    /// holds it whole: the 40 MB agent archive read whole, and held again to retry, took
+    /// hosted owners past their 64 MiB limit (1 Dec 2026). When the provider ends that
+    /// command because its unread stdin passed 4 MiB (exit 74, a sandbox that writes more
+    /// slowly than the owner sends), it streams again from disk in acknowledged blocks.
     async fn upload(
         &self,
         authority: &Authority,
@@ -2025,20 +2149,26 @@ impl Placement for SandboxAccess {
         );
         let started = std::time::Instant::now();
         let size = usize::try_from(tokio::fs::metadata(local).await?.len())?;
-        // A file larger than one window streams from disk in acknowledged blocks, so
-        // the owner never holds it whole: the 40 MB agent archive read whole, and held
-        // twice to retry, took the owner past its 64 MiB limit (hosted, 1 Dec 2026).
-        let blocks = size > INLINE_UPLOAD;
-        if blocks {
-            self.upload_in_blocks(authority, name, id, remote, local, size)
-                .await?;
-        } else {
+        let command = ["/bin/sh", "-c", UPLOAD_SCRIPT, "upload", remote].map(str::to_owned);
+        let blocks = if size <= INLINE_UPLOAD {
             let bytes = tokio::fs::read(local).await?;
-            let script = r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
-            let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
             self.exec(authority, name, id, command.to_vec(), bytes)
                 .await?;
-        }
+            false
+        } else {
+            match self
+                .upload_streamed(authority, name, id, command.to_vec(), local, size)
+                .await
+            {
+                Ok(()) => false,
+                Err(error) if stdin_overflowed(&error) => {
+                    self.upload_in_blocks(authority, name, id, remote, local, size)
+                        .await?;
+                    true
+                }
+                Err(error) => return Err(error),
+            }
+        };
         tracing::info!(
             target: "step_timing",
             flow = "upload",
