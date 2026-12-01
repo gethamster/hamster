@@ -146,10 +146,11 @@ other. Who approves and merges the change does not change.
 
 With Start work on, later incidents of an issue join its newest thread until that
 thread's own change is merged; then the next incident opens the issue's next
-thread, since a thread holds one piece of work. If Studio finds source revisions
-in the sample that opened the incident, and they all match merge commits recorded
-before the fix on the same repository and branch, the incident joins the merged
-thread instead. Later failures on the same incident do not update that evidence.
+thread, since a thread holds one piece of work. The incident joins the merged
+thread instead if the sample that opened it wasn't truncated, every error group
+has a source revision, and every revision matches a merge commit recorded before
+the fix on the same repository and branch. Later failures on the same incident do
+not update that evidence.
 The hold lasts at most 24 hours from the merge. After 24 hours, if a new incident
 still matches those revisions, Studio opens the next thread and tells the
 hand-off member. Without Start work, every incident of an issue joins its newest
