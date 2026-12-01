@@ -106,12 +106,12 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       </dl>
       {item.trace_id && <Button className="self-start" size="sm" variant="outline" onClick={() => onInference(signalKey(item), item)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
     </> : <>
-      {!incident && overviewSummary}
+      {(!incident || !item.evidence) && overviewSummary}
       {item.evidence ? ("product" in item.evidence
         ? <ProductIncident evidence={item.evidence} nextAction={nextAction}
           onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
         : <IncidentMetric evidence={item.evidence} project={project} nextAction={nextAction} />) : nextAction}
-      {incident && overviewSummary}
+      {incident && item.evidence && overviewSummary}
       {incident && issueNotice}
       {incident && <IncidentMilestones item={item} status={status} work={work} />}
       <dl className="signal-properties">

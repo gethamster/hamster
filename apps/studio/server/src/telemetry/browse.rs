@@ -285,8 +285,10 @@ pub(crate) async fn work_for(
     let mut work = json!({
         "releases": [],
         "analysis_outcome": link.analysis_outcome,
-        "no_start_reason": link.no_start_reason,
     });
+    if link.thread_id.is_some() || link.no_start_reason.is_some() {
+        work["no_start_reason"] = json!(link.no_start_reason);
+    }
     match shipping_for(state, actor, org, project, incident).await {
         Ok(shipping) => work["shipping"] = shipping,
         Err(error) => {
@@ -1148,6 +1150,18 @@ mod tests {
 
             let conversation = Uuid::new_v4();
             sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id)
+                 VALUES($1,$2,$3,$4,'conversation',$5)",
+            )
+            .bind(conversation)
+            .bind(org)
+            .bind(project)
+            .bind(issue)
+            .bind(reader)
+            .execute(&state.pool)
+            .await?;
+
+            sqlx::query(
                 "INSERT INTO agent_conversations(
                     id,org_id,project_id,thread_id,creator_id,creation_operation
                  ) VALUES($1,$2,$3,$4,$5,'incident-delivery-fixture')",
@@ -1177,6 +1191,27 @@ mod tests {
             let running = work_for(&state, reader, org, project, incident, &evidence).await?;
             assert_eq!(running["work_state"], "running");
             assert!(running["no_start_reason"].is_null(), "a saved refusal no longer asks for action");
+
+            sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+                .bind(issue)
+                .execute(&state.pool)
+                .await?;
+            sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+                .bind(org)
+                .execute(&state.pool)
+                .await?;
+            assert_eq!(
+                crate::signal_discovery::visible_thread(&state, reader, org, Some(issue)).await?,
+                None,
+                "the reader cannot open the linked thread"
+            );
+            let hidden = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert!(hidden.get("thread_id").is_none());
+            assert!(hidden.get("work_state").is_none());
+            assert!(
+                hidden.get("no_start_reason").is_none(),
+                "an older refusal is stale even if the reader cannot see the delivery: {hidden}"
+            );
 
             Ok(())
         })

@@ -306,7 +306,6 @@ pub(crate) async fn incident_link(
         _ => "unknown",
     };
     let thread_id = visible_thread(state, actor, org, thread).await?;
-    let work_state = thread_id.and(work_state);
     let no_start_reason = match no_start.as_deref().filter(|_| work_state.is_none()) {
         Some("capacity") => Some(if handoff_actor == Some(actor) {
             "capacity"
@@ -335,7 +334,7 @@ pub(crate) async fn incident_link(
     };
     Ok(IncidentLink {
         thread_id,
-        work_state,
+        work_state: thread_id.and(work_state),
         analysis_outcome,
         no_start_reason,
     })

@@ -33,6 +33,11 @@ const fleet = {
 // Error logs whose record carries a route: recovery is still counted per exception type, not per route.
 const logsWithRoute = { ...logs, id: "product-logs-route", issue_id: "issue-product-logs-route", service: "queue",
   evidence: { ...logs.evidence, service: "queue", product: { ...logs.evidence.product, route: "GET /jobs" } } };
+const fallback = {
+  id: "fallback", issue_id: "fallback-issue", summary: "Checkout failure",
+  status: "open", service: "checkout", environment: "production",
+};
+const failureSummary = "The payment gateway stopped responding.";
 const incidents = [route, logs, empty, metric, fleet, logsWithRoute];
 // Why Start work started nothing, saved on each incident whose analysis recommended work.
 const noStart = { [route.id]: "no_repository", [logs.id]: "capacity" };
@@ -57,7 +62,13 @@ await page.route(url => url.pathname.startsWith(base), request => {
   }
   const incident = incidents.find(item => path === `/incidents/${item.id}`);
   if (incident) return reply(request, incident);
-  if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
+  if (path.startsWith("/issues/")) {
+    const summary = path === `/issues/${fallback.issue_id}` ? failureSummary : undefined;
+    return reply(request, {
+      issue: {}, finding: { id: "finding", summary },
+      occurrences: [], incidents: [], investigations: [], resolutions: [],
+    });
+  }
   return reply(request, { items: [] });
 });
 
@@ -218,6 +229,21 @@ try {
   assert.equal(await fix.count(), 1, "a recurrence can be running the linked change");
   assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
   assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
+
+  incidents.push(fallback);
+  await page.reload();
+  await page.getByRole("button", { name: "Open Checkout failure", exact: true }).click();
+  const summary = detailPanel.getByText(failureSummary, { exact: true });
+  const openThread = detailPanel.getByRole("link", { name: "Open Thread", exact: true });
+  await summary.waitFor();
+  await openThread.waitFor();
+  const actionNode = await openThread.elementHandle();
+  const summaryLeads = await summary.evaluate((failure, action) => {
+    const position = failure.compareDocumentPosition(action);
+    return Boolean(position & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, actionNode);
+  assert.ok(summaryLeads, "without structured evidence, the failure summary leads the work action");
+  console.log("The fallback failure summary leads before the linked work action.");
 
   assert.deepEqual(errors, []);
   console.log("Verified fix merge appears separately and leaves the incident open.");
