@@ -1,6 +1,7 @@
 //! One scoped provider registry; each capability retains its credential owner.
 mod credentials;
 mod infrastructure;
+mod key_check;
 mod migration;
 mod mutations;
 mod oauth;
