@@ -1733,8 +1733,8 @@ mod tests {
                 );
             }
 
-            // One incident of the issue, with Signals' record, analysed by Chief.
-            let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
+            // One incident of the issue, with Signals' record, waiting for analysis.
+            let opened = async |issue: &str, record: Value| -> anyhow::Result<Job> {
                 let id = Uuid::new_v4();
                 let mut record = record;
                 record["id"] = json!(id.to_string());
@@ -1753,6 +1753,11 @@ mod tests {
                 let mut tx = state.pool.begin().await?;
                 let job = insert_job(&mut tx, &event_job(org, project, event).unwrap()).await?;
                 tx.commit().await?;
+                Ok(job)
+            };
+            // ... analysed by Chief.
+            let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
+                let job = opened(issue, record).await?;
                 let analysis = parse_analysis(
                     r#"{"outcome":"suggested","summary":"Checkout fails","observations":["Orders fail"],"hypotheses":["A recent change"],"evidenceIds":["evidence-1"]}"#,
                 )
@@ -1794,34 +1799,18 @@ mod tests {
                 Ok((scope, opening))
             };
 
-            // An analysis whose first send meets a workspace that is not up yet sends the same
-            // request on its next attempt, so the operation it reserved goes through.
-            let waking = {
-                let id = Uuid::new_v4();
-                let mut record = open.clone();
-                record["id"] = json!(id.to_string());
-                record["project_id"] = json!(project.to_string());
-                record["tenant_id"] = json!("workspace");
-                record["scope"] = json!("product");
-                records.lock().unwrap().insert(id.to_string(), record);
-                let event = SignalEvent {
-                    event_id: Uuid::new_v4(),
-                    tenant_id: "workspace".into(),
-                    project_id: project.to_string(),
-                    event_type: "signal.incident.opened.v1".into(),
-                    occurred_at: Utc::now(),
-                    payload: json!({"incident_id":id,"finding_id":"waking"}),
-                };
-                let mut tx = state.pool.begin().await?;
-                let job = insert_job(&mut tx, &event_job(org, project, event).unwrap()).await?;
-                tx.commit().await?;
-                job.id
-            };
-            let first = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking).await?).await;
-            assert!(first.is_err(), "no workspace answers here: {first:?}");
-            let retry = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking).await?).await;
-            assert!(!matches!(retry, Err(AppError::Conflict(_))), "{retry:?}");
-            assert_eq!(format!("{first:?}"), format!("{retry:?}"));
+            // An analysis whose first send reserved its operation and found the runtime
+            // unreachable: the reservation accepts the replay while the runtime stays unreachable.
+            let waking = opened("waking", open.clone()).await?;
+            let first = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            assert!(matches!(first, Err(AppError::AgentUnreachable)), "{first:?}");
+            let reserved: Option<String> = sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id=$1")
+                .bind(format!("signals-analysis:{}", waking.id))
+                .fetch_optional(&state.pool)
+                .await?;
+            assert_eq!(reserved.as_deref(), Some("rejected"));
+            let retry = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            assert!(matches!(retry, Err(AppError::AgentUnreachable)), "{retry:?}");
 
             // Start work changes code: with no repository selected in Source nothing starts, and
             // the incident records why without telling the member's agents.
