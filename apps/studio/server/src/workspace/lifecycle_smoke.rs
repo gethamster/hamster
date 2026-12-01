@@ -181,6 +181,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "Replaced by “Checkout retries v2”: Folded into v2"
     );
     assert_eq!(read[&record.to_string()]["closed"]["byName"], "Owner");
+    assert!(
+        super::overlap::candidates(&pool, org, project, None)
+            .await?
+            .iter()
+            .all(|candidate| candidate.thread != record)
+    );
     // The replacing thread follows from the closed one, on the thread read too.
     let detail = super::project_thread(&state, other, next).await?;
     assert_eq!(detail["followsFrom"]["id"], json!(record));
@@ -398,9 +404,47 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     run(&state, owner, record, "finish", json!({})).await?;
 
     // A stopped delivery reads Closed (dropped), refuses a join, and reopens for its owner.
+    let stopped_candidate = || async {
+        Ok::<_, AppError>(
+            super::overlap::candidates(&pool, org, project, None)
+                .await?
+                .into_iter()
+                .find(|candidate| candidate.thread == stopped),
+        )
+    };
+    sqlx::query("UPDATE team_work SET ended_by='change_merged' WHERE thread_id=$1")
+        .bind(stopped)
+        .execute(&pool)
+        .await?;
+    run(
+        &state,
+        owner,
+        stopped,
+        "close",
+        json!({"reason":"finished"}),
+    )
+    .await?;
+    assert!(stopped_candidate().await?.is_none());
+    run(
+        &state,
+        owner,
+        stopped,
+        "reopen",
+        json!({"reason":"Continuing the merged work"}),
+    )
+    .await?;
+    let reopened_after_merge = stopped_candidate().await?.map(|candidate| candidate.state);
+    sqlx::query(
+        "UPDATE team_work SET ended_by='stopped',updated_at=clock_timestamp() WHERE thread_id=$1",
+    )
+    .bind(stopped)
+    .execute(&pool)
+    .await?;
+
     let read = statuses(&state, other, org, project).await?;
     assert_eq!(read[&stopped.to_string()]["key"], "closed");
     assert_eq!(read[&stopped.to_string()]["closed"]["reason"], "dropped");
+    assert!(stopped_candidate().await?.is_none());
     assert!(matches!(
         run(&state, other, stopped, "join", json!({})).await,
         Err(AppError::Conflict(_))
@@ -417,7 +461,75 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
         "closed"
     );
+    let reopened = stopped_candidate()
+        .await?
+        .expect("a reopened thread must be an overlap candidate");
+    assert_eq!(reopened.state, "open");
+    assert!(!reopened.finished);
+    let delivery_state: String =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+            .bind(stopped)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(delivery_state, "stopped");
     run(&state, other, stopped, "join", json!({})).await?;
+    let rejoined = stopped_candidate()
+        .await?
+        .expect("a joined reopened thread must remain an overlap candidate");
+    assert_eq!(rejoined.state, "in progress in a local session");
+
+    let merge_follow_up = |branch, head| {
+        sqlx::query(
+            "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state) \
+             VALUES($1,$2,$3,$4,'a',$5,'h',$6,$7,'merged')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(stopped)
+        .bind(repository)
+        .bind(head)
+        .bind(other)
+        .bind(branch)
+        .execute(&pool)
+    };
+    merge_follow_up("other/follow-up", "g").await?;
+    let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
+    assert_eq!(
+        (
+            reopened_after_merge.as_deref(),
+            settled_follow_up.state.as_str(),
+            settled_follow_up.finished,
+        ),
+        (
+            Some("open"),
+            "finished: every change on it is settled",
+            true
+        ),
+    );
+
+    for (actor, action, payload) in [
+        (
+            other,
+            "finish",
+            json!({"reason":"Another follow-up is coming"}),
+        ),
+        (owner, "close", json!({"reason":"dropped"})),
+        (
+            owner,
+            "reopen",
+            json!({"reason":"Continuing the follow-up"}),
+        ),
+    ] {
+        run(&state, actor, stopped, action, payload).await?;
+    }
+    merge_follow_up("other/next-follow-up", "i").await?;
+    assert!(
+        !stopped_candidate()
+            .await?
+            .expect("reopened candidate")
+            .finished,
+        "a more-coming closeout before Reopen must keep a merged follow-up active"
+    );
 
     // Follows from: set by hand, refused for the thread itself.
     assert!(matches!(
@@ -435,6 +547,32 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         super::project_thread(&state, other, stopped).await?["followsFrom"]["id"],
         json!(record)
+    );
+    run(&state, other, stopped, "finish", json!({})).await?;
+    sqlx::query("UPDATE team_work SET updated_at=clock_timestamp() WHERE thread_id=$1")
+        .bind(stopped)
+        .execute(&pool)
+        .await?;
+    assert!(stopped_candidate().await?.is_none());
+    run(
+        &state,
+        owner,
+        stopped,
+        "reopen",
+        json!({"reason":"A follow-up came in"}),
+    )
+    .await?;
+    let resumed = stopped_candidate().await?.expect("reopened candidate");
+    assert_eq!(resumed.sessions, rejoined.sessions);
+
+    run(&state, other, stopped, "finish", json!({})).await?;
+    let finished = stopped_candidate().await?.expect("finished candidate");
+    assert_eq!(
+        (
+            (resumed.state.as_str(), resumed.finished),
+            (finished.state.as_str(), finished.finished),
+        ),
+        (("in progress in a local session", false), ("Done", true))
     );
 
     // Closing a thread whose delivery still runs stops that delivery, as cancellation does.

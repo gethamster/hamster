@@ -20,6 +20,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
+import { EvidenceCheckNotice } from './EvidenceCheckNotice';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
@@ -258,6 +259,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
         {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
+        <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={() => setSection('evidence')} />
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
@@ -272,8 +274,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           {check.output && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
         </div>)}
         </div>
-        <div hidden={section !== 'evidence'} className="[&[hidden]]:hidden">
-        {changeTarget(detail.id) && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} />}
+        <div hidden={section !== 'evidence'} className="grid gap-4 [&[hidden]]:hidden">
+        <EvidenceCheckNotice check={detail.evidenceCheck} />
+        {changeTarget(detail.id) && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} />}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">
         <ChangeReviewFacts change={detail} />

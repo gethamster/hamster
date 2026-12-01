@@ -330,6 +330,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         previous_heads: None,
         merge: None,
         checks: Vec::new(),
+        evidence_check: None,
         files: None,
         diff: None,
     }

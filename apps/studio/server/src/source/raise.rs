@@ -29,7 +29,12 @@ pub(super) struct Raise {
     pub(super) head_sha: String,
     pub(super) title: Option<String>,
     pub(super) description: Option<String>,
+    /// Media already on the thread to show on the change as its evidence, in this raise.
+    pub(super) media: Vec<Uuid>,
 }
+
+/// The most media a raise shows on its change.
+const MEDIA_MAX: usize = 16;
 
 /// The longest title a change keeps, as its commit subject is kept.
 const TITLE_MAX: usize = 200;
@@ -183,6 +188,7 @@ pub(super) async fn raise_as(
         super::changes::our_git::others(state, raise.thread_id, raise.repository_id, &raise.branch)
             .await?;
     let frozen = freeze(state, &binding, &raise, &others, title.as_deref()).await?;
+    evidence_refusal(state, project, &raise, &frozen, description.as_deref()).await?;
     let id = record(
         state,
         actor,
@@ -197,7 +203,60 @@ pub(super) async fn raise_as(
     .await?;
     // The thread's walkthrough is the change's evidence too.
     crate::team_work::screenshot::to_submission(state, actor, id).await;
+    show_evidence(state, actor, id, &raise.media).await?;
     Ok(id)
+}
+
+/// Refuses the one raise the evidence check refuses (`evidence_check::refusal`): screens
+/// changed, and neither this raise, the branch's open change nor its description brings
+/// evidence.
+async fn evidence_refusal(
+    state: &AppState,
+    project: Uuid,
+    raise: &Raise,
+    frozen: &Frozen,
+    description: Option<&str>,
+) -> AppResult<()> {
+    let files = frozen
+        .file_stats
+        .as_ref()
+        .and_then(|stats| stats["files"].as_array().cloned())
+        .unwrap_or_default();
+    let paths: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file["path"].as_str())
+        .collect();
+    let open: Option<(Uuid, Option<String>)> = sqlx::query_as("SELECT id,description FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch=$4 AND state IN ('pending','held','approved') ORDER BY created_at DESC LIMIT 1")
+        .bind(raise.thread_id).bind(project).bind(raise.repository_id).bind(&raise.branch)
+        .fetch_optional(&state.pool).await?;
+    let items = match &open {
+        Some((id, _)) => super::evidence_check::items_on(state, &format!("submission:{id}")).await,
+        None => 0,
+    };
+    // A raise without a description keeps the change's own.
+    let kept = open.and_then(|(_, kept)| kept);
+    let description = description.or(kept.as_deref());
+    super::evidence_check::refusal(&paths, raise.media.len(), items, description)
+}
+
+/// Shows each of `media` on the raised change `id` as `actor`. An item they cannot show is
+/// refused with its reason; the change is already raised, so raising again shows the rest.
+async fn show_evidence(state: &AppState, actor: Uuid, id: Uuid, media: &[Uuid]) -> AppResult<()> {
+    for item in media.iter().take(MEDIA_MAX) {
+        let target = crate::media::Target::new(
+            crate::media::TargetRef::Change(format!("submission:{id}")),
+            crate::media::Source::Upload,
+        );
+        crate::media::attach(state, actor, *item, target)
+            .await
+            .map_err(|error| match error {
+                AppError::NotFound => AppError::Invalid(format!(
+                    "The change was raised, but media {item} is not one you can show on it. Use ids from the thread's media, then raise again."
+                )),
+                other => other,
+            })?;
+    }
+    Ok(())
 }
 
 /// The change this raise already made, when its operation was recorded before.

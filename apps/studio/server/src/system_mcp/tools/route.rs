@@ -1179,6 +1179,7 @@ pub(super) static ROUTES: [Route; 145] = [
             Query::Text("branch", "branch"),
             HEAD,
             Query::Text("title", "title"),
+            Query::List("media", "mediaIds"),
         ],
         body: Body::Optional("body"),
         ..base(

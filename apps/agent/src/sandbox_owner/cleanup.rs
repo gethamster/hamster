@@ -143,6 +143,44 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
     Ok(next)
 }
 
+/// The next target name of a move. A move with its own request identity
+/// (`Promotion::identity`) never runs out of names: past the provider's bound it wraps
+/// back to the lowest number, skipping the names in `taken` (the source and the
+/// workspaces it replaced). Its create identity includes the move's own part, so a
+/// wrapped name replays no earlier move's request. A move without one keeps
+/// [`next_name`] (hosted p2923bad ran out at `-999`, 30 Nov 2026).
+pub(super) fn next_target_name(
+    name: &str,
+    minimum: i64,
+    wraps: bool,
+    taken: &[&str],
+) -> Result<String> {
+    let mut next = match next_name(name, minimum) {
+        Ok(next) => next,
+        Err(error) if !wraps => return Err(error),
+        // The generation can be past the bound by itself: count on from this name.
+        Err(_) => next_name(name, 0).or_else(|_| next_name(&wrapped_base(name, 0), 0))?,
+    };
+    // At most one name per taken one is skipped, and the wrap happens at most once.
+    for _ in 0..=taken.len() + 1 {
+        if !taken.contains(&next.as_str()) {
+            return Ok(next);
+        }
+        next = next_name(&next, 0).or_else(|_| next_name(&wrapped_base(&next, 0), 0))?;
+    }
+    Err(super::backoff::Exhausted(format!("no free sandbox name after {name}")).into())
+}
+
+/// `name` with its number set to `number`, so that `next_name` gives `number + 1`.
+fn wrapped_base(name: &str, number: i64) -> String {
+    match name.rsplit_once('-') {
+        Some((base, suffix)) if base.contains('-') && suffix.parse::<i64>().is_ok() => {
+            format!("{base}-{number}")
+        }
+        _ => format!("{name}-{number}"),
+    }
+}
+
 impl Owner {
     /// Stop the immediate predecessor before allocating its successor. Historical
     /// predecessors are reclaimed separately and cannot delay this transition.
@@ -571,5 +609,40 @@ impl Owner {
             state: "recorded sandbox deletion is still pending",
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// Hosted p2923bad ran out at `tw-5805f6ae9d19-999`, the 19-character bound.
+    #[test]
+    fn a_move_with_its_own_identity_wraps_instead_of_running_out() {
+        let last = "tw-5805f6ae9d19-999";
+        assert!(next_name(last, 0).is_err());
+        assert!(
+            next_target_name(last, 0, false, &[]).is_err(),
+            "older moves"
+        );
+        assert_eq!(
+            next_target_name(last, 0, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-1"
+        );
+        assert_eq!(
+            next_target_name(last, 0, true, &["tw-5805f6ae9d19-1", "tw-5805f6ae9d19-2"]).unwrap(),
+            "tw-5805f6ae9d19-3",
+            "the source and the replaced names are skipped"
+        );
+        // A generation past the bound counts on from the name instead of looping.
+        assert_eq!(
+            next_target_name("tw-5805f6ae9d19-1", 5000, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-2"
+        );
+        assert_eq!(
+            next_target_name("tw-5805f6ae9d19-10", 94, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-94",
+            "within the bound the generation still sets the floor"
+        );
     }
 }

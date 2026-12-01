@@ -4,6 +4,7 @@
 //! are in `super::delivery`.
 pub(super) mod image;
 pub(super) mod lifecycle;
+pub(super) mod ready_watch;
 
 use super::*;
 
@@ -138,8 +139,37 @@ impl Owner {
             match self.image_update_exhausted(&record) {
                 Some(cause) if !self.promotions.contains_key(&key) => {
                     self.give_up_image_update(&key, &record, &cause).await?;
+                    self.replace_unready_source(&key, &record);
                 }
-                _ => return self.promote(work).await,
+                _ => {
+                    // A move that cannot go on would park the workspace with no
+                    // sandbox serving: an image update gives up and restarts in place.
+                    let error = match self.promote(work).await {
+                        Err(error)
+                            if error.downcast_ref::<backoff::Exhausted>().is_some()
+                                && !self.promotions.contains_key(&key) =>
+                        {
+                            error
+                        }
+                        other => return other,
+                    };
+                    let Some(record) = self
+                        .store
+                        .records
+                        .get(&key)
+                        .filter(|record| {
+                            record
+                                .promotion
+                                .as_ref()
+                                .is_some_and(|intent| intent.workspace_image_revision.is_some())
+                        })
+                        .cloned()
+                    else {
+                        return Err(error);
+                    };
+                    self.give_up_image_update(&key, &record, &format!("{error:#}"))
+                        .await?;
+                }
             }
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
@@ -205,8 +235,21 @@ impl Owner {
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
         {
-            let target_name = cleanup::next_name(&record.name, generation)?;
-            let create = self.promotion_create(record, work, true, &target_name, true)?;
+            // The move's own request identity lets its names wrap within the bound.
+            let identity = uuid::Uuid::new_v4().to_string();
+            let target_name =
+                cleanup::next_target_name(&record.name, generation, true, &[record.name.as_str()])?;
+            let create = self.promotion_create_for(
+                record,
+                work,
+                true,
+                &target_name,
+                record
+                    .authority
+                    .clone()
+                    .context("source authority missing")?,
+                Some(&identity),
+            )?;
             self.store.update(&key, |r| Record {
                 promotion: Some(state::Promotion {
                     target_name,
@@ -219,6 +262,9 @@ impl Owner {
                     step_up: false,
                     admission_started: None,
                     refused_targets: Vec::new(),
+                    identity: Some(identity),
+                    refused_creates: 0,
+                    unready_sources: 0,
                     trigger: None,
                     capacity_wait: None,
                 }),
@@ -242,6 +288,25 @@ impl Owner {
             }
         }
         self.create_workspace(work, prior, generation).await
+    }
+
+    /// A source that did not start in `SOURCE_NOT_READY_LIMIT` move attempts in a row
+    /// is not restarted in place again: its losses are counted as enough to replace it
+    /// (`InPlace::Replace`), so this start creates a successor on the installed image
+    /// that restores from its checkpoints (hosted p55f, 1 Dec 2026: the source stayed in
+    /// Error after its provider's repair window expired).
+    fn replace_unready_source(&mut self, key: &str, record: &Record) {
+        let unready = record
+            .promotion
+            .as_ref()
+            .is_some_and(|intent| intent.unready_sources >= image::SOURCE_NOT_READY_LIMIT);
+        if let (true, Some(sandbox)) = (unready, record.sandbox_id.clone()) {
+            self.counted_losses
+                .insert(key.to_owned(), (sandbox, REPLACE_AFTER_LOSSES));
+            self.store
+                .record(json!({"event": "workspace_source_replaced",
+                "subject": key, "sandboxName": record.name}));
+        }
     }
 
     /// Whether a lost workspace's transcripts were copied into Studio before it is
@@ -439,9 +504,11 @@ impl Owner {
             if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_none()) {
                 record.clone()
             } else {
-                let replaced = match &prior {
+                let replaced: Vec<Value> = match &prior {
                     Some(prior) => {
                         self.unforward(&key).await;
+                        // A fresh create copies nothing: the predecessor is never
+                        // deleted when its successor serves (`delete_replaced`).
                         let retired = serde_json::to_value(Record {
                             replaced: vec![],
                             ..prior.clone()
@@ -451,7 +518,15 @@ impl Owner {
                     None => vec![],
                 };
                 let name = match &prior {
-                    Some(prior) => cleanup::next_name(&prior.name, generation)?,
+                    // Each create has its own request identity, so a workspace that
+                    // outlives the name bound wraps instead of running out.
+                    Some(prior) => {
+                        let names: Vec<&str> = replaced
+                            .iter()
+                            .filter_map(|old| old["name"].as_str())
+                            .collect();
+                        cleanup::next_target_name(&prior.name, generation, true, &names)?
+                    }
                     None => format!("tw-{}", compact(project)),
                 };
                 Record {
