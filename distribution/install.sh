@@ -196,6 +196,14 @@ mkdir "$WORK/archive"
 tar -xzf "$ARCHIVE" -C "$WORK/archive"
 [ -f "$WORK/archive/bin/system" ] && [ ! -L "$WORK/archive/bin/system" ] ||
   { echo "install: bootstrap archive does not contain bin/system" >&2; exit 1; }
+chmod 755 "$WORK/archive/bin/system"
+# Check the verified payload, not its signature envelope, with the selected reader.
+# A signed catalog can still name an older CLI that cannot read its schema.
+if ! "$WORK/archive/bin/system" tracks validate "$WORK/tracks.json" >/dev/null 2>&1; then
+  echo "install: The downloaded CLI cannot read the release catalog for $TRACK on $PLATFORM." >&2
+  echo "Ask the Hamster maintainers to publish a compatible CLI and catalog for this platform." >&2
+  exit 1
+fi
 mkdir -p "$PREFIX/bin"
 cp "$WORK/archive/bin/system" "$PREFIX/bin/system"
 chmod 755 "$PREFIX/bin/system"

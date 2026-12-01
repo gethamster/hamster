@@ -579,6 +579,9 @@ class InstallScriptTests(unittest.TestCase):
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
         payload = (b'#!/bin/sh\nif [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
+                   b'if [ "$1 $2" = "tracks validate" ]; then\n'
+                   b'  cp "$3" "$SUPABUILD_TEST_VALIDATED"\n'
+                   b'  exit "${FAKE_SYSTEM_REJECT_CATALOG:-0}"\nfi\n'
                    b'printf "%s\\n" "$*" >> "$0.args"\n')
         archive_root = self.root / "archive"
         (archive_root / "bin").mkdir(parents=True)
@@ -621,6 +624,9 @@ esac
     def run_install(self, *args, system="Linux", machine="x86_64", **extra):
         environment = {
             "SYSTEM_SKIP_INSTALL": "1",
+            # These tests fake the platform and do not start a sandbox or database.
+            "SYSTEM_SKIP_LANDLOCK_CHECK": "1",
+            "SYSTEM_ALLOW_ROOT": "1",
             **extra,
             "PATH": str(self.bin) + os.pathsep + os.defpath,
             "SUPABUILD_TEST_UNAME_S": system,
@@ -628,6 +634,7 @@ esac
             "SUPABUILD_TEST_URLS": str(self.log),
             "SUPABUILD_TEST_CATALOG": str(self.catalog),
             "SUPABUILD_TEST_ARCHIVE": str(self.archive),
+            "SUPABUILD_TEST_VALIDATED": str(self.root / "validated.json"),
             "HOME": str(self.root / "home"),
             "TMPDIR": str(self.root),
         }
@@ -677,6 +684,30 @@ esac
         self.assertIn("installs the system CLI only", result.stdout)
         self.assertFalse((self.root / "home/.local/bin/system.args").exists())
 
+    def test_incompatible_cli_preserves_existing_installation_and_profile(self):
+        prefix = self.root / "prefix"
+        (prefix / "bin").mkdir(parents=True)
+        installed = prefix / "bin/system"
+        installed.write_text("existing CLI")
+        profile = self.root / "home/.zprofile"
+        profile.write_text("# existing profile\n")
+        self.command("docker", f'#!/bin/sh\n: > "{self.root}/docker-called"\nexit 0\n')
+        result = self.run_install("--prefix", str(prefix), "--track", "early-release",
+                                  SYSTEM_SKIP_INSTALL="", SHELL="/bin/zsh", FAKE_SYSTEM_REJECT_CATALOG="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read the release catalog for early-release on linux-amd64", result.stderr)
+        self.assertIn("Ask the Hamster maintainers", result.stderr)
+        self.assertEqual(installed.read_text(), "existing CLI")
+        self.assertEqual(profile.read_text(), "# existing profile\n")
+        self.assertFalse((self.root / "docker-called").exists())
+        self.assertFalse((prefix / "bin/system.args").exists())
+
+    def test_incompatible_cli_is_not_installed_in_cli_only_mode(self):
+        result = self.run_install(FAKE_SYSTEM_REJECT_CATALOG="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "home/.local").exists())
+        self.assertFalse((self.root / "home/.profile").exists())
+
     def test_docker_check_can_be_skipped(self):
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")
         self.assertIn("[2/3] Skipping the Docker check.", result.stdout)
@@ -714,6 +745,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(pin['uri'], self.log.read_text())
         self.assertNotIn('tracks.json.sig', self.log.read_text())
+        self.assertEqual(json.loads((self.root / "validated.json").read_bytes()), value)
 
     def test_invalid_signature_and_incomplete_envelope_are_rejected(self):
         self.command('openssl', '#!/bin/sh\nexit 1\n')
