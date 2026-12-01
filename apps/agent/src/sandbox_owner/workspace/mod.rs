@@ -126,13 +126,21 @@ impl Owner {
     pub(super) async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
-        if self
+        if let Some(record) = self
             .store
             .records
             .get(&key)
-            .is_some_and(|record| record.promotion.is_some())
+            .filter(|record| record.promotion.is_some())
+            .cloned()
         {
-            return self.promote(work).await;
+            // An image update whose copy keeps failing must not take the workspace
+            // down: it is given up and the current sandbox serves on its image below.
+            match self.image_update_exhausted(&record) {
+                Some(cause) if !self.promotions.contains_key(&key) => {
+                    self.give_up_image_update(&key, &record, &cause).await?;
+                }
+                _ => return self.promote(work).await,
+            }
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         // A workspace that starts a generation behind the installed image is replaced
