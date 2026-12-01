@@ -57,7 +57,7 @@ const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.m
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message'];
-/** Model tools beside the cards: the path tools alone. Tool problems are `create feedback/tools`. */
+/** Model tools beside the cards: the path tools alone. Tool problems are `create feedback/hamster` with `about=tool`. */
 const MODEL_TOOLS = [...PATH_TOOLS];
 /** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
  * the tool itself as an action instead. */
