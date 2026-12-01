@@ -634,24 +634,6 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             correlate(Some(&read().await?), "UCAROL"),
             Correlated::NotYours
         );
-        // Typed words that are not "seen" are never sent word for word: the answer step asks for
-        // Chief (`reply` lets the turn go on), and the message stays open.
-        let passed = answer(
-            &state,
-            &bob,
-            &read().await?,
-            Given::Text("send her an update saying hi".into()),
-            "chat:e2",
-        )
-        .await?;
-        assert_eq!(passed, "Reply in this thread and I will pass it to Chief.");
-        assert_eq!(read().await?.state, "open");
-        let sent_back: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
-                .bind(message)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(sent_back, 0);
         // Chief gets the message, its sender and recipients as context, read as the replier.
         let reply_by = |user: &str| Message {
             conversation: "D1".into(),
@@ -4212,6 +4194,418 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             "separate click must still receive 'This was already answered.': {posts_after_other:?}"
         );
 
+        Ok(())
+    })
+    .await
+}
+
+/// Mock model broker serving `/sessions/decision` for Jev message-reply routing tests.
+async fn mock_decision_broker(
+    mode: std::sync::Arc<tokio::sync::Mutex<String>>,
+) -> (
+    String,
+    std::sync::Arc<tokio::sync::Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let requests: std::sync::Arc<tokio::sync::Mutex<Vec<Value>>> =
+        std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let app = axum::Router::new().route(
+        "/sessions/decision",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let captured = captured.clone();
+            let mode = mode.clone();
+            async move {
+                captured.lock().await.push(body);
+                let current = mode.lock().await.clone();
+                match current.as_str() {
+                    "reply" => (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "model": "jev-1.14.0",
+                            "answers": {
+                                "route": {
+                                    "type": "choice",
+                                    "choice": "reply",
+                                    "probabilities": {"reply": 0.92, "chief": 0.08}
+                                }
+                            },
+                            "usage": {"input_tokens": 240, "cost": 0.000011}
+                        })),
+                    ),
+                    "chief" => (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "model": "jev-1.14.0",
+                            "answers": {
+                                "route": {
+                                    "type": "choice",
+                                    "choice": "chief",
+                                    "probabilities": {"reply": 0.07, "chief": 0.93}
+                                }
+                            },
+                            "usage": {"input_tokens": 255, "cost": 0.000012}
+                        })),
+                    ),
+                    _ => (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({"error": {"message": "upstream unavailable"}})),
+                    ),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, requests, handle)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_reply_jev_routing_end_to_end() -> anyhow::Result<()> {
+    let (slack_url, slack_calls, _slack_server) = mock_slack_server().await;
+    let broker_mode = std::sync::Arc::new(tokio::sync::Mutex::new("reply".to_owned()));
+    let (broker_url, broker_calls, _broker_server) =
+        mock_decision_broker(broker_mode.clone()).await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", &broker_url);
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", "test-broker-token");
+    }
+    let result = studio_db::test_util::isolated("chat_message_reply_jev", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (ana, bob) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let send_card = |op: &str, body: &str, ts: &str| {
+            let state = state.clone();
+            let pool = pool.clone();
+            let ana = ana.clone();
+            let bob = bob.clone();
+            let op = op.to_owned();
+            let body = body.to_owned();
+            let ts = ts.to_owned();
+            async move {
+                let sent = worker::run(
+                    &state,
+                    &ana,
+                    "messages.send",
+                    json!({
+                        "operationId": op,
+                        "recipientIds": [bob.actor_id],
+                        "body": body,
+                    }),
+                )
+                .await?;
+                let message_id = Uuid::parse_str(sent["messageId"].as_str().unwrap())?;
+                record(
+                    &state,
+                    &chat_subscription(&bob),
+                    &json!({
+                        "name": "message.updated",
+                        "data": {
+                            "change": "received",
+                            "messageId": message_id,
+                            "from": {"memberId": ana.actor_id, "name": "Ana"},
+                            "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                            "answerWith": {"tool": "update"}
+                        }
+                    })
+                    .to_string(),
+                )
+                .await?;
+                sqlx::query(
+                    "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts=$2 WHERE target_id=$1",
+                )
+                .bind(message_id)
+                .bind(&ts)
+                .execute(&pool)
+                .await?;
+                anyhow::Ok(message_id)
+            }
+        };
+        let slack_reply = |ts: &str, text: &str| Message {
+            conversation: "DUBOB".into(),
+            thread: ts.into(),
+            user: "UBOB".into(),
+            text: text.into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+
+        // 1. Tier-0 "seen" fast path: marks seen, updates Slack card, ZERO Jev/broker calls.
+        let m_seen = send_card("op-seen", "Heads up on deploy.", "10.000100").await?;
+        let out = reply(&state, &install, &slack_reply("10.000100", "thanks"), &bob, "ev-seen")
+            .await?;
+        assert_eq!(out.as_deref(), Some("Marked as seen."));
+        assert_eq!(broker_calls.lock().await.len(), 0, "seen must never call Jev");
+        let recipient_state: String = sqlx::query_scalar(
+            "SELECT state FROM team_message_recipients WHERE message_id=$1 AND recipient_id=$2",
+        )
+        .bind(m_seen)
+        .bind(bob.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(recipient_state, "acknowledged");
+
+        // 2. Normal reply classified as `reply` by Jev: records exact reply on message, settles
+        //    and updates Slack card, returns confirmation, no Chief turn, idempotent on retry.
+        *broker_mode.lock().await = "reply".to_owned();
+        let m_reply = send_card("op-reply", "Why did we pick those prices?", "20.000100").await?;
+        let reply_text =
+            "i didn't make the decision for those prices — all i'm doing is surfacing them";
+        let out = reply(
+            &state,
+            &install,
+            &slack_reply("20.000100", reply_text),
+            &bob,
+            "ev-reply",
+        )
+        .await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        assert_eq!(broker_calls.lock().await.len(), 1);
+        let fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": m_reply})).await?;
+        let replies = fetched["replies"].as_array().expect("replies array");
+        assert_eq!(replies.len(), 1, "{fetched}");
+        assert_eq!(replies[0]["from"]["memberId"], bob.actor_id.to_string());
+        assert_eq!(replies[0]["body"], reply_text);
+        let (decision_kind, decision_outcome, should_engage, excerpt): (
+            String,
+            String,
+            bool,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT kind, outcome, should_engage, excerpt FROM chat_decisions WHERE last_event_id='ev-reply'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(decision_kind, "message_reply");
+        assert_eq!(decision_outcome, "decided");
+        assert!(!should_engage);
+        assert!(excerpt.is_none(), "private DM body must not be stored in excerpt");
+        let updates: Vec<String> = slack_calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            updates.iter().any(|b| b.contains("20.000100") && b.contains("Replied")),
+            "expected Slack card chat.update with Replied: {updates:?}"
+        );
+        // Retry with the same event_id does not re-call Jev or say "This was already answered."
+        let retry_out = reply(
+            &state,
+            &install,
+            &slack_reply("20.000100", reply_text),
+            &bob,
+            "ev-reply",
+        )
+        .await?;
+        assert_eq!(retry_out.as_deref(), Some("Sent your reply to Ana."));
+        assert_eq!(broker_calls.lock().await.len(), 1);
+
+        // 3. Instruction classified as `chief` by Jev: reply() returns None (hands off to Chief)
+        //    and message_context() supplies the parent message context.
+        *broker_mode.lock().await = "chief".to_owned();
+        let m_chief = send_card("op-chief", "Where did those prices come from?", "30.000100").await?;
+        let chief_msg = slack_reply("30.000100", "check where these came from");
+        let out = reply(&state, &install, &chief_msg, &bob, "ev-chief").await?;
+        assert!(out.is_none(), "chief-classified reply must hand off to Chief");
+        assert_eq!(broker_calls.lock().await.len(), 2);
+        let ctx = message_context(&state, &install, &chief_msg, &bob)
+            .await?
+            .expect("Chief receives message context");
+        assert!(ctx.contains(&m_chief.to_string()), "{ctx}");
+        let chief_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_chief)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(chief_replies, 0, "chief route must not auto-send direct reply");
+        // Retry of ev-chief reuses cached chat_decisions row without a second Jev call.
+        assert!(reply(&state, &install, &chief_msg, &bob, "ev-chief").await?.is_none());
+        assert_eq!(broker_calls.lock().await.len(), 2);
+
+        // 4a. Jev broker error -> safe fallback to direct `reply`.
+        *broker_mode.lock().await = "error".to_owned();
+        let m_err = send_card("op-err", "Are we shipping today?", "40.000100").await?;
+        let out = reply(
+            &state,
+            &install,
+            &slack_reply("40.000100", "Yes, shipping after lunch."),
+            &bob,
+            "ev-err",
+        )
+        .await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        let err_fetched = worker::run(&state, &ana, "messages.get", json!({"messageId": m_err})).await?;
+        let err_replies = err_fetched["replies"].as_array().expect("err replies");
+        assert_eq!(err_replies.len(), 1, "{err_fetched}");
+        assert_eq!(err_replies[0]["body"], "Yes, shipping after lunch.");
+        let (err_outcome, err_fallback): (String, String) = sqlx::query_as(
+            "SELECT outcome, detail->>'fallback' FROM chat_decisions WHERE last_event_id='ev-err'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(err_outcome, "failed");
+        assert_eq!(err_fallback, "error");
+
+        // 4b. Jev unconfigured (no broker authority) -> safe fallback to direct `reply`.
+        unsafe { std::env::remove_var("STUDIO_VERTEX_BROKER_AUTHORITY") };
+        let m_unconf = send_card("op-unconf", "Can you take a look?", "50.000100").await?;
+        let out = reply(
+            &state,
+            &install,
+            &slack_reply("50.000100", "Looking now."),
+            &bob,
+            "ev-unconf",
+        )
+        .await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        let unconf_fetched =
+            worker::run(&state, &ana, "messages.get", json!({"messageId": m_unconf})).await?;
+        let unconf_replies = unconf_fetched["replies"].as_array().expect("unconf replies");
+        assert_eq!(unconf_replies.len(), 1, "{unconf_fetched}");
+        assert_eq!(unconf_replies[0]["body"], "Looking now.");
+        let (unconf_outcome, unconf_fallback): (String, String) = sqlx::query_as(
+            "SELECT outcome, detail->>'fallback' FROM chat_decisions WHERE last_event_id='ev-unconf'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(unconf_outcome, "failed");
+        assert_eq!(unconf_fallback, "unconfigured");
+
+        Ok(())
+    })
+    .await;
+    unsafe {
+        std::env::remove_var("STUDIO_VERTEX_BROKER_URL");
+        std::env::remove_var("STUDIO_VERTEX_BROKER_AUTHORITY");
+    }
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Result<()> {
+    let (slack_url, _slack_calls, _slack_server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::remove_var("STUDIO_VERTEX_BROKER_URL");
+        std::env::remove_var("STUDIO_VERTEX_BROKER_AUTHORITY");
+    }
+    studio_db::test_util::isolated("chat_message_reply_burst_retry", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (ana, bob) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let mut ids = Vec::new();
+        for (op, body) in [
+            ("op-burst-1", "First burst note."),
+            ("op-burst-2", "Second burst question?"),
+        ] {
+            let sent = worker::run(
+                &state,
+                &ana,
+                "messages.send",
+                json!({
+                    "operationId": op,
+                    "recipientIds": [bob.actor_id],
+                    "body": body,
+                }),
+            )
+            .await?;
+            let message_id = Uuid::parse_str(sent["messageId"].as_str().unwrap())?;
+            record(
+                &state,
+                &chat_subscription(&bob),
+                &json!({
+                    "name": "message.updated",
+                    "data": {
+                        "change": "received",
+                        "messageId": message_id,
+                        "from": {"memberId": ana.actor_id, "name": "Ana"},
+                        "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                        "answerWith": {"tool": "update"}
+                    }
+                })
+                .to_string(),
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='60.000100' WHERE target_id=$1",
+            )
+            .bind(message_id)
+            .execute(&pool)
+            .await?;
+            ids.push(message_id);
+        }
+        let (m_burst_old, m_burst_new) = (ids[0], ids[1]);
+        sqlx::query("UPDATE team_messages SET created_at=now()-interval '30 seconds' WHERE id=$1")
+            .bind(m_burst_old)
+            .execute(&pool)
+            .await?;
+        let slack_reply = Message {
+            conversation: "DUBOB".into(),
+            thread: "60.000100".into(),
+            user: "UBOB".into(),
+            text: "On it now.".into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+        let out = reply(&state, &install, &slack_reply, &bob, "ev-burst").await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        let new_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_burst_new)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(new_replies, 1);
+        // Simulate older row having stayed open on a transient error before worker retry.
+        sqlx::query("UPDATE chat_prompts SET state='open' WHERE target_id=$1")
+            .bind(m_burst_old)
+            .execute(&pool)
+            .await?;
+        let retry_burst = reply(&state, &install, &slack_reply, &bob, "ev-burst").await?;
+        assert_eq!(retry_burst.as_deref(), Some("Sent your reply to Ana."));
+        let old_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_burst_old)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            old_replies, 0,
+            "retry must not send a duplicate reply to older burst message"
+        );
         Ok(())
     })
     .await
