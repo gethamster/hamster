@@ -56,6 +56,17 @@ await page.route(url => url.pathname.startsWith(base), request => {
 
 try {
   await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
+  const routeRow = page.getByRole("button", { name: "Open checkout: POST /orders/{id}", exact: true });
+  await routeRow.waitFor();
+  assert.equal(await routeRow.locator("strong").innerText(), "POST /orders/{id}");
+  assert.equal(await routeRow.getByText("checkout · production", { exact: true }).isVisible(), true);
+  for (const [service, target] of [["worker", "TimeoutError"], ["queue", "GET /jobs"]]) {
+    const title = `${service}: ${target}`;
+    const row = page.getByRole("button", { name: `Open ${title}`, exact: true });
+    assert.equal(await row.locator("strong").innerText(), target);
+    assert.equal(await row.getAttribute("title"), title);
+    assert.equal(await row.getByText(`${service} · production`, { exact: true }).isVisible(), true);
+  }
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
   const evidence = detailPanel.getByRole("region", { name: "Error evidence" });
   await evidence.getByText("4 of 40 requests failed (10%), at or above 5%", { exact: true }).waitFor();
