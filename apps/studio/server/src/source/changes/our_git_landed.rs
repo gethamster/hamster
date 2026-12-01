@@ -18,6 +18,44 @@ pub(in crate::source) async fn record(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
 ) -> AppResult<bool> {
+    record_with(tx, id, serde_json::Value::Null).await
+}
+
+/// The change that already carried the content of the open submission `id`, when one merged
+/// before it: the latest other merged change of its repository.
+pub(super) async fn carrier(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT c.id FROM source_submissions s JOIN source_submissions c ON c.repository_id=s.repository_id AND c.id<>s.id AND c.state='merged' WHERE s.id=$1 ORDER BY c.updated_at DESC LIMIT 1")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?)
+}
+
+/// Record the open submission `id` merged with nothing left to merge: bringing it up to date
+/// left an empty diff against its base, so its content reached the base through another
+/// change. The entry on its thread carries a note that names that change.
+pub(super) async fn record_emptied(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+) -> AppResult<bool> {
+    let note = match carrier(tx, id).await? {
+        Some(other) => format!(
+            "Nothing left to merge: the base branch already holds this change's content, carried by submission:{other}."
+        ),
+        None => {
+            "Nothing left to merge: the base branch already holds this change's content.".into()
+        }
+    };
+    record_with(tx, id, serde_json::json!({"note": note})).await
+}
+
+async fn record_with(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    extra: serde_json::Value,
+) -> AppResult<bool> {
     let row: Option<(Uuid, Uuid, bool, Option<Uuid>)> = sqlx::query_as("UPDATE source_submissions SET state='merged',file_stats=file_stats-'conflicts',updated_at=now() WHERE id=$1 AND state IN ('pending','held','approved') RETURNING project_id,thread_id,source_branch IS NOT NULL,approved_by")
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -25,7 +63,7 @@ pub(in crate::source) async fn record(
     let Some((project, thread, raised, approver)) = row else {
         return Ok(false);
     };
-    crate::thread_conversation::record_change(tx, id, "merged", approver).await?;
+    crate::thread_conversation::record_change_with(tx, id, "merged", approver, extra).await?;
     if !raised {
         crate::team_work::end_merged_in_tx(
             tx,

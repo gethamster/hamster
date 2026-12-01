@@ -338,3 +338,66 @@ async fn decided_during_push(pool: sqlx::PgPool) -> anyhow::Result<()> {
     fixture.server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_change_emptied_by_its_bring_up_closes_itself() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_emptied", emptied_by_bring_up).await
+}
+
+/// A thread's change whose content reached main through another change: bringing it up to
+/// date leaves an empty diff, so it is recorded merged, with a note naming the change that
+/// carried it, instead of coming back for approval.
+async fn emptied_by_bring_up(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("same.md").await?;
+    let submitted = fixture.submit(thread, &head, "pending").await?;
+    // The same content lands on main through another change.
+    let (other, other_head) = fixture.thread("same.md").await?;
+    let carrier = fixture.submit(other, &other_head, "merged").await?;
+    git(
+        &fixture.repo,
+        &["merge", "--quiet", "--ff-only", &other_head],
+    )?;
+    let base = git(&fixture.repo, &["rev-parse", "main"])?;
+    let branch = format!("threads/{thread}");
+    git(&fixture.repo, &["checkout", "-q", &branch])?;
+    let subject = format!("Merge main into threads/{thread}");
+    git(&fixture.repo, &["merge", "--quiet", "-m", &subject, "main"])?;
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    let merged = fixture.head(thread)?;
+    let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+    let checkout = Checkout::fetch(&fixture.remote, "main", &branch)
+        .await
+        .map_err(|e| anyhow::anyhow!("fetch: {e}"))?;
+    let binding = crate::source::submissions::recorded_repository(
+        &fixture.state,
+        fixture.org,
+        fixture.project,
+        thread,
+        Some(fixture.repository),
+    )
+    .await?;
+    let pushed = reconcile::record_pushed(
+        &fixture.state,
+        (fixture.project, thread, fixture.repository),
+        &checkout,
+        &binding,
+        (&base, &head),
+        (&merged, &tree),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("record: {e}"))?;
+    assert_eq!(pushed, Pushed::Emptied(head.clone()));
+    assert_eq!(fixture.row(submitted).await?.0, "merged");
+    let note: Option<String> = sqlx::query_scalar("SELECT data->>'note' FROM thread_activity WHERE subject_kind='change' AND subject_id=$1 AND data->>'state'='merged'")
+        .bind(format!("submission:{submitted}"))
+        .fetch_optional(&pool)
+        .await?;
+    assert!(
+        note.is_some_and(|note| note.contains(&format!("submission:{carrier}"))),
+        "the note names the change that carried it"
+    );
+    fixture.server.abort();
+    Ok(())
+}

@@ -676,20 +676,27 @@ impl Latest {
 
     /// Freeze this submission again at a new base, head and tree. An approval stays only
     /// when the thread's own head is the one that was approved.
+    ///
+    /// When the new tree is the base's own, nothing is left to merge: the change is recorded
+    /// merged instead, and the result is true.
     async fn freeze(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         thread_head: &str,
-        base: &str,
+        (base, base_tree): (&str, Option<&str>),
         head: &str,
         tree: &str,
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         let approved = self.state == "held" && self.approved && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
         sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
             .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
             .execute(&mut **tx).await?;
-        Ok(())
+        if base_tree == Some(tree) {
+            super::our_git_landed::record_emptied(tx, self.id).await?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -770,6 +777,11 @@ async fn bring_up_to_date_in(
     {
         Pushed::Decided => return Ok(Brought::only(Merge::Current)),
         Pushed::Frozen(old) => Some(old),
+        Pushed::Emptied(old) => {
+            // Nothing is left to review, so nothing is kept or announced.
+            super::patch::replaced(state, repository, &old).await;
+            return Ok(Brought::only(outcome));
+        }
         Pushed::Unsubmitted => None,
     };
     // The merge commit's review is kept whether or not it was submitted, so its first open
@@ -930,8 +942,14 @@ pub(super) async fn record_pushed(
             Ok(Pushed::Decided)
         }
         Some(now) if now.follows(checkout, head).await => {
-            now.freeze(&mut tx, head, base, commit, tree).await?;
+            let base_tree = tree_of(checkout, base).await;
+            let emptied = now
+                .freeze(&mut tx, head, (base, base_tree.as_deref()), commit, tree)
+                .await?;
             tx.commit().await?;
+            if emptied {
+                return Ok(Pushed::Emptied(now.head.clone()));
+            }
             Ok(Pushed::Frozen(now.head.clone()))
         }
         _ => {
@@ -948,8 +966,19 @@ pub(super) enum Pushed {
     Decided,
     /// The submission was frozen at the merge; it named this head before.
     Frozen(String),
+    /// The merge left nothing to merge: the submission was recorded merged; it named this
+    /// head before.
+    Emptied(String),
     /// No open submission follows the thread.
     Unsubmitted,
+}
+
+/// The tree of a commit, when the checkout can read it.
+async fn tree_of(checkout: &Checkout, commit: &str) -> Option<String> {
+    checkout
+        .run(&["rev-parse", &format!("{commit}^{{tree}}")], None, None)
+        .await
+        .ok()
 }
 
 /// Keep the review of a thread just brought to `head` on `base`, from the checkout that holds
@@ -1004,8 +1033,15 @@ async fn resolved(
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
-    latest.freeze(&mut tx, head, base, head, &tree).await?;
+    let base_tree = tree_of(checkout, base).await;
+    let emptied = latest
+        .freeze(&mut tx, head, (base, base_tree.as_deref()), head, &tree)
+        .await?;
     tx.commit().await?;
+    if emptied {
+        super::patch::replaced(state, repository, &latest.head).await;
+        return Ok(());
+    }
     keep_review(state, binding, checkout, (base, head), &tree).await;
     if latest.head != head {
         super::patch::replaced(state, repository, &latest.head).await;
