@@ -21,6 +21,13 @@ from pathlib import Path
 GATEWAY_PORT = 17422
 ACCESS_PORT = 17423
 OWNER_PORT = 17424
+KNOWLEDGE_BUCKET = "knowledge"
+# The bounded model policy the developer stack gives Studio (packages/system/src/dev/stack.rs).
+LOCAL_MODEL_POLICY = json.dumps({
+    "max_calls": 100, "max_input_bytes": 67_108_864, "max_output_bytes": 8_388_608,
+    "max_output_tokens": 16_384, "duration_seconds": 3600,
+    "aggregate": {"max_calls": 1000, "max_input_bytes": 536_870_912,
+                  "max_output_bytes": 134_217_728, "window_seconds": 3600}}, separators=(",", ":"))
 PLATFORMS = {"darwin-arm64": {"os": "darwin", "architecture": "arm64"},
              "linux-x86_64": {"os": "linux", "architecture": "x86_64"}}
 # Docker's CLI lives in /usr/bin with Docker Engine, and under /usr/local/bin or
@@ -80,6 +87,10 @@ def compose(catalog, platform="darwin-arm64"):
     studio = services["studio"]["environment"]
     studio["STUDIO_SANDBOX_ACCESS_URL"] = "http://127.0.0.1:{port:sandbox-access/http}"
     studio["STUDIO_SANDBOX_ACCESS_TENANT"] = "local"
+    if platform.startswith("linux"):
+        # Chief's calls on a member's or the instance's own provider are admitted against
+        # a bounded per-conversation policy; without one Studio refuses every model call.
+        studio.setdefault("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
     ports = ["--gateway-port", "{port:openshell-gateway/http}", "--access-port", "{port:sandbox-access/http}",
              "--studio-port", "{port:studio/http}", "--state", "{state}"]
     helper = {"artifact": "system-helper", "executable": "bin/system",
@@ -97,6 +108,7 @@ def compose(catalog, platform="darwin-arm64"):
     result["initialise"] = initialise
     if platform.startswith("linux"):
         add_owner(result, sandbox)
+        add_knowledge_store(result)
     result["readiness"]["openshell-gateway"] = {"tcpPort": "http"}
     result["readiness"]["sandbox-access"] = {"http": "http://127.0.0.1:{port:sandbox-access/http}/ready"}
     order = [name for name in result["order"] if name not in ("openshell-gateway", "sandbox-access")]
@@ -141,6 +153,34 @@ def add_owner(result, sandbox):
     order = [name for name in result["order"] if name != "sandbox-owner"]
     order.insert(order.index("studio") + 1, "sandbox-owner")
     result["order"] = order
+
+
+def add_knowledge_store(result):
+    """Studio keeps knowledge files in the installation's RustFS, in a versioned bucket.
+
+    Chief's knowledge, memory and vocabulary calls fail without it. Publication reads
+    exact object versions, so the bucket is created with versioning on each start
+    (both steps are idempotent), using the bundled MinIO client as the Our Git bucket does.
+    """
+    services = result["profile"]["services"]
+    rustfs = services["rustfs"]["environment"]
+    require("minio-client" in result["profile"]["artifacts"], "the knowledge bucket needs the minio-client artifact")
+    services["studio"]["environment"].update({
+        "SYSTEM_KNOWLEDGE_S3_ENDPOINT": "http://127.0.0.1:{port:rustfs/http}",
+        "SYSTEM_KNOWLEDGE_S3_BUCKET": KNOWLEDGE_BUCKET,
+        "SYSTEM_KNOWLEDGE_S3_ACCESS_KEY": rustfs["RUSTFS_ACCESS_KEY"],
+        "SYSTEM_KNOWLEDGE_S3_SECRET_KEY": rustfs["RUSTFS_SECRET_KEY"],
+    })
+    client = {"artifact": "minio-client", "executable": "bin/mc", "service": "studio",
+              "environment": {"MC_HOST_LOCAL": "http://" + rustfs["RUSTFS_ACCESS_KEY"] + ":" + rustfs["RUSTFS_SECRET_KEY"]
+                              + "@127.0.0.1:{port:rustfs/http}"},
+              # No step writes this marker, so both run on every start.
+              "unlessExists": "data/knowledge-bucket-checked"}
+    steps = [item for item in result["initialise"]
+             if not (item.get("artifact") == "minio-client" and "LOCAL/" + KNOWLEDGE_BUCKET in item.get("arguments", []))]
+    steps.append({**client, "arguments": ["--config-dir", "{state}/config/mc", "mb", "--ignore-existing", "LOCAL/" + KNOWLEDGE_BUCKET]})
+    steps.append({**client, "arguments": ["--config-dir", "{state}/config/mc", "version", "enable", "LOCAL/" + KNOWLEDGE_BUCKET]})
+    result["initialise"] = steps
 
 
 def main():
