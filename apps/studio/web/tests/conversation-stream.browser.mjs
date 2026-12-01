@@ -353,7 +353,7 @@ try {
   await page.clock.fastForward(16001);
   await settle();
   await assertOwnMark(true, 'A healthy open quiet stream is not a disconnected stream.');
-  assert.equal(await page.getByText('Reconnecting to Studio…', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('Reconnecting to Hamster…', { exact: true }).count(), 0);
   outage.streams.at(-1).write('\n\n');
   await consumed(outage, event('reasoning.appended', 'outage-turn', { reasoningDelta: 'Still working' }));
   outage.hold.stream = true;
@@ -362,7 +362,7 @@ try {
   outage.streams.at(-1).end();
   await waitFor(() => outage.contacts.snapshot > snapshotsBeforeOutage);
   await page.clock.fastForward(16001);
-  await page.getByText('Reconnecting to Studio…', { exact: true }).waitFor();
+  await page.getByText('Reconnecting to Hamster…', { exact: true }).waitFor();
   await assertOwnMark(false, 'No mark promises work after all successful contact is stale.');
   outage.events = [
     event('turn.started', 'outage-turn'),
@@ -499,7 +499,7 @@ try {
     }
     await appearance('light');
   }
-  const stopped = 'Studio stopped checking for Chief’s reply.';
+  const stopped = 'Hamster stopped checking for Chief’s reply.';
   const checkAgain = page.getByRole('button', { name: 'Check again', exact: true });
   const sendEnabled = async message => {
     await input.fill('A second message');
@@ -512,7 +512,7 @@ try {
   // says so in place, beside "Check again", with no toast; Send is released; "Check again" runs the
   // focus recovery, whose good read clears the line.
   {
-    const failure = 'Studio hit an unexpected error (500). Refresh the page.';
+    const failure = 'Hamster hit an unexpected error (500). Refresh the page.';
     const fixture = await freshOwnScenario();
     await page.route(url => new URL(url).pathname === '/api/v1/conversations/old/messages', async route => {
       const { operationId } = route.request().postDataJSON();
@@ -623,7 +623,7 @@ try {
   // A failed conversation-list read with nothing on screen shows its reason in place of the empty
   // state; Send stays available (with no conversation it starts a new one).
   {
-    const failure = 'Studio hit an unexpected error (500). Refresh the page.';
+    const failure = 'Hamster hit an unexpected error (500). Refresh the page.';
     await page.route(url => new URL(url).pathname === '/api/v1/conversations', route => route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { error: failure } }) : route.fallback());
     await freshOwnScenario();
     await conversationAlert(failure).waitFor();
@@ -666,7 +666,7 @@ try {
     const contacts = { ...stalledFixture.contacts };
     await page.clock.fastForward(16001);
     await settle();
-    assert.equal(await page.getByText('Reconnecting to Studio…', { exact: true }).count(), 0, 'The given-up wait does not say it is reconnecting');
+    assert.equal(await page.getByText('Reconnecting to Hamster…', { exact: true }).count(), 0, 'The given-up wait does not say it is reconnecting');
     assert.deepEqual(stalledFixture.contacts, contacts, 'Nothing reads after the give-up until the person asks');
     stalledFixture.status.stream = 0;
     await checkAgain.click();

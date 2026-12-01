@@ -49,7 +49,7 @@ pub async fn admit(
                 claims
                     .name
                     .as_deref()
-                    .unwrap_or("Studio member")
+                    .unwrap_or(concat!(studio_core::product_name!(), " member"))
                     .chars()
                     .take(200)
                     .collect::<String>(),

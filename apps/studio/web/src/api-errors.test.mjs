@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NetworkError, failedReadOutcome, isAccessRefusal, isTransientError } from "./api-errors.mjs";
+import { PRODUCT_NAME } from "./product-name.mjs";
 
 test("only a dropped network or a gateway timeout counts as transient", () => {
   const status = (value) => Object.assign(new Error("x"), { status: value });
@@ -34,9 +35,9 @@ test("a failed read shows a refusal in place, stays quiet only when automatic ov
 
 test("userMessage keeps written messages and hides engine errors", async () => {
   const { userMessage } = await import("./api-errors.mjs");
-  assert.equal(userMessage(new NetworkError()), "You’re offline or Hamster can’t be reached. Check your connection, then try again.");
+  assert.equal(userMessage(new NetworkError()), `You’re offline or ${PRODUCT_NAME} can’t be reached. Check your connection, then try again.`);
   assert.equal(userMessage(new Error("Choose a project.")), "Choose a project.");
   assert.equal(userMessage(new SyntaxError("Unexpected token <"), "Try later."), "Try later.");
-  assert.equal(userMessage(new TypeError("x")), "Hamster couldn’t finish that. Refresh the page.");
+  assert.equal(userMessage(new TypeError("x")), `${PRODUCT_NAME} couldn’t finish that. Refresh the page.`);
   assert.equal(userMessage("text", "Fallback."), "Fallback.");
 });

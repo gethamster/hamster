@@ -71,7 +71,7 @@ try {
       ? route.fulfill({ json: session })
       : status === 'network' ? route.abort('connectionrefused') : route.fulfill({ status, json: {} }));
     try {
-      await page.getByText('Reconnecting…', { exact: true }).waitFor({ state: 'attached' });
+      await page.getByText('Reconnecting to Hamster…', { exact: true }).waitFor({ state: 'attached' });
       assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).count(), 0);
       recovering = true;
       await page.clock.runFor(1100);
@@ -302,9 +302,9 @@ try {
   const sessionRefused = response => new URL(response.url()).pathname === '/auth/session'
     && response.status() === 401;
   for (const [hash, title] of [
-    [`#invite=${linkInvitation}`, 'You’re invited to Studio'],
+    [`#invite=${linkInvitation}`, 'You’re invited to Hamster'],
     ['#reset=invited:fixture-link', 'Reset password'],
-    ['#join=user-12:MAILED7', 'Join Studio'],
+    ['#join=user-12:MAILED7', 'Join Hamster'],
     ['?mfa=fixture-flow', 'Verify your sign-in'],
   ]) {
     ended = false;

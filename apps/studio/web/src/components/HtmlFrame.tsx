@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { leftItsPage, pageHeight, START_HEIGHT } from "../html-frame.mjs";
 import { cn } from "cn";
+import { PRODUCT_NAME } from "../product-name.mjs";
 
 /** Studio's theme now: the page follows it through `?theme=` (browsers do not pass it into the frame's
  * `prefers-color-scheme`). */
@@ -73,7 +74,7 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
         if (leftItsPage(loads.current)) setStopped(true);
       }} />}
     {stopped && <p className="m-0 p-3 text-sm text-muted-foreground" role="status">
-      “{title}” tried to open another address, so Studio stopped it.{" "}
+      “{title}” tried to open another address, so {PRODUCT_NAME} stopped it.{" "}
       <a className="underline" href={src} target="_blank" rel="noopener noreferrer">Open in full</a>
     </p>}
   </div>;

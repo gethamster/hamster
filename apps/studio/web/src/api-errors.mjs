@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "./product-name.mjs";
 
-/** fetch() rejected: the network dropped or the server was unreachable. It is not an ApiError,
+/** fetch() rejected: the network dropped or Studio was unreachable. It is not an ApiError,
  * because the outcome of a mutation is unknown and pending operations must keep their identity. */
 export class NetworkError extends Error {
   constructor(options) { super(`You’re offline or ${PRODUCT_NAME} can’t be reached. Check your connection, then try again.`, options); this.name = "NetworkError"; }

@@ -19,10 +19,11 @@ import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mj
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
-const defaultPasskeyName = 'Studio passkey';
+const defaultPasskeyName = `${PRODUCT_NAME} passkey`;
 /** Reads a factor's `{ configured }` status, such as the password or the authenticator. */
 const loadConfigured = (path: string) => request<{ configured: boolean }>(path).then(value => {
   if (typeof value.configured !== 'boolean') throw new Error('Security settings are unavailable.');
