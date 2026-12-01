@@ -3,6 +3,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import "@/components/reorderable-panels.css";
 import "@/components/resize-handle.css";
 import { ChangeReviewActions, ChangeReviewHeader } from "@/ChangeReviewHeader";
+import { EvidenceCheckNotice } from "@/EvidenceCheckNotice";
 import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
 import { RevisionArtifact } from "@/RevisionArtifact";
@@ -218,9 +219,11 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   },
   /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
   "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
-  /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
+  /** The head of a change review in Releases, as it stands: awaiting approval (with what its evidence check says),
+   * approved and waiting for its merge, or merged. */
   "change-review": data => <ReleaseDetail label="Change review">
     <ChangeReviewHeader change={data as ReleaseChange} />
+    <EvidenceCheckNotice check={(data as ReleaseChange).evidenceCheck} />
     <ChangeReviewActions change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} />
   </ReleaseDetail>,
   /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
