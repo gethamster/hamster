@@ -220,6 +220,7 @@ impl Owner {
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 }),
                 ..r
             })?;

@@ -31,6 +31,8 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
     unschedulable: Mutex<bool>,
+    /// Sandboxes, by name, whose start waits for a node no cluster has yet.
+    unschedulable_starts: Mutex<std::collections::HashSet<String>>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -482,6 +484,9 @@ impl Placement for Scripted {
             }
         }
         self.log(format!("start {name}"));
+        if self.unschedulable_starts.lock().unwrap().contains(name) {
+            return Err(backoff::no_capacity("OpenShell readiness wait returned"));
+        }
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
             gate.notified().await;
@@ -3845,6 +3850,7 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -3938,6 +3944,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
                 record
             })
@@ -3992,6 +3999,7 @@ async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_req
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4071,6 +4079,7 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4141,6 +4150,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4238,6 +4248,7 @@ async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on(
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4361,6 +4372,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4401,6 +4413,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4898,6 +4911,81 @@ async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0]["generation"], 4);
     assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
+
+/// Hosted, 1 Dec 2026: an owner that ran out of memory restarted while its
+/// environments were starting, and reported each lost ("starting with no boot in
+/// progress"), rebooting every workspace at every restart. A generation whose agent
+/// already serves its recorded binding is adopted and reported ready instead; one
+/// serving another binding is still reported lost.
+#[tokio::test]
+async fn a_restarted_owner_adopts_a_boot_its_agent_already_serves() {
+    for adopted in [true, false] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("ready", 200), lifecycle("lost", 200)],
+        )
+        .await;
+        let agent = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&agent)
+            .await;
+        let principal: system_identity::Principal =
+            serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
+                .unwrap();
+        h.owner
+            .store
+            .update(THREAD, |r| Record {
+                port: agent.address().port(),
+                generation: Some(4),
+                binding_id: Some(BINDING_4.into()),
+                verify_key: Some("verify-key".into()),
+                system_principal: Some(principal.clone()),
+                ..r
+            })
+            .unwrap();
+        // The owner restarted after the boot: it holds no boot, its tunnels are open.
+        h.owner.tunnels.insert(
+            THREAD.into(),
+            [tokio::spawn(async {}), tokio::spawn(async {})],
+        );
+        *h.placement.serving.lock().unwrap() = Some(if adopted {
+            served(BINDING_4, 4)
+        } else {
+            served(BINDING_3, 3)
+        });
+        let mut starting = desired("run", "starting");
+        starting["generation"] = json!(4);
+        let converged = h.owner.converge(&starting).await;
+        assert_eq!(converged.is_ok(), adopted, "adopted: {adopted}");
+        if adopted {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !h.owner.booting[THREAD].probe.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            h.owner.settle_boots().await;
+            let ready = h.sent("ready").await;
+            assert_eq!(ready.len(), 1);
+            assert_eq!(ready[0]["generation"], 4);
+            assert!(h.sent("lost").await.is_empty());
+        } else {
+            let lost = h.sent("lost").await;
+            assert_eq!(lost.len(), 1);
+            assert_eq!(lost[0]["reason"], "starting with no boot in progress");
+        }
+        assert!(
+            !h.placement
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("stop")),
+            "adopted: {adopted}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -6518,6 +6606,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -6832,6 +6921,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -7065,6 +7155,7 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -7166,6 +7257,7 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             admission_started: None,
                             refused_targets: Vec::new(),
                             trigger: None,
+                            capacity_wait: None,
                         });
                         record
                     })
