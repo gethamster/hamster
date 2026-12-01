@@ -388,6 +388,29 @@ fn log_auth_event<T>(method: &'static str, result: &AppResult<T>) {
     }
 }
 
+/// A failed identity request, and whether the identity service gave no answer at all.
+pub(super) struct Failed {
+    pub(super) error: AppError,
+    pub(super) unanswered: bool,
+}
+
+impl Failed {
+    fn answered(error: AppError) -> Self {
+        Self {
+            error,
+            unanswered: false,
+        }
+    }
+    fn unanswered() -> Self {
+        Self {
+            error: AppError::Unavailable(
+                "Sign-in is unavailable. Try again in a few minutes.".into(),
+            ),
+            unanswered: true,
+        }
+    }
+}
+
 fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
     use IdentityRequestKind as Kind;
     match (kind, status) {
@@ -1008,12 +1031,27 @@ impl ZitadelClient {
         authorized: bool,
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
+        self.send_classified(method, path, body, authorized, kind)
+            .await
+            .map_err(|failed| failed.error)
+    }
+    /// As [`Self::send_typed`], saying whether the identity service gave no answer: no
+    /// connection, a reply cut off, or a 502-504. Any other failure is an answer.
+    async fn send_classified(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+        authorized: bool,
+        kind: IdentityRequestKind,
+    ) -> Result<Value, Failed> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
-            return Err(AppError::Invalid(
+            return Err(Failed::answered(AppError::Invalid(
                 "Studio cannot read this sign-in request. Start sign-in again.".into(),
-            ));
+            )));
         }
-        let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+        let issuer = url::Url::parse(&self.config.issuer)
+            .map_err(|_| Failed::answered(AppError::Unauthorized))?;
         let mut req = self
             .client
             .request(method, format!("{}{}", self.config.api_url, path))
@@ -1023,7 +1061,7 @@ impl ZitadelClient {
             );
         if authorized {
             req = req
-                .bearer_auth(self.service_token().await?)
+                .bearer_auth(self.service_token().await.map_err(Failed::answered)?)
                 .header("x-zitadel-orgid", &self.config.org_id);
         }
         if let Some(ctx) = studio_core::onboarding::current() {
@@ -1034,18 +1072,14 @@ impl ZitadelClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let mut r = req.send().await.map_err(|_| {
-            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
-        })?;
+        let mut r = req.send().await.map_err(|_| Failed::unanswered())?;
         let status = r.status();
         let mut bytes = Vec::new();
-        while let Some(chunk) = r.chunk().await.map_err(|_| {
-            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
-        })? {
+        while let Some(chunk) = r.chunk().await.map_err(|_| Failed::unanswered())? {
             if bytes.len() + chunk.len() > 524288 {
-                return Err(AppError::Unavailable(
+                return Err(Failed::answered(AppError::Unavailable(
                     "Sign-in is unavailable. Try again in a few minutes.".into(),
-                ));
+                )));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -1064,21 +1098,26 @@ impl ZitadelClient {
                 );
             }
             if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
-                return Err(AppError::AuthenticatorCode);
+                return Err(Failed::answered(AppError::AuthenticatorCode));
             }
             if matches!(status.as_u16(), 400 | 409)
                 && !matches!(kind, Kind::PasswordLogin | Kind::InvitePassword)
                 && let Some(message) = password_complexity_rejection(&bytes)
             {
-                return Err(AppError::PasswordPolicy(message.into()));
+                return Err(Failed::answered(AppError::PasswordPolicy(message.into())));
             }
-            return Err(identity_failure(kind, status.as_u16(), &bytes));
+            return Err(Failed {
+                error: identity_failure(kind, status.as_u16(), &bytes),
+                unanswered: matches!(status.as_u16(), 502..=504),
+            });
         }
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
             serde_json::from_slice(&bytes).map_err(|_| {
-                AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+                Failed::answered(AppError::Unavailable(
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
+                ))
             })
         }
     }
@@ -2205,26 +2244,33 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
         tx.commit().await?;
     }
     let verified: Option<chrono::DateTime<chrono::Utc>> = row.get("provider_verified_at");
-    if verified.is_some_and(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() < 30) {
+    let verified_seconds_ago =
+        verified.map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds());
+    if verified_seconds_ago.is_some_and(|age| age < 30) {
         return Ok(true);
     }
     let provider_session: Option<String> = row.get("provider_session_id");
     let Some(provider_session) = provider_session else {
         return Ok(false);
     };
-    if !provider_session_valid(&z, &provider_session, &row.get::<String, _>("subject")).await? {
-        return Ok(false);
-    }
-    let u = z
-        .request(
-            HttpMethod::GET,
-            &format!("/v2/users/{}", segment(&row.get::<String, _>("subject"))?),
-            None,
-        )
-        .await
-        .map_err(super::identity_sessions::provider_error)?;
-    if u["user"]["state"].as_str() != Some("USER_STATE_ACTIVE") {
-        return Ok(false);
+    let subject: String = row.get("subject");
+    match provider_session_and_user_active(&z, &provider_session, &subject).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(false),
+        // The identity service gave no answer (it is restarting): a check that passed
+        // within the ride-through stands in, without moving `provider_verified_at`, so
+        // the session is not kept a moment longer than that. The session's own expiry
+        // still applies (the query above).
+        Err(failed) if failed.unanswered && rides_through(verified_seconds_ago) => {
+            tracing::warn!(
+                session_id = %id,
+                user_id = %user,
+                checked_seconds_ago = verified_seconds_ago.unwrap_or_default(),
+                "identity service gave no answer; the session's recent check stands in"
+            );
+            return Ok(true);
+        }
+        Err(failed) => return Err(failed.error),
     }
     sqlx::query("UPDATE browser_sessions SET provider_verified_at=now() WHERE id=$1")
         .bind(id)
@@ -2232,6 +2278,70 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
         .await?;
     Ok(true)
 }
+/// How long a passed provider check stands in while the identity service gives no answer:
+/// the same bound as service tokens (`system_identity::oidc::RIDE_THROUGH`).
+const SESSION_RIDE_THROUGH_SECONDS: i64 = 120;
+
+pub(super) fn rides_through(checked_seconds_ago: Option<i64>) -> bool {
+    checked_seconds_ago.is_some_and(|age| (0..=SESSION_RIDE_THROUGH_SECONDS).contains(&age))
+}
+
+/// Whether the provider session is live for `subject` and the user active, as `active`
+/// asks every 30 seconds. A failure says whether the identity service gave no answer.
+pub(super) async fn provider_session_and_user_active(
+    z: &ZitadelClient,
+    provider_session: &str,
+    subject: &str,
+) -> Result<bool, Failed> {
+    let get = |path: String| async move {
+        z.send_classified(
+            HttpMethod::GET,
+            &path,
+            None,
+            true,
+            IdentityRequestKind::General,
+        )
+        .await
+        .map_err(|failed| Failed {
+            error: super::identity_sessions::provider_error(failed.error),
+            unanswered: failed.unanswered,
+        })
+    };
+    let session_path = format!(
+        "/v2/sessions/{}",
+        segment(provider_session).map_err(Failed::answered)?
+    );
+    let session = match get(session_path).await {
+        Ok(session) => session,
+        Err(Failed {
+            error: AppError::NotFound,
+            ..
+        }) => return Ok(false),
+        Err(failed) => return Err(failed),
+    };
+    if !session_live_for(&session, subject) {
+        return Ok(false);
+    }
+    let user = get(format!(
+        "/v2/users/{}",
+        segment(subject).map_err(Failed::answered)?
+    ))
+    .await?;
+    Ok(user["user"]["state"].as_str() == Some("USER_STATE_ACTIVE"))
+}
+
+fn session_live_for(result: &Value, subject: &str) -> bool {
+    result
+        .pointer("/session/expirationDate")
+        .and_then(Value::as_str)
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .is_some_and(|v| v.timestamp() > chrono::Utc::now().timestamp())
+        && result
+            .pointer("/session/factors/user/id")
+            .and_then(Value::as_str)
+            == Some(subject)
+}
+
 pub(super) async fn provider_session_valid(
     z: &ZitadelClient,
     id: &str,
@@ -2242,15 +2352,7 @@ pub(super) async fn provider_session_valid(
         Err(AppError::NotFound) => return Ok(false),
         Err(error) => return Err(error),
     };
-    Ok(result
-        .pointer("/session/expirationDate")
-        .and_then(Value::as_str)
-        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-        .is_some_and(|v| v.timestamp() > chrono::Utc::now().timestamp())
-        && result
-            .pointer("/session/factors/user/id")
-            .and_then(Value::as_str)
-            == Some(subject))
+    Ok(session_live_for(&result, subject))
 }
 async fn end_provider_session(State(s): State<AppState>, u: CurrentUser) -> AppResult<Response> {
     let id: Option<String> = sqlx::query_scalar(

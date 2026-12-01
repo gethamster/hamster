@@ -514,3 +514,134 @@ async fn a_reset_reused_connection_is_retried_once() {
     let authority = Authority::new(&issuer, None).unwrap();
     assert!(authority.load().await.is_ok());
 }
+
+/// While the identity service gives no answer, a recent active answer for the same token
+/// and subject stands in; nothing else does.
+#[tokio::test]
+async fn a_recent_active_answer_rides_out_an_unanswered_issuer_and_nothing_else() {
+    let (server, authority, key, claims) = setup().await;
+    let access = token(&key, &claims);
+    let verify = |authority: &Authority, access: &str| {
+        let (authority, access) = (authority.clone(), access.to_owned());
+        async move {
+            authority
+                .verify_active(&access, "system", 60, "client", "synthetic")
+                .await
+        }
+    };
+    // No answer yet for this token: an outage refuses it as unavailable.
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        verify(&authority, &access).await,
+        Err(Error::Unavailable)
+    ));
+    // An active answer, then an outage: the answer stands in.
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"active":true,"sub":"agent-123"})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(verify(&authority, &access).await.is_ok());
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(504))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(verify(&authority, &access).await.is_ok(), "rides out a 504");
+    // Another token of the same subject has no answer of its own.
+    let mut other = claims.clone();
+    other["jti"] = json!("another-token");
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(502))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        verify(&authority, &token(&key, &other)).await,
+        Err(Error::Unavailable)
+    ));
+    // A negative answer refuses at once and is forgotten: a later outage refuses too.
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active":false})))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        verify(&authority, &access).await,
+        Err(Error::InvalidToken)
+    ));
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        verify(&authority, &access).await,
+        Err(Error::Unavailable)
+    ));
+}
+
+/// A rejection or an unusable answer is not an outage: no recent answer stands in for it.
+#[tokio::test]
+async fn a_refusal_from_the_identity_service_is_never_ridden_out() {
+    for status in [401, 500] {
+        let (server, authority, key, claims) = setup().await;
+        let access = token(&key, &claims);
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"active":true,"sub":"agent-123"})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        authority
+            .verify_active(&access, "system", 60, "client", "synthetic")
+            .await
+            .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        assert!(
+            authority
+                .verify_active(&access, "system", 60, "client", "synthetic")
+                .await
+                .is_err(),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_stands_in_for_two_minutes_at_most() {
+    assert_eq!(RIDE_THROUGH, Duration::from_secs(120));
+    let authority = Authority::new("https://identity.example", None).unwrap();
+    authority.remember_active([1; 32], "agent".into());
+    assert!(authority.recently_active(&[1; 32], "agent").is_some());
+    assert!(
+        authority
+            .recently_active(&[1; 32], "someone-else")
+            .is_none()
+    );
+    authority.introspected.lock().unwrap().insert(
+        [2; 32],
+        (
+            Instant::now() - RIDE_THROUGH - Duration::from_secs(1),
+            "agent".into(),
+        ),
+    );
+    assert!(authority.recently_active(&[2; 32], "agent").is_none());
+}

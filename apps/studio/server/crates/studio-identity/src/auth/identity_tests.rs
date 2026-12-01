@@ -451,3 +451,98 @@ async fn identity_transport_reuses_connections_without_caching_credentials() -> 
     server.abort();
     Ok(())
 }
+
+/// The session check `active` makes every 30 seconds says when the identity service gave
+/// no answer (a restart): only then may a recent check stand in. A refusal or a missing
+/// session is an answer.
+#[tokio::test]
+async fn a_session_check_tells_an_unanswered_identity_service_from_an_answer() -> anyhow::Result<()>
+{
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let session_status = Arc::new(AtomicU16::new(200));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let status = session_status.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v2/sessions/session-id",
+            axum::routing::get(move || {
+                let code = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
+                async move {
+                    (code, Json(json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":"subject"}}}})))
+                }
+            }),
+        )
+        .route(
+            "/v2/users/subject",
+            axum::routing::get(|| async { Json(json!({"user":{"state":"USER_STATE_ACTIVE"}})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    use std::io::Write;
+    writeln!(
+        credential,
+        "disposable-mock-service-token-no-provider-authority"
+    )?;
+    let client = |port: u16| {
+        identity::ZitadelClient::new(identity::IdentityConfig {
+            api_url: format!("http://127.0.0.1:{port}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "mock-client".into(),
+            client_secret_file: None,
+            org_id: "mock-org".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })
+    };
+    let z = client(address.port())?;
+    let check = || identity::provider_session_and_user_active(&z, "session-id", "subject");
+    assert!(matches!(check().await, Ok(true)));
+    for (code, unanswered) in [
+        (503, true),
+        (502, true),
+        (504, true),
+        (401, false),
+        (500, false),
+    ] {
+        session_status.store(code, Ordering::SeqCst);
+        let failed = check().await.expect_err("a failed check");
+        assert_eq!(failed.unanswered, unanswered, "{code}");
+    }
+    session_status.store(404, Ordering::SeqCst);
+    assert!(
+        matches!(check().await, Ok(false)),
+        "a missing session is an answer"
+    );
+    // Nothing listens: no answer.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?
+        .port();
+    let gone = client(closed)?;
+    let failed = identity::provider_session_and_user_active(&gone, "session-id", "subject")
+        .await
+        .expect_err("no identity service");
+    assert!(failed.unanswered);
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn a_session_check_stands_in_for_two_minutes_at_most() {
+    assert!(identity::rides_through(Some(31)));
+    assert!(identity::rides_through(Some(120)));
+    assert!(!identity::rides_through(Some(121)));
+    assert!(
+        !identity::rides_through(None),
+        "never checked: nothing stands in"
+    );
+    assert!(
+        !identity::rides_through(Some(-5)),
+        "a check from the future is not trusted"
+    );
+}

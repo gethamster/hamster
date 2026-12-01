@@ -17,6 +17,18 @@ const CACHE_TTL: Duration = Duration::from_secs(30);
 /// asks for it, live introspection still apply.
 const STALE_LIMIT: Duration = Duration::from_secs(600);
 
+/// How long an introspection answer that a token is active stands in for a new one while
+/// the identity service gives no answer (no connection, no reply in time, or a 502-504):
+/// long enough to ride out a restart of the identity service, short enough that a token
+/// revoked just before it keeps working only that long. A negative answer is never
+/// stood in for, and the token's own expiry still applies (`verify`).
+pub const RIDE_THROUGH: Duration = Duration::from_secs(120);
+/// The most introspection answers kept for [`RIDE_THROUGH`]; the oldest go first.
+const RIDE_THROUGH_ENTRIES: usize = 4096;
+
+/// Recent active introspection answers: when each token's digest was answered, and for whom.
+type Introspected = std::collections::HashMap<[u8; 32], (Instant, String)>;
+
 /// OIDC access token whose value is never included in debug output.
 #[derive(Clone)]
 pub struct Token {
@@ -69,6 +81,9 @@ pub struct Authority {
     issuer_ca: Option<Arc<[u8]>>,
     client: reqwest::Client,
     metadata: Arc<Mutex<Option<Metadata>>>,
+    /// When the identity service last said a token was active, by the token's digest,
+    /// with the subject it named ([`RIDE_THROUGH`]).
+    introspected: Arc<std::sync::Mutex<Introspected>>,
 }
 
 impl Authority {
@@ -99,6 +114,7 @@ impl Authority {
             issuer_ca: ca_pem.map(Arc::from),
             client: client(ca_pem, |builder| builder)?,
             metadata: Arc::new(Mutex::new(None)),
+            introspected: Arc::default(),
         })
     }
 
@@ -327,8 +343,14 @@ impl Authority {
 
     /// Verify a token and ask its issuer whether its authorization remains active.
     ///
+    /// While the issuer gives no answer ([`Error::Unavailable`]), an answer that this
+    /// token was active for the same subject, received within [`RIDE_THROUGH`], stands
+    /// in for a new one, and the use is logged. A negative answer always refuses and is
+    /// forgotten.
+    ///
     /// # Errors
-    /// Rejects revoked tokens, a changed introspected subject, and issuer outages.
+    /// Rejects revoked tokens, a changed introspected subject, and issuer outages longer
+    /// than the ride-through.
     pub async fn verify_active(
         &self,
         token: &str,
@@ -338,6 +360,40 @@ impl Authority {
         client_secret: &str,
     ) -> Result<VerifiedToken, Error> {
         let verified = self.verify(token, audience, max_lifetime_seconds).await?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
+        let subject = verified.principal.subject().to_owned();
+        match self.introspect(token, client_id, client_secret).await {
+            Ok((true, Some(answered))) if answered == subject => {
+                self.remember_active(key, subject);
+                Ok(verified)
+            }
+            Ok(_) => {
+                self.forget_active(&key);
+                Err(Error::InvalidToken)
+            }
+            Err(Error::Unavailable) => match self.recently_active(&key, &subject) {
+                Some(age) => {
+                    tracing::warn!(
+                        subject = %subject,
+                        answered_seconds_ago = age.as_secs(),
+                        "identity service gave no answer; the token's recent active answer stands in"
+                    );
+                    Ok(verified)
+                }
+                None => Err(Error::Unavailable),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The issuer's introspection answer: whether the token is active, and its subject.
+    async fn introspect(
+        &self,
+        token: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<(bool, Option<String>), Error> {
         let endpoint = self
             .metadata()
             .await?
@@ -360,10 +416,37 @@ impl Authority {
             sub: Option<String>,
         }
         let status: Status = self.read(response).await?;
-        if !status.active || status.sub.as_deref() != Some(verified.principal.subject()) {
-            return Err(Error::InvalidToken);
+        Ok((status.active, status.sub))
+    }
+
+    fn remember_active(&self, key: [u8; 32], subject: String) {
+        let mut entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, (at, _)| at.elapsed() <= RIDE_THROUGH);
+        if entries.len() >= RIDE_THROUGH_ENTRIES
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(key, _)| *key)
+        {
+            entries.remove(&oldest);
         }
-        Ok(verified)
+        entries.insert(key, (Instant::now(), subject));
+    }
+
+    fn forget_active(&self, key: &[u8; 32]) {
+        self.introspected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    /// How long ago the issuer said this token was active for `subject`, within
+    /// [`RIDE_THROUGH`].
+    fn recently_active(&self, key: &[u8; 32], subject: &str) -> Option<Duration> {
+        let entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, answered) = entries.get(key)?;
+        let age = at.elapsed();
+        (age <= RIDE_THROUGH && answered == subject).then_some(age)
     }
 
     fn client_auth(
