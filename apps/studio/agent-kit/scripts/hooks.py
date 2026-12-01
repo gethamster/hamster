@@ -771,13 +771,13 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
 
 # -------------------------------------------------------------------- start
 
-# The instance offers "Where should updates reach you?" only until the member has somewhere for
-# updates or declined, and records a no itself, so the offer is made once across sessions.
+# The instance suggests setting up updates only until the member has somewhere for updates or
+# declined, and records a no itself, so the step runs once across sessions.
 UPDATES_LINE = (
-    "If the instance root carries a suggestion about where updates should reach the "
-    "developer, ask it once, in plain words, with only the choices this client can do, and "
-    "follow it to its test round trip; a no is recorded on the instance, so it is never asked "
-    "again."
+    "If the instance root carries an updates setup suggestion, lead directly into setting it up "
+    "once in plain words using only the destinations this client can do (never frame it as an "
+    "open choice), and follow it to its test round trip; a no is recorded on the instance, so it "
+    "is never asked again."
 )
 
 # Local sessions reach their own developer directly, never through Chief (decision "A question

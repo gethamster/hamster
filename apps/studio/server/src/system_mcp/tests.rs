@@ -495,10 +495,10 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
         let state = state_for(pool.clone()).await?;
         for (name, letter, redirect, client, asked) in [
             ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Hamster for you?"),
-            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Let's set up your Grok automation so Hamster can notify you"),
             ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
             // Grok Bot desktop registers as Cursor.
-            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Where should updates reach you?"),
+            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Let's set up your webhook so Hamster can notify you"),
         ] {
             let mut grant = member(&state, name).await?;
             grant.client_id = format!("dcr_{}", letter.repeat(43));
