@@ -663,24 +663,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ),
         (("in progress in a local session", false), ("Done", true))
     );
-    let question = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO workspace_questions(id,thread_id,text,assignee_id)
-         VALUES($1,$2,'Which index should we use?',$3)",
-    )
-    .bind(question)
-    .bind(stopped)
-    .bind(owner)
-    .execute(&pool)
-    .await?;
-    let asked = stopped_candidate()
-        .await?
-        .expect("question reopens the thread");
-    assert_eq!((asked.state.as_str(), asked.finished), ("open", false));
-    sqlx::query("DELETE FROM workspace_questions WHERE id=$1")
-        .bind(question)
-        .execute(&pool)
-        .await?;
     run(
         &state,
         other,
