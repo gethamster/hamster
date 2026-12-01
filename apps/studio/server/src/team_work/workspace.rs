@@ -172,6 +172,7 @@ async fn routed(
             failure.as_deref(),
             retry_at,
             lost_reason.as_deref(),
+            super::spend::billed(state),
         ));
     }
     if phase == "lost" && attempting {
@@ -232,6 +233,7 @@ pub(super) fn start_failed(
     class: Option<&str>,
     retry_at: Option<chrono::DateTime<chrono::Utc>>,
     lost_reason: Option<&str>,
+    hosted: bool,
 ) -> AppError {
     // A scheduled replacement keeps accepted messages queued while the owner retries.
     if retry_at.is_some() || class.is_none() {
@@ -251,8 +253,13 @@ pub(super) fn start_failed(
         Some("unavailable") => "The workspace service is unavailable.",
         _ => "The workspace did not become ready.",
     };
+    let next = if hosted {
+        format!("Contact the {PRODUCT_NAME} team at {SUPPORT_EMAIL} to restore it.")
+    } else {
+        "Ask an admin of this instance to restore it.".to_owned()
+    };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} Contact the {PRODUCT_NAME} team at {SUPPORT_EMAIL} to restore it."
+        "Chief's workspace could not start. {reason} {next}"
     ))
 }
 

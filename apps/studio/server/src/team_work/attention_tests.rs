@@ -1198,10 +1198,13 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
 }
 
 /// A workspace the owner stopped starting says how often, why and the one step.
-/// Without the owner's reason it directs the person to Hamster support.
+/// Without the owner's reason it directs hosted users to Hamster support and
+/// self-hosted users to an admin of their instance.
 #[test]
 fn a_workspace_the_owner_stopped_starting_says_so() {
-    let text = |class, retry, reason| match super::workspace::start_failed(class, retry, reason) {
+    let text = |class, retry, reason, hosted| match super::workspace::start_failed(
+        class, retry, reason, hosted,
+    ) {
         AppError::WorkspaceStartFailed(text) => text,
         other => panic!("{other:?}"),
     };
@@ -1209,6 +1212,7 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
         Some("startup_failed"),
         None,
         Some("restarts stopped after 8 failed tries; last cause: agent readiness wait elapsed"),
+        true,
     );
     assert!(
         stopped.contains("stopped trying to start Chief's workspace after 8 tries"),
@@ -1222,16 +1226,26 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
         stopped.contains("Ask Chief again to try once more."),
         "{stopped}"
     );
-    let bare = text(Some("startup_failed"), None, None);
+    let hosted_bare = text(Some("startup_failed"), None, None, true);
     assert!(
-        bare.contains("Contact the Hamster team at support@tryhamster.com to restore it."),
-        "{bare}"
+        hosted_bare.contains("Contact the Hamster team at support@tryhamster.com to restore it."),
+        "{hosted_bare}"
     );
-    assert!(!bare.contains("Studio"), "{bare}");
+    assert!(!hosted_bare.contains("Studio"), "{hosted_bare}");
+    let self_hosted_bare = text(Some("startup_failed"), None, None, false);
+    assert!(
+        self_hosted_bare.contains("Ask an admin of this instance to restore it."),
+        "{self_hosted_bare}"
+    );
+    assert!(!self_hosted_bare.contains("Studio"), "{self_hosted_bare}");
+    assert!(
+        !self_hosted_bare.contains("support@tryhamster.com"),
+        "{self_hosted_bare}"
+    );
     // A retry still pending is a wait, not a failure.
     let later = chrono::Utc::now() + chrono::Duration::minutes(2);
     assert!(matches!(
-        super::workspace::start_failed(Some("capacity"), Some(later), None),
+        super::workspace::start_failed(Some("capacity"), Some(later), None, true),
         AppError::Unavailable(_)
     ));
 }
