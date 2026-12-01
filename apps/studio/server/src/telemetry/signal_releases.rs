@@ -127,6 +127,7 @@ pub(super) struct ReleaseEvidence {
 
 pub(super) struct ThreadEvidence {
     pub fix_merge_commit: Option<String>,
+    pub fix_merge_unavailable: bool,
     pub releases: AppResult<Vec<ReleaseEvidence>>,
 }
 
@@ -162,11 +163,13 @@ pub(super) async fn for_thread(
     };
 
     let revisions = thread_revisions(state, org, project, thread).await;
+    let mut fix_merge_unavailable = revisions.is_err();
     let fix_merge_commit = match revisions.as_deref() {
         Ok([revision]) => match readable_fix_merge(state, actor, org, project, revision).await {
             Ok(commit) => commit,
             Err(error) => {
                 tracing::warn!(%error, %thread, "Incident fix merge access unavailable");
+                fix_merge_unavailable = true;
                 None
             }
         },
@@ -192,6 +195,7 @@ pub(super) async fn for_thread(
     };
     Ok(ThreadEvidence {
         fix_merge_commit,
+        fix_merge_unavailable,
         releases,
     })
 }

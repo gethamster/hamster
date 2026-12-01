@@ -92,11 +92,13 @@ export type SignalSuggestion = {
 
 export type IncidentWork = {
   thread_id?: string;
+  work_state?: string;
   fix_merge_commit?: string;
+  fix_merge_unavailable?: boolean;
   status?: string;
   analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
   /** Why Start work started nothing for this incident when its analysis recommended work. */
-  no_start_reason?: "capacity" | "permission" | "timed_out" | "no_repository" | null;
+  no_start_reason?: "blocked" | "capacity" | "permission" | "timed_out" | "no_repository" | null;
   shipping?: {
     status: "verified" | "unknown";
     thread_id?: string;

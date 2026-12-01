@@ -487,8 +487,11 @@ try {
   assert.equal(await closedReload.count(), 1, "a failed Retry does not replace the warning from the close");
   failReloads = false;
   shipping = { status: "unknown" };
+  const unknownShipping = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.ok());
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
-  await detailPanel.getByText("No verified merge thread", { exact: true }).waitFor();
+  await unknownShipping;
+  await painted();
+  assert.equal(await detailPanel.getByText("No verified merge thread", { exact: true }).count(), 0);
   assert.equal(await shippingLink.count(), 0);
   assert.equal(await mergeBrief.count(), 0);
   assert.equal(await detailPanel.getByText("Analysis recommends work", { exact: true }).count(), 1);

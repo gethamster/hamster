@@ -296,10 +296,14 @@ pub(crate) async fn work_for(
     let environment = incident["environment"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
-    let (fix_merge_commit, releases) =
+    let (fix_merge_commit, fix_merge_unavailable, releases) =
         match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
-            Ok(evidence) => (evidence.fix_merge_commit, evidence.releases),
-            Err(error) => (None, Err(error)),
+            Ok(evidence) => (
+                evidence.fix_merge_commit,
+                evidence.fix_merge_unavailable,
+                evidence.releases,
+            ),
+            Err(error) => (None, true, Err(error)),
         };
     let mut work = json!({
         "thread_id": thread,
@@ -308,8 +312,14 @@ pub(crate) async fn work_for(
         "no_start_reason": no_start_reason,
         "shipping": shipping,
     });
+    if let Some(work_state) = link.work_state {
+        work["work_state"] = json!(work_state);
+    }
     if let Some(commit) = fix_merge_commit {
         work["fix_merge_commit"] = json!(commit);
+    }
+    if fix_merge_unavailable {
+        work["fix_merge_unavailable"] = json!(true);
     }
     match releases {
         Ok(releases) => work["releases"] = json!(releases),
@@ -1115,6 +1125,23 @@ mod tests {
                 .await?;
             let ambiguous = work_for(&state, actor, org, project, incident, &evidence).await?;
             assert!(ambiguous.get("fix_merge_commit").is_none(), "two merged changes are ambiguous");
+
+            let handoff = crate::agent_access::create_internal(
+                &state, reader, project, "incident-handoff", "Incident hand-off",
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE signals_discovery_jobs SET grant_id=$1,no_start_reason='capacity'
+                 WHERE incident_id=$2",
+            )
+            .bind(handoff.id)
+            .bind(incident)
+            .execute(&state.pool)
+            .await?;
+            let recipient = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert_eq!(recipient["no_start_reason"], "capacity");
+            let peer = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert_eq!(peer["no_start_reason"], "blocked");
 
             let deliveries: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM team_work")
                 .fetch_one(&state.pool)
