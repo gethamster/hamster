@@ -2154,6 +2154,9 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "evidence",
             "closure_reason",
         ],
+        // A media item's caption and attachments are the uploader's words; an HTML item's page
+        // source is the item's own content.
+        crate::system_mcp::media::GET => &["media", "attachments", "page"],
         "questions" => &["question", "answer"],
         "inputRequests" => &["prompt", "options"],
         _ => &[],
