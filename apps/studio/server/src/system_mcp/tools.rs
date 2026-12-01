@@ -454,6 +454,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "knowledge.lesson_topics",
+            object(json!({"operationId":key()}), &["operationId"]),
+        ),
+        (
             "knowledge.amend",
             object(
                 json!({"operationId":key(),"id":uuid(),"revision":uuid(),"amendment":{"type":"string","minLength":1,"maxLength":1048576}}),

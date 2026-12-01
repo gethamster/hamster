@@ -1984,8 +1984,12 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         "{duplicate:?}"
     );
     let unscoped = w.publish(&w.b, "learn-02-unscoped", vec![json!({"id":id(),"path":"lessons/vague.md","content":okf("Lesson","Be careful",&format!("  status: proposed\n  capture_id: other-{}\n  source: [x]\n", id()),"Be careful.")})]).await;
-    // A lesson needs no applies_to: it is still selected by its words.
-    assert!(unscoped.is_ok(), "{unscoped:?}");
+    // A lesson carries its topic (decision 73f6eecd): one without applies_to is refused,
+    // and the recovery asks for it.
+    assert!(
+        matches!(&unscoped, Err(AppError::ConflictWithRecovery { recovery, .. }) if recovery.contains("applies_to")),
+        "{unscoped:?}"
+    );
     let proposed =
         context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
     assert!(
