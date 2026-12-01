@@ -9,7 +9,7 @@ the *customer's* product ontology and speak their language?
 | --- | --- |
 | NVIDIA/auto-ontology | `cdaf61e1` (3 Nov 2026). Read only; nothing executed |
 | oss-system (this repo) | `b907750e` (`main`, 4 Nov 2026). Branch `maxtuzz/auto-ontology` is rebased onto it. Started at `ccadfe9d` |
-| Private memory | Merged to main as [#504](https://github.com/gethamster/oss-system/pull/504) (`41a6fdb0`, ADR 0011, migration `0079`). Earlier reads were at `77e2b30e` and `fd16ae83` on its branch |
+| Private memory | Merged to main as [#504](https://github.com/gethamster/hamster/pull/504) (`41a6fdb0`, ADR 0011, migration `0079`). Earlier reads were at `77e2b30e` and `fd16ae83` on its branch |
 | Changes on main since the first read that this plan depends on | **#510**: every Chief session belongs to a project, and a person's own sessions count as private to them for memory (`memory::own_session`). Dreaming is on for every member, with no enable step, and runs in a project sandbox. **#504 at merge**: no "run now"; explicit facts attested by support against the person's newest message. **System MCP**: six verb tools over paths, with the contract in `system_mcp/ontology.md` (the word "ontology" is taken; see D12). **Attachments** (`1c26136f`): migration `0080`, so ours is `0081` [V] |
 
 Legend used throughout: **[V]** verified by reading code at those revisions. **[I]** inferred.

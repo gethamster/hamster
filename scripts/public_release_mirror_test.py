@@ -407,16 +407,19 @@ class MirrorPlanTests(unittest.TestCase):
             self.assertFalse(any(name in command for name in (
                 "release-track-automation.py", "publish-tracks.py", "gh")))
 
-    def test_retired_repository_assets_are_read_from_oss_system(self):
+    def test_retired_repository_assets_are_read_from_hamster(self):
         retired = "https://github.com/gethamster/system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
-        current = "https://github.com/gethamster/oss-system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        renamed = "https://github.com/gethamster/oss-system/releases/download/v0.1.18-naming.1/bridge.tar.gz"
+        current = "https://github.com/gethamster/hamster/releases/download/v0.1.18-naming.1/bridge.tar.gz"
         self.assertEqual(mirror.release_asset_url(retired), current)
+        self.assertEqual(mirror.release_asset_url(renamed), current)
         self.assertEqual(mirror.release_asset_url(current), current)
         self.assertEqual(mirror.release_asset_url("gs://bucket/releases/v1/bridge.tar.gz"),
                          "gs://bucket/releases/v1/bridge.tar.gz")
         self.assertIsNone(mirror.github_release_asset("https://example.com/a/b/releases/download/v1/x"))
         self.assertEqual(mirror.github_release_asset(current),
-                         ("gethamster/oss-system", "v0.1.18-naming.1", "bridge.tar.gz"))
+                         ("gethamster/hamster", "v0.1.18-naming.1", "bridge.tar.gz"))
+        self.assertEqual(mirror.approved_release_asset(renamed), ("v0.1.18-naming.1", "bridge.tar.gz"))
 
     def github_download(self, release_assets, redirect=True):
         """Run download() against fake GitHub API and signed-storage responses."""
@@ -468,22 +471,22 @@ class MirrorPlanTests(unittest.TestCase):
         requests, content = self.github_download([{"name": "bridge.tar.gz", "id": 42}])
         self.assertEqual(content, b"asset")
         self.assertEqual([url for url, *_ in requests], [
-            "https://api.github.com/repos/gethamster/oss-system/releases/tags/v1",
-            "https://api.github.com/repos/gethamster/oss-system/releases/assets/42",
+            "https://api.github.com/repos/gethamster/hamster/releases/tags/v1",
+            "https://api.github.com/repos/gethamster/hamster/releases/assets/42",
             "https://storage.example/signed"])
         self.assertEqual([auth for _, auth, *_ in requests], ["Bearer workflow-token", "Bearer workflow-token", None])
         self.assertEqual(requests[1][2], "application/octet-stream")
         self.assertFalse(requests[1][3])
 
     def test_missing_asset_and_http_failures_name_the_failing_uri(self):
-        with self.assertRaisesRegex(RuntimeError, "cannot download https://github.com/gethamster/oss-system/"
+        with self.assertRaisesRegex(RuntimeError, "cannot download https://github.com/gethamster/hamster/"
                                                   "releases/download/v1/bridge.tar.gz.*no asset named bridge.tar.gz"):
             self.github_download([{"name": "other.tar.gz", "id": 1}])
         with mock.patch.object(mirror, "open_request", side_effect=mirror.urllib.error.HTTPError(
                 "u", 404, "Not Found", {}, None)), mock.patch.dict(os.environ, {"PUBLIC_MIRROR_GH_TOKEN": "t"}):
             mirror._release_assets.clear()
             with tempfile.TemporaryDirectory() as temporary, self.assertRaisesRegex(
-                    RuntimeError, "cannot download https://github.com/gethamster/oss-system/releases/download/v9/x.gz.*404"):
+                    RuntimeError, "cannot download https://github.com/gethamster/hamster/releases/download/v9/x.gz.*404"):
                 mirror.download("https://github.com/gethamster/oss-system/releases/download/v9/x.gz",
                                 Path(temporary) / "x.gz")
 

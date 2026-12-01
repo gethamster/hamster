@@ -224,9 +224,9 @@ Third-party and upstream material keeps its own licence and copyright notice; se
   a commercial licence.
 
 <!-- Repository addresses. When a repository is renamed, change it here. -->
-[repo]: https://github.com/gethamster/oss-system
+[repo]: https://github.com/gethamster/hamster
 [adam]: https://github.com/gethamster/adam
 [openshell]: https://github.com/gethamster/oss-openshell
 [microvm]: https://github.com/gethamster/oss-openshell-kata
-[discussions]: https://github.com/gethamster/oss-system/discussions
-[issues]: https://github.com/gethamster/oss-system/issues
+[discussions]: https://github.com/gethamster/hamster/discussions
+[issues]: https://github.com/gethamster/hamster/issues
