@@ -589,7 +589,14 @@ fn native_tool_definitions(
             "message_thread",
             "team.message",
             Collaboration,
-            "Steer the work of an existing thread's delivery sandbox within the already authorized scope and commitment. Refresh feature_context first; include the sourced answer, the assumption it replaces, and the requested adjustment. This queues a message on the same thread; it does not create work, accept a decision, expand the scope, merge, or release. Use a stable operationId and retry identical arguments after uncertainty. An open delivery question must be answered through its owning route first; ended work needs a linked follow-up rather than this operation."
+            "Steer the work of a thread whose delivery sandbox is running, within the already authorized scope and commitment. A record thread (one opened with startDelivery false, or with no delivery) has nothing to steer: post on it with comment_thread instead. Refresh feature_context first; include the sourced answer, the assumption it replaces, and the requested adjustment. This queues a message on the same thread; it does not create work, accept a decision, expand the scope, merge, or release. Use a stable operationId and retry identical arguments after uncertainty. An open delivery question must be answered through its owning route first; ended work needs a linked follow-up rather than this operation."
+        );
+        tool!(
+            crate::knowledge_files::ThreadComment,
+            "comment_thread",
+            "threads.comment",
+            Collaboration,
+            "Post a comment on a thread, as the member's own comment in the thread's conversation: everyone who reads the thread sees it and its followers hear of it. Use it to post findings, answers or progress on a record thread, or to say something to the people on any thread. It starts and steers no work: to change what a running delivery does, use message_thread. Use a stable operationId; retrying identical arguments posts once."
         );
         tool!(
             crate::knowledge_files::ThreadStop,
