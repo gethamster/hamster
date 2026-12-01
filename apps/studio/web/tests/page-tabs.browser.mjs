@@ -17,7 +17,7 @@ let reader = false;
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: !reader,
   organizations: [{ id: 'org', name: 'System', canManageOrganization: !reader }],
-  projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true }],
+  projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true, telemetryConfigured: true }],
 }));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
@@ -44,7 +44,7 @@ await page.route('**/api/**', route => {
 });
 const cases = [
   { title: 'Releases', label: 'Release views', hash: `#releases?project=${project}` },
-  { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}` },
+  { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}&view=incidents` },
   { title: 'Inference', label: 'Inference sections', hash: '#settings/personal-inference' },
   { title: 'Provider library', label: 'Inference sections', hash: '#settings/personal-inference', openLibrary: true },
   { title: 'People', label: 'People sections', hash: '#settings/people' },
@@ -53,7 +53,8 @@ const cases = [
 let current;
 let navigation = 0;
 try {
-  for (const width of [1440, 390]) for (const dark of [false, true]) for (const item of cases) {
+  for (const width of [1440, 600, 390]) for (const dark of [false, true]) for (const item of cases) {
+    if (width === 600 && item.title !== 'Signals') continue;
     current = { ...item, width, dark };
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}${item.hash}`);
@@ -67,15 +68,50 @@ try {
     await list.waitFor();
     await page.waitForFunction(() => document.getAnimations().every(animation =>
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+    if (item.title === 'Signals' && width === 390) {
+      const toolbar = page.locator('.list-panel-toolbar');
+      const [status, service, row] = await Promise.all([
+        toolbar.getByRole('combobox', { name: 'Status', exact: true }).boundingBox(),
+        toolbar.getByRole('textbox', { name: 'Service', exact: true }).boundingBox(),
+        toolbar.boundingBox(),
+      ]);
+      assert.ok(status && service && row, 'Signals: Status and Service have visible bounds');
+      assert.ok(Math.abs(status.y - service.y) < 1 && service.x >= status.x + status.width,
+        'Signals at 390px: Service follows Any status on the same row');
+      assert.ok(service.x + service.width < row.x + row.width - 1,
+        'Signals at 390px: Service stays with the filters instead of at the right edge');
+    }
     const geometry = await list.evaluate(list => {
-      const header = list.closest('header'), title = header.querySelector('h1,h2').getBoundingClientRect(), strip = list.getBoundingClientRect();
-      return { headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'), titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
+      const header = list.closest('header');
+      const title = header.querySelector('h1,h2').getBoundingClientRect();
+      const strip = list.getBoundingClientRect();
+      return {
+        headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'),
+        titleRight: title.right, titleMiddle: title.y + title.height / 2,
+        stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2,
+        stripWidth: list.clientWidth, scrollWidth: list.scrollWidth,
+      };
     });
-    if (!geometry.panelHeader || geometry.headerWidth > 512) {
-    assert.ok(geometry.stripLeft - geometry.titleRight >= 24, `${item.title}: title and tabs have the shared doubled gap ${JSON.stringify(geometry)}`);
-    if (geometry.panelHeader) assert.ok(geometry.stripLeft - geometry.titleRight <= 25, `${item.title}: the title does not expand into the tab gap ${JSON.stringify(geometry)}`);
-    assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1, `${item.title}: title and tabs share one row`);
-    } else assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
+    if (geometry.panelHeader ? geometry.headerWidth > 512 : width === 1440) {
+      const gap = geometry.stripLeft - geometry.titleRight;
+      assert.ok(gap >= 24, `${item.title}: title and tabs have the shared doubled gap`);
+      if (geometry.panelHeader) assert.ok(gap <= 25, `${item.title}: the title leaves room for tabs`);
+      assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1,
+        `${item.title}: title and tabs share one row`);
+    } else {
+      assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
+      if (!geometry.panelHeader) {
+        assert.equal(geometry.stripWidth, geometry.headerWidth, `${item.title}: tabs span the header`);
+        assert.equal(geometry.scrollWidth, geometry.stripWidth, `${item.title}: no tabs are clipped`);
+      }
+    }
+    if (item.title === 'Signals' && width !== 1440) {
+      await list.locator('[aria-selected="true"]').focus();
+      await page.keyboard.press('Shift+Tab');
+      const action = page.getByRole('button', { name: 'Suggested Threads' });
+      assert.ok(await action.evaluate(button => document.activeElement === button),
+        'the action precedes the tabs in the stacked header’s focus order');
+    }
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
     const last = list.getByRole('tab').last();
@@ -120,7 +156,7 @@ try {
     assert.deepEqual(shape, { tabs: 0, dangling: 0, panels: view ? 0 : 1 }, `Releases with one view shows no tab control${view ? ' and a link to a view it cannot see stays empty' : ''}`);
   }
   assert.deepEqual(errors, []);
-  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, Provider library, People and Security; a page with one view shows no tab control.');
+  console.log('Page tabs: responsive headers, keyboard selection, and panel ownership passed.');
 } catch (error) {
   console.error(current, await page.evaluate(() => {
     const el = document.activeElement, list = el?.closest('[role=tablist]');
