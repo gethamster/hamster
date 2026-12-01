@@ -207,7 +207,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         held.blockers,
         [
-            "max/raise-me conflicts with main in file with spaces.txt. Merge main into max/raise-me, resolve the conflicts, push, and raise it again."
+            "max/raise-me conflicts with main in file with spaces.txt. Merge main into max/raise-me, resolve the conflicts, and push: the change follows the branch."
         ]
     );
     let refusal = approve_as(
@@ -465,17 +465,24 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(formats, vec![1, 2]);
 
-    // The member force-pushes the branch: the review still shows the frozen head's patch and
-    // says the branch moved.
+    // The member force-pushes the branch: the change follows it to the rewritten head, and
+    // the review reads that head's patch (decision ee25dd77, rule 3.5).
     git(&repo, &["checkout", "-q", "-B", branch, &moved])?;
     write("totals.txt", "rewritten totals")?;
+    let rewritten = git(&repo, &["rev-parse", branch])?;
     git(&repo, &["checkout", "-q", "--detach"])?;
     let pushed = submission(&state, org, project, id, true).await?;
-    assert_eq!(pushed.head_sha, head);
-    assert_eq!(pushed.diff, again.diff);
-    assert!(!pushed.can_approve);
+    assert_eq!(pushed.head_sha, rewritten);
     assert!(
-        pushed.blockers.iter().any(|b| b.contains(branch)),
+        pushed
+            .diff
+            .as_deref()
+            .is_some_and(|diff| diff.contains("rewritten totals")),
+        "{:?}",
+        pushed.diff
+    );
+    assert!(
+        !pushed.blockers.iter().any(|b| b.contains("raise it again")),
         "{:?}",
         pushed.blockers
     );
@@ -746,7 +753,7 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(
             change.blockers,
             [
-                "max/step-4 conflicts with main in max-step-4.txt. Merge main into max/step-4, resolve the conflicts, push, and raise it again."
+                "max/step-4 conflicts with main in max-step-4.txt. Merge main into max/step-4, resolve the conflicts, and push: the change follows the branch."
             ]
         );
     }
@@ -908,7 +915,7 @@ async fn order(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 /// A project with one selected Our Git repository the actor may read, write and merge, and
 /// a thread on it with no delivery sandbox and no source binding.
-async fn seed(
+pub(super) async fn seed(
     pool: &sqlx::PgPool,
     org: Uuid,
     actor: Uuid,

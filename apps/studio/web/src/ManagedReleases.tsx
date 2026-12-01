@@ -206,8 +206,12 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     setBusy(true); setUncertain('');
     try {
       let value!: ReleaseChange;
-      if (await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
-        { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null }) !== 'ok' || !alive.current) return;
+      const outcome = await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
+        { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null });
+      // A change raised from a member's branch follows it: an approval of a head it moved past is refused, and
+      // the review reloads at the new head so one more click approves that.
+      if (outcome !== 'ok' && action === 'approve' && alive.current) setDetailCycle(cycle => cycle + 1);
+      if (outcome !== 'ok' || !alive.current) return;
       // A queue read still in flight started before the action landed, so it carries the change as it was (an
       // approved change back at Awaiting approval, with Approve and merge). Discard it and read the queue again.
       generation.current++; pending.current = false;

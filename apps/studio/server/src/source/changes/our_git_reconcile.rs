@@ -352,8 +352,12 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
         let (Some(base), Some(tip)) = (tips.get(&binding.base_branch), tips.get(&branch)) else {
             continue;
         };
-        // A branch that moved past its change is raised again; there is nothing to settle.
+        // A branch that moved past its change: the change follows it to the new head
+        // (decision ee25dd77, rule 3.5), which settles it against the base as it is now.
         if *tip != head {
+            if let Err(error) = crate::source::follow::follow(state, org, project, id).await {
+                tracing::warn!(%id, %error, "A raised change could not follow its branch");
+            }
             continue;
         }
         let at = (base.clone(), tip.clone());
