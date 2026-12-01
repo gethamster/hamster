@@ -822,8 +822,8 @@ A guide to connecting this instance, working as a team, and choosing the right t
 
 During initial onboarding right after connecting a new instance, ask one setup question or action
 per turn and wait for the person's answer before introducing the next step:
-1. Confirm the connection briefly and call `read updates` (ask only where updates should reach
-   them, then wait for their answer).
+1. Confirm the connection briefly and call `read updates` (lead directly into setting up
+   updates, then wait for their answer).
 2. Call `read source` (ask only about connecting code, then wait for their answer).
 3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
 4. Ask for their first task.
@@ -907,7 +907,7 @@ ongoing work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), the steps that let it receive events, and `agentKit`: what to read to set up the agent kit from this client (Grok Bot desktop is offered the coordinator skill). When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: one yes-or-no question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
+| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), the steps that let it receive events, and `agentKit`: what to read to set up the agent kit from this client (Grok Bot desktop is offered the coordinator skill). When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: a directive setup prompt (or repair question when failing) for the person (`ask`, followed as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
 
 `connection` describes only this bot's connection. `member` covers all of this person's
 live connections in this instance: another receiving bot does not make this bot receive
@@ -926,7 +926,7 @@ another delivery path; replacement needs the person's separate consent if repair
 
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /`, `read help` and, once
-setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
+setup is finished, `read source` return a `suggestion`: follow `suggestion.howToAsk` once per
 conversation, then follow the answer. `read messages`, `read messages/<messageId>`,
 `message teammates/<memberId>`, `message teammates?to=<memberId>,<memberId>` and
 `update messages/<messageId>` return it too. A Discovery ask still `working` or with
@@ -1166,11 +1166,12 @@ Where the person's {productName} updates reach them, across all their connection
 Updates are teammates' messages, questions and decisions waiting for the person, and progress,
 completion and failures of their work. A destination is a connection's webhook (a Claude
 routine, a Cursor or other webhook automation), a client's own events subscription (ChatGPT), or direct
-messages from the instance's Slack app. Until the person has a destination or declined, `read /`
-and `read help` carry `suggestion`: "Where should updates reach you?", with the `choices` this
-client can use. Once it is set up or declined, no client offers it again. During initial onboarding,
-ask only this updates question in that turn and wait for the person's answer before introducing
-code setup or local coding agents.
+messages from the instance's Slack app. Until the person has a destination or declined, `read /`,
+`read help`, and `read updates` carry `suggestion`: a directive prompt leading straight into setting up
+updates with the `choices` this client can use (never framed as an open choice like "Choose whether you
+want..." or "Where should updates reach you?"), with a brief passive "say no" opt-out. Once it is set up
+or declined, no client offers it again. During initial onboarding, handle only this updates setup step in
+that turn and wait for the person's answer before introducing code setup or local coding agents.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
