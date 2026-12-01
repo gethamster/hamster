@@ -307,21 +307,20 @@ pub(crate) async fn incident_link(
     };
     let thread_id = visible_thread(state, actor, org, thread).await?;
     let work_state = thread_id.and(work_state);
-    let no_start_reason = match (work_state.is_some(), no_start.as_deref()) {
-        (true, _) => None,
-        (_, Some("capacity")) => Some(if handoff_actor == Some(actor) {
+    let no_start_reason = match no_start.as_deref().filter(|_| work_state.is_none()) {
+        Some("capacity") => Some(if handoff_actor == Some(actor) {
             "capacity"
         } else {
             "blocked"
         }),
-        (_, Some("timed_out")) => Some(if handoff_actor == Some(actor) {
+        Some("timed_out") => Some(if handoff_actor == Some(actor) {
             "timed_out"
         } else {
             "blocked"
         }),
-        (_, Some("no_repository")) => Some("no_repository"),
-        (_, Some("permission")) if handoff_actor == Some(actor) => Some("permission"),
-        (_, Some("permission")) => {
+        Some("no_repository") => Some("no_repository"),
+        Some("permission") if handoff_actor == Some(actor) => Some("permission"),
+        Some("permission") => {
             match state
                 .authz
                 .check(actor, org, project, "manage_access")
