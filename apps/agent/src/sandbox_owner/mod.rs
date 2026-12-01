@@ -19,6 +19,7 @@
 //!   waking, stopping and replacing it, its start status, image revision and quiet-time
 //!   agent upgrades. It is persistent and never moves to Docker.
 mod agent_activity;
+mod alert;
 mod agent_bundle;
 mod backoff;
 mod boot;
@@ -196,6 +197,8 @@ struct Owner {
     /// The workspace the owner last ended for its image, and when
     /// (`workspace/image.rs`).
     image_replacement: Option<(String, Instant)>,
+    /// Alerts an operator must hear about (`alert.rs`).
+    alerts: alert::Alerts,
     next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
     /// provider work is backed off or parked.
@@ -522,6 +525,7 @@ impl Owner {
             retained_cleanup: None,
             retained_checks: HashMap::new(),
             image_replacement: None,
+            alerts: alert::Alerts::from_env(),
             next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),

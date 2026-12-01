@@ -190,8 +190,17 @@ impl Owner {
             let project = text(work, "projectId")?.to_owned();
             return self.boot_workspace(&project, &sandbox, generation).await;
         }
-        if allow_wake
+        // A workspace behind its image is copied at this start only from a running
+        // sandbox whose files fit one copy; otherwise it boots in place on its image,
+        // so a copy that would fail never takes it down (Foundry, 1 Dec 2026).
+        let replace_image = allow_wake
             && behind
+            && running
+            && match prior.as_ref() {
+                Some(record) => self.image_copy_fits(&key, record).await,
+                None => false,
+            };
+        if replace_image
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
         {
@@ -215,7 +224,7 @@ impl Owner {
             })?;
             return self.promote(work).await;
         }
-        if allow_wake && !behind && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
+        if allow_wake && !replace_image && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
