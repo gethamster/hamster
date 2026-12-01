@@ -102,7 +102,7 @@ try {
   await starting.page.close();
 
   const another = await open({ ...on, canManage: false, canStartWork: false }, false);
-  await another.section.getByText(/You need permission to manage this project’s access to change this setting\./).waitFor();
+  await another.section.getByText('Off. Chief analyzes incidents without starting work. You need permission to manage this project’s access to change this setting.', { exact: true }).waitFor();
   assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, 'The enabling member still needs permission to manage access');
   await another.page.close();
 
