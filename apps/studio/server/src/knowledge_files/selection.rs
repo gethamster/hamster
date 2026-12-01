@@ -44,10 +44,6 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_REQUIRED: usize = 64;
 /// Most vocabulary terms one selection carries; more are counted, never silently cut.
 pub const VOCABULARY_CAP: usize = 32;
-/// Most lessons to know one selection carries, only against runaway output: every lesson
-/// that clears the relevance bar is served up to it, and more are counted, never silently
-/// cut. Not a quota: fewer, or none, is normal when few lessons match the work.
-pub const LESSON_CAP: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -104,7 +100,9 @@ pub struct Selection {
     /// Lessons to know: matching lessons that are not bound as methods, best match and
     /// newest first, each with why it matched. Context the work must know, never a gap.
     pub lessons: Vec<(Uuid, Value)>,
-    /// Matching lessons beyond `LESSON_CAP`.
+    /// Matching lessons left out. Always 0: every lesson that clears the relevance bar is
+    /// served, and only its size is bounded (`context::lessons` gives all but the strongest
+    /// few as one line each). Kept for readers of `omitted.lessons`.
     pub lessons_truncated: usize,
 }
 
@@ -494,7 +492,8 @@ fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
     graph.nodes[&id].concept.as_ref()?.recorded.as_deref()
 }
 
-/// Lessons to know for the work: (lesson, why) best first, and how many more matched.
+/// Lessons to know for the work: every one that matches, (lesson, why) best first, and how
+/// many were left out (none: there is no count cap).
 /// A lesson matches by an `applies_to` key the work names itself (a key of its scope, of the
 /// knowledge on its thread or of a term its request names, or a key the request spells out),
 /// or by the request's words (`relevance`). A key of a document seeded only because the words
@@ -542,13 +541,11 @@ fn lessons_to_know(
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.3.cmp(&b.3))
     });
-    let truncated = found.len().saturating_sub(LESSON_CAP);
     (
         found
             .into_iter()
-            .take(LESSON_CAP)
             .map(|(_, _, _, id, why)| (id, why))
             .collect(),
-        truncated,
+        0,
     )
 }

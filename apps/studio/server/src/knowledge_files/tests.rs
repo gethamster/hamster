@@ -1548,8 +1548,8 @@ fn a_key_the_request_spells_out_needs_the_lessons_own_words() {
     assert!(lessons.contains(&keyed), "{lessons:?}");
 }
 
-/// Every lesson that clears the relevance bar is served, best match first, up to the safety
-/// ceiling: the strongest few with their text, the rest with a one-line hook (`full: false`).
+/// Every lesson that clears the relevance bar is served, best match first, with no count
+/// cap: the strongest few with their text, the rest with a one-line hook (`full: false`).
 #[test]
 fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() {
     let ids: Vec<Uuid> = (0..25).map(|_| Uuid::new_v4()).collect();
@@ -1577,12 +1577,8 @@ fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() 
     let graph = graph::Graph::build(Uuid::new_v4(), files);
     let chosen = super::context::select_guidance(&graph, &[], "Invoice export times out");
     let lessons = &chosen.selected.lessons;
-    assert_eq!(
-        lessons.len(),
-        selection::LESSON_CAP,
-        "more than 5 when more match"
-    );
-    assert_eq!(chosen.selected.lessons_truncated, 5);
+    assert_eq!(lessons.len(), 25, "every match, no count cap");
+    assert_eq!(chosen.selected.lessons_truncated, 0);
     let served = super::context::lessons(&graph, lessons);
     for (at, lesson) in served.iter().enumerate() {
         let text = lesson["excerpt"].as_str().unwrap();

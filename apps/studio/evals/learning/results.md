@@ -133,7 +133,7 @@ with `RUST_MIN_STACK=16777216`, since an MCP comment overflows a debug Studio's 
 Read-only from Studio's database on Foundry, 25 Nov to 1 Dec 2026, with the queries in
 [lesson-use-measure.sql](lesson-use-measure.sql). This is the baseline for the change that
 serves a lesson only when its own words match the work (every such lesson, best first, the
-strongest 3 in full and the rest by one line, 20 at most), searches the lessons when a
+strongest 3 in full and the rest by one line, no count cap), searches the lessons when a
 command fails, and names the lessons applied on each change.
 
 - **Served.** 264 lessons to 33 delivery threads and 120 to 14 local sessions' threads.

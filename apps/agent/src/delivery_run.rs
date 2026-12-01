@@ -206,9 +206,9 @@ const NOT_CHECKED: usize = 5;
 const NOT_CHECKED_CHARS: usize = 300;
 /// The longest description a raised change shows (Studio's `ReviewInput`).
 const DESCRIPTION_CHARS: usize = 1000;
-/// The most lessons `lessonsApplied` names: a task carries at most this many (Studio's
-/// `selection::LESSON_CAP`).
-const LESSONS_APPLIED: usize = 20;
+/// The longest "Lessons applied" line a change description carries (about 40 short ids).
+/// There is no count cap on lessons; this bounds the line's size only.
+const APPLIED_CHARS: usize = 400;
 
 /// A lesson's short id (the first 8 hex digits of its file id), as Studio counts a citation.
 fn short_id(id: &str) -> Option<&str> {
@@ -289,15 +289,14 @@ impl Report {
                 "notChecked lists at most {NOT_CHECKED} items, each one sentence of at most {NOT_CHECKED_CHARS} characters: what was not checked, why, and how to finish it."
             ));
         }
-        if report.lessons_applied.len() > LESSONS_APPLIED
-            || report
-                .lessons_applied
-                .iter()
-                .any(|id| short_id(id).is_none())
+        if report
+            .lessons_applied
+            .iter()
+            .any(|id| short_id(id).is_none())
         {
-            return Err(format!(
-                "lessonsApplied lists at most {LESSONS_APPLIED} lessons, each by the file id the task gives it."
-            ));
+            return Err(
+                "lessonsApplied names each lesson by the file id the task gives it.".into(),
+            );
         }
         if report.checks.is_empty()
             || report
@@ -1776,16 +1775,17 @@ fn description(report: &Report) -> String {
                 .join(" ")
         ),
     };
-    let applied: Vec<&str> = report
-        .lessons_applied
-        .iter()
-        .filter_map(|id| short_id(id))
-        .collect();
-    let applied = if applied.is_empty() {
-        String::new()
-    } else {
-        format!("\n\nLessons applied: {}", applied.join(" "))
-    };
+    let mut applied = String::new();
+    for short in report.lessons_applied.iter().filter_map(|id| short_id(id)) {
+        if applied.contains(short) {
+            continue;
+        }
+        if applied.is_empty() {
+            applied = format!("\n\nLessons applied: {short}");
+        } else if applied.len() + 1 + short.len() <= APPLIED_CHARS {
+            applied = format!("{applied} {short}");
+        }
+    }
     let room = DESCRIPTION_CHARS.saturating_sub(applied.chars().count());
     let not_checked: String = not_checked.chars().take(room).collect();
     let room = room.saturating_sub(not_checked.chars().count());

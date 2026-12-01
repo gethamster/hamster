@@ -42,7 +42,7 @@ const LESSON_EXCERPT: usize = 1200;
 const LESSON_EXCERPTS: usize = 6000;
 /// How many of the best-matching lessons come with their text; the rest come as a title and
 /// a one-line hook, for the work to read when one fits. Every lesson that clears the
-/// relevance bar is listed (`selection::LESSON_CAP` only stops runaway output).
+/// relevance bar is listed, with no count cap: this bounds the size instead.
 pub(crate) const FULL_LESSONS: usize = 3;
 /// Longest one-line hook of a lesson listed by title.
 const LESSON_HOOK: usize = 160;

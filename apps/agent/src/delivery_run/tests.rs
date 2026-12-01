@@ -4135,7 +4135,10 @@ fn the_change_names_the_lessons_the_session_applied() {
         "{text}"
     );
     assert!(!description(&report(json!([])).unwrap()).contains("Lessons applied"));
-    for wrong in [json!(["the export lesson"]), json!(vec!["af1fd001"; 21])] {
+    for wrong in [
+        json!(["the export lesson"]),
+        json!(["af1fd001", "not-an-id"]),
+    ] {
         assert!(report(wrong).unwrap_err().contains("lessonsApplied"));
     }
     // A long summary gives way; the line stays whole within the limit.
@@ -4150,4 +4153,25 @@ fn the_change_names_the_lessons_the_session_applied() {
     assert!(
         text.chars().count() <= DESCRIPTION_CHARS && text.ends_with("Lessons applied: af1fd001")
     );
+}
+
+/// No count cap on applied lessons: the line takes as many short ids as fit its size.
+#[test]
+fn many_applied_lessons_fill_the_line_up_to_its_size() {
+    let ids: Vec<String> = (0..60u32).map(|n| format!("{n:08x}")).collect();
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"Paged the export.",
+            "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+            "lessonsApplied":ids})
+        .to_string(),
+    )
+    .unwrap();
+    let text = description(&report);
+    let line = text.rsplit("\n\n").next().unwrap();
+    assert!(
+        line.starts_with("Lessons applied: 00000000 00000001"),
+        "{line}"
+    );
+    assert!(line.len() <= APPLIED_CHARS - 2, "{line}");
+    assert!(line.split(' ').count() > 40, "{line}");
 }
