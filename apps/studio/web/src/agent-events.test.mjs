@@ -506,3 +506,13 @@ test("input.requested and session.waiting pause Chief working until input.resolv
   obs=observeChiefResponse([{type:"turn.completed",data:{turnId:"turn_1"}}],obs,"wrun_1");
   assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,false);
 });
+
+test("a history read again over the stream keeps a turn that started after Chief's question working",()=>{
+  const question={type:"input.requested",data:{inputRequestId:"q"}};
+  const started={type:"turn.started",data:{turnId:"after-question"}};
+  const streamed=observeChiefResponse([started],observeChiefResponse([question],undefined,"s"),"s");
+  assert.equal(chiefResponsePresentation(streamed,chiefContact,1_000).working,true);
+  // The snapshot replays the whole history, the question included, over what the stream showed.
+  const reread=observeChiefResponse([question,started],streamed,"s");
+  assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
+});
