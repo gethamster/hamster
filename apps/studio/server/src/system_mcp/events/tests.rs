@@ -3375,3 +3375,210 @@ async fn postgres_a_connection_without_a_profile_keeps_every_event() -> anyhow::
     })
     .await
 }
+
+/// A failing or sleeping Chief workspace must not stall `events::sweep`, freeze
+/// `observed_through`, or bump `team_workspaces.last_activity_at` / wake a suspended workspace.
+/// Discovery sweeps read Studio's stored transcript (`transcripts::sync_due` owns live copying),
+/// while interactive `chief.get` (`ReadMode::Live`) still consults the active harness.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_discovery_sweep_reads_stored_history_without_harness_or_waking_workspace()
+-> anyhow::Result<()> {
+    use axum::{Router, http::StatusCode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    studio_db::test_util::isolated("mcp_discovery_sweep_stored", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let sender = Sender::loopback();
+        let owner = member(&state, "Owner").await?;
+        let (_, invocation) = work(&pool, &owner).await?;
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+
+        // Mock an active workspace harness that always fails with HTTP 503 ("Agent history could
+        // not be read." on a Freshness::Required read).
+        let hits = Arc::new(AtomicUsize::new(0));
+        let observed = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let runtime = format!("http://{}/sandboxes/sandbox/", listener.local_addr()?);
+        let app = Router::new().fallback(move || {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // SAFETY: database smokes run one at a time.
+        unsafe {
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
+            std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({"project-events":{"organizationId":owner.org_id,"tenantId":"tenant-events"}})
+                    .to_string(),
+            );
+        }
+
+        // Attach an active session and an active routed workspace whose last_activity_at is 30m old.
+        let binding = Uuid::new_v4();
+        let before_activity: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "INSERT INTO team_workspaces(project_id,org_id,phase,generation,last_activity_at) \
+             VALUES($1,$2,'active',1,now()-interval '30 minutes') \
+             ON CONFLICT (project_id) DO UPDATE SET phase='active',generation=1,last_activity_at=now()-interval '30 minutes' \
+             RETURNING last_activity_at",
+        )
+        .bind(owner.project_id)
+        .bind(owner.org_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) \
+             VALUES($1,$2,1,'sandbox','sandbox',$3)",
+        )
+        .bind(binding)
+        .bind(owner.project_id)
+        .bind(&runtime)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE agent_conversations \
+             SET application_id='system-agent', harness_session_id='sess-1', \
+                 execution_tenant='tenant-events', execution_project='project-events', \
+                 runtime_url=$2, application_revision='fixture' \
+             WHERE id=$1",
+        )
+        .bind(invocation)
+        .bind(&runtime)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE conversation_sessions SET harness_session_id='sess-1', state='active', route_binding=$2 \
+             WHERE conversation_id=$1 AND generation=1",
+        )
+        .bind(invocation)
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+
+        let owner_state = scoped(&state, &owner);
+        let (url, callback) = listen(true).await;
+        let sub = subscribe(
+            &owner_state,
+            &owner,
+            &params(DISCOVERY_UPDATED, json!({}), &url, &secret()),
+            &sender,
+        )
+        .await?;
+        let sub_id = sub["id"].as_str().unwrap().to_owned();
+
+        // Pin observed_through in the past so we can verify the sweep advances it.
+        let old_cursor: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "UPDATE mcp_event_subscriptions SET observed_through=now()-interval '1 minute' \
+             WHERE id=$1 RETURNING observed_through",
+        )
+        .bind(&sub_id)
+        .fetch_one(&pool)
+        .await?;
+
+        // Seed stored transcript events (as `transcripts::sync_due` writes them) and run sweep.
+        transcript(
+            &pool,
+            invocation,
+            &[
+                json!({"type":"message.received","data":{"message":"Status?"}}),
+                json!({"type":"message.completed","data":{"message":"All clear."}}),
+                json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+            ],
+        )
+        .await?;
+        sweep_and_settle(&state).await?;
+
+        // 1. The sweep delivered the genuine `discovery.updated` completion event.
+        let seen = received(&callback, 1).await;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].1["name"], DISCOVERY_UPDATED);
+        assert_eq!(seen[0].1["data"]["change"], "completed");
+        assert_eq!(seen[0].1["data"]["result"], json!({"text": "All clear."}));
+
+        // 2. The sweep made ZERO HTTP calls to the failing harness.
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "events::sweep must not contact the harness for Discovery status reads"
+        );
+
+        // 3. `observed_through` advanced instead of freezing.
+        let new_cursor: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+        )
+        .bind(&sub_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            new_cursor > old_cursor,
+            "observed_through must advance: old={old_cursor} new={new_cursor}"
+        );
+
+        // 4. `team_workspaces.last_activity_at` was NOT bumped by the sweep.
+        let after_activity: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT last_activity_at FROM team_workspaces WHERE project_id=$1")
+                .bind(owner.project_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            after_activity, before_activity,
+            "events::sweep must not bump workspace last_activity_at"
+        );
+
+        // 5. A suspended workspace is NOT woken by a Discovery sweep.
+        sqlx::query(
+            "UPDATE team_workspaces SET phase='suspended', wake_requested_at=NULL WHERE project_id=$1",
+        )
+        .bind(owner.project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE mcp_event_subscriptions SET observed_through=now()-interval '1 minute' WHERE id=$1",
+        )
+        .bind(&sub_id)
+        .execute(&pool)
+        .await?;
+        sweep_and_settle(&state).await?;
+        let wake_requested: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT wake_requested_at FROM team_workspaces WHERE project_id=$1")
+                .bind(owner.project_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(
+            wake_requested.is_none(),
+            "events::sweep must not request waking a suspended workspace: {wake_requested:?}"
+        );
+
+        // 6. Interactive `chief.get` (ReadMode::Live) still consults the active harness.
+        sqlx::query("UPDATE team_workspaces SET phase='active' WHERE project_id=$1")
+            .bind(owner.project_id)
+            .execute(&pool)
+            .await?;
+        let live = crate::integrations::external_agents::execute(
+            &owner_state,
+            &owner,
+            "chief.get",
+            &json!({"invocationId": invocation}),
+        )
+        .await;
+        assert!(
+            matches!(&live, Err(AppError::Unavailable(msg)) if msg == "Agent history could not be read."),
+            "interactive chief.get must still consult the active harness: {live:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "interactive chief.get should hit the active harness once"
+        );
+
+        server.abort();
+        Ok(())
+    })
+    .await
+}

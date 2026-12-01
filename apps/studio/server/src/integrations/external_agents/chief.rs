@@ -137,7 +137,33 @@ pub(crate) async fn studio_ask(state: &AppState, grant: &Grant, id: Uuid) -> App
         return Err(AppError::NotFound);
     }
     scoped(state, grant, id).await?;
-    invocation(state, grant, id, None).await
+    invocation_with(state, grant, id, None, ReadMode::Stored).await
+}
+
+/// Discovery status read for `system_mcp::events::sweep`: uses Studio's stored transcript and
+/// captures pending inputs from it without contacting the harness or touching workspace activity.
+/// Live transcript copying is owned by `transcripts::sync_due` and `transcripts::sync_project`.
+pub(crate) async fn sweep_discovery(
+    state: &AppState,
+    grant: &Grant,
+    id: Uuid,
+    include_studio_asks: bool,
+) -> AppResult<Value> {
+    let args = json!({"invocationId": id});
+    match owned(state, grant, &args).await {
+        Ok(id) => invocation_with(state, grant, id, None, ReadMode::Stored).await,
+        Err(AppError::NotFound) => {
+            if include_studio_asks {
+                match studio_ask(state, grant, id).await {
+                    Ok(status) => return Ok(status),
+                    Err(AppError::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            teammate_view(state, grant, id, true).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Each response as (request ID, answer, idempotent operation ID).
@@ -712,6 +738,16 @@ fn result(reply: Value, origin: &str) -> Value {
     json!({ "text": links::pin_origin(&text, origin) })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    /// Interactive read (`read discovery/<id>`): copies fresh events from the active harness,
+    /// falling back to stored records only while the workspace is starting or failed to start.
+    Live,
+    /// Background event sweep read (`events::sweep`): reads Studio's stored transcript without
+    /// contacting the harness or bumping workspace activity.
+    Stored,
+}
+
 /// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
 /// the conversation's latest ask is reported.
 pub(crate) async fn invocation(
@@ -720,21 +756,41 @@ pub(crate) async fn invocation(
     id: Uuid,
     operation: Option<&str>,
 ) -> AppResult<Value> {
+    invocation_with(state, grant, id, operation, ReadMode::Live).await
+}
+
+async fn invocation_with(
+    state: &AppState,
+    grant: &Grant,
+    id: Uuid,
+    operation: Option<&str>,
+    mode: ReadMode,
+) -> AppResult<Value> {
     // While the workspace starts, or after its start failed, the ask is read from Studio's
-    // records: an ask Studio accepted is answered, never refused.
-    let (history, starting) =
-        match super::super::conversations::history_as(state, grant.actor_id, id).await {
-            Err(error)
-                if crate::team_work::workspace::is_starting(&error)
-                    || matches!(error, AppError::WorkspaceStartFailed(_)) =>
-            {
-                (
-                    super::super::conversations::stored_history(state, grant.actor_id, id).await?,
-                    true,
-                )
+    // records: an ask Studio accepted is answered, never refused. Background sweeps always read
+    // Studio's stored records directly so unreachable sandboxes cannot stall sweeps or freeze
+    // subscription cursors.
+    let (history, starting) = match mode {
+        ReadMode::Stored => (
+            super::super::conversations::stored_history(state, grant.actor_id, id).await?,
+            false,
+        ),
+        ReadMode::Live => {
+            match super::super::conversations::history_as(state, grant.actor_id, id).await {
+                Err(error)
+                    if crate::team_work::workspace::is_starting(&error)
+                        || matches!(error, AppError::WorkspaceStartFailed(_)) =>
+                {
+                    (
+                        super::super::conversations::stored_history(state, grant.actor_id, id)
+                            .await?,
+                        true,
+                    )
+                }
+                history => (history?, false),
             }
-            history => (history?, false),
-        };
+        }
+    };
     let all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
@@ -758,16 +814,32 @@ pub(crate) async fn invocation(
     };
     // The ask's turn; empty until the agent records receiving it.
     let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
-    let mut requests = if starting {
-        // Before its first session an ask has no questions.
-        match crate::intelligence::presentation::stored_channel_requests(state, grant.actor_id, id)
-            .await
-        {
-            Err(AppError::Unavailable(_)) => Vec::new(),
-            requests => requests?,
+    let mut requests = match mode {
+        ReadMode::Stored => {
+            crate::intelligence::presentation::channel_requests_from_history(
+                state,
+                grant.actor_id,
+                id,
+                &history,
+            )
+            .await?
         }
-    } else {
-        crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?
+        ReadMode::Live if starting => {
+            // Before its first session an ask has no questions.
+            match crate::intelligence::presentation::stored_channel_requests(
+                state,
+                grant.actor_id,
+                id,
+            )
+            .await
+            {
+                Err(AppError::Unavailable(_)) => Vec::new(),
+                requests => requests?,
+            }
+        }
+        ReadMode::Live => {
+            crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?
+        }
     };
     crate::intelligence::outreach::question_delivery(state, grant.actor_id, id, &mut requests)
         .await?;
