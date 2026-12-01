@@ -1093,7 +1093,11 @@ hooks that connect a person's own coding agent to this instance, served by this 
 When the person asks to set up the Hamster agent kit, or for their coding agent to work with
 this instance, read it with their client and follow its `steps` one at a time, from a client
 with a shell on their computer. In a chat app without one, say they can ask for it later from
-Claude Code or Codex. Ask the person once before anything is written. The kit holds no
+Claude Code or Codex. Ask the person once before anything is written, and do not ask for a
+second confirmation once they agree. Never surface internal check names, raw JSON fields, or
+script flags (`doctor`, `ok: false`, `client_setup.plugin: false`, raw `hooks.py` flags) to
+the person; translate any remaining action into plain English (for example, "Start a new
+Claude Code session to load the plugin and sign in via /mcp."). The kit holds no
 secret: only this instance's public MCP address. The same manifest is served without sign-in
 at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
 
