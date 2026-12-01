@@ -22,6 +22,7 @@
     "apps/agent/extensions/model-federation",
     "apps/agent/extensions/service-lifecycle",
     "dagger.json",
-    "packages/model-broker"
+    "packages/model-broker",
+    "scripts/cache-guard.sh"
   ]
 }

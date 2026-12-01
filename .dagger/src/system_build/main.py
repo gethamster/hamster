@@ -4,10 +4,12 @@ from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
 from . import services, agent, environments
+from .services import guarded
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
 PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
+TOOLCHAIN = "1.98.0"
 
 
 @object_type
@@ -85,9 +87,9 @@ class SystemBuild:
                   .with_env_variable("PATH", "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
                   .with_env_variable("RUSTUP_HOME", "/usr/local/rustup")
                   .with_env_variable("CARGO_HOME", "/usr/local/cargo")
-                  .with_env_variable("RUSTUP_TOOLCHAIN", "1.98.0")
+                  .with_env_variable("RUSTUP_TOOLCHAIN", TOOLCHAIN)
                   .with_mounted_cache("/usr/local/cargo/registry", dag.cache_volume("system-cargo-registry"))
-                  .with_mounted_cache("/target", dag.cache_volume("system-target-" + platform.replace("/", "-")))
+                  .with_mounted_cache("/target", dag.cache_volume(f"system-target-{platform.replace('/', '-')}-{TOOLCHAIN}-release"))
                   .with_env_variable("CARGO_TARGET_DIR", "/target")
                   .with_env_variable("CARGO_INCREMENTAL", "0")
                   .with_directory("/source", source, exclude=["target", ".git", "dist-native"])
@@ -102,14 +104,17 @@ class SystemBuild:
 
     @function
     async def test(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
+        # One guarded run, so the second filter reuses the test binary the first compiled.
         return await (self.container(platform, source, variables)
-                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "host_update"])
-                      .with_exec(["cargo", "test", "--locked", "--release", "-p", "system-setup", "--lib", "native_host"])).stdout()
+                      .with_exec(guarded("/usr/local/cargo/registry", "/target", [
+                          "sh", "-ec", "cargo test --locked --release -p system-setup --lib host_update"
+                          " && cargo test --locked --release -p system-setup --lib native_host"]))).stdout()
 
     @function
     def build(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
         return (self.container(platform, source, variables)
-                .with_exec(["cargo", "build", "--locked", "--release", "--bin", "system"])
+                .with_exec(guarded("/usr/local/cargo/registry", "/target",
+                                   ["cargo", "build", "--locked", "--release", "--bin", "system"], "/target/release/system"))
                 .with_exec(["python3", "scripts/package-helper.py", "--binary", "/target/release/system", "--platform", PLATFORMS[platform], "--output", "/output"])
                 .directory("/output"))
 
@@ -171,7 +176,8 @@ class SystemBuild:
 
     @function
     async def test_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
-        return await services.model_broker(source, platform).with_exec(["cargo", "test", "--locked", "--release", "--manifest-path", "packages/model-broker/Cargo.toml"]).stdout()
+        return await services.model_broker(source, platform).with_exec(services.model_broker_guarded(
+            ["cargo", "test", "--locked", "--release", "--manifest-path", "packages/model-broker/Cargo.toml"])).stdout()
 
     @function
     def build_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> dagger.Directory:
