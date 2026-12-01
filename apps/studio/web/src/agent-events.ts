@@ -3,7 +3,7 @@ import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 export const AGENT_WORKING_LABEL='Working on it…';
 /** What a failed turn says when its event carries no sentence of its own. */
 export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
-type ChiefSession={terminal:boolean;active:Set<string>;completed:Set<string>;stage:string};
+type ChiefSession={terminal:boolean;waiting:boolean;active:Set<string>;completed:Set<string>;stage:string};
 export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
 export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};
 type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown}|null};
@@ -13,40 +13,58 @@ function runtimeId(value:unknown):value is string {
 /** Runtime identities and terminal facts, independent of local message admission. */
 export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponseObservation,sessionId?:string|null):ChiefResponseObservation {
   const sessions=new Map(previous?.sessions);
-  const hasSessionBoundary=events.some(event=>!event.$eve&&event.type==="session.started");
-  let session=hasSessionBoundary?undefined:runtimeId(sessionId)?sessionId:previous?.sessionId;
-  for(const event of events){
+  const fallbackSession=sessionId===null?undefined:runtimeId(sessionId)?sessionId:previous?.sessionId;
+  // Real Adam `session.started` events omit `data.sessionId` (identity comes from the
+  // conversation's `agentSessionId` / stream parameter). In a multi-generation history
+  // snapshot, only the final `session.started` boundary can belong to `fallbackSession`.
+  let lastSessionBoundary=-1;
+  for(let index=0;index<events.length;index++){
+    const event=events[index];
+    if(!event.$eve&&event.type==="session.started")lastSessionBoundary=index;
+  }
+  const hasSessionBoundary=lastSessionBoundary>=0;
+  let session=hasSessionBoundary?undefined:fallbackSession;
+  for(let index=0;index<events.length;index++){
+    const event=events[index];
     if(event.$eve||typeof event.type!=="string")continue;
     const data=event.data||{};
     if(event.type==="session.started"){
-      session=runtimeId(data.sessionId)?data.sessionId:undefined;
+      if(data.sessionId!==undefined)session=runtimeId(data.sessionId)?data.sessionId:undefined;
+      else session=index===lastSessionBoundary?fallbackSession:undefined;
     }else if(runtimeId(data.sessionId))session=data.sessionId;
     else if(data.sessionId!==undefined)continue;
     if(!session)continue;
     let value=sessions.get(session);
-    if(!value){value={terminal:false,active:new Set(),completed:new Set(),stage:AGENT_WORKING_LABEL};sessions.set(session,value);}
+    if(!value){value={terminal:false,waiting:false,active:new Set(),completed:new Set(),stage:AGENT_WORKING_LABEL};sessions.set(session,value);}
     else if(value===previous?.sessions.get(session)){
       value={...value,active:new Set(value.active),completed:new Set(value.completed)};sessions.set(session,value);
     }
     if(["session.completed","session.failed","session.cancelled"].includes(event.type)){
-      value.terminal=true;value.active.clear();continue;
+      value.terminal=true;value.waiting=false;value.active.clear();continue;
+    }
+    if(value.terminal)continue;
+    if(event.type==="input.requested"||event.type==="session.waiting"){
+      value.waiting=true;continue;
+    }
+    if(event.type==="input.resolved"){
+      value.waiting=false;value.stage=AGENT_WORKING_LABEL;continue;
     }
     if(!runtimeId(data.turnId))continue;
     if(["turn.completed","turn.failed","turn.cancelled"].includes(event.type)){
       value.completed.add(data.turnId);value.active.delete(data.turnId);continue;
     }
-    if(value.terminal||value.completed.has(data.turnId))continue;
-    if(event.type==="turn.started"){value.active.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(value.completed.has(data.turnId))continue;
+    if(event.type==="turn.started"){value.active.add(data.turnId);value.waiting=false;value.stage=AGENT_WORKING_LABEL;}
     if(!value.active.has(data.turnId))continue;
-    if(["reasoning.appended","reasoning.completed"].includes(event.type))value.stage="Thinking…";
-    if(["step.started","message.appended","message.completed"].includes(event.type))value.stage=AGENT_WORKING_LABEL;
+    if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.stage="Thinking…";}
+    if(["step.started","message.appended","message.completed"].includes(event.type)){value.waiting=false;value.stage=AGENT_WORKING_LABEL;}
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
-export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
+export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
   const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
-  const activeTurn=!denied&&!!session&&!session.terminal&&session.active.size>0;
+  const activeTurn=!denied&&!options?.waitingForInput&&!!session&&!session.terminal&&!session.waiting&&session.active.size>0;
   const reconnecting=activeTurn&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
   const awaiting=!denied&&!reconnecting&&Boolean(options?.awaitingDelivery);
   return {working:(activeTurn&&!reconnecting)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
