@@ -42,6 +42,38 @@ class ManagedComponentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'licenses differ'):
                 managed.normalize_openshell(cli, archive)
 
+    def test_openshell_places_its_compute_drivers_beside_the_gateway(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def archive(name):
+                directory = root / name
+                (directory / 'bin').mkdir(parents=True)
+                (directory / 'bin' / name).write_bytes(name.encode())
+                (directory / 'LICENSE').write_text('license')
+                (directory / 'LICENSE-UPSTREAM').write_text('upstream license')
+                path = root / (name + '.tar.gz')
+                with tarfile.open(path, 'w:gz') as bundle:
+                    for item in sorted(directory.rglob('*')):
+                        if item.is_file():
+                            bundle.add(item, arcname=item.relative_to(directory))
+                return path
+            cli = root / 'payload'
+            (cli / 'bin').mkdir(parents=True)
+            (cli / 'bin/openshell').write_bytes(b'openshell')
+            (cli / 'LICENSE').write_text('license')
+            (cli / 'LICENSE-UPSTREAM').write_text('upstream license')
+            drivers = [(name, archive(name)) for name in managed.OPENSHELL_DRIVERS['linux/amd64']]
+            managed.normalize_openshell(cli, archive('openshell-gateway'), drivers)
+            for name in ('openshell-gateway', 'openshell-driver-docker', 'openshell-driver-podman'):
+                self.assertEqual((cli / 'bin' / name).read_bytes(), name.encode())
+            self.assertEqual(managed.OPENSHELL_DRIVERS['darwin/arm64'], ('openshell-driver-docker',))
+            self.assertEqual(managed.openshell_archive('openshell-x86_64-unknown-linux-musl.tar.gz',
+                                                       'openshell-driver-podman', 'linux/amd64'),
+                             'openshell-driver-podman-x86_64-unknown-linux-gnu.tar.gz')
+            self.assertEqual(managed.openshell_archive('openshell-aarch64-apple-darwin.tar.gz',
+                                                       'openshell-driver-docker', 'darwin/arm64'),
+                             'openshell-driver-docker-aarch64-apple-darwin.tar.gz')
+
     def test_assembly_reuses_earlier_agent_and_current_identity_helpers(self):
         spec = importlib.util.spec_from_file_location('managed_assembly', Path(__file__).with_name('managed-assembly.py'))
         assembly = importlib.util.module_from_spec(spec)

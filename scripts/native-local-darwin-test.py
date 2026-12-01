@@ -315,7 +315,7 @@ class PackagingTests(unittest.TestCase):
         root = self.root / "openshell"
         (root / "bin").mkdir(parents=True)
         inputs = []
-        for role, executable in (("cli", "openshell"), ("gateway", "openshell-gateway")):
+        for role, executable in recipe.openshell_roles(version).items():
             asset = executable + "-aarch64-apple-darwin.tar.gz"
             path = self.root / asset
             bundle(path, executable)
@@ -335,6 +335,14 @@ class PackagingTests(unittest.TestCase):
         receipt["files"] = recipe.files(root)
         with self.assertRaisesRegex(ValueError, "differs from owning archive"):
             recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+
+    def test_newer_openshell_release_requires_its_docker_driver_archive(self):
+        root, row, receipt = self.openshell_payload(version="0.1.11-system.1")
+        self.assertEqual({item["role"] for item in receipt["inputs"]}, {"cli", "gateway", "driver-docker"})
+        recipe.owning_payload("openshell", row, root, receipt, self.repo, self.catalog)
+        without = [item for item in receipt["inputs"] if item["role"] != "driver-docker"]
+        with self.assertRaisesRegex(ValueError, "CLI and gateway"):
+            recipe.owning_payload("openshell", row, root, {**receipt, "inputs": without}, self.repo, self.catalog)
 
     def test_openshell_retains_the_managed_build_source_binding(self):
         root, row, receipt = self.openshell_payload()

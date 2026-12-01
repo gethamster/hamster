@@ -27,8 +27,62 @@ const BOUNDARY_MARKERS: &[&str] = &[
     "route", "handler", "/api/", "mcp", "webhook", "nginx", "proxy", "/auth", "/jobs/", "worker",
     "grpc", "gateway", "endpoint", "slack",
 ];
-/// Files that cross a runtime boundary by what they are.
-const BOUNDARY_FILES: &[&str] = &[".sql", ".proto", ".conf", "dockerfile", ".nginx"];
+/// Files that cross a runtime boundary by what they are: schemas, service and proxy
+/// configuration, container images, infrastructure as code and service units.
+const BOUNDARY_FILES: &[&str] = &[
+    ".sql",
+    ".proto",
+    ".conf",
+    "dockerfile",
+    "containerfile",
+    ".dockerfile",
+    ".nginx",
+    ".tf",
+    ".tfvars",
+    ".hcl",
+    ".service",
+    ".timer",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+];
+/// Path parts of infrastructure and deployment code in any repository: what it renders or
+/// applies changes how a live system is deployed, whatever language it is written in.
+const INFRA_MARKERS: &[&str] = &[
+    "/infra/",
+    "/infrastructure/",
+    "/deploy/",
+    "/deploys/",
+    "/deployment/",
+    "/deployments/",
+    "/k8s/",
+    "/kubernetes/",
+    "/helm/",
+    "/charts/",
+    "/manifests/",
+    "/kustomize/",
+    "/terraform/",
+    "/tofu/",
+    "/opentofu/",
+    "/ansible/",
+    "/systemd/",
+    "/ops/",
+];
+/// File name parts of deployment code outside such folders (`deploy.sh`, `k8s.rs`,
+/// `kubernetes_render.go`, `helmfile.yaml`, `rollout.py`).
+const INFRA_NAMES: &[&str] = &[
+    "deploy",
+    "rollout",
+    "kubernetes",
+    "k8s",
+    "helm",
+    "terraform",
+    "tofu",
+    "kustomization",
+];
+/// Endings of prose, which needs no evidence wherever it lives.
+const PROSE_SUFFIXES: &[&str] = &[".md", ".mdx", ".txt", ".rst", ".adoc"];
 /// Path parts of tests, which need no evidence of their own.
 const TEST_MARKERS: &[&str] = &[
     "/test/",
@@ -67,6 +121,15 @@ pub(crate) fn is_boundary(path: &str) -> bool {
         return false;
     }
     let name = lower.rsplit('/').next().unwrap_or(&lower);
+    if PROSE_SUFFIXES.iter().any(|end| name.ends_with(end)) {
+        return false;
+    }
+    let rooted = format!("/{lower}");
+    if INFRA_MARKERS.iter().any(|marker| rooted.contains(marker))
+        || INFRA_NAMES.iter().any(|part| name.contains(part))
+    {
+        return true;
+    }
     if BOUNDARY_FILES
         .iter()
         .any(|end| name.ends_with(end) || name == end.trim_start_matches('.'))
@@ -274,6 +337,48 @@ mod tests {
             "apps/studio/server/src/system_mcp/hosted_feedback/tests.rs"
         ));
         assert!(!is_boundary("README.md"));
+    }
+
+    /// Platform change 4cc62948 (oss-dashboard, tenant-manager) changed how tenant
+    /// identity rolls out on Kubernetes and read "No evidence needed".
+    #[test]
+    fn infrastructure_and_deployment_code_crosses_a_runtime_boundary() {
+        for path in [
+            "cmd/tenant-manager/src/infra/runtime/tenant_identity.rs",
+            "cmd/tenant-manager/src/infra/runtime/tracks/surge.rs",
+            "deploy/k8s/studio.yaml",
+            "charts/studio/values.yaml",
+            "infra/tenant/main.tf",
+            "modules/network/variables.tf",
+            "terragrunt.hcl",
+            "images/agent/Containerfile",
+            "studio.dockerfile",
+            "docker-compose.yml",
+            "units/system-updater.service",
+            "scripts/deploy.sh",
+            "src/kubernetes_render.go",
+            "ops/runbook-check.py",
+        ] {
+            assert!(is_boundary(path), "{path}");
+        }
+        for path in [
+            "cmd/tenant-manager/src/infra/runtime/tracks/surge_tests.rs",
+            "deploy/README.md",
+            "docs/kubernetes.md",
+            "apps/studio/server/src/source/change_title.rs",
+        ] {
+            assert!(!is_boundary(path), "{path}");
+        }
+        let files = [
+            "README.md",
+            "cmd/tenant-manager/src/infra/runtime/tenant_identity.rs",
+            "cmd/tenant-manager/src/infra/runtime/tracks/existing.rs",
+            "cmd/tenant-manager/src/infra/runtime/tracks/surge.rs",
+            "cmd/tenant-manager/src/infra/runtime/tracks/surge_tests.rs",
+        ];
+        let check = assess("submission:4cc62948", &files, 0, None);
+        assert_eq!(check["state"], "missing");
+        assert_eq!(check["needs"], json!(["runtime"]));
     }
 
     #[test]

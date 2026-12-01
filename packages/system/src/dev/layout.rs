@@ -341,9 +341,10 @@ fn openshell_tools(state: &Path) -> Result<(PathBuf, PathBuf)> {
         super::tools::verify(&dir)?;
         return Ok((dir.join("openshell"), dir.join("openshell-gateway")));
     }
-    let bin = state.join("bin").join(super::tools::VERSION);
+    let pin = super::tools::pin()?;
+    let bin = state.join("bin").join(pin.version);
     super::secrets::private_dir(state)?;
-    if !bin.join("openshell").is_file() || !bin.join("openshell-gateway").is_file() {
+    if !pin.tools().all(|tool| bin.join(tool).is_file()) {
         super::tools::install(&bin)?;
     }
     super::tools::verify(&bin)?;
