@@ -750,10 +750,12 @@ mod chief;
 pub(crate) use chief::observed_threads;
 pub(crate) mod decisions;
 pub(crate) mod features;
+#[cfg(test)]
+pub(crate) use chief::studio_ask;
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
-    studio_ask,
+    sweep_discovery,
 };
 #[cfg(test)]
 mod held_ask_smoke;

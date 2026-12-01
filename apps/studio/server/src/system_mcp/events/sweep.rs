@@ -694,21 +694,20 @@ pub(super) async fn observe<K: Observed>(
         let mut status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
+            // Discovery sweeps read Studio's stored transcript without contacting the harness or
+            // touching workspace activity (`transcripts::sync_due` owns live copying).
             None => {
-                let mut args = json!({ offer.args_key: resource });
-                if offer.name == DISCOVERY_UPDATED {
-                    args["questionOutcomes"] = json!(true);
-                }
-                let read = external_agents::execute(state, grant, offer.operation, &args).await;
-                // The chat bridge also hears the member's own Studio-started asks.
-                let read = match read {
-                    Err(AppError::NotFound)
-                        if offer.name == DISCOVERY_UPDATED
-                            && subscription.origin == super::chat::ORIGIN =>
-                    {
-                        external_agents::studio_ask(state, grant, resource).await
-                    }
-                    read => read,
+                let read = if offer.name == DISCOVERY_UPDATED {
+                    external_agents::sweep_discovery(
+                        state,
+                        grant,
+                        resource,
+                        subscription.origin == super::chat::ORIGIN,
+                    )
+                    .await
+                } else {
+                    let args = json!({ offer.args_key: resource });
+                    external_agents::execute(state, grant, offer.operation, &args).await
                 };
                 match read {
                     Ok(status) => status,
