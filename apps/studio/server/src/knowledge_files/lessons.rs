@@ -73,8 +73,11 @@ fn guard(before: &BTreeSet<Uuid>, files: &[File]) -> AppResult<()> {
         .iter()
         .filter(|f| !before.contains(&f.id))
         .filter(|f| {
-            okf::parse(&f.content)
-                .is_ok_and(|c| okf::is_lesson(&okf::effective_kind(&f.path, &c.kind)))
+            // A pending version of a lesson (a topic proposal) is that lesson, not a new one.
+            okf::parse(&f.content).is_ok_and(|c| {
+                okf::is_lesson(&okf::effective_kind(&f.path, &c.kind))
+                    && !c.links.iter().any(|l| l.rel == okf::REVISES)
+            })
         })
         .collect();
     if added.is_empty() {

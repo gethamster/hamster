@@ -364,7 +364,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 144] = [
+pub(super) static ROUTES: [Route; 145] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1049,6 +1049,16 @@ pub(super) static ROUTES: [Route; 144] = [
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("amendments")],
             "knowledge.amend",
+        )
+    },
+    // Topic proposals for every lesson without applies_to (`knowledge_files/lesson_topics.rs`).
+    // Before the create route below, whose rest-of-path would take this path as a document path.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[Seg::Lit("knowledge"), Seg::Lit("lesson-topics")],
+            "knowledge.lesson_topics",
         )
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.

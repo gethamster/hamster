@@ -961,6 +961,28 @@
           }
         },
         {
+          "id": "D108",
+          "label": "A lesson takes its thread's topic",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-lesson-takes-its-threads-topic"
+          }
+        },
+        {
+          "id": "D109",
+          "label": "Older lessons get topic proposals",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "older-lessons-get-topic-proposals"
+          }
+        },
+        {
           "id": "D56",
           "label": "Your bot offers to coordinate your coding",
           "actor": "bot",
