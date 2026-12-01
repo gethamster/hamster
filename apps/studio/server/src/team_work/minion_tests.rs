@@ -3706,3 +3706,19 @@ async fn only_traffic_counts_as_workspace_activity(
     assert!(quiet().await? < 60, "a message");
     Ok(())
 }
+
+/// When the owner permanently parks a workspace with `failureClass = "startup_failed"`
+/// and `nextAttemptAt = null`, Studio directs the person to Hamster support without
+/// exposing the internal "Studio" name.
+#[test]
+fn parked_workspace_startup_failed_message_names_hamster_support() {
+    let err = crate::team_work::workspace::start_failed(
+        Some("startup_failed"),
+        None,
+        Some("agent did not answer beyond the startup window"),
+    );
+    assert_eq!(
+        err.to_string(),
+        "Chief's workspace could not start. The workspace did not become ready. Contact the Hamster team at support@tryhamster.com to restore it."
+    );
+}

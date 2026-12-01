@@ -226,6 +226,8 @@ async fn routed(
     }))
 }
 
+const SUPPORT_EMAIL: &str = "support@tryhamster.com";
+
 pub(super) fn start_failed(
     class: Option<&str>,
     retry_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -250,7 +252,7 @@ pub(super) fn start_failed(
         _ => "The workspace did not become ready.",
     };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} Ask the people who run this Studio installation to restore it."
+        "Chief's workspace could not start. {reason} Contact the {PRODUCT_NAME} team at {SUPPORT_EMAIL} to restore it."
     ))
 }
 
