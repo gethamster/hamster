@@ -752,7 +752,32 @@ async fn reply_in(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(row.get::<Uuid,_>("id")).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
+    let input_id: Uuid = row.get("id");
+    let already_frozen = row.get::<Option<String>, _>("reply_operation_id").is_some();
+    // Resolve the runtime route before freezing `reply_operation_id` when this reply will
+    // dispatch immediately, so cold-start or unavailable-route errors do not hide the
+    // undelivered question from `stored_channel_requests`.
+    let destination = if !routed::batch_waiting(state, &row).await? {
+        match resolve_destination(state, conversation).await {
+            Ok(destination) => Some(destination),
+            Err(error) => {
+                let result = Err(error);
+                operations::finish(
+                    state,
+                    conversation.org,
+                    actor,
+                    &input.operation_id,
+                    &lease,
+                    &result,
+                )
+                .await?;
+                return result;
+            }
+        }
+    } else {
+        None
+    };
+    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
         operations::finish(
@@ -770,7 +795,7 @@ async fn reply_in(
     // Never report a different losing answer as held or dispatch it to the runtime.
     let committed: Option<String> =
         sqlx::query_scalar("SELECT reply_operation_id FROM intelligence_native_inputs WHERE id=$1")
-            .bind(row.get::<Uuid, _>("id"))
+            .bind(input_id)
             .fetch_one(&state.pool)
             .await?;
     if committed.as_deref() != Some(input.operation_id.as_str()) {
@@ -790,7 +815,7 @@ async fn reply_in(
     }
     if routed::batch_waiting(state, &row).await? {
         let result = Ok(
-            json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
+            json!({"id":input_id,"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
         );
         operations::finish(
             state,
@@ -803,15 +828,23 @@ async fn reply_in(
         .await?;
         return result;
     }
-    let result = dispatch_reply(
+    let dispatch = dispatch_reply_with(
         state,
         context,
         conversation,
         &row,
         &input.operation_id,
         &response,
+        destination,
     )
     .await;
+    if let Err(ref failure) = dispatch
+        && !already_frozen
+        && (failure.pre_dispatch || crate::team_work::workspace::is_starting(&failure.error))
+    {
+        clear_reply_freeze(&state.pool, input_id, &input.operation_id).await?;
+    }
+    let result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
     operations::finish(
         state,
         conversation.org,
@@ -822,9 +855,57 @@ async fn reply_in(
     )
     .await?;
     if result.is_ok() {
-        sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(row.get::<Uuid,_>("id")).execute(&state.pool).await?;
+        sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(input_id).execute(&state.pool).await?;
     }
     result
+}
+
+struct DispatchFailure {
+    error: AppError,
+    pre_dispatch: bool,
+}
+
+impl DispatchFailure {
+    fn pre(error: AppError) -> Self {
+        Self {
+            error,
+            pre_dispatch: true,
+        }
+    }
+
+    fn post(error: AppError) -> Self {
+        Self {
+            error,
+            pre_dispatch: false,
+        }
+    }
+}
+
+async fn resolve_destination(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+) -> AppResult<conversations::Conversation> {
+    let mut destination = conversation.clone();
+    if destination.minion.is_none() {
+        destination.minion = match crate::team_work::minion::route(state, conversation.id).await? {
+            Some(route) => Some(route),
+            None => crate::team_work::workspace::route(state, conversation.id).await?,
+        };
+    }
+    Ok(destination)
+}
+
+async fn clear_reply_freeze(pool: &sqlx::PgPool, id: Uuid, operation: &str) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE intelligence_native_inputs \
+         SET reply_operation_id=NULL,reply_value=NULL,replied_by=NULL,replied_at=NULL \
+         WHERE id=$1 AND reply_operation_id=$2 AND state='pending'",
+    )
+    .bind(id)
+    .bind(operation)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn dispatch_reply(
@@ -835,7 +916,25 @@ async fn dispatch_reply(
     operation: &str,
     response: &Value,
 ) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
+    dispatch_reply_with(state, context, conversation, row, operation, response, None)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+async fn dispatch_reply_with(
+    state: &AppState,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    row: &PgRow,
+    operation: &str,
+    response: &Value,
+    destination: Option<conversations::Conversation>,
+) -> Result<Value, DispatchFailure> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     // One sender per batch: concurrent last answers must not both send it.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
@@ -844,18 +943,23 @@ async fn dispatch_reply(
             row.get::<String, _>("input_event_id")
         ))
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("native-input:{}", row.get::<Uuid, _>("id")))
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     let revision: i64 =
         sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
             .bind(conversation.org)
             .fetch_one(&mut *tx)
-            .await?;
+            .await
+            .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     if revision != context.policy_revision {
-        return Err(AppError::Conflict("The input authority changed.".into()));
+        return Err(DispatchFailure::pre(AppError::Conflict(
+            "The input authority changed.".into(),
+        )));
     }
     let session_binding: Option<String> = sqlx::query_scalar(
         "SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 FOR SHARE",
@@ -863,21 +967,27 @@ async fn dispatch_reply(
     .bind(conversation.id)
     .bind(conversation.org)
     .fetch_one(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     if session_binding != conversation.session {
-        return Err(AppError::Conflict("The input session changed.".into()));
+        return Err(DispatchFailure::pre(AppError::Conflict(
+            "The input session changed.".into(),
+        )));
     }
     let current = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE id=$1 FOR UPDATE")
         .bind(row.get::<Uuid, _>("id"))
         .fetch_one(&mut *tx)
-        .await?;
+        .await
+        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     if current
         .get::<Option<String>, _>("reply_operation_id")
         .as_deref()
         != Some(operation)
         || current.get::<Option<Uuid>, _>("replied_by") != Some(context.actor_id)
     {
-        return Err(AppError::Conflict("Native reply identity changed.".into()));
+        return Err(DispatchFailure::pre(AppError::Conflict(
+            "Native reply identity changed.".into(),
+        )));
     }
     // Already sent with its batch by the batch's last answer.
     if current.get::<String, _>("state") != "pending" {
@@ -890,7 +1000,8 @@ async fn dispatch_reply(
             .bind(context.organization_id)
             .bind(current.get::<Uuid, _>("target_id"))
             .fetch_one(&mut *tx)
-            .await?;
+            .await
+            .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     let scoped = ExecutionContext {
         audience: current.get("audience"),
         ..context.clone()
@@ -904,22 +1015,27 @@ async fn dispatch_reply(
             &current.get("native_request"),
             &current.get("source_snapshot"),
         )
-        .await?
+        .await
+        .map_err(DispatchFailure::pre)?
     {
-        return Err(AppError::Conflict(
+        return Err(DispatchFailure::pre(AppError::Conflict(
             "The input target or source changed.".into(),
-        ));
+        )));
     }
     if let Some(reason) =
-        input_reason_in_connection(state, &mut tx, context, conversation, &current).await?
+        input_reason_in_connection(state, &mut tx, context, conversation, &current)
+            .await
+            .map_err(DispatchFailure::pre)?
         && reason != "This question has already been answered."
     {
-        return Err(AppError::Conflict(reason.into()));
+        return Err(DispatchFailure::pre(AppError::Conflict(reason.into())));
     }
-    let session = conversation.session.as_deref().ok_or(AppError::Conflict(
-        "The native session is unavailable.".into(),
-    ))?;
-    let clients = Clients::configured(conversation.org)?;
+    let session = conversation.session.as_deref().ok_or_else(|| {
+        DispatchFailure::pre(AppError::Conflict(
+            "The native session is unavailable.".into(),
+        ))
+    })?;
+    let clients = Clients::configured(conversation.org).map_err(DispatchFailure::pre)?;
     // This stable delivery ID is frozen locally before the harness sees the callback.
     let delivery = format!("studio-input:{}", row.get::<Uuid, _>("id"));
     let continuation = crate::intelligence::outreach::resume_identity_in_tx(
@@ -928,11 +1044,14 @@ async fn dispatch_reply(
         row.get("id"),
         context.actor_id,
     )
-    .await?;
+    .await
+    .map_err(DispatchFailure::pre)?;
     let execution_actor = continuation
         .as_ref()
         .map_or(context.actor_id, |identity| identity.actor_id);
-    let batch = routed::held_batch(state, &mut tx, row, response).await?;
+    let batch = routed::held_batch(state, &mut tx, row, response)
+        .await
+        .map_err(DispatchFailure::pre)?;
     // In a batch with a private teammate route, every answer resumes the asker's session with
     // the asker's own connection, never the grant of whoever caused this send.
     let external_grant = continuation
@@ -943,46 +1062,52 @@ async fn dispatch_reply(
     let (responses, sent) = (batch.responses, batch.ids);
     // Persisted question reads deliberately omit the runtime route. Resolve it only
     // for an actual dispatch, after completed receipts have already returned.
-    let mut destination = conversation.clone();
-    if destination.minion.is_none() {
-        destination.minion = match crate::team_work::minion::route(state, conversation.id).await? {
-            Some(route) => Some(route),
-            None => crate::team_work::workspace::route(state, conversation.id).await?,
-        };
-    }
+    let destination = match destination {
+        Some(destination) => destination,
+        None => resolve_destination(state, conversation)
+            .await
+            .map_err(DispatchFailure::pre)?,
+    };
+    let request = clients
+        .conversation_request(
+            reqwest::Method::POST,
+            &["eve", "v1", "session", session],
+            &destination,
+            execution_actor,
+            external_grant,
+        )
+        .map_err(DispatchFailure::pre)?;
     let receipt = json_response(
-        clients
-            .conversation_request(
-                reqwest::Method::POST,
-                &["eve", "v1", "session", session],
-                &destination,
-                execution_actor,
-                external_grant,
-            )?
+        request
             .json(&json!({"deliveryId":delivery,"inputResponses":responses}))
             .send()
             .await,
     )
     .await
-    .map_err(|error| match error {
-        // The asker's conversation continues: an ordinary message opens a new session seeded
-        // with the transcript. A teammate cannot send into the asker's private session, so
-        // they keep the refusal as it is.
-        AppError::AgentSessionEnded if execution_actor == context.actor_id => {
-            AppError::AnswerSessionEnded
-        }
-        error => error,
+    .map_err(|error| {
+        DispatchFailure::post(match error {
+            // The asker's conversation continues: an ordinary message opens a new session seeded
+            // with the transcript. A teammate cannot send into the asker's private session, so
+            // they keep the refusal as it is.
+            AppError::AgentSessionEnded if execution_actor == context.actor_id => {
+                AppError::AnswerSessionEnded
+            }
+            error => error,
+        })
     })?;
     if receipt["sessionId"].as_str() != Some(session) {
-        return Err(AppError::Unavailable(
+        return Err(DispatchFailure::post(AppError::Unavailable(
             "The harness did not confirm the owning input session.".into(),
-        ));
+        )));
     }
     sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
         .bind(&sent)
         .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+        .await
+        .map_err(|e| DispatchFailure::post(AppError::Database(e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| DispatchFailure::post(AppError::Database(e)))?;
     Ok(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
     )
