@@ -478,9 +478,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     merge.commit().await?;
+    sqlx::query(
+        "INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer)
+         VALUES($1,$2,'before-stop','Which index?',$3,true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(stopped)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
     assert_eq!(
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
-        "done"
+        "done",
+        "the Threads list must read the stopped delivery's question as withdrawn, as overlap does"
     );
     let found = super::overlap::check(&state, other, org, project, stopped_title, None).await;
     assert!(found.overlaps.is_empty(), "{:?}", found.json());
@@ -572,15 +582,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(branch)
         .execute(&pool)
     };
-    sqlx::query(
-        "INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer)
-         VALUES($1,$2,'before-stop','Which index?',$3,true)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(stopped)
-    .bind(owner)
-    .execute(&pool)
-    .await?;
     merge_follow_up("other/follow-up", "g").await?;
     let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
     assert_eq!(
@@ -594,12 +595,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "finished: every change on it is settled",
             true
         ),
-    );
-
-    assert_eq!(
-        statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
-        "done",
-        "the Threads list must read the stopped delivery's question as withdrawn, as overlap does"
     );
 
     for (actor, action, payload) in [
