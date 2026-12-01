@@ -57,7 +57,6 @@ pub mod command;
 pub mod ingress;
 pub mod link;
 pub mod media;
-pub mod message_reply;
 pub mod mine;
 pub mod notice;
 pub mod prompts;

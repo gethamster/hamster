@@ -1386,7 +1386,20 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
 /// (`show_next`). Returns `true` if the prompt was settled and claimed for display.
 async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND NOT detail @> '{{\"inThread\":true}}' RETURNING {PROMPT},conversation_id,message_ts"
+        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb \
+         WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' \
+           AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
+           AND NOT detail @> '{{\"inThread\":true}}' \
+           AND (kind <> 'message' OR NOT EXISTS ( \
+             SELECT 1 FROM chat_prompts s \
+             WHERE s.install_id=chat_prompts.install_id \
+               AND s.conversation_id=chat_prompts.conversation_id \
+               AND s.message_ts=chat_prompts.message_ts \
+               AND s.kind='message' \
+               AND s.external_user_id=chat_prompts.external_user_id \
+               AND s.state='open' \
+           )) \
+         RETURNING {PROMPT},conversation_id,message_ts"
     ))
     .bind(id)
     .fetch_optional(&state.pool)
@@ -1552,7 +1565,7 @@ fn message_card(detail: &Value, read: &Value) -> Value {
         "context": format!("{from}{replied}{}", on_thread(&read["thread"]["title"])),
         "at": at(&read["sentAt"]),
         "quote": message_body(read["body"].as_str().unwrap_or_default()),
-        "hint": hint(false, true),
+        "hint": "Reply to answer · Mention me to ask Chief",
     })
 }
 
@@ -2481,8 +2494,8 @@ pub(crate) async fn answer(
             )
             .await
         }
-        // A teammate message: "seen" marks it acknowledged; a direct reply (routed by Jev in
-        // `reply`) sends the exact words to the teammate via `messages.respond`.
+        // A teammate message: "seen" marks it acknowledged; any other direct reply sends the
+        // exact words to the teammate via `messages.respond`.
         "message" => {
             let Given::Text(text) = given else {
                 return Ok("Reply in this thread to answer.".into());
@@ -2867,8 +2880,12 @@ pub(crate) async fn reply(
                 return Ok(None);
             }
             if prompt.kind == "message" {
-                // Tier 0: "seen" and short acknowledgements mark every open message on the card
-                // seen immediately with zero model calls.
+                // Explicit @mention of the bot under a teammate-message card hands off to Chief
+                // with the teammate message context (`message_context`).
+                if message.mention {
+                    return Ok(None);
+                }
+                // "seen" and short acknowledgements mark every open message on the card seen.
                 if is_seen(&message.text) {
                     let mut sentence = String::new();
                     let mut last_id = None;
@@ -2893,62 +2910,70 @@ pub(crate) async fn reply(
                 }
                 // If a previous attempt of this exact event already sent and settled its direct
                 // reply on this card (e.g. an older burst row stayed open on a transient error
-                // and the worker retried before posting the Slack confirmation), do not send a
-                // duplicate reply to an older message on the card.
+                // and the worker retried before posting the Slack confirmation), finish marking
+                // any remaining open sibling rows seen and return the confirmation without
+                // sending a duplicate reply to an older message on the card.
                 let rows = card_rows(state, install, message).await?;
                 if let Some(settled) = rows
                     .iter()
                     .find(|row| row.state != "open" && same_reply_event(&row.detail, event_id))
                 {
+                    for row in rows.iter().filter(|row| row.state == "open") {
+                        if let Err(error) = answer(
+                            state,
+                            grant,
+                            row,
+                            Given::Text("Seen".into()),
+                            &format!("chat:seen:{}", row.id),
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                prompt = %row.id,
+                                %error,
+                                "older message on the card still not marked seen on retry"
+                            );
+                        }
+                    }
                     return Ok(Some(
                         settled_message_confirmation(state, install, settled).await,
                     ));
                 }
-                // Non-"seen" reply: ask Jev whether this is a direct reply to the teammate or
-                // clearly addressed to Chief. Unconfigured/error falls back safely to direct reply.
+                // Default: send the reply directly to the teammate who sent the newest open
+                // message on the card, and mark any older open burst messages on the card seen.
                 let mut on_card = load_card_messages(state, install, message, grant).await?;
                 let Some(newest) = on_card.iter().rposition(|(row, _)| row.state == "open") else {
                     return Ok(None);
                 };
-                let (target, read) = on_card.remove(newest);
-                let earlier: Vec<Value> = on_card.iter().map(|(_, r)| r.clone()).collect();
-                match super::message_reply::classify(
-                    state, install, message, event_id, &read, &earlier,
-                )
-                .await?
-                {
-                    super::message_reply::Route::Chief => return Ok(None),
-                    super::message_reply::Route::Reply => {
-                        for (row, _) in on_card.iter().filter(|(row, _)| row.state == "open") {
-                            if let Err(error) = answer(
-                                state,
-                                grant,
-                                row,
-                                Given::Text("Seen".into()),
-                                &format!("chat:seen:{}", row.id),
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    prompt = %row.id,
-                                    %error,
-                                    "older message on the card not marked seen"
-                                );
-                            }
-                        }
-                        let operation = format!("chat:{event_id}:{}", target.id);
-                        let sentence = answer(
-                            state,
-                            grant,
-                            &target,
-                            Given::Text(message.text.clone()),
-                            &operation,
-                        )
-                        .await?;
-                        let _ = show_prompt_outcome(state, install, target.id).await;
-                        return Ok(Some(sentence));
+                let (target, _) = on_card.remove(newest);
+                for (row, _) in on_card.iter().filter(|(row, _)| row.state == "open") {
+                    if let Err(error) = answer(
+                        state,
+                        grant,
+                        row,
+                        Given::Text("Seen".into()),
+                        &format!("chat:seen:{}", row.id),
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            prompt = %row.id,
+                            %error,
+                            "older message on the card not marked seen"
+                        );
                     }
                 }
+                let operation = format!("chat:{event_id}:{}", target.id);
+                let sentence = answer(
+                    state,
+                    grant,
+                    &target,
+                    Given::Text(message.text.clone()),
+                    &operation,
+                )
+                .await?;
+                let _ = show_prompt_outcome(state, install, target.id).await;
+                return Ok(Some(sentence));
             }
             let sentence = answer(
                 state,
