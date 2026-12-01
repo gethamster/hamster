@@ -202,7 +202,7 @@ async fn still(bytes: Vec<u8>, format: image::ImageFormat) -> AppResult<Still> {
 fn saving_failed(error: AppError) -> AppError {
     match error {
         AppError::Unavailable(_) => {
-            AppError::Unavailable("Studio could not save the media item. Try again.".into())
+            AppError::Unavailable("Hamster could not save the media item. Try again.".into())
         }
         other => other,
     }

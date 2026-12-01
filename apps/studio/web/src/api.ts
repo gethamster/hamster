@@ -32,14 +32,14 @@ async function studioFetch(path: string, options: RequestInit) {
 async function responseError(response: Response): Promise<ApiError> {
   const error = await response.json().catch(() => ({}));
   if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-  // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
+  // A body without `error` came from a proxy, not the server: say what kind of failure it was.
   const fallback = response.status === 502 || response.status === 504
-    ? `${PRODUCT_NAME} didn’t answer in time (${response.status}). Refresh to check whether the change went through.`
-    : response.status === 503 ? `${PRODUCT_NAME} is temporarily unavailable (503). Try again in a few minutes.`
-    : response.status >= 500 ? `${PRODUCT_NAME} hit an unexpected error (${response.status}). Refresh the page.`
+    ? `${PRODUCT_NAME} didn’t answer in time. Refresh to check whether the change went through.`
+    : response.status === 503 ? `${PRODUCT_NAME} is temporarily unavailable. Try again in a few minutes.`
+    : response.status >= 500 ? `${PRODUCT_NAME} hit an unexpected error. Refresh the page.`
     : response.status === 403 ? 'You don’t have access to this. Ask an admin of this instance for access.'
     : response.status === 404 ? `${PRODUCT_NAME} can’t find this. Refresh the page.`
-    : `${PRODUCT_NAME} couldn’t complete that request (${response.status}). Refresh the page.`;
+    : `${PRODUCT_NAME} couldn’t complete that request. Refresh the page.`;
   return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {

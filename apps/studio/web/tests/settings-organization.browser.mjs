@@ -269,7 +269,7 @@ try {
   const reauthResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/identity/org-1/providers') && response.request().method() === 'POST');
   await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
   await reauthResponse;
-  await page.getByText('Sign in again to continue managing identity security.', { exact: true }).waitFor();
+  await page.getByText('Sign in again to manage your account security.', { exact: true }).waitFor();
   await settle();
   assert.equal(await toastWith(page, identityActionFailure.error).count(), 0, 'A sign-in-again rejection is not toasted');
   assert.equal(await page.getByRole('alert').filter({ hasText: identityActionFailure.error }).count(), 0, 'A sign-in-again rejection is not repeated inline');

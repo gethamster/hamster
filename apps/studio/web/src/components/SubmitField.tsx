@@ -17,7 +17,7 @@ export function SubmitField({ value, onChange, onSubmit, label, submitLabel, dis
     if (!disabled && value.trim()) onSubmit();
   }}>
     <FieldShell>
-      <input {...inputProps} value={value} disabled={disabled} aria-label={label} aria-describedby={fieldError.describedBy(inputProps["aria-describedby"])} onChange={(event) => onChange(event.target.value)} />
+      <input {...inputProps} value={value} disabled={disabled} aria-label={label} aria-invalid={error ? true : undefined} aria-describedby={fieldError.describedBy(inputProps["aria-describedby"])} onChange={(event) => onChange(event.target.value)} />
       <FieldSubmit label={submitLabel} disabled={disabled || !value.trim()} />
     </FieldShell>
     {fieldError.alert}
