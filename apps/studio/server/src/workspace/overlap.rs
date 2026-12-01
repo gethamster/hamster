@@ -440,8 +440,9 @@ pub(crate) async fn candidates(
             let finished: bool = row.get("finished");
             let closeout: Option<String> = row.get("closeout");
             let hide_done = !finished && closeout.as_deref() == Some("done");
+            let live_join: bool = row.get("live_join");
             let (closeout, local_sessions) = if hide_done {
-                (None, usize::from(row.get::<bool, _>("live_join")))
+                (None, usize::from(live_join))
             } else {
                 (closeout.as_deref(), sessions.len())
             };
@@ -453,12 +454,19 @@ pub(crate) async fn candidates(
                 owner: row
                     .get::<Option<Uuid>, _>("owner_id")
                     .zip(row.get::<Option<String>, _>("owner")),
-                state: state_label(
-                    row.get::<Option<String>, _>("work").as_deref(),
-                    closeout,
-                    local_sessions,
-                    finished,
-                ),
+                state: if hide_done
+                    && live_join
+                    && row.get::<Option<String>, _>("work").as_deref() == Some("completed")
+                {
+                    "in progress in a local session".into()
+                } else {
+                    state_label(
+                        row.get::<Option<String>, _>("work").as_deref(),
+                        closeout,
+                        local_sessions,
+                        finished,
+                    )
+                },
                 decisions: decisions.remove(&thread).unwrap_or_default(),
                 sessions,
                 finished,
