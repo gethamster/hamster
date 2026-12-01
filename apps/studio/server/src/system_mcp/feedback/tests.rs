@@ -208,6 +208,9 @@ fn the_feedback_path_selects_a_tool_or_product_report() {
     let nameless = tool(json!({"kind":"missing","about":"tool","body":"No way to list releases."}));
     assert_eq!(nameless.tool, None);
     assert!(matches!(nameless.about, About::Tool));
+    let retried = tool(json!({"kind":"broken","about":"tool","body":"The tool returned 500."}));
+    let old = accepted(json!({"kind":"broken","tool":"  ","body":"The tool returned 500."}));
+    assert_eq!(retried.digest, old.digest);
     for arguments in [
         json!({"kind":"confusing","body":"The account site is clunky."}),
         json!({"kind":"confusing","about":"product","body":"The account site is clunky."}),

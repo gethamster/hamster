@@ -24,9 +24,8 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 24] = [
         Verb::Create,
         &[Seg::Lit("feedback"), Seg::Lit("tools")],
         None,
-        "create with path feedback/hamster?kind=<kind>&about=tool&tool=<tool and path> \
-         and the same body, keeping any projects/<project>/ prefix; \
-         leave out tool if the old call had none or the name was blank",
+        "create with path feedback/hamster?kind=<kind>&about=tool and the same body, \
+         keeping any projects/<project>/ prefix. Add &tool=<tool and path> only if the old call had a nonblank tool name",
     ),
     (
         Verb::Create,
