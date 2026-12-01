@@ -133,6 +133,9 @@ fn copying(h: &mut Harness) -> String {
         step_up: false,
         admission_started: None,
         refused_targets: Vec::new(),
+        identity: None,
+        refused_creates: 0,
+        unready_sources: 0,
         trigger: None,
         capacity_wait: None,
     });
@@ -429,4 +432,130 @@ async fn an_older_studio_holds_the_image_update() {
     h.owner.converge(&quiet(Some(3600))).await.unwrap();
     assert_eq!(image_losses(&h).await, 0);
     assert!(h.owner.store.get(&key).unwrap().image_update_held.is_some());
+}
+
+/// Drives a lost, behind workspace until its image update ends, failing on a park or
+/// after `bound` passes.
+async fn until_the_update_ends(h: &mut Harness, key: &str, bound: usize) {
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    for _ in 0..bound {
+        let result = provision_workspace_complete(h, &work).await;
+        let ended = h.owner.store.get(key).unwrap().promotion.is_none();
+        if let Err(error) = result {
+            assert!(
+                !super::backoff::permanent(&error),
+                "the update parked the workspace: {error:#}"
+            );
+        }
+        if ended {
+            return;
+        }
+    }
+    panic!(
+        "the image update never gave up: {:?}",
+        h.owner.store.get(key).unwrap().promotion
+    );
+}
+
+/// Hosted p2923bad, 30 Nov 2026: the gateway refused every create of the copy target
+/// and placed nothing, so each attempt took the next name until `tw-…-999`, the
+/// provider's 19-character bound, and the workspace parked for good. Refused creates
+/// are now counted and the update gives up, restarting the workspace on its image.
+#[tokio::test]
+async fn an_image_update_whose_creates_are_refused_gives_up_before_names_run_out() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.create_refused.lock().unwrap() = true;
+    until_the_update_ends(&mut h, &key, 12).await;
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(record.name, "tw-project1", "the source stays authoritative");
+    assert!(record.image_update_held.is_some());
+    assert!(
+        h.owner.workspace_steps.contains_key(&key),
+        "the current sandbox restarts in place"
+    );
+    assert!(journal(&h).iter().any(|event| {
+        event["event"] == "workspace_image_update_given_up"
+            && event["cause"]
+                .as_str()
+                .is_some_and(|error| error.contains("refused the copy target's create"))
+    }));
+}
+
+/// Hosted p55f, 30 Nov to 1 Dec 2026: the workspace to copy from never became ready
+/// (its provider's repair window expired), so every attempt failed before the copy,
+/// left the target usable and reused it: 77 attempts, then a park. Such attempts are
+/// now counted in the saved move, and the update gives up and replaces the dead
+/// source instead of restarting it in place.
+#[tokio::test]
+async fn an_image_update_whose_source_never_starts_replaces_the_source() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.start_fails.lock().unwrap() = true;
+    until_the_update_ends(&mut h, &key, 12).await;
+    let targets: std::collections::BTreeSet<String> = h
+        .placement
+        .calls()
+        .iter()
+        .filter_map(|call| call.strip_prefix("create ").map(str::to_owned))
+        .collect();
+    assert_eq!(targets.len(), 1, "one target, reused: {targets:?}");
+    let events = journal(&h);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["event"] == "promotion_target_reused")
+            .count() as u32,
+        super::workspace::image::SOURCE_NOT_READY_LIMIT - 1
+    );
+    assert!(events.iter().any(|event| {
+        event["event"] == "workspace_image_update_given_up"
+            && event["cause"]
+                .as_str()
+                .is_some_and(|error| error.contains("did not start"))
+    }));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "workspace_source_replaced")
+    );
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_ne!(record.name, "tw-project1", "the dead source is replaced");
+    // Its files were not copied: its disk stays, on every install, for the retention.
+    h.owner.delete_replaced(&key).await;
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(
+        record
+            .replaced
+            .iter()
+            .any(|old| old["name"] == "tw-project1" && !super::cleanup::copied(old)),
+        "{:?}",
+        record.replaced
+    );
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
+    );
+}
+
+/// An owner restart keeps the count: it is in the saved move, not in memory.
+#[tokio::test]
+async fn the_unready_source_count_survives_an_owner_restart() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.start_fails.lock().unwrap() = true;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    let _ = provision_workspace_complete(&mut h, &work).await;
+    let _ = provision_workspace_complete(&mut h, &work).await;
+    let saved: BTreeMap<String, Record> =
+        serde_json::from_slice(&std::fs::read(h._root.path().join("owner-state.json")).unwrap())
+            .unwrap();
+    let intent = saved[&key].promotion.clone().unwrap();
+    assert!(intent.unready_sources >= 1, "{intent:?}");
+    assert!(intent.identity.is_some(), "a new move has its own identity");
 }

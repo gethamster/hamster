@@ -24,6 +24,8 @@ pub(super) struct Backoff {
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
     /// The signal in force when the person last asked for a retry is in the key's value.
     parked: HashMap<String, (String, String)>,
+    /// When each subject was last parked (`lapse`).
+    parked_at: HashMap<String, Instant>,
     /// The latest `resumeRequestedAt` Studio reported per subject (see `observe`).
     asked: HashMap<String, String>,
     /// The latest `providerRevision` Studio reported per subject (see `observe_providers`).
@@ -186,6 +188,7 @@ impl Backoff {
         Self {
             subjects: HashMap::new(),
             parked: HashMap::new(),
+            parked_at: HashMap::new(),
             asked: HashMap::new(),
             providers: HashMap::new(),
             losses: HashMap::new(),
@@ -252,9 +255,30 @@ impl Backoff {
     }
 
     fn park_asked(&mut self, subject: &str, state: &str, asked: String) {
+        self.parked_at.insert(subject.to_owned(), Instant::now());
         self.subjects.remove(subject);
         self.parked
             .insert(subject.to_owned(), (state.to_owned(), asked));
+    }
+
+    /// Ends the subject's park once it is older than `after`, with a full set of
+    /// attempts, as a new desired state would. True when it ended one. A team
+    /// workspace has no person to ask for a retry, so its park must lapse: parked in
+    /// memory with no sandbox serving, hosted p3380c waited for a retry that never
+    /// came after a passing federation error (30 Nov 2026).
+    pub(super) fn lapse(&mut self, subject: &str, now: Instant, after: Duration) -> bool {
+        let lapsed = self.parked.contains_key(subject)
+            && self
+                .parked_at
+                .get(subject)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= after);
+        if lapsed {
+            self.parked.remove(subject);
+            self.parked_at.remove(subject);
+            self.losses.remove(subject);
+            self.subjects.remove(subject);
+        }
+        lapsed
     }
 
     /// A desired state other than the one the subject was parked in, or a new retry
@@ -510,6 +534,26 @@ mod tests {
     }
 
     /// A person's retry or message reaches the owner as a new `resumeRequestedAt`.
+    #[test]
+    fn a_parked_workspace_lapses_without_anyone_asking() {
+        let mut backoff = Backoff::default();
+        backoff.park("w", "lost:93");
+        let now = Instant::now();
+        let after = Duration::from_secs(15 * 60);
+        assert!(!backoff.lapse("w", now, after), "a fresh park holds");
+        assert!(backoff.parked("w", "lost:93"));
+        assert!(backoff.lapse("w", now + after, after));
+        assert!(
+            !backoff.parked("w", "lost:93"),
+            "the same state is tried again"
+        );
+        assert!(backoff.ready("w", now + after));
+        assert!(
+            !backoff.lapse("w", now + after, after),
+            "nothing left to lapse"
+        );
+    }
+
     #[test]
     fn a_parked_subject_resumes_when_the_person_asks_again() {
         let mut backoff = Backoff::default();
