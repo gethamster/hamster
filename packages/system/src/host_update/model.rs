@@ -188,10 +188,12 @@ pub fn artifact_uri(uri: &str) -> Result<()> {
     Ok(())
 }
 
-/// Parse an immutable asset in the fixed System release repository.
+/// Parse an immutable asset in the System release repository, under its current
+/// name (`gethamster/hamster`) or a name GitHub still redirects from.
 pub fn github_asset(uri: &str) -> Result<(&str, &str)> {
     let path = uri
-        .strip_prefix("https://github.com/gethamster/system/releases/download/")
+        .strip_prefix("https://github.com/gethamster/hamster/releases/download/")
+        .or_else(|| uri.strip_prefix("https://github.com/gethamster/system/releases/download/"))
         .or_else(|| uri.strip_prefix("https://github.com/gethamster/oss-system/releases/download/"))
         .ok_or_else(|| anyhow::anyhow!("artifact URI is outside approved release sources"))?;
     let (tag, asset) = path
@@ -355,6 +357,11 @@ mod tests {
             github_asset(canonical).expect("canonical System release asset"),
             ("v0.1.13", "system-studio-darwin-arm64.tar.gz")
         );
+        let renamed = "https://github.com/gethamster/hamster/releases/download/v0.1.13/system-studio-darwin-arm64.tar.gz";
+        assert_eq!(
+            github_asset(renamed).expect("renamed System release asset"),
+            ("v0.1.13", "system-studio-darwin-arm64.tar.gz")
+        );
         assert!(
             artifact_uri("gs://system-test-system-artifacts/releases/r1/manifest.json").is_ok()
         );
@@ -363,6 +370,8 @@ mod tests {
             "https://github.com.evil/gethamster/system/releases/download/v1/a.tgz",
             "https://github.com/other/system/releases/download/v1/a.tgz",
             "https://github.com/gethamster/oss-system-evil/releases/download/v1/a.tgz",
+            "https://github.com/gethamster/hamster-evil/releases/download/v1/a.tgz",
+            "https://github.com/gethamster/hamster/releases/latest/download/a.tgz",
             "https://github.com.evil/gethamster/oss-system/releases/download/v1/a.tgz",
             "https://github.com/gethamster/oss-system/releases/latest/download/a.tgz",
             "https://github.com/gethamster/oss-system/releases/download/v1/a.tgz?token=secret",
