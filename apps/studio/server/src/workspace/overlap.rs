@@ -347,6 +347,9 @@ fn state_label(
     }
 }
 
+const SETTLED_AT_SQL: &str = "GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,delivery.settled_at,\
+    (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id))";
+
 /// Whether thread `t` (with its effective delivery state and close-out `c` joined) is finished: no open
 /// proposal or question, no "more coming", no delivery under way and no change pending, held or
 /// merging; it is Done, its delivery completed, or a change on it settled; and since it settled
@@ -368,8 +371,7 @@ fn finished_sql() -> String {
          AND (c.kind='done' OR delivery.settled_at IS NOT NULL OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
          AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=t.id \
            AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) \
-           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,delivery.settled_at,\
-             (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id)))),false)",
+           AND j.created_at>{SETTLED_AT_SQL})),false)",
         live = crate::team_work::attention::LIVE_JOIN,
     )
 }
@@ -383,7 +385,10 @@ pub(crate) async fn candidates(
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
         "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
-           o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
+           o.user_id AS owner_id,u.name AS owner,{finished} AS finished, \
+           CASE WHEN delivery.reopened AND c.kind='done' THEN EXISTS(SELECT 1 FROM thread_activity j \
+             WHERE j.thread_id=t.id AND j.kind='joined' AND {live} AND j.created_at>{SETTLED_AT_SQL}) \
+             ELSE false END AS live_join \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
          LEFT JOIN thread_closures k ON k.thread_id=t.id \
@@ -400,6 +405,7 @@ pub(crate) async fn candidates(
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
+        live = crate::team_work::attention::LIVE_JOIN,
         closed_as = super::lifecycle::closed_as_sql(),
         reopened_stop = super::lifecycle::REOPENED_STOP_SQL,
     ))
@@ -439,9 +445,12 @@ pub(crate) async fn candidates(
             let finished: bool = row.get("finished");
             let reopened: bool = row.get("reopened");
             let closeout: Option<String> = row.get("closeout");
-            let closeout = closeout
-                .as_deref()
-                .filter(|kind| *kind != "done" || finished || !reopened);
+            let hide_done = reopened && !finished && closeout.as_deref() == Some("done");
+            let (closeout, local_sessions) = if hide_done {
+                (None, usize::from(row.get::<bool, _>("live_join")))
+            } else {
+                (closeout.as_deref(), sessions.len())
+            };
             Candidate {
                 thread,
                 title: row.get("title"),
@@ -453,7 +462,7 @@ pub(crate) async fn candidates(
                 state: state_label(
                     row.get::<Option<String>, _>("work").as_deref(),
                     closeout,
-                    sessions.len(),
+                    local_sessions,
                     finished,
                 ),
                 decisions: decisions.remove(&thread).unwrap_or_default(),
