@@ -485,6 +485,10 @@
 }
 .page-view-tabs button[data-active]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
 .page-view-tabs button:disabled { opacity: 0.5; }
+/* Phones: five labels fit in full at 360px without shrinking the text. */
+@media (max-width: 480px) {
+  .page-view-tabs button { padding-inline: var(--space-2); }
+}
 /* In the base layer, so a toolbar can size the search with a utility. */
 @layer base {
   .search-input {
