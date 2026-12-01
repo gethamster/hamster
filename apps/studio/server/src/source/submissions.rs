@@ -239,7 +239,7 @@ pub(super) async fn submit_as(
     let head = checkout
         .run(&["rev-parse", "refs/heads/submission"], None, None)
         .await?;
-    if head != input.head_sha || head == base {
+    if head != input.head_sha || head == base || adds_nothing(&checkout, &base, &head).await? {
         return Err(AppError::Conflict(
             "Thread commit changed or has no changes.".into(),
         ));
@@ -582,4 +582,25 @@ pub(super) async fn detail(
     Ok(Json(
         json!({"id":id,"headSha":head,"treeSha":row.get::<String,_>("tree_sha"),"diff":diff}),
     ))
+}
+
+/// Whether merging `head` into `base` leaves the base's tree as it is: the thread's work is
+/// already on the base, though its commits may not be (it landed another way), so there is
+/// nothing to submit.
+pub(in crate::source) async fn adds_nothing(
+    checkout: &Checkout,
+    base: &str,
+    head: &str,
+) -> AppResult<bool> {
+    let base_tree = checkout
+        .run(&["rev-parse", &format!("{base}^{{tree}}")], None, None)
+        .await?;
+    let (code, output) = checkout
+        .exit(
+            &["merge-tree", "--write-tree", "--no-messages", base, head],
+            None,
+            None,
+        )
+        .await?;
+    Ok(code == 0 && output.lines().next() == Some(base_tree.as_str()))
 }
