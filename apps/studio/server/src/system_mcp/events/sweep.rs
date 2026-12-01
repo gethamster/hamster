@@ -793,7 +793,8 @@ pub(super) async fn observe<K: Observed>(
             if offer.name == THREAD_UPDATED
                 && change == "started"
                 && !list_mirror
-                && crate::signal_discovery::is_auto_start(&pool, resource).await?
+                && only.is_none()
+                && crate::signal_discovery::is_initial_auto_start(&pool, resource).await?
             {
                 continue;
             }

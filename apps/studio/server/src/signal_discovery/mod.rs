@@ -507,12 +507,20 @@ const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// by default, so more open work would only wait in that queue.
 const OPEN_WORK_LIMIT: i64 = 3;
 
-pub(crate) async fn is_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
+pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM team_work w JOIN signals_discovery_jobs j ON j.thread_id=w.thread_id
             WHERE w.thread_id=$1 AND j.kind='incident' AND j.incident_id IS NOT NULL
               AND w.start_operation='signals-incident:' || j.id::text
+              AND NOT EXISTS (SELECT 1 FROM team_delivery_retries r WHERE r.thread_id=w.thread_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM team_deliveries d
+                  WHERE d.thread_id=w.thread_id AND d.state='delivered' AND d.sequence > (
+                      SELECT min(first.sequence) FROM team_deliveries first
+                      WHERE first.thread_id=w.thread_id
+                  )
+              )
         )",
     )
     .bind(thread)
@@ -768,7 +776,7 @@ impl NoStart {
             Self::NoRepository => return None,
         };
         Some(format!(
-            "Work did not start. {reason} [Open investigation](\
+            "Work did not start. {reason} [Open incident](\
              {origin}/#signals&view=incidents&signal={incident}&project={project})"
         ))
     }
@@ -798,7 +806,7 @@ fn signals_no_start_notice_names_the_reason_and_links_the_incident() {
         assert_eq!(
             reason.notice(origin, project, incident),
             Some(format!(
-                "Work did not start. {text} [Open investigation]({investigation})"
+                "Work did not start. {text} [Open incident]({investigation})"
             ))
         );
     }

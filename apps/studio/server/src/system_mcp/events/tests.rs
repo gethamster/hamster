@@ -883,6 +883,19 @@ async fn postgres_only_signals_auto_start_is_quiet() -> anyhow::Result<()> {
             &Sender::loopback(),
         )
         .await?;
+        let (watch_url, watcher) = listen(true).await;
+        subscribe(
+            &scoped(&state, &owner),
+            &owner,
+            &params(
+                THREAD_UPDATED,
+                json!({"threadId":automatic}),
+                &watch_url,
+                &secret(),
+            ),
+            &Sender::loopback(),
+        )
+        .await?;
 
         sqlx::query(
             "UPDATE team_work SET state='running',updated_at=now(),
@@ -902,6 +915,53 @@ async fn postgres_only_signals_auto_start_is_quiet() -> anyhow::Result<()> {
             .map(|(_, event, _)| &event["data"]["threadId"])
             .collect();
         assert_eq!(starts, [&json!(manual)]);
+        let watched_start = nth(&watcher, 0)
+            .await
+            .map(|(_, event)| event["change"].clone());
+
+        step(
+            &state,
+            automatic,
+            "UPDATE team_work SET state='blocked',updated_at=now() WHERE thread_id=$1",
+        )
+        .await?;
+        let delivery = Uuid::new_v4();
+        let mut retry = pool.begin().await?;
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Retry')")
+            .bind(delivery)
+            .bind(automatic)
+            .execute(&mut *retry)
+            .await?;
+        sqlx::query(
+            "INSERT INTO team_delivery_retries
+             (thread_id,actor_id,operation_id,delivery_id,grant_id)
+             VALUES($1,$2,'manual-retry',$3,$4)",
+        )
+        .bind(automatic)
+        .bind(owner.actor_id)
+        .bind(delivery)
+        .bind(owner.id)
+        .execute(&mut *retry)
+        .await?;
+        sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            .bind(automatic)
+            .execute(&mut *retry)
+            .await?;
+        retry.commit().await?;
+        step(
+            &state,
+            automatic,
+            "UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1",
+        )
+        .await?;
+        let retry_start = nth(&callback, seen.len() + 1)
+            .await
+            .map(|(_, event)| (event["change"].clone(), event["threadId"].clone()));
+        assert_eq!(
+            (watched_start, retry_start),
+            (Some(json!("started")), Some((json!("started"), json!(automatic)))),
+            "the explicit watch sees the automatic start; the broad watch sees the manual retry"
+        );
 
         step(
             &state,
@@ -909,7 +969,7 @@ async fn postgres_only_signals_auto_start_is_quiet() -> anyhow::Result<()> {
             "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
         )
         .await?;
-        let (_, completed) = nth(&callback, seen.len())
+        let (_, completed) = nth(&callback, seen.len() + 2)
             .await
             .expect("completion still arrives");
         assert_eq!(completed["change"], "completed");
