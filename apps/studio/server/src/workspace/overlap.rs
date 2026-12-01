@@ -337,7 +337,7 @@ fn state_label(
     finished: bool,
 ) -> String {
     match (closeout, work) {
-        (Some("done"), _) => "Done".into(),
+        (Some("done"), _) if work != Some("stopped") || finished => "Done".into(),
         _ if finished => "finished: every change on it is settled".into(),
         (_, Some("failed")) => "delivery failed".into(),
         (_, Some("completed")) => "delivered".into(),
@@ -355,7 +355,8 @@ fn state_label(
 /// with every change settled counting as finished too.
 fn finished_sql() -> String {
     format!(
-        "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' AND (w.state IS NULL OR w.state='completed') \
+        "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
+         AND (w.state IS NULL OR w.state='completed' OR (w.state='stopped' AND c.kind='done' AND c.set_at>=k.set_at)) \
          AND NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id AND s.state NOT IN ('merged','rejected')) \
          AND (c.kind='done' OR w.state='completed' OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
          AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=t.id \
