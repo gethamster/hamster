@@ -598,11 +598,31 @@ pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) 
     let guard = guard().await?;
     let draining = begin_drain(state, &before, "revoking").await?;
     drop(guard);
-    if draining.get::<String, _>("state") == "revoked"
-        || !delete_drained(state, user, &draining).await?
-    {
+    if draining.get::<String, _>("state") == "revoked" {
         return Ok(());
     }
+    if !delete_drained(state, user, &draining).await? {
+        // A sandbox still holds the provider. The background pass finishes the revoke
+        // once its owner detaches it.
+        tracing::warn!(
+            id = %draining.get::<Uuid, _>("id"),
+            provider = %draining.get::<String, _>("provider_name"),
+            "provider revocation waits for a sandbox to detach the provider; it finishes in the background"
+        );
+        return Ok(());
+    }
+    mark_revoked(state, user, &draining, true).await
+}
+
+/// Mark a drained revocation revoked, unless it changed since `draining` was read. A
+/// member's request checks again that they may manage it (`authorize`); the background
+/// pass that finishes one (`revocations`) acts on the revoke already authorized.
+pub(super) async fn mark_revoked(
+    state: &AppState,
+    user: &CurrentUser,
+    draining: &PgRow,
+    authorize: bool,
+) -> AppResult<()> {
     let _guard = self::guard().await?;
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query("SELECT * FROM provider_connections WHERE id=$1 FOR UPDATE")
@@ -616,7 +636,7 @@ pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) 
             "This provider changed. Reload the page and try again.".into(),
         ));
     }
-    if !repository::can_manage(state, user, &row).await? {
+    if authorize && !repository::can_manage(state, user, &row).await? {
         return Err(AppError::Forbidden);
     }
     clear_legacy(&mut tx, user, &row).await?;

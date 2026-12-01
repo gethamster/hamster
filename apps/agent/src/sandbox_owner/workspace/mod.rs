@@ -220,6 +220,7 @@ impl Owner {
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 }),
                 ..r
             })?;
@@ -561,7 +562,8 @@ impl Owner {
         self.boot_workspace(project, &sandbox.id, generation).await
     }
 
-    /// Replaced workspace environments are deleted once a successor serves.
+    /// Replaced workspace environments whose files their successor holds (a committed
+    /// copy) are deleted once that successor serves. A fresh create copies nothing.
     pub(super) async fn delete_replaced(&mut self, key: &str) {
         if self.config.retain_replaced_workspaces {
             // Retained disks are stopped through the paced background cleanup.
@@ -572,6 +574,14 @@ impl Owner {
         };
         let mut kept = Vec::new();
         for value in record.replaced {
+            // Only a predecessor whose files its successor holds goes at once. Any
+            // other keeps its disk, stopped, for the retention period (hosted
+            // p2923bad, 1 Dec 2026: a fresh successor served and the owner deleted the
+            // only copy of the workspace's files).
+            if !cleanup::copied(&value) {
+                kept.push(value);
+                continue;
+            }
             let Ok(old) = serde_json::from_value::<Record>(value.clone()) else {
                 kept.push(value);
                 continue;

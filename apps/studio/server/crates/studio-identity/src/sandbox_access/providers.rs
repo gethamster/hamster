@@ -530,11 +530,16 @@ impl SandboxAccess {
         organization: Uuid,
     ) -> Result<(), Error> {
         if self.dual && self.runtime.is_none() {
-            self.for_runtime("docker")
+            // The normal gateway holds only a reference that resolves through the
+            // primary. Remove it first: while a normal sandbox still holds it, OpenShell
+            // refuses, and the primary keeps the credential that sandbox needs to start.
+            // Hosted, 27 Nov 2026: the primary went first, and a team workspace could
+            // not start for four days.
+            self.for_runtime("standard")
                 .revoke_provider_one(name, profile, revision, member, organization)
                 .await?;
             return self
-                .for_runtime("standard")
+                .for_runtime("docker")
                 .revoke_provider_one(name, profile, revision, member, organization)
                 .await;
         }

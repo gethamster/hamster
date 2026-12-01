@@ -134,6 +134,7 @@ fn copying(h: &mut Harness) -> String {
         admission_started: None,
         refused_targets: Vec::new(),
         trigger: None,
+        capacity_wait: None,
     });
     h.owner.store.put(&other, record).unwrap();
     other

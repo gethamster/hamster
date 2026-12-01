@@ -6,6 +6,12 @@
 //! without anyone hearing of it. Both deployment models give the owner the agent's
 //! producer settings (`OTEL_EXPORTER_OTLP_ENDPOINT`, `SYSTEM_TELEMETRY_TOKEN_FILE`);
 //! without them an alert is only journaled and logged.
+//!
+//! Signals opens an incident from an ERROR log, at once when it says
+//! `health.status=failed` (`oss-signals` operational log detection), but never from a
+//! span that is not an HTTP request. So each alert is sent twice: the span, for its
+//! trace, and an ERROR log that opens the incident (1 Dec 2026: a held image update's
+//! span reached Signals and no incident ever opened).
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -25,12 +31,8 @@ impl Alerts {
             .and_then(|(endpoint, path)| {
                 let token = std::fs::read_to_string(path).ok()?.trim().to_owned();
                 let url = url::Url::parse(&endpoint).ok()?;
-                (matches!(url.scheme(), "http" | "https") && !token.is_empty()).then(|| {
-                    (
-                        format!("{}/v1/traces", endpoint.trim_end_matches('/')),
-                        token,
-                    )
-                })
+                (matches!(url.scheme(), "http" | "https") && !token.is_empty())
+                    .then(|| (endpoint.trim_end_matches('/').to_owned(), token))
             });
         Self::with_target(target)
     }
@@ -47,20 +49,32 @@ impl Alerts {
     /// Sends the alert without waiting for it. A failed send is logged; the caller has
     /// journaled the alert already.
     pub(super) fn send(&self, code: &str, subject: &str, message: &str) {
-        let Some((url, token)) = self.target.clone() else {
+        let Some((endpoint, token)) = self.target.clone() else {
             return;
         };
-        let payload = span(code, subject, message, std::time::SystemTime::now());
+        let at = std::time::SystemTime::now();
+        let sends = [
+            (
+                format!("{endpoint}/v1/traces"),
+                span(code, subject, message, at),
+            ),
+            (
+                format!("{endpoint}/v1/logs"),
+                log(code, subject, message, at),
+            ),
+        ];
         let http = self.http.clone();
         tokio::spawn(async move {
-            let sent = http
-                .post(&url)
-                .bearer_auth(&token)
-                .json(&payload)
-                .send()
-                .await;
-            if !sent.is_ok_and(|response| response.status().is_success()) {
-                tracing::warn!("owner alert was not delivered to Signals");
+            for (url, payload) in sends {
+                let sent = http
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .json(&payload)
+                    .send()
+                    .await;
+                if !sent.is_ok_and(|response| response.status().is_success()) {
+                    tracing::warn!(url, "owner alert was not delivered to Signals");
+                }
             }
         });
     }
@@ -70,17 +84,44 @@ fn attribute(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
-/// One failed OTLP span named for the alert.
-fn span(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> Value {
-    let nanos = at
-        .duration_since(std::time::UNIX_EPOCH)
+fn nanos(at: std::time::SystemTime) -> String {
+    at.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos())
-        .to_string();
-    let message: String = message
+        .to_string()
+}
+
+fn bounded(message: &str) -> String {
+    message
         .chars()
         .filter(|c| !c.is_control())
         .take(MESSAGE_MAX)
-        .collect();
+        .collect()
+}
+
+/// One ERROR log record for the alert, marked `health.status=failed` so Signals opens
+/// an incident at once. `exception.type` names the alert, which keeps each kind apart.
+fn log(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> Value {
+    let nanos = nanos(at);
+    json!({"resourceLogs": [{
+        "resource": {"attributes": [attribute("service.name", SERVICE)]},
+        "scopeLogs": [{"scope": {"name": "hamster.sandbox.owner"}, "logRecords": [{
+            "timeUnixNano": nanos, "observedTimeUnixNano": nanos,
+            "severityNumber": 17, "severityText": "ERROR",
+            "body": {"stringValue": bounded(message)},
+            "attributes": [
+                attribute("health.status", "failed"),
+                attribute("error.code", code),
+                attribute("exception.type", code),
+                attribute("owner.subject", subject),
+            ],
+        }]}],
+    }]})
+}
+
+/// One failed OTLP span named for the alert.
+fn span(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> Value {
+    let nanos = nanos(at);
+    let message = bounded(message);
     let trace = uuid::Uuid::new_v4().simple().to_string();
     let span_id = trace[..16].to_owned();
     json!({"resourceSpans": [{
@@ -131,6 +172,67 @@ mod tests {
         let message = value("exception.message");
         assert_eq!(message.chars().count(), MESSAGE_MAX);
         assert!(!message.contains('\n'));
+    }
+
+    #[test]
+    fn an_alert_is_an_error_log_signals_opens_an_incident_from_at_once() {
+        let payload = log(
+            "workspace_image_update_held",
+            "workspace:p",
+            &format!("line\n{}", "x".repeat(4000)),
+            std::time::UNIX_EPOCH,
+        );
+        let record = &payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+        // oss-signals operational log detection: SeverityText ERROR opens a
+        // service.error incident; health.status=failed opens it immediately.
+        assert_eq!(record["severityText"], "ERROR");
+        assert_eq!(record["severityNumber"], 17);
+        let attributes = record["attributes"].as_array().unwrap();
+        let value = |key: &str| {
+            attributes
+                .iter()
+                .find(|a| a["key"] == key)
+                .and_then(|a| a["value"]["stringValue"].as_str())
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(value("health.status"), "failed");
+        assert_eq!(value("error.code"), "workspace_image_update_held");
+        assert_eq!(value("exception.type"), "workspace_image_update_held");
+        let body = record["body"]["stringValue"].as_str().unwrap();
+        assert_eq!(body.chars().count(), MESSAGE_MAX);
+        assert_eq!(
+            payload["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"],
+            SERVICE
+        );
+    }
+
+    #[tokio::test]
+    async fn an_alert_reaches_both_the_trace_and_the_log_receiver() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+        let signals = MockServer::start().await;
+        for route in ["/v1/traces", "/v1/logs"] {
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(route))
+                .and(matchers::header("authorization", "Bearer token"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&signals)
+                .await;
+        }
+        Alerts::with_target(Some((signals.uri(), "token".into()))).send(
+            "workspace_not_ready",
+            "workspace:p",
+            "no ready sandbox",
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while signals.received_requests().await.unwrap().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        signals.verify().await;
     }
 
     #[tokio::test]

@@ -225,6 +225,8 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(studio::telemetry::watch_releases(state.clone()));
     // As `studio serve`: media nobody attached, and the stored files of deleted media.
     tokio::spawn(studio::media::run(state.clone()));
+    // As `studio serve`: provider revocations still waiting on a sandbox to detach.
+    tokio::spawn(studio::providers::finish_revocations(state.clone()));
     studio::github::start(state.config.origin())?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: finish the GitHub device codes members approve.

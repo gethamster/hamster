@@ -23,6 +23,8 @@ struct Gateways {
     profiles: BTreeMap<(String, String), Value>,
     /// (runtime, method, target) of every forwarded call.
     calls: Vec<(String, String, String)>,
+    /// (runtime, provider) a sandbox holds: OpenShell refuses to delete those.
+    attached: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -81,6 +83,33 @@ impl Call {
                     _ => return Err(tonic::Status::unimplemented("profile import")),
                 };
                 return wire::encode(response_name, &response)
+                    .map_err(tonic::Status::invalid_argument);
+            }
+            "DeleteProvider" => {
+                let name = super::super::DeleteProvider::decode(body)
+                    .map_err(|_| tonic::Status::invalid_argument("body"))?
+                    .name;
+                gateways
+                    .calls
+                    .push((self.runtime.clone(), self.method.clone(), name.clone()));
+                let key = (self.runtime.clone(), name);
+                if gateways.attached.contains(&key) {
+                    return Err(tonic::Status::failed_precondition(
+                        "provider is attached to sandbox(es)",
+                    ));
+                }
+                gateways.providers.remove(&key);
+                return Ok(Vec::new());
+            }
+            "DeleteProviderProfile" => {
+                let request = wire::decode("DeleteProviderProfileRequest", body)
+                    .map_err(tonic::Status::invalid_argument)?;
+                let id = request["id"].as_str().unwrap_or_default().to_owned();
+                gateways
+                    .calls
+                    .push((self.runtime.clone(), self.method.clone(), id.clone()));
+                gateways.profiles.remove(&(self.runtime.clone(), id));
+                return wire::encode("DeleteProviderProfileResponse", &json!({}))
                     .map_err(tonic::Status::invalid_argument);
             }
             "CreateProvider" => (
@@ -365,4 +394,69 @@ async fn dual_fixed_profile_saves_retry_after_a_partial_save_without_reading_pro
         .filter(|(_, method, _)| method.contains("ProviderProfile"))
         .collect();
     assert!(profile_reads.is_empty(), "{profile_reads:?}");
+}
+
+/// Hosted, 27 Nov 2026: a revoke deleted the provider on the primary gateway first, while
+/// a team workspace on the normal gateway still held its relay reference. The normal
+/// delete was refused, and every later start of that workspace failed: its reference
+/// resolved to nothing. The normal gateway's reference goes first; while a sandbox holds
+/// it, the primary keeps the credential, and a retry finishes once it is detached.
+#[tokio::test]
+async fn a_revoke_keeps_the_primary_credential_while_a_normal_sandbox_holds_it() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let gateways = Arc::new(Mutex::new(Gateways::default()));
+    let access = SandboxAccess {
+        endpoint: serve(gateways.clone()).await,
+        workspace: "tenant".into(),
+        ca_file: None,
+        identity_file: identity.path.clone(),
+        runtime: None,
+        dual: true,
+    };
+    let name = "system-provider-0123456789abcdef0123456789abcdef";
+    let profile = "connection-0123456789abcdef0123456789abcdef";
+    {
+        let mut held = gateways.lock().unwrap();
+        for runtime in ["docker", "standard"] {
+            held.providers.insert(
+                (runtime.into(), name.into()),
+                (profile.into(), SHARED.into()),
+            );
+        }
+        held.attached.push(("standard".into(), name.into()));
+    }
+    let (member, organization) = (Uuid::new_v4(), Uuid::new_v4());
+    let refused = access
+        .revoke_provider(name, profile, 2, member, organization)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Status(tonic::Code::FailedPrecondition))),
+        "{refused:?}"
+    );
+    {
+        let held = gateways.lock().unwrap();
+        assert!(
+            held.providers.contains_key(&("docker".into(), name.into())),
+            "the primary keeps the credential the attached reference resolves"
+        );
+        assert!(
+            held.calls.iter().all(|(runtime, ..)| runtime == "standard"),
+            "{:?}",
+            held.calls
+        );
+    }
+    gateways.lock().unwrap().attached.clear();
+    access
+        .revoke_provider(name, profile, 2, member, organization)
+        .await
+        .unwrap();
+    let held = gateways.lock().unwrap();
+    assert!(held.providers.is_empty(), "{:?}", held.providers);
+    let deletes: Vec<_> = held
+        .calls
+        .iter()
+        .filter(|(_, method, _)| method == "DeleteProvider")
+        .map(|(runtime, ..)| runtime.as_str())
+        .collect();
+    assert_eq!(deletes, ["standard", "standard", "docker"]);
 }

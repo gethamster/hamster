@@ -26,8 +26,31 @@ pub(super) async fn issue(
             .map_err(|_| AppError::Unauthorized)?,
     );
     config.authenticate(&headers)?;
-    let value = forward("/sessions/vertex", None).await?;
+    let value = retry_unavailable_once(RETRY_AFTER, || forward("/sessions/vertex", None)).await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(value)).into_response())
+}
+
+/// The broker answers `503 model_session_unavailable` when its credit check or its Google
+/// token source does not answer. Hosted saw a few such seconds at once on 1 Dec 2026, with
+/// the calls around them served. One retry after this pause keeps a token refresh from
+/// failing on them. Both tries fit the gateway's 30 s token request: each broker call is
+/// bounded at 10 s.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `call`, and once more after `pause` when it is unavailable. Any other answer, such as no
+/// funds, is returned at once.
+async fn retry_unavailable_once<T, F, Fut>(pause: std::time::Duration, call: F) -> AppResult<T>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = AppResult<T>>,
+{
+    match call().await {
+        Err(AppError::Unavailable(_)) => {
+            tokio::time::sleep(pause).await;
+            call().await
+        }
+        answer => answer,
+    }
 }
 
 /// The hosted broker; Standalone and local dev name their own with `STUDIO_VERTEX_BROKER_URL`.
@@ -164,8 +187,41 @@ fn usage_report(span: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{broker_origin, usage_report};
+    use super::{AppError, broker_origin, retry_unavailable_once, usage_report};
     use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn an_unavailable_broker_is_tried_once_more_and_other_refusals_are_not() {
+        let pause = std::time::Duration::ZERO;
+        let calls = AtomicU32::new(0);
+        let served = retry_unavailable_once(pause, || async {
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(AppError::Unavailable("busy".into())),
+                _ => Ok(7),
+            }
+        })
+        .await;
+        assert_eq!((served.ok(), calls.load(Ordering::SeqCst)), (Some(7), 2));
+
+        let calls = AtomicU32::new(0);
+        let unavailable = retry_unavailable_once(pause, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(AppError::Unavailable("busy".into()))
+        })
+        .await;
+        assert!(matches!(unavailable, Err(AppError::Unavailable(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "no third try");
+
+        let calls = AtomicU32::new(0);
+        let unfunded = retry_unavailable_once(pause, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(AppError::Invalid("Add funds".into()))
+        })
+        .await;
+        assert!(matches!(unfunded, Err(AppError::Invalid(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no funds is final");
+    }
 
     #[test]
     fn a_usage_report_names_no_account_a_span_could_choose() {

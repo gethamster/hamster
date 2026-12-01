@@ -31,6 +31,8 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
     unschedulable: Mutex<bool>,
+    /// Sandboxes, by name, whose start waits for a node no cluster has yet.
+    unschedulable_starts: Mutex<std::collections::HashSet<String>>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -105,6 +107,8 @@ struct Scripted {
     serving: Mutex<Option<Value>>,
     /// What the entry recorded in `current/stopped` when the agent stopped.
     stopped: Mutex<Option<String>>,
+    /// The bootstrap's answer to `agent_bundle::AWAITING_SCRIPT`.
+    awaiting: Mutex<Option<&'static str>>,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
@@ -248,6 +252,10 @@ impl Placement for Scripted {
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
+        }
+        if command.get(2).map(String::as_str) == Some(agent_bundle::AWAITING_SCRIPT) {
+            let answer = (*self.awaiting.lock().unwrap()).context("no bootstrap answer")?;
+            return Ok(format!("{answer}\n").into_bytes());
         }
         if command.get(2).map(String::as_str) == Some(boot::STOPPED_SCRIPT) {
             let stopped = self.stopped.lock().unwrap().clone();
@@ -476,6 +484,9 @@ impl Placement for Scripted {
             }
         }
         self.log(format!("start {name}"));
+        if self.unschedulable_starts.lock().unwrap().contains(name) {
+            return Err(backoff::no_capacity("OpenShell readiness wait returned"));
+        }
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
             gate.notified().await;
@@ -798,8 +809,13 @@ impl Harness {
             .register(
                 Mock::given(method("POST"))
                     .and(path(LIFECYCLE))
-                    .and(body_partial_json(json!({"action": "workspace_transcripts_sync"})))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"synced": true, "unsynced": []})))
+                    .and(body_partial_json(
+                        json!({"action": "workspace_transcripts_sync"}),
+                    ))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(json!({"synced": true, "unsynced": []})),
+                    )
                     .with_priority(10),
             )
             .await;
@@ -1679,6 +1695,60 @@ async fn not_serving_is_reported_only_after_the_window() {
     assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
 }
 
+/// A Ready sandbox with this owner's agent whose agent does not answer: `awaiting` is
+/// what its bootstrap says.
+async fn unanswered_delivered_agent(awaiting: Option<&'static str>) -> (Harness, MockServer) {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    let health = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&health)
+        .await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.port = health.address().port();
+            record.agent_digest = Some("a".repeat(64));
+            record
+        })
+        .unwrap();
+    h.owner.tunnels.insert(
+        THREAD.to_owned(),
+        [tokio::spawn(async {}), tokio::spawn(async {})],
+    );
+    *h.placement.awaiting.lock().unwrap() = awaiting;
+    (h, health)
+}
+
+#[tokio::test]
+async fn a_sandbox_restarted_outside_system_is_replaced_without_waiting_for_the_window() {
+    // A gateway restart restarts the workload: the bootstrap waits for an agent again.
+    let (mut h, _health) = unanswered_delivered_agent(Some("waiting")).await;
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1, "replaced at the first check: {lost:?}");
+    assert_eq!(lost[0]["reason"], "sandbox restarted outside System");
+    assert_eq!(
+        h.owner.losses(THREAD),
+        0,
+        "not counted, as a stop outside System"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_still_started_keeps_the_startup_window() {
+    for awaiting in [Some("started"), Some("carried"), None] {
+        let (mut h, _health) = unanswered_delivered_agent(awaiting).await;
+        h.owner.converge(&desired("run", "active")).await.unwrap();
+        assert!(
+            h.sent("lost").await.is_empty(),
+            "{awaiting:?}: the window has just opened"
+        );
+        assert!(h.owner.starting_since.contains_key(THREAD), "{awaiting:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_unreachable_provider_keeps_the_window_running() {
     let mut h = Harness::thread(Some(Phase::Failed), vec![lifecycle("lost", 200)]).await;
@@ -1880,6 +1950,33 @@ async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
     assert!(
         h.owner.converge(&env).await.is_err(),
         "unknown presence remains retryable"
+    );
+}
+
+/// Hosted, 1 Dec 2026: a team revoked an OpenRouter connection while its team workspace
+/// was stopped. The stopped workspace kept it attached, OpenShell refused to delete an
+/// attached provider, and the revoke stayed "revoking" for days. A stopped workspace now
+/// detaches what it no longer wants, as a stopped thread does, and keeps what it does.
+#[tokio::test]
+async fn a_stopped_workspace_releases_a_revoked_provider() {
+    const CHOSEN: &str = "system-provider-0123456789abcdef0123456789abcdef";
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    let key = state::workspace_key("project-1");
+    let record = h.owner.store.get(THREAD).unwrap().clone();
+    h.owner.store.put(&key, record).unwrap();
+    let env = json!({"kind":"workspace","projectId":"project-1","organizationId":"org-1",
+        "want":"stop","phase":"suspended","generation":3,"providerRevision":2,
+        "modelProviders":[CHOSEN]});
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(
+        h.placement.calls(),
+        vec![format!("release {NAME} [{CHOSEN}]")]
+    );
+    h.placement.calls.lock().unwrap().clear();
+    h.owner.converge(&env).await.unwrap();
+    assert!(
+        h.placement.calls().is_empty(),
+        "unchanged providers stay put"
     );
 }
 
@@ -3045,10 +3142,21 @@ async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
     assert_eq!(record.name, "tw-project1-4");
     assert_eq!(record.sandbox_id.as_deref(), Some("tw-project1-4-id"));
     assert_eq!(record.replaced.len(), 1);
+    // The successor was created fresh, with no copy: the predecessor's disk holds the
+    // only copy of the workspace's files and stays (hosted p2923bad, 1 Dec 2026: the
+    // owner deleted it here and the workspace came back empty).
     h.owner.delete_replaced(&key).await;
-    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
     assert!(
         !h.placement
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("delete")),
+        "{:?}",
+        h.placement.calls()
+    );
+    assert!(
+        h.placement
             .sandboxes
             .lock()
             .unwrap()
@@ -3742,6 +3850,7 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -3835,6 +3944,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
                 record
             })
@@ -3889,6 +3999,7 @@ async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_req
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -3968,6 +4079,7 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4038,6 +4150,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4045,6 +4158,7 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
     // The connection is unselected: Studio's desired state no longer lists it.
     let mut work = desired("run", "lost");
     work["modelProviders"] = json!([CHOSEN]);
+    work["providerRevision"] = json!(2);
     let renewed = h.owner.converge(&work).await;
     assert!(
         renewed.is_ok(),
@@ -4085,6 +4199,17 @@ async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
             .contains_key("tm-thread1-5"),
         "the move places its successor with today's providers"
     );
+    // The source lets go of the revoked provider too: it blocks its deletion otherwise.
+    let released: Vec<String> = h
+        .placement
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with(&format!("release {NAME} [")))
+        .collect();
+    assert!(
+        !released.is_empty() && released.iter().all(|call| !call.contains(REVOKED)),
+        "{released:?}"
+    );
 }
 
 /// Foundry, 27 November: the gateway restarted mid-create, so the move's create was
@@ -4123,6 +4248,7 @@ async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on(
                 admission_started: Some(true),
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4246,6 +4372,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4286,6 +4413,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })
@@ -4783,6 +4911,81 @@ async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0]["generation"], 4);
     assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
+
+/// Hosted, 1 Dec 2026: an owner that ran out of memory restarted while its
+/// environments were starting, and reported each lost ("starting with no boot in
+/// progress"), rebooting every workspace at every restart. A generation whose agent
+/// already serves its recorded binding is adopted and reported ready instead; one
+/// serving another binding is still reported lost.
+#[tokio::test]
+async fn a_restarted_owner_adopts_a_boot_its_agent_already_serves() {
+    for adopted in [true, false] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("ready", 200), lifecycle("lost", 200)],
+        )
+        .await;
+        let agent = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&agent)
+            .await;
+        let principal: system_identity::Principal =
+            serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
+                .unwrap();
+        h.owner
+            .store
+            .update(THREAD, |r| Record {
+                port: agent.address().port(),
+                generation: Some(4),
+                binding_id: Some(BINDING_4.into()),
+                verify_key: Some("verify-key".into()),
+                system_principal: Some(principal.clone()),
+                ..r
+            })
+            .unwrap();
+        // The owner restarted after the boot: it holds no boot, its tunnels are open.
+        h.owner.tunnels.insert(
+            THREAD.into(),
+            [tokio::spawn(async {}), tokio::spawn(async {})],
+        );
+        *h.placement.serving.lock().unwrap() = Some(if adopted {
+            served(BINDING_4, 4)
+        } else {
+            served(BINDING_3, 3)
+        });
+        let mut starting = desired("run", "starting");
+        starting["generation"] = json!(4);
+        let converged = h.owner.converge(&starting).await;
+        assert_eq!(converged.is_ok(), adopted, "adopted: {adopted}");
+        if adopted {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !h.owner.booting[THREAD].probe.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            h.owner.settle_boots().await;
+            let ready = h.sent("ready").await;
+            assert_eq!(ready.len(), 1);
+            assert_eq!(ready[0]["generation"], 4);
+            assert!(h.sent("lost").await.is_empty());
+        } else {
+            let lost = h.sent("lost").await;
+            assert_eq!(lost.len(), 1);
+            assert_eq!(lost[0]["reason"], "starting with no boot in progress");
+        }
+        assert!(
+            !h.placement
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("stop")),
+            "adopted: {adopted}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -6403,6 +6606,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -6554,6 +6758,21 @@ async fn emptied_retained_records_retire_an_inflight_stop_without_suppressing_co
     env["phase"] = json!("lost");
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
     assert!(h.owner.retained_cleanup.is_some());
+    // A predecessor whose files its successor holds goes once the successor serves.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    super::cleanup::mark_copied(&mut old);
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
     h.owner.delete_replaced(&key).await;
     assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
@@ -6702,6 +6921,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 admission_started: None,
                 refused_targets: Vec::new(),
                 trigger: None,
+                capacity_wait: None,
             }),
             ..record
         })
@@ -6935,6 +7155,7 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     admission_started: None,
                     refused_targets: Vec::new(),
                     trigger: None,
+                    capacity_wait: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -7036,6 +7257,7 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             admission_started: None,
                             refused_targets: Vec::new(),
                             trigger: None,
+                            capacity_wait: None,
                         });
                         record
                     })
@@ -7283,5 +7505,66 @@ async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_o
     assert_eq!(
         (authority.runtime, authority.size),
         (Runtime::Standard, Size::Large)
+    );
+}
+
+/// A replaced workspace's disk is kept, stopped, for the retention period, and then
+/// deleted by the paced cleanup on every install; the record forgets it.
+#[tokio::test]
+async fn a_replaced_workspace_is_deleted_after_its_retention() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    // The first pass starts its retention and stops it; nothing is deleted.
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.replaced[0]["replacedAt"].is_u64());
+    assert!(
+        !h.placement
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("delete"))
+    );
+    // Eight days later it goes.
+    let eight_days_ago = super::workspace::image::now() - 8 * 24 * 60 * 60;
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    old["replacedAt"] = json!(eight_days_ago);
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
+    h.owner.retained_checks.clear();
+    h.owner.next_retained_cleanup = Instant::now();
+    for _ in 0..50 {
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+        if h.owner.store.get(&key).unwrap().replaced.is_empty() {
+            break;
+        }
+        h.owner.next_retained_cleanup = Instant::now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert!(
+        h.placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned())
+    );
+    assert!(
+        !h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
     );
 }
