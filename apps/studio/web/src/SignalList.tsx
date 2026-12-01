@@ -25,16 +25,17 @@ export function SignalList({ items, view, selected, onOpen }: {
     </TableRow></TableHeader>
     <TableBody>{items.map(item => {
       const key = signalKey(item);
-      const title = inference ? item.model || item.service || "Inference" : item.summary || evidenceTitle(item) || signalLabel(item.kind) || item.service || "Incident";
+      const evidenceLabel = inference ? "" : evidenceTitle(item);
+      const title = inference ? item.model || item.service || "Inference" : item.summary || evidenceLabel || signalLabel(item.kind) || item.service || "Incident";
       const detailService = inference ? signalLabel(item.provider) : item.model || item.service;
 
-      const product = item.evidence && "product" in item.evidence ? item.evidence.product : undefined;
-      const route = view === "incidents" && item.kind === "service.http_5xx" ? product?.route : undefined;
-      const repeatsService = route?.trim() && item.service
-        && detailService === item.service && title === `${item.service}: ${route}`;
+      const servicePrefix = `${item.service}: `;
+      const repeatsService = view === "incidents" && item.evidence && "product" in item.evidence
+        && item.service && detailService === item.service && title === evidenceLabel && title.startsWith(servicePrefix);
+      const target = repeatsService ? title.slice(servicePrefix.length) : undefined;
 
       return <TableRow key={key} data-state={selected === key ? "selected" : undefined} onClick={() => onOpen(key)}>
-        <TableCell><SignalRowTitle title={title} displayTitle={repeatsService ? route : undefined}
+        <TableCell><SignalRowTitle title={title} displayTitle={target?.trim() ? target : undefined}
           detail={[detailService, item.environment].filter(Boolean).join(" · ")}
           selected={selected === key} onOpen={() => onOpen(key)}
           mobile={<SignalTime value={item.timestamp || item.last_seen_at || item.opened_at} />} /></TableCell>
