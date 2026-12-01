@@ -140,6 +140,8 @@ try {
 
   await addApplication('worker');
   await telemetry.getByRole('alert').filter({ hasText: 'You no longer have access to this project.' }).waitFor();
+  assert.ok(await telemetry.getByText(endpoints.grpc_endpoint, { exact: true }).isVisible(),
+    'The issued endpoint is visible in the open setup details after the list is refused.');
   assert.equal(await telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 0);
   if (await receiptInstruction.isVisible()) {
     regressions.push('Receipt instructions are hidden when the credential list is refused.');

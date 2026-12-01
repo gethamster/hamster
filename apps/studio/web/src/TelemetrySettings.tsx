@@ -79,6 +79,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   }
   const snippet = issued.current && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? issued.current.grpc_endpoint : issued.current.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
   const items = data ? [...data.items, ...data.confirmed] : [];
+  const setupEndpoints = data ?? (token ? issued.current : null);
   const setupState = token ? 'configuration' : adding ? 'adding' : items.length ? 'listed' : 'first';
   const visible = items.filter(item => !filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''));
   const environments = [...new Set([...filterEnvironment, ...items.map(item => item.environment).filter((value): value is string => Boolean(value))])];
@@ -92,14 +93,14 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
-    {data && <>
-      <EvidenceDisclosure key={`${selection}:${setupState}`} label="Endpoint and protocol" defaultOpen={setupState !== 'listed'}>
+    {setupEndpoints &&
+      <EvidenceDisclosure key={`${selection}:${data ? setupState : 'issued'}`} label="Endpoint and protocol" defaultOpen={setupState !== 'listed'}>
         <div className={formClass}>
           <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} />
-          <SettingsRow label="OTLP endpoint" control={<CopyValue value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} label="OTLP endpoint" toastId="telemetry:copy-endpoint" />} />
+          <SettingsRow label="OTLP endpoint" control={<CopyValue value={protocol === "grpc" ? setupEndpoints.grpc_endpoint : setupEndpoints.endpoint} label="OTLP endpoint" toastId="telemetry:copy-endpoint" />} />
         </div>
-      </EvidenceDisclosure>
-      {adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
+      </EvidenceDisclosure>}
+    {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
         const result = await post<{ id: string; token?: string }>(base, { operationId: operation.current, environment, name });
         if (current !== generation.current) return;
         const row = { id: result.id, name, environment, scope: 'product' };
@@ -117,8 +118,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <Field label="Environment"><Input required disabled={busy} maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
         <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { setAdding(false); setFormError(''); setUncertain(''); }} />
-      </form>}
-    </>}
+    </form>}
     {token && <div className="grid min-w-0 gap-2">
       <p className="text-sm">Copy this configuration into your app’s environment. The token is shown once.
         {visible.length > 0 && ' After your app sends telemetry, reload this page to see “Last received”.'}
