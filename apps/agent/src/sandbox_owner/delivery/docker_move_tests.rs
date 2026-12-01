@@ -251,6 +251,7 @@ fn plan_docker_move(h: &mut Harness, target_name: &str) {
                 refused_creates: 0,
                 unready_sources: 0,
                 trigger: None,
+                capacity_wait: None,
             });
             record
         })

@@ -178,10 +178,22 @@ pub struct Promotion {
     /// (hosted p55f, 30 Nov 2026). An image update gives up at `SOURCE_NOT_READY_LIMIT`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unready_sources: u32,
+    /// The target that waits for a node and since when, in Unix seconds
+    /// (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_wait: Option<CapacityWait>,
 }
 
 fn is_zero(count: &u32) -> bool {
     *count == 0
+}
+
+/// A move target that waits for a node, by identity, and since when in Unix seconds.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CapacityWait {
+    pub target_id: String,
+    pub since: u64,
 }
 
 impl Promotion {

@@ -155,6 +155,7 @@ impl Owner {
                 refused_creates: 0,
                 unready_sources: 0,
                 trigger: trigger.filter(|_| !step_up),
+                capacity_wait: None,
             };
             let create = self.promotion_create_for(
                 &record,

@@ -266,6 +266,7 @@ impl Owner {
                     refused_creates: 0,
                     unready_sources: 0,
                     trigger: None,
+                    capacity_wait: None,
                 }),
                 ..r
             })?;

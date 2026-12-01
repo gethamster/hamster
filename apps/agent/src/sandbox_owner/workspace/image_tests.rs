@@ -137,6 +137,7 @@ fn copying(h: &mut Harness) -> String {
         refused_creates: 0,
         unready_sources: 0,
         trigger: None,
+        capacity_wait: None,
     });
     h.owner.store.put(&other, record).unwrap();
     other
