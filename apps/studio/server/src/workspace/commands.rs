@@ -883,7 +883,9 @@ fn comment_recipients(p: &Value) -> AppResult<Vec<Uuid>> {
         let id = item
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| AppError::Invalid("Each recipientId must be a valid member id.".into()))?;
+            .ok_or_else(|| {
+                AppError::Invalid("Each recipientId must be a valid member id.".into())
+            })?;
         ids.push(id);
     }
     ids.sort_unstable();
@@ -947,17 +949,13 @@ pub(crate) fn parse_mentions(text: &str, members: &[(Uuid, String)]) -> Vec<Uuid
             let name_matches = if same_len {
                 lower[i + 1..end] == name_chars[..]
             } else {
-                chars[i + 1..end]
-                    .iter()
-                    .collect::<String>()
-                    .to_lowercase()
-                    == *name_lower
+                chars[i + 1..end].iter().collect::<String>().to_lowercase() == *name_lower
             };
             if !name_matches {
                 continue;
             }
-            let boundary = end == chars.len()
-                || (!chars[end].is_alphanumeric() && chars[end] != '_');
+            let boundary =
+                end == chars.len() || (!chars[end].is_alphanumeric() && chars[end] != '_');
             if !boundary {
                 continue;
             }

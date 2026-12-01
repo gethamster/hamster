@@ -236,11 +236,7 @@ impl Trace {
             value["params"]["arguments"]["path"].as_str(),
         ) {
             let base = path.split('?').next().unwrap_or(path);
-            let sanitized: String = base
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(100)
-                .collect();
+            let sanitized: String = base.chars().filter(|c| !c.is_control()).take(100).collect();
             state.route = Some(format!("{tool} {sanitized}"));
         }
         let version = value["params"]["protocolVersion"].as_str().or_else(|| {

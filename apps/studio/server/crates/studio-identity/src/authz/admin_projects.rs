@@ -91,13 +91,12 @@ pub(super) async fn create(
 ) -> AppResult<Json<Value>> {
     studio_core::onboarding::record_actor(Some(u.user_id), Some(org));
     let mut tx = s.pool.begin().await?;
-    let prior_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM projects WHERE org_id=$1 AND archived_at IS NULL",
-    )
-    .bind(org)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap_or(0);
+    let prior_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM projects WHERE org_id=$1 AND archived_at IS NULL")
+            .bind(org)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(0);
     let is_first_project = prior_count == 0;
     let result = create_project_in_tx(&s, &mut tx, u.user_id, org, input).await;
     match result {

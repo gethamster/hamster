@@ -77,12 +77,7 @@ fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'st
     match client {
         "codex" => ("codex", "Codex", "codex --version", "codex"),
         "cursor" => ("cursor", "Cursor", "cursor --version", "cursor"),
-        "antigravity" => (
-            "antigravity",
-            "Antigravity",
-            "agy --version",
-            "antigravity",
-        ),
+        "antigravity" => ("antigravity", "Antigravity", "agy --version", "antigravity"),
         _ => ("claude", "Claude Code", "claude --version", "claudeCode"),
     }
 }
