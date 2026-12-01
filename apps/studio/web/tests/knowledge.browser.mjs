@@ -111,7 +111,7 @@ try{
   // A failed Load more keeps the loaded page and reports in a toast.
   moreStatus=503;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
-  await toastWith(page, 'Hamster is temporarily unavailable (503). Try again in a few minutes.').waitFor();
+  await toastWith(page, 'Hamster is temporarily unavailable. Try again in a few minutes.').waitFor();
   assert.ok(await page.getByRole('button',{name:/Keep internal services private/}).isVisible(),'a failed Load more keeps the loaded page');
   assert.equal(await page.getByRole('button',{name:/Local development notes/}).count(),0);
   assert.equal(await page.getByRole('alert').count(),0,'a failed Load more replaces nothing');
@@ -172,6 +172,8 @@ try{
     await page.setViewportSize(viewport);
     for(const dark of [false,true]) {
       await page.locator('html').evaluate((el,dark)=>el.classList.toggle('dark',dark),dark);
+      // The pane drops its own close once it is stacked, a render after the resize.
+      await page.locator('.knowledge-document-toolbar button[aria-label="Close knowledge"]').waitFor({state:viewport.width<=700?'detached':'attached'});
       const toolbarActions = await page.locator('.knowledge-document-toolbar').evaluate(root => {
         const share = root.querySelector('button[aria-label="Share"]');
         const close = root.querySelector('button[aria-label="Close knowledge"]');
@@ -297,19 +299,25 @@ try{
   const reasonAlert=page.getByRole('alert').filter({hasText:'Keep the reason to 4,000 bytes or fewer.'});
   await reasonAlert.waitFor();
   assert.equal(await reason.getAttribute('aria-describedby'),await reasonAlert.getAttribute('id'));
-  await reason.fill('');
+  await reason.fill('Checked the sources.');
   await review.getByRole('button',{name:'Hide reason',exact:true}).click();
-  // A decision the server refuses is reported at the decision form, not in a toast.
+  // A decision someone else got to first (409) reloads the document to show the latest, keeps the typed
+  // reason, and does not show the server's raw sentence, at the form or in a toast.
   decideStatus=409;
   const refusedDecision=page.waitForResponse(response=>response.url().endsWith('/knowledge/decisions')&&response.status()===409);
+  const reread=page.waitForResponse(response=>response.request().method()==='GET'&&response.url().includes('/knowledge/')&&!response.url().includes('/decisions'));
   await review.getByRole('button',{name:'Accept',exact:true}).click();
   await refusedDecision;
-  const decisionAlert=page.getByRole('alert').filter({hasText:'This proposal changed since you opened it. Refresh the page.'});
-  await decisionAlert.waitFor();
-  assert.equal(await reason.getAttribute('aria-describedby'),await decisionAlert.getAttribute('id'));
+  await reread;
+  await page.waitForFunction(()=>![...document.querySelectorAll('button')].find(button=>button.textContent==='Accept')?.disabled);
   await painted();
-  assert.equal(await reasonAlert.count(),0,'a new decision clears the earlier reason error');
+  assert.equal(await page.getByText('This proposal changed since you opened it.').count(),0,'a conflict shows the latest document, not the server sentence');
   assert.equal(await toastWith(page, 'This proposal changed since you opened it.').count(),0,'a refused decision is not a toast');
+  assert.equal(await reasonAlert.count(),0,'a new decision clears the earlier reason error');
+  await review.getByRole('button',{name:'Add reason',exact:true}).click();
+  assert.equal(await reason.inputValue(),'Checked the sources.','the typed reason stays after a conflict');
+  await reason.fill('');
+  await review.getByRole('button',{name:'Hide reason',exact:true}).click();
   decideStatus=200;
   // A decision whose reload fails still shows its result, and a toast says the screen may be out of date.
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Hamster is temporarily unavailable')));
@@ -323,8 +331,8 @@ try{
   assert.equal(await page.getByText('Stopping keeps its history.',{exact:true}).count(),0);
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
-  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Hamster is temporarily unavailable (503). Try again in a few minutes.');
-  assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
+  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Hamster is temporarily unavailable. Try again in a few minutes.');
+  assert.equal(await page.getByRole('alert').filter({hasText:'The decision was not recorded.'}).count(),0,'a recorded decision shows no decision failure');
   listStatus=200;
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));

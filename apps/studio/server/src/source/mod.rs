@@ -35,8 +35,8 @@ mod revisions;
 mod selection;
 pub(crate) use changes::{
     ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
-    keep_branch_heads, keep_change_counts, raise_as_member, reject_as_member, submit_as_member,
-    submit_thread_head, thread_changes,
+    keep_branch_heads, keep_change_counts, owning_project, raise_as_member, reject_as_member,
+    submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod status;
@@ -59,6 +59,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail))
+        .route("/api/v1/admin/organizations/{org}/releases/changes/{id}/project", get(changes::project_of))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/reject", post(changes::reject))

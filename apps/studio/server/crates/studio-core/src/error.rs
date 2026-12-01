@@ -46,7 +46,7 @@ pub enum AppError {
     Unauthorized,
     #[error("Your sign-in attempt expired. Start again.")]
     LoginExpired,
-    #[error("Sign in again to manage identity security.")]
+    #[error("Sign in again to manage your account security.")]
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
@@ -65,6 +65,9 @@ pub enum AppError {
     },
     #[error("The requested item was not found.")]
     NotFound,
+    /// Not found here, with the step that finds it: the same transport status as `NotFound`.
+    #[error("{message}")]
+    NotFoundWithRecovery { message: String, recovery: String },
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
@@ -85,7 +88,7 @@ pub enum AppError {
     ExistingAccount,
     /// A reset link's code the identity service will not take: wrong, expired or spent.
     /// The account site's sentence for the same refusal.
-    #[error("The verification code is invalid or expired. Request a new code.")]
+    #[error("This verification code no longer works or has expired. Request a new code.")]
     ResetCodeDead,
     /// An invitation link whose code the identity service will not take: wrong, used or
     /// expired, which it does not tell apart.
@@ -300,6 +303,7 @@ impl AppError {
             }
             Self::ForbiddenBecause(message) => (StatusCode::FORBIDDEN, message.clone()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
+            Self::NotFoundWithRecovery { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
             Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)
             | Self::PasswordPolicy(message)
@@ -333,7 +337,8 @@ impl AppError {
                 tracing::error!(error = %self, "request failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "The request could not be completed.".into(),
+                    "Something went wrong on our end. Refresh the page or try again in a moment."
+                        .into(),
                 )
             }
         };
@@ -342,7 +347,9 @@ impl AppError {
             body["code"] = json!(refusal.code());
             body["retryable"] = json!(refusal.retryable());
         }
-        if let Self::ConflictWithRecovery { recovery, .. } = self {
+        if let Self::ConflictWithRecovery { recovery, .. }
+        | Self::NotFoundWithRecovery { recovery, .. } = self
+        {
             body["recovery"] = json!(recovery);
         }
         if matches!(self, Self::PasswordPolicy(_)) {

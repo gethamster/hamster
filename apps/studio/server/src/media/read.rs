@@ -121,9 +121,9 @@ pub(super) async fn bytes(
         .map_err(|error| {
             tracing::warn!(%media, %error, "A media file can't be read");
             match error {
-                AppError::Unavailable(_) => {
-                    AppError::Unavailable("Studio could not read the media item. Try again.".into())
-                }
+                AppError::Unavailable(_) => AppError::Unavailable(
+                    "Hamster could not read the media item. Try again.".into(),
+                ),
                 other => other,
             }
         })?;

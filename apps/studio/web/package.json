@@ -34,6 +34,7 @@
     "test:source-branches": "node tests/source-branches.browser.mjs",
     "test:source-review": "node tests/source-review.browser.mjs",
     "test:managed-releases": "node tests/managed-releases.browser.mjs",
+    "test:change-link-project": "node tests/change-link-project.browser.mjs",
     "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
     "test:settings-organization": "node tests/settings-organization.browser.mjs",
     "test:markdown-links": "node tests/markdown-links.browser.mjs",

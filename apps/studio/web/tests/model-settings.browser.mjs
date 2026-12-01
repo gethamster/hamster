@@ -81,7 +81,7 @@ try {
     settings = Object.fromEntries(Object.entries(complete).filter(([key]) => key !== field));
     await open();
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-    await dialog.getByRole('alert').getByText('Model settings are unavailable. Update the Hamster server and reload.').waitFor();
+    await dialog.getByRole('alert').getByText('Model settings are unavailable. Refresh the page, or ask an administrator to check the installation.').waitFor();
     await dialog.getByRole('button', { name: 'Appearance', exact: true }).click();
     await dialog.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Close settings', exact: true }).click();
@@ -98,7 +98,7 @@ try {
     settings = { ...complete, connections: [{ ...connection, ...eligibility }] };
     await open();
     await page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('alert')
-      .getByText('Model settings are unavailable. Update the Hamster server and reload.').waitFor();
+      .getByText('Model settings are unavailable. Refresh the page, or ask an administrator to check the installation.').waitFor();
   }
   settings = complete;
   await open();

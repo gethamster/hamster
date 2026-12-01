@@ -28,3 +28,4 @@ export function evidenceRows(shown: Evidence[]): Evidence[][];
 export function mediaLinks(media: { id: string; kind: string; posterId?: string | null }): { src: string; still: string | null };
 export function captionFromFile(name: string | null | undefined): string;
 export const EVIDENCE_TYPES: string[];
+export function hasAttachedEvidence(check?: { attached?: number | null } | null): boolean;
