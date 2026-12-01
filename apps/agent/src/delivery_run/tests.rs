@@ -3079,15 +3079,26 @@ fn the_task_names_the_preview_only_when_the_project_asks() {
 #[test]
 fn the_task_carries_lessons_to_know_with_their_text_and_says_nothing_without_them() {
     let with = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Exports time out — page them",
-        "path":"lessons/exports.md","excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
+        "path":"lessons/exports.md","fileId":"73accbe3-1111-4222-8333-444455556666",
+        "excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
     let text = task(&with, &[], None, None);
     assert!(text.contains("Lessons to know"), "{text}");
+    assert!(text.contains("lessonsApplied"), "{text}");
     assert!(
-        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"),
+        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md) [file 73accbe3-1111-4222-8333-444455556666]:"),
         "{text}"
     );
     assert!(
         text.contains("  Page the ledger query.\n  It times out past 10k rows."),
+        "{text}"
+    );
+    // A lesson past the strongest few comes as one line, with its path to read it.
+    let hooked = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Kata leases expire",
+        "path":"lessons/kata.md","fileId":"af1fd001-1111-4222-8333-444455556666","full":false,
+        "excerpt":"A move after an hour is refused."}]}});
+    let text = task(&hooked, &[], None, None);
+    assert!(
+        text.contains("- Kata leases expire (/sandbox/knowledge/lessons/kata.md) [file af1fd001-1111-4222-8333-444455556666]: A move after an hour is refused.\n"),
         "{text}"
     );
     // An older binding has no lessons: the task is as before.
@@ -4098,4 +4109,45 @@ async fn a_change_with_its_evidence_completes_without_extra_turn() {
         .unwrap();
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(fake.count("steer:"), 0, "{:?}", fake.calls());
+}
+
+/// The lessons a session applied end the raised change's description by short id, the form
+/// Studio counts as each lesson cited; an id that is not a lesson's file id is refused.
+#[test]
+fn the_change_names_the_lessons_the_session_applied() {
+    let report = |applied: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Paged the export.",
+                "notChecked":["The load test was not run here: no data. Run it on staging."],
+                "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+                "lessonsApplied":applied})
+            .to_string(),
+        )
+    };
+    let applied = report(json!(["73accbe3-1111-4222-8333-444455556666", "af1fd001"])).unwrap();
+    let text = description(&applied);
+    assert!(
+        text.starts_with("Paged the export.\n\nNot checked here: "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n\nLessons applied: 73accbe3 af1fd001"),
+        "{text}"
+    );
+    assert!(!description(&report(json!([])).unwrap()).contains("Lessons applied"));
+    for wrong in [json!(["the export lesson"]), json!(vec!["af1fd001"; 21])] {
+        assert!(report(wrong).unwrap_err().contains("lessonsApplied"));
+    }
+    // A long summary gives way; the line stays whole within the limit.
+    let long = Report::parse(
+        &json!({"status":"delivered","summary":"x".repeat(2000),
+        "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+        "lessonsApplied":["af1fd001"]})
+        .to_string(),
+    )
+    .unwrap();
+    let text = description(&long);
+    assert!(
+        text.chars().count() <= DESCRIPTION_CHARS && text.ends_with("Lessons applied: af1fd001")
+    );
 }

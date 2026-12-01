@@ -97,6 +97,10 @@ Each change is named by its own title, never by the thread's name.
   what changed, why, and how it was checked. Put the most important line first.
 - When something was not checked, add one line that starts with "Not checked here:" and
   names it (see below).
+- When a lesson helped, end with one line that starts with "Lessons applied:" and names
+  each lesson by the first 8 characters of its file id, such as
+  `Lessons applied: 73accbe3 af1fd001`. It is how the team sees which lessons are used. In a
+  delivery sandbox, list them in the report's `lessonsApplied` instead: System adds the line.
 
 Raise the change once, when the work is done. A follow-up updates the same change.
 

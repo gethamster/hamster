@@ -17,7 +17,8 @@
 //! work. Proposed, rejected, superseded and retired lessons never bind.
 //!
 //! Lessons apply without an accept: every lesson that matches the work (by an `applies_to`
-//! key the work names itself, or by its words) and is not rejected, retired or replaced by a
+//! key the work names itself, by a key the request spells out when the lesson's words match
+//! too, or by its words) and is not rejected, retired or replaced by a
 //! newer lesson is a lesson to know (`Selection::lessons`), best word match first. Lessons to know never bind and never leave a gap; the
 //! delivery prompt, the coding session and context packages carry them with their text.
 //!
@@ -43,8 +44,10 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_REQUIRED: usize = 64;
 /// Most vocabulary terms one selection carries; more are counted, never silently cut.
 pub const VOCABULARY_CAP: usize = 32;
-/// Most lessons to know one selection carries; more are counted, never silently cut.
-pub const LESSON_CAP: usize = 8;
+/// Most lessons to know one selection carries, only against runaway output: every lesson
+/// that clears the relevance bar is served up to it, and more are counted, never silently
+/// cut. Not a quota: fewer, or none, is normal when few lessons match the work.
+pub const LESSON_CAP: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -496,8 +499,11 @@ fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
 /// knowledge on its thread or of a term its request names, or a key the request spells out),
 /// or by the request's words (`relevance`). A key of a document seeded only because the words
 /// matched it does not choose a lesson: such notes carry broad keys, and every lesson sharing
-/// one would crowd out the lessons the work's words match. Key matches come before word
-/// matches; within each, the stronger word match first, then the newest `recorded`.
+/// one would crowd out the lessons the work's words match. Nor does a key the request merely
+/// spells out unless the lesson's own words match the request as well: on Foundry, broad keys
+/// such as `threads` and `studio` chose 252 of 264 delivered lessons, and none was cited.
+/// Key matches come before word matches; within each, the stronger word match first, then
+/// the newest `recorded`.
 fn lessons_to_know(
     graph: &Graph,
     work: &WorkKeys,
@@ -512,7 +518,11 @@ fn lessons_to_know(
         .filter(|id| lesson_effective(graph, *id))
         .filter_map(|id| {
             let score = relevance.get(&id).copied();
-            if let Some(reason) = key_match(&applies_to(graph, id), work) {
+            if let Some(reason) = key_match(&applies_to(graph, id), work)
+                // A key the request merely spells out (`threads`, `studio`) is in most
+                // requests; it chooses a lesson only when the lesson's own words match too.
+                && (reason["matched"] != "request" || score.is_some())
+            {
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
             let score = score?;

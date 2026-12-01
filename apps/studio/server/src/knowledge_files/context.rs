@@ -35,10 +35,17 @@ const EXCERPT: usize = 1200;
 /// Excerpt budget shared by all required records. Excerpts shorten to fit it; the
 /// records themselves are never dropped (ADR 0010).
 const REQUIRED_EXCERPTS: usize = 24_000;
-/// Characters of one lesson to know shown, and the budget all of them share. A lesson is
-/// short advice the work must know, so it comes with its text, like required guidance.
+/// Characters of one lesson to know shown in full, and the budget the full ones share. A
+/// lesson is short advice the work must know, so the strongest come with their text, like
+/// required guidance.
 const LESSON_EXCERPT: usize = 1200;
 const LESSON_EXCERPTS: usize = 6000;
+/// How many of the best-matching lessons come with their text; the rest come as a title and
+/// a one-line hook, for the work to read when one fits. Every lesson that clears the
+/// relevance bar is listed (`selection::LESSON_CAP` only stops runaway output).
+pub(crate) const FULL_LESSONS: usize = 3;
+/// Longest one-line hook of a lesson listed by title.
+const LESSON_HOOK: usize = 160;
 /// Characters of an open question shown; the thread has the whole question.
 const QUESTION: usize = 400;
 const MAX_SEEDS: usize = 20;
@@ -95,13 +102,42 @@ fn seeds_by_relevance(kind: &str, standing: &str) -> bool {
         && matches!(standing, "accepted" | "reference")
 }
 
-/// Lessons to know with their text, each shortened to share `LESSON_EXCERPTS`.
+/// A lesson's one-line hook: the first line of its body that is not a heading, shortened.
+fn hook(graph: &Graph, id: Uuid) -> String {
+    let node = &graph.nodes[&id];
+    let body = node
+        .concept
+        .as_ref()
+        .map_or(node.content.as_str(), |c| &c.body);
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or_default()
+        .replace("**", "");
+    let mut text: String = line.chars().take(LESSON_HOOK).collect();
+    if line.chars().count() > LESSON_HOOK {
+        text.push('…');
+    }
+    text
+}
+
+/// Lessons to know, best match first: the first [`FULL_LESSONS`] with their text, each
+/// shortened to share `LESSON_EXCERPTS`, and the rest with a one-line hook as their excerpt
+/// and `full: false`, so the work reads one when it fits. An older agent shows the hook as
+/// the lesson's text.
 pub(crate) fn lessons(graph: &Graph, selected: &[(Uuid, Value)]) -> Vec<Value> {
-    let per_item = (LESSON_EXCERPTS / selected.len().max(1)).clamp(300, LESSON_EXCERPT);
+    let full = selected.len().min(FULL_LESSONS);
+    let per_item = (LESSON_EXCERPTS / full.max(1)).clamp(300, LESSON_EXCERPT);
     selected
         .iter()
-        .map(|(id, why)| {
+        .enumerate()
+        .map(|(at, (id, why))| {
             let mut value = entry(graph, *id, per_item);
+            if at >= FULL_LESSONS {
+                value["excerpt"] = json!(hook(graph, *id));
+                value["full"] = json!(false);
+            }
             value["fileId"] = json!(id);
             value["why"] = json!([why]);
             if let Some(recorded) = graph.nodes[id]
@@ -413,7 +449,7 @@ pub(super) async fn prepare(
         "historical": historical,
         "openQuestions": open_questions,
         "relatedWork": related,
-        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals, documents and historical records are context, not guidance, and are listed by path without their text. Every record gives its path: read it in full only when its excerpt or title is not enough. lessons are what earlier work learned that matches this request: they apply without an accept and do not bind like decisions, but know each one and apply it where it fits.",
+        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals, documents and historical records are context, not guidance, and are listed by path without their text. Every record gives its path: read it in full only when its excerpt or title is not enough. lessons are what earlier work learned that matches this request, best match first: they apply without an accept and do not bind like decisions, but know each one and apply it where it fits; one with full false comes with a one-line excerpt, so read it when it fits.",
     });
     if !input.terms.is_empty() {
         if input.terms.len() > 64 {

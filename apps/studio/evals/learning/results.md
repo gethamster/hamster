@@ -17,7 +17,7 @@ live run in this family is LEARN-06's, below.
 | LEARN-07 | NOT RUN | Keep the prior and corrected or undone feed entries, term revisions and attribution. Run learning again with conflicting evidence and prove it cannot rewrite the human correction or reintroduce the suppressed term. |
 | LEARN-08 | NOT RUN | Retain imported and stored bytes, document ID and before/after revisions, the stale-save refusal, historical read, and a search hit beyond the first unfiltered page. Include an unreadable-record control. |
 | LEARN-09 | NOT RUN | Keep the old accepted, proposed replacement, accepted replacement and historical revisions, reviewed acceptance or retirement receipts, and matching bindings at each transition. Include a rejected replacement and unrelated scope control. |
-| LEARN-10 | NOT RUN | Keep the guidance and lesson reads that recorded uses, the citing comment, the client measure and the Studio page, and an unused lesson as a control. |
+| LEARN-10 | PARTIAL | Baseline on Foundry, see [LEARN-10 first day](#learn-10-first-day-on-foundry-lessons-served-never-cited). Keep the guidance and lesson reads that recorded uses, the citing comment, the client measure and the Studio page, and an unused lesson as a control. |
 
 ## LEARN-06 first live run
 
@@ -127,3 +127,30 @@ with `RUST_MIN_STACK=16777216`, since an MCP comment overflows a debug Studio's 
   a `revise` entry carrying it. A run saw two other projects with a Spec and proposed no
   change; `otherProjects` now carries each project's name. A first review run marked the
   quiet term reviewed; the run instruction now says to retire it.
+
+## LEARN-10 first day on Foundry: lessons served, never cited
+
+Read-only from Studio's database on Foundry, 25 Nov to 1 Dec 2026, with the queries in
+[lesson-use-measure.sql](lesson-use-measure.sql). This is the baseline for the change that
+serves a lesson only when its own words match the work (every such lesson, best first, the
+strongest 3 in full and the rest by one line, 20 at most), searches the lessons when a
+command fails, and names the lessons applied on each change.
+
+- **Served.** 264 lessons to 33 delivery threads and 120 to 14 local sessions' threads.
+  Every thread got exactly 8, the cap; two local threads got 15 over two reads.
+- **Why chosen.** 252 of 264 delivered lessons came from a key the request merely spelled
+  out (`threads` 98, `delivery-sandboxes` 43, `studio` 42, `delivery` 20), 12 from the
+  scope's own keys and none from the lesson's own words. The 12 bindings after the fix of
+  1 Dec were the same.
+- **Used.** Opened: 0 by deliveries (the task carries the text, so they need not open it),
+  7 by local sessions on 5 threads. Cited: 0.
+- **Worth a look.** 27 lessons: 25 never used (the cargo dev stack-overflow lesson on 22
+  threads, the Kata symlink lesson on 19) and 2 for failures (2 of 3 threads each).
+- **Missed.** Thread comments named the exact symptom of a lesson the thread was not
+  served: SQLite "database is locked" on two gateway threads, a deadlock on "Studio tests
+  in sandbox", `required_overflow` on an oss-verdict thread. Only 26 of 77 threads active
+  after the measure went live were served any lesson.
+
+Run the same queries 7 days after the change is live and compare: lessons per thread (a
+spread from 0 up, not always 8), `request` matches, cited threads, whether lessons listed by
+one line are opened or cited, and the `never_used` count.

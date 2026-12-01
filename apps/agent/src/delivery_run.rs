@@ -206,6 +206,18 @@ const NOT_CHECKED: usize = 5;
 const NOT_CHECKED_CHARS: usize = 300;
 /// The longest description a raised change shows (Studio's `ReviewInput`).
 const DESCRIPTION_CHARS: usize = 1000;
+/// The most lessons `lessonsApplied` names: a task carries at most this many (Studio's
+/// `selection::LESSON_CAP`).
+const LESSONS_APPLIED: usize = 20;
+
+/// A lesson's short id (the first 8 hex digits of its file id), as Studio counts a citation.
+fn short_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    let short = id.get(..8)?;
+    let valid = short.chars().all(|c| c.is_ascii_hexdigit())
+        && (id.len() == 8 || uuid::Uuid::parse_str(id).is_ok());
+    valid.then_some(short)
+}
 
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
@@ -249,6 +261,11 @@ pub(crate) struct Report {
     /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
     #[serde(default)]
     preview: Value,
+    /// The file ids of the lessons to know that this work applied. The raised change names
+    /// them on a "Lessons applied" line, which Studio counts as each lesson cited
+    /// (`knowledge_files::lesson_uses`).
+    #[serde(default)]
+    lessons_applied: Vec<String>,
 }
 
 impl Report {
@@ -270,6 +287,16 @@ impl Report {
         {
             return Err(format!(
                 "notChecked lists at most {NOT_CHECKED} items, each one sentence of at most {NOT_CHECKED_CHARS} characters: what was not checked, why, and how to finish it."
+            ));
+        }
+        if report.lessons_applied.len() > LESSONS_APPLIED
+            || report
+                .lessons_applied
+                .iter()
+                .any(|id| short_id(id).is_none())
+        {
+            return Err(format!(
+                "lessonsApplied lists at most {LESSONS_APPLIED} lessons, each by the file id the task gives it."
             ));
         }
         if report.checks.is_empty()
@@ -681,8 +708,9 @@ fn pins(entries: &Value) -> String {
 /// Most characters of lesson text the task carries; the binding already bounds each one.
 const LESSON_TEXT: usize = 6000;
 
-/// Lessons to know, with their text: what earlier work learned that matches the scope. Older
-/// bindings have none, and the task then says nothing about lessons.
+/// Lessons to know, best match first: the strongest with their text, the rest (`full: false`)
+/// as a title and a one-line hook. Older bindings have none, and the task then says nothing
+/// about lessons.
 fn lessons(entries: &Value) -> String {
     let mut budget = LESSON_TEXT;
     let lines: Vec<String> = entries
@@ -694,6 +722,9 @@ fn lessons(entries: &Value) -> String {
             let place = entry["path"]
                 .as_str()
                 .map_or_else(String::new, |path| format!(" ({KNOWLEDGE}/{path})"));
+            let id = entry["fileId"]
+                .as_str()
+                .map_or_else(String::new, |id| format!(" [file {id}]"));
             let text: String = entry["excerpt"]
                 .as_str()
                 .unwrap_or("")
@@ -701,14 +732,21 @@ fn lessons(entries: &Value) -> String {
                 .take(budget)
                 .collect();
             budget = budget.saturating_sub(text.chars().count());
-            format!("- {title}{place}:\n  {}", text.trim().replace('\n', "\n  "))
+            // Past the strongest few, Studio sends a lesson as its title and a one-line hook.
+            if entry["full"] == false {
+                return format!("- {title}{place}{id}: {}", text.trim());
+            }
+            format!(
+                "- {title}{place}{id}:\n  {}",
+                text.trim().replace('\n', "\n  ")
+            )
         })
         .collect();
     if lines.is_empty() {
         return String::new();
     }
     format!(
-        "Lessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}\n",
+        "Lessons to know (what earlier work learned that matches this scope, best match first; not decisions, but apply each where it fits; a lesson shown by one line is on disk at its path: read it when it fits; list the file id of each one you applied in the report's lessonsApplied):\n{}\n",
         lines.join("\n")
     )
 }
@@ -1724,7 +1762,8 @@ fn checkout_blocked(what: &str, error: &str) -> Value {
 }
 
 /// The raised change's description: the session's summary, then a "Not checked here" line when
-/// it left checks for someone else, within [`DESCRIPTION_CHARS`].
+/// it left checks for someone else, then a "Lessons applied" line naming the lessons it used
+/// by short id, within [`DESCRIPTION_CHARS`].
 fn description(report: &Report) -> String {
     let not_checked = match report.not_checked.as_slice() {
         [] => String::new(),
@@ -1737,9 +1776,21 @@ fn description(report: &Report) -> String {
                 .join(" ")
         ),
     };
-    let room = DESCRIPTION_CHARS.saturating_sub(not_checked.chars().count());
+    let applied: Vec<&str> = report
+        .lessons_applied
+        .iter()
+        .filter_map(|id| short_id(id))
+        .collect();
+    let applied = if applied.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nLessons applied: {}", applied.join(" "))
+    };
+    let room = DESCRIPTION_CHARS.saturating_sub(applied.chars().count());
+    let not_checked: String = not_checked.chars().take(room).collect();
+    let room = room.saturating_sub(not_checked.chars().count());
     let words: String = report.summary.trim().chars().take(room).collect();
-    format!("{}{not_checked}", words.trim_end())
+    format!("{}{not_checked}{applied}", words.trim_end())
 }
 
 /// The close-out's reason when the session left checks for someone else: its first item, as
