@@ -805,6 +805,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
                 "signals-incident:route",
                 "Fix the route errors",
                 "Route errors started after the last release.",
+                None,
             )
             .await
         }
