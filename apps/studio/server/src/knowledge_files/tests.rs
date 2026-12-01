@@ -1442,7 +1442,11 @@ fn lessons_follow_keys_the_work_names_and_its_words_not_keys_of_word_matched_not
         (
             scope,
             "scopes/root-index.md".into(),
-            concept("scope", "Root index size", "  applies_to: [mcp-ontology-size]\n"),
+            concept(
+                "scope",
+                "Root index size",
+                "  applies_to: [mcp-ontology-size]\n",
+            ),
         ),
         (
             keyed_quiet,
@@ -1482,4 +1486,61 @@ fn lessons_follow_keys_the_work_names_and_its_words_not_keys_of_word_matched_not
     let lessons: Vec<Uuid> = scoped.selected.lessons.iter().map(|l| l.0).collect();
     assert_eq!(lessons[..2], [keyed_index, keyed_quiet], "{lessons:?}");
     assert!(!lessons.contains(&cards), "{lessons:?}");
+}
+
+/// A decision binds by a key the work names itself, never by the key of a note seeded only
+/// because the request's words matched it (the MCP root-index thread followed 60 decisions so).
+#[test]
+fn decisions_bind_by_keys_the_work_names_not_keys_of_word_matched_notes() {
+    let (note, broad, scope) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let files = vec![
+        (
+            note,
+            "results/media-routes.md".into(),
+            concept(
+                "note",
+                "Result: MCP routes for media keep the root index short",
+                "  applies_to: [system-mcp]\n",
+            ),
+        ),
+        (
+            broad,
+            "decisions/webhook-batches.md".into(),
+            concept(
+                "decision",
+                "Event deliveries are debounced per receiver",
+                "  status: accepted\n  applies_to: [system-mcp]\n",
+            ),
+        ),
+        (
+            scope,
+            "scopes/webhooks.md".into(),
+            concept(
+                "scope",
+                "Webhook receivers",
+                "  status: accepted\n  applies_to: [system-mcp]\n",
+            ),
+        ),
+    ];
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let request = "Keep the MCP root index under its character cap";
+    let unscoped = super::context::select_guidance(&graph, &[], request);
+    assert!(
+        unscoped.seeds.iter().any(|s| s.id == note),
+        "the note is seeded by words"
+    );
+    assert!(
+        !unscoped.selected.required.iter().any(|r| r.0 == broad),
+        "a word-matched note's key binds no decision"
+    );
+    // A scope the work is bound to names the same key: the decision binds.
+    let scoped = super::context::select_guidance(&graph, &[scope], request);
+    let why = &scoped
+        .selected
+        .required
+        .iter()
+        .find(|r| r.0 == broad)
+        .expect("bound")
+        .1;
+    assert_eq!(why[0]["matched"], "seed");
 }
