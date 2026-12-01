@@ -587,6 +587,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.delegate",
         "team.message",
         "team.stop",
+        "threads.comment",
         "knowledge.read",
         "knowledge.accepted",
         "knowledge.publish",
@@ -986,6 +987,10 @@ pub async fn execute(
     }
     if capability == "team.message" {
         return crate::team_work::message_native(state, context, &args).await;
+    }
+    // Chief's comment on a thread, as a person's comment box posts it.
+    if capability == "threads.comment" {
+        return crate::thread_conversation::operations::native_comment(state, context, &args).await;
     }
     // Chief's and the delivery sandbox's word that they acted on a comment (`pickups`).
     if capability == "team.pickup" {

@@ -399,6 +399,64 @@ pub(crate) async fn native_pickup(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeComment {
+    thread_id: Uuid,
+    operation_id: String,
+    body: String,
+}
+
+/// `threads.comment`, Chief's native tool: the same comment `create threads/<threadId>/comments`
+/// posts, by the member Chief acts for. It is how Chief posts on a record thread, which has no
+/// delivery to message; it starts and steers no work. It needs `comment` on the thread.
+pub(crate) async fn native_comment(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: NativeComment = parse(args)?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let thread: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND kind='thread' AND ($3::uuid IS NULL OR project_id=$3))",
+    )
+    .bind(input.thread_id)
+    .bind(context.organization_id)
+    .bind(context.project_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !thread {
+        return Err(AppError::NotFound);
+    }
+    Box::pin(crate::workspace::execute_command(
+        state,
+        context.actor_id,
+        input.thread_id,
+        crate::workspace::Command {
+            operation_id: input.operation_id.clone(),
+            expected_version: None,
+            action: "comment".into(),
+            payload: json!({"text": input.body}),
+        },
+    ))
+    .await?;
+    let entry: Uuid =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(context.organization_id)
+            .bind(crate::workspace::comment_operation(
+                context.actor_id,
+                &input.operation_id,
+            ))
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(json!({
+        "commented": true,
+        "threadId": input.thread_id,
+        "entryId": entry,
+        "guidance": "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, use message_thread.",
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PickUpMessage {
     message_id: Uuid,
     operation_id: String,
