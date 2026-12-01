@@ -296,26 +296,29 @@ pub(crate) async fn work_for(
     let environment = incident["environment"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
-    match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
-        Ok(releases) => Ok(json!({
-            "thread_id": thread,
-            "releases": releases,
-            "analysis_outcome": analysis_outcome,
-            "no_start_reason": no_start_reason,
-            "shipping": shipping,
-        })),
+    let (fix_merge_commit, releases) =
+        match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
+            Ok(evidence) => (evidence.fix_merge_commit, evidence.releases),
+            Err(error) => (None, Err(error)),
+        };
+    let mut work = json!({
+        "thread_id": thread,
+        "releases": [],
+        "analysis_outcome": analysis_outcome,
+        "no_start_reason": no_start_reason,
+        "shipping": shipping,
+    });
+    if let Some(commit) = fix_merge_commit {
+        work["fix_merge_commit"] = json!(commit);
+    }
+    match releases {
+        Ok(releases) => work["releases"] = json!(releases),
         Err(error) => {
             tracing::warn!(%error, %id, "Incident release evidence unavailable");
-            Ok(json!({
-                "thread_id": thread,
-                "releases": [],
-                "status": "unavailable",
-                "analysis_outcome": analysis_outcome,
-                "no_start_reason": no_start_reason,
-                "shipping": shipping,
-            }))
+            work["status"] = json!("unavailable");
         }
     }
+    Ok(work)
 }
 
 /// The approved change that shipped this incident's source revisions, or `unknown`: what
@@ -1072,6 +1075,46 @@ mod tests {
             assert_eq!(not_deployed(&[&near, &shipped]).await?, None, "an instance runs the fix");
             assert_eq!(not_deployed(&[&github_only]).await?, None, "not an earlier merge on the fix's branch");
             assert_eq!(not_deployed(&[]).await?, None, "no revision proves nothing");
+
+            assert!(authorized.get("fix_merge_commit").is_none(), "the work thread has no merge");
+            let mut tx = state.pool.begin().await?;
+            let fix = "77".repeat(20);
+            approved_merge(
+                &mut tx,
+                project,
+                issue,
+                repository,
+                actor,
+                &fix,
+                &tree,
+                "refs/heads/main",
+                true,
+            )
+            .await?;
+            sqlx::query("UPDATE source_submissions SET head_sha=$1 WHERE thread_id=$2")
+                .bind("88".repeat(20))
+                .bind(issue)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+
+            let work = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert_eq!(
+                work["fix_merge_commit"],
+                json!(fix),
+                "use the landed commit, not the approved head"
+            );
+            assert_eq!(work["shipping"]["commit"], json!(shipped));
+            let unreadable = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert!(unreadable.get("fix_merge_commit").is_none(), "repository access is required");
+
+            sqlx::query("UPDATE source_submissions SET thread_id=$1 WHERE thread_id=$2")
+                .bind(issue)
+                .bind(nearby)
+                .execute(&state.pool)
+                .await?;
+            let ambiguous = work_for(&state, actor, org, project, incident, &evidence).await?;
+            assert!(ambiguous.get("fix_merge_commit").is_none(), "two merged changes are ambiguous");
 
             let deliveries: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM team_work")
                 .fetch_one(&state.pool)

@@ -423,7 +423,7 @@ try {
   await page.getByRole("button", { name: "Open Queue errors" }).click();
   await page.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await page.getByText("Analysis recommends work", { exact: true }).count(), 1);
-  assert.equal(await page.getByText("Recorded merge", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Merge that shipped the failing revision", { exact: true }).count(), 1);
   const mergeBrief = detailPanel.getByText(
     "Merge thread brief: Charge once after the gateway accepts", { exact: true },
   );
