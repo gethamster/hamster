@@ -44,7 +44,7 @@ await page.route('**/api/**', route => {
 });
 const cases = [
   { title: 'Releases', label: 'Release views', hash: `#releases?project=${project}` },
-  { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}` },
+  { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}&view=incidents` },
   { title: 'Inference', label: 'Inference sections', hash: '#settings/personal-inference' },
   { title: 'Provider library', label: 'Inference sections', hash: '#settings/personal-inference', openLibrary: true },
   { title: 'People', label: 'People sections', hash: '#settings/people' },
@@ -68,6 +68,19 @@ try {
     await list.waitFor();
     await page.waitForFunction(() => document.getAnimations().every(animation =>
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+    if (item.title === 'Signals' && width === 390) {
+      const toolbar = page.locator('.list-panel-toolbar');
+      const [status, service, row] = await Promise.all([
+        toolbar.getByRole('combobox', { name: 'Status', exact: true }).boundingBox(),
+        toolbar.getByRole('textbox', { name: 'Service', exact: true }).boundingBox(),
+        toolbar.boundingBox(),
+      ]);
+      assert.ok(status && service && row, 'Signals: Status and Service have visible bounds');
+      assert.ok(Math.abs(status.y - service.y) < 1 && service.x >= status.x + status.width,
+        'Signals at 390px: Service follows Any status on the same row');
+      assert.ok(service.x + service.width < row.x + row.width - 1,
+        'Signals at 390px: Service stays with the filters instead of at the right edge');
+    }
     const geometry = await list.evaluate(list => {
       const header = list.closest('header');
       const title = header.querySelector('h1,h2').getBoundingClientRect();
