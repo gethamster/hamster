@@ -435,6 +435,7 @@ async fn execute_observed(
         | "knowledge.attach"
         | "knowledge.revise"
         | "knowledge.amend"
+        | "knowledge.lesson_topics"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"

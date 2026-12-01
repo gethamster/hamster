@@ -11,6 +11,7 @@ mod drafts;
 pub(crate) mod graph;
 pub(crate) mod grep;
 pub(crate) mod guidance;
+mod lesson_topics;
 pub(crate) mod lesson_uses;
 #[cfg(test)]
 mod lesson_uses_smoke;
@@ -32,6 +33,7 @@ mod studio;
 #[cfg(test)]
 mod tests;
 pub mod thread;
+mod topics;
 pub(crate) mod vocabulary;
 use crate::{
     AppState,
@@ -69,6 +71,10 @@ struct Publish {
     /// A delta over `expected_revision`: stable IDs removed from the base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     removed: Option<Vec<Uuid>>,
+    /// Lets a new lesson without `applies_to` through: only a delivery sandbox's, which cannot
+    /// name keys yet (`topics`). Never read from a request.
+    #[serde(skip)]
+    topic_optional: bool,
 }
 
 /// Most content bytes one document may hold. A revision holds any number of documents:
@@ -731,6 +737,36 @@ async fn authorize_changes(
     Ok(())
 }
 
+/// A delivery sandbox's lesson or proposal, published on its thread (`team_work::sandbox_writes`).
+/// As `knowledge.create`, except that a lesson whose thread gives no topic is published without
+/// one: the sandbox cannot name keys yet, and a topic proposal offers one later.
+pub(crate) async fn create_for_delivery(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let authority = Authority {
+        actor_id: context.actor_id,
+        org_id: context.organization_id,
+        project_id: project,
+        grant: None,
+        native: Some(context),
+    };
+    let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
+        invalid("Provide operationId, a relative Markdown path and the document content.")
+    })?;
+    let storage = Storage::configured()?;
+    create::create(
+        state,
+        &authority,
+        input,
+        &storage,
+        create::Author::DeliverySandbox,
+    )
+    .await
+}
+
 /// Native Chief operations retain their verified conversation and audience authority.
 pub async fn execute_native(
     state: &AppState,
@@ -868,7 +904,7 @@ async fn execute_authorized(
             let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
                 invalid("Provide operationId, a relative Markdown path and the document content.")
             })?;
-            create::create(state, grant, input, storage).await
+            create::create(state, grant, input, storage, create::Author::Member).await
         }
         "knowledge.attach" => {
             #[derive(Deserialize)]
@@ -881,6 +917,11 @@ async fn execute_authorized(
                 invalid("Give document as a document ID from read knowledge, and the thread's ID.")
             })?;
             thread::attach(state, grant, input.thread_id, input.document_id).await
+        }
+        "knowledge.lesson_topics" => {
+            let input: lesson_topics::Propose = serde_json::from_value(args.clone())
+                .map_err(|_| invalid("Provide operationId."))?;
+            lesson_topics::propose(state, grant, input, storage).await
         }
         "knowledge.amend" => {
             let input: amend::Amend = serde_json::from_value(args.clone()).map_err(|_| {
@@ -1084,6 +1125,9 @@ async fn publish(
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
+    if !input.topic_optional {
+        topics::guard(&base, &proposed_set)?;
+    }
     lessons::duplicate_guard(&base, &proposed_set)?;
     decisions::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.

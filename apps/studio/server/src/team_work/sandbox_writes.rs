@@ -279,10 +279,9 @@ pub(super) async fn knowledge(
     };
     let short = &thread.simple().to_string()[..8];
     let path = format!("{folder}/{}-{short}.md", slug(title));
-    let mut published = crate::knowledge_files::execute_native(
+    let mut published = crate::knowledge_files::create_for_delivery(
         state,
         context,
-        "knowledge.create",
         &json!({"operationId": operation, "path": path, "content": content, "threadId": thread}),
     )
     .await?;

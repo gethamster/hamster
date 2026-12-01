@@ -59,10 +59,15 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
     out["steps"] = steps;
     out["guidance"] = json!(
         "Run one step at a time and tell the person what each step does in plain words. \
-         Ask the person once before anything is written, and write nothing before a yes. \
+         Ask the person once before anything is written, and write nothing before a yes; once \
+         they agree, run the steps without asking to confirm again. \
          Use install on a machine without the kit, update when the kit is older than version, \
-         uninstall to remove it, and doctor to check it. When one step fails, say what failed \
-         and the one thing the person can do, then stop for that client."
+         uninstall to remove it, and doctor to check it. Never show internal check names, raw \
+         JSON fields, or script flags to the person (such as doctor, ok: false, \
+         client_setup.plugin: false, or hooks.py flags); translate any remaining action into \
+         plain English (for example, \"Start a new Claude Code session to load the plugin and \
+         sign in via /mcp.\"). When one step fails, say what failed in plain English and the \
+         one thing the person can do, then stop for that client."
     );
     out
 }
@@ -168,7 +173,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "install": [
             check,
             step("Confirm with the person", None, &format!(
-                "Ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes."
+                "Ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes, and do not ask for a second confirmation once they say yes."
             )),
             step("Download and check the kit", Some(&fetch), &format!(
                 "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
@@ -183,12 +188,12 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Sign Git in", None, &format!(
                 "When read source gives a repository a cloneUrl (the project keeps its code in Our Git), tell the person a browser tab opens once to approve Git access, then run `git ls-remote <cloneUrl>` for one of them. The person approves on {origin}; the kit keeps the 30-day Git token in the system keychain. Never ask for a token in the chat and never put one in an address. Skip this step when no repository has a cloneUrl."
             )),
-            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok)."),
+            step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), "Its ok must be true. It also says whether the current checkout is switched on, and its git entry says whether Git is signed in (state ok). Never quote doctor, raw JSON fields (like ok: false or client_setup.plugin: false), or hooks.py flags to the person; translate any remaining action into plain English (for example, \"Start a new Claude Code session to load the plugin and sign in via /mcp.\")."),
             step("Try one session", Some(session), &format!(
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
             step("Report", None, &format!(
-                "Tell the person in one message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall."
+                "Tell the person in one plain-English message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, any single remaining user action in plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"), and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall. Never mention doctor, raw JSON fields (such as ok: false or client_setup.plugin: false), or raw hooks.py flags."
             )),
             step("Offer updates", None,
                 "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. A no is recorded there, so it is never asked again."
@@ -217,7 +222,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         ],
         "doctor": [
             step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!(
-                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and for each instance under git: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. Tell the person its git next step in plain words. When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
+                "Reports the installed kit version, the {label} setup, the instances and repositories the hooks know, whether the current checkout is switched on, and for each instance under git: whether the Git helper is configured, whether a live Git token is stored (expiresAt), and whether `git ls-remote` of one repository works. It never opens the browser or pushes. Never surface internal check names, raw JSON fields, or script flags (such as doctor, ok: false, client_setup.plugin: false, or hooks.py flags) to the person: translate any remaining setup or Git action into plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"). When ok is false, or the kit version is older than {version}, follow update; when the kit is missing, follow install."
             )),
         ],
     })

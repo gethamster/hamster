@@ -346,19 +346,24 @@ async fn record_tx(
         .then(|| {
             graph
                 .outgoing(node.id)
-                .find(|e| e.rel == okf::REVISES && graph.status(e.to) == Some(Status::Accepted))
+                .find(|e| e.rel == okf::REVISES && revisable(&graph, e.to))
                 .map(|e| e.to)
         })
         .flatten();
     if let Some(target) = revised {
         let target = &graph.nodes[&target];
         authorize_file(state, &authority, target.id, "approve").await?;
-        let folded = okf::with_lifecycle(
-            &as_version_of(&original, target.id)?,
-            Status::Accepted,
-            &fields,
-        )
-        .map_err(invalid)?;
+        // A reference lesson (a topic proposal, `lesson_topics`) stays reference text.
+        let folded = if graph.status(target.id).is_none() {
+            without_lifecycle(&as_version_of(&original, target.id)?)?
+        } else {
+            okf::with_lifecycle(
+                &as_version_of(&original, target.id)?,
+                Status::Accepted,
+                &fields,
+            )
+            .map_err(invalid)?
+        };
         let pending = okf::with_lifecycle(
             &node.content,
             Status::Superseded,
@@ -538,6 +543,20 @@ fn changed_since_review(file: Uuid, decided: Option<Decided>) -> AppError {
         recovery: format!(
             "Nothing changed. Tell the person {name} already {did} this document on {when}, so no decision is needed. Only if they want to change that decision, read knowledge/{file} for its current revision and decide again with a new key."
         ),
+    }
+}
+
+/// Whether a pending version folds into `target` when accepted: an accepted document, or a
+/// lesson that is reference text.
+fn revisable(graph: &super::graph::Graph, target: Uuid) -> bool {
+    match graph.status(target) {
+        Some(Status::Accepted) => true,
+        None => graph.nodes.get(&target).is_some_and(|n| {
+            n.concept
+                .as_ref()
+                .is_some_and(|c| okf::is_lesson(&okf::effective_kind(&n.path, &c.kind)))
+        }),
+        _ => false,
     }
 }
 
