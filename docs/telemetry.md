@@ -110,8 +110,8 @@ work unless **Start work** is on.
 on or off on the same card, since work starts as them. Turning the
 hand-off off and on again, or another member taking it over, leaves it off. An
 operator's hand-off has no Start work. Start work changes code, so it turns on only while the
-project has a repository selected in Source, the selection a delivery sandbox binds to; the card
-links to Source until one is. With it on, an incident starts work on its issue's thread when Chief's
+project has a repository selected in Source, the selection a delivery sandbox binds to; until one
+is, the card says work won't start, linking to Source for those who can open it. With it on, an incident starts work on its issue's thread when Chief's
 analysis recommends work, Signals still has the incident open, and the thread has
 no work yet: a thread holds one piece of work. The start uses the steps Chief's
 delegation uses: a scope drafted from the incident, accepted as the hand-off
@@ -133,12 +133,13 @@ hold lasts 24 hours from the merge; after it, the incident opens the next thread
 and the hand-off member is told. Without Start work, every incident of an issue
 joins its newest thread, merged or not. The member is also told when a start is refused
 because they lack edit or approve, because the project already has three incidents' work
-open, because no repository is selected in Source any more, or when it cannot start within
-2 hours of the incident arriving; the incident keeps its thread without work. Studio tells them
-through their agent connections' webhooks in the project's organization
-(`setup.updated`, step `signalsHandoff`), and the incident's Activity shows the reason once,
-with its next step, to everyone who can read the incident. Removing the repository later does
-not turn Start work off or touch work already started.
+open, or when it cannot start within 2 hours of the incident arriving; the incident keeps its
+thread without work. Studio tells them through their agent connections' webhooks in the
+project's organization (`setup.updated`, step `signalsHandoff`). A new start also needs a
+repository selected in Source; without one nothing starts and nobody is told. The incident's
+Activity shows the reason for any of these once, with its next step, to everyone who can read
+the incident. Removing the repository later does not turn Start work off or touch a thread
+that already has work.
 
 The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent

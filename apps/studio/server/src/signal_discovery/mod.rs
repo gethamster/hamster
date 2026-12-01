@@ -670,9 +670,9 @@ async fn record_incident(
     let started = match incident {
         _ if open >= OPEN_WORK_LIMIT => Ok(Err(NoStart::Capacity)),
         Some(Err(error)) => Err(error),
-        _ => match source_selected(state, job.org_id, job.project_id).await {
-            Ok(false) => Ok(Err(NoStart::NoRepository)),
-            Ok(true) => crate::team_work::start_in_thread(
+        _ => match new_start_without_source(&mut room, state, job, thread).await {
+            Ok(true) => Ok(Err(NoStart::NoRepository)),
+            Ok(false) => crate::team_work::start_in_thread(
                 state,
                 grant,
                 thread,
@@ -709,12 +709,11 @@ async fn record_incident(
     .bind(refused.map(NoStart::key))
     .execute(&state.pool)
     .await?;
-    let refused = refused.map(|reason| {
+    let refused = refused.and_then(NoStart::why).map(|why| {
         format!(
             "Signals incident {} recommended work on thread {thread}, but no work started: \
-             {}. Start it on that thread, or turn Start work off.",
+             {why}. Start it on that thread, or turn Start work off.",
             job.incident_id.unwrap_or(job.id),
-            reason.why(),
         )
     });
     Ok(match (notice, refused) {
@@ -724,8 +723,8 @@ async fn record_incident(
 }
 
 /// Why Start work started nothing for an incident whose analysis recommended work. Saved on
-/// the job (`no_start_reason`) and shown once in the incident's Activity; the hand-off
-/// member's agents are also told, with [`NoStart::why`].
+/// the job (`no_start_reason`) and shown once in the incident's Activity; for every reason
+/// but a missing repository the hand-off member's agents are also told, with [`NoStart::why`].
 #[derive(Clone, Copy)]
 enum NoStart {
     Capacity,
@@ -744,8 +743,8 @@ impl NoStart {
         }
     }
 
-    fn why(self) -> String {
-        match self {
+    fn why(self) -> Option<String> {
+        Some(match self {
             Self::Capacity => format!(
                 "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
                  work keeps open at once"
@@ -757,21 +756,38 @@ impl NoStart {
                 "it could not start within {} hours of the incident arriving",
                 worker::MAX_JOB_AGE.num_hours()
             ),
-            Self::NoRepository => "no repository is selected in the project's Source".into(),
-        }
+            Self::NoRepository => return None,
+        })
     }
 }
 
-/// Whether the project has a usable repository selected in Source, as a delivery sandbox's
-/// binding reads it. Start work needs one to change code; a selection Source cannot use
-/// (an Our Git repository with no remote) counts as none.
+/// Whether the project has a repository selected in Source. Start work needs one to change
+/// code. A selection Source cannot bind (an Our Git repository with no remote) still counts
+/// as selected: the start then fails as it would without this check.
 pub(super) async fn source_selected(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
     let mut conn = state.pool.acquire().await?;
     match crate::source::project_sources_in(&mut conn, project, org).await {
         Ok(sources) => Ok(!sources.is_empty()),
-        Err(AppError::Unavailable(_)) => Ok(false),
+        Err(AppError::Unavailable(_)) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Whether this would be a new start on a project with no repository selected. A thread
+/// that already has work, including this job's own start replayed after it committed, is
+/// left to [`crate::team_work::start_in_thread`], which reports it or repairs its binding.
+async fn new_start_without_source(
+    room: &mut sqlx::PgConnection,
+    state: &AppState,
+    job: &Job,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let has_work: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(room)
+            .await?;
+    Ok(!has_work && !source_selected(state, job.org_id, job.project_id).await?)
 }
 
 /// The newest thread of the incident's Signals issue, if it has one.

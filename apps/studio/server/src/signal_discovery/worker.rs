@@ -1793,10 +1793,9 @@ mod tests {
             };
 
             // Start work changes code: with no repository selected in Source nothing starts, and
-            // the incident records why.
+            // the incident records why without telling the member's agents.
             let (unlinked_job, unlinked, notice) = incident("unlinked", open.clone(), true).await?;
-            assert_eq!(work(unlinked).await?, 0);
-            assert!(notice.as_deref().is_some_and(|notice| notice.contains("no repository is selected")), "{notice:?}");
+            assert_eq!((work(unlinked).await?, notice), (0, None));
             assert_eq!(reason(unlinked_job).await?.as_deref(), Some("no_repository"));
             sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1")
                 .bind(repository).execute(&state.pool).await?;
@@ -1813,6 +1812,15 @@ mod tests {
             assert_eq!(scope, format!("# {headline}\n\n{opening}\n"), "an incident without product evidence is scoped by its analysis alone");
             let (_, again, _) = incident("checkout", open.clone(), true).await?;
             assert_eq!((again, work(first).await?), (first, 1), "one piece of work per thread");
+            // A repository removed later does not touch a thread that already has work: a
+            // recurrence joining it records no reason and starts nothing new.
+            sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
+                .bind(repository).execute(&state.pool).await?;
+            let (joined_job, joined, notice) = incident("checkout", open.clone(), true).await?;
+            assert_eq!((joined, work(first).await?, notice), (first, 1, None));
+            assert_eq!(reason(joined_job).await?, None);
+            sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1")
+                .bind(repository).execute(&state.pool).await?;
 
             // Nothing starts for a closed incident, this worker's own failure, or no suggestion;
             // Chief's own failed turn is an incident like any other.

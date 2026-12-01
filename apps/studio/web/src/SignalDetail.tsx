@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, MessagesSquare, SearchCheck } from "lucide-react";
-import { post } from "./api";
+import { apiSession, canOpenProjectSource, post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
@@ -168,7 +168,8 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
       {data?.no_start_reason && <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />}>
         <strong className="font-medium">Work did not start</strong>
         <p className="m-0">{data.no_start_reason === "no_repository"
-          ? <><a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(project)}/source`}>Select a repository in Source</a> to start work automatically.</>
+          ? <>No repository was selected in {canOpenProjectSource(apiSession(), project)
+            ? <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(project)}/source`}>Source</a> : "Source"}.</>
           : noStartNextStep(data.no_start_reason)}</p>
       </TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>

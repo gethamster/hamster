@@ -37,9 +37,11 @@ const incidents = [route, logs, empty, metric, fleet, logsWithRoute];
 const noStart = { [route.id]: "no_repository", [logs.id]: "capacity" };
 
 await page.route("**/api/**", request => reply(request, []));
+// Project Source opens only for a member who manages the project's repositories.
+let canManageSource = true;
 await page.route("**/auth/session", request => reply(request, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture", organizations: [{ id: "org-1", name: "Fixture" }],
-  projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true }],
+  projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true, canManageSource }],
 }));
 await page.route(url => url.pathname.startsWith(base), request => {
   const url = new URL(request.request().url());
@@ -68,11 +70,11 @@ try {
   await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).waitFor();
   // A start held back for want of a repository shows once in Activity, with the way to Source.
   const activity = detailPanel.getByRole("region", { name: "Incident activity" });
-  const sourceLink = activity.getByRole("link", { name: "Select a repository in Source" });
+  const sourceLink = activity.getByRole("link", { name: "Source", exact: true });
   await sourceLink.waitFor();
   assert.equal(await activity.getByText("Work did not start", { exact: true }).count(), 1);
   assert.equal(await sourceLink.getAttribute("href"), `#settings/projects/${projectId}/source`);
-  assert.match(await sourceLink.locator("xpath=..").innerText(), /^Select a repository in Source to start work automatically\.$/);
+  assert.equal(await sourceLink.locator("xpath=..").innerText(), "No repository was selected in Source.");
   await page.setViewportSize({ width: 1280, height: 850 });
   const [link, panel] = await Promise.all([sourceLink.boundingBox(), detailPanel.boundingBox()]);
   assert.ok(link.x + link.width <= panel.x + panel.width, `Source link ends at ${link.x + link.width}, past the panel's right edge at ${panel.x + panel.width}`);
@@ -114,6 +116,14 @@ try {
   await detailPanel.getByText(/· At or above threshold of 3\b/).waitFor();
   assert.deepEqual(errors, []);
   console.log("Product and metric incident pages passed.");
+
+  // A reader who cannot open Project Source reads the same line without a link.
+  canManageSource = false;
+  await page.goto(`${server.resolvedUrls.local[0]}#signals&view=incidents`);
+  await page.reload();
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  await activity.getByText("No repository was selected in Source.", { exact: true }).waitFor();
+  assert.equal(await activity.getByRole("link", { name: "Source", exact: true }).count(), 0);
 } finally {
   await browser.close();
   await server.close();
