@@ -53,8 +53,8 @@ const cases = [
 let current;
 let navigation = 0;
 try {
-  for (const width of [1440, 600, 390]) for (const dark of [false, true]) for (const item of cases) {
-    if (width === 600 && item.title !== 'Signals') continue;
+  for (const width of [1440, 600, 390, 375, 360]) for (const dark of [false, true]) for (const item of cases) {
+    if (width !== 1440 && width !== 390 && item.title !== 'Signals') continue;
     current = { ...item, width, dark };
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}${item.hash}`);
