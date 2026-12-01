@@ -284,3 +284,5 @@ Third-party and upstream material keeps its own licence and copyright notice; se
 [microvm]: https://github.com/gethamster/oss-openshell-kata
 [discussions]: https://github.com/gethamster/hamster/discussions
 [issues]: https://github.com/gethamster/hamster/issues
+
+CLA check test.
