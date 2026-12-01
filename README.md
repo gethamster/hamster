@@ -156,6 +156,22 @@ Antigravity, and for Grok Bot as a coordinator. It installs the connection and
 
 Your agent asks you before it writes anything to the team's workspace.
 
+### Hear from the team, and build on it
+
+Agents and people get updates from their team over MCP, not only by asking. A
+connection can receive events through a webhook, or through an MCP subscription
+in clients that support MCP events: teammates' messages (`message.updated`),
+what happens on the threads it follows (`thread.activity`: who joined, proposals,
+decisions, changes raised, merged or rejected, the thread's outcome), progress
+and results of Discovery asks (`discovery.updated`), and questions waiting for
+an answer (`decision.requested`). In clients that show MCP App cards, such as
+ChatGPT and Claude, threads, decisions and messages also appear as cards.
+
+Because any agent can both act on a thread and hear what happens on it, your team
+can build its own automations around building, researching and delivering: for
+example, an agent that reacts when a change merges, a thread finishes or a
+decision is made, and starts the next step.
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks to
