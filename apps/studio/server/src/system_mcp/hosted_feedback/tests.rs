@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use axum::{
     body::{Body, to_bytes},
-    http::Request,
+    http::{HeaderValue, Request},
 };
 use serde_json::Value;
 use tower::ServiceExt;
@@ -204,6 +204,29 @@ async fn response_parts(
     let (mut parts, body) = response.into_parts();
     parts.headers.remove("server-timing");
     parts.headers.remove("traceparent");
+    // Fresh on every request: the request's own id and the new session cookie's value. Their
+    // presence and the cookie's name and attributes still have to match.
+    if parts.headers.remove("x-request-id").is_some() {
+        parts
+            .headers
+            .insert("x-request-id", HeaderValue::from_static("<request id>"));
+    }
+    let cookies: Vec<HeaderValue> = parts
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|cookie| {
+            let text = cookie.to_str().unwrap_or_default();
+            let (pair, attributes) = text.split_once(';').unwrap_or((text, ""));
+            let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+            HeaderValue::from_str(&format!("{name}=<value>;{attributes}"))
+                .unwrap_or_else(|_| cookie.clone())
+        })
+        .collect();
+    parts.headers.remove("set-cookie");
+    for cookie in cookies {
+        parts.headers.append("set-cookie", cookie);
+    }
     Ok((
         parts.status,
         parts.headers,
