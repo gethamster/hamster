@@ -48,6 +48,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         head_sha: head.into(),
         title: None,
         description: None,
+        media: Vec::new(),
     };
     let refused = |result: crate::error::AppResult<Uuid>| match result {
         Err(AppError::ConflictWithRecovery { recovery, .. }) => recovery,
@@ -342,6 +343,7 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: head.clone(),
             title: None,
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;
@@ -516,6 +518,7 @@ async fn review_moved_base(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: large.clone(),
             title: None,
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;
@@ -620,6 +623,7 @@ async fn named(pool: sqlx::PgPool) -> anyhow::Result<()> {
         head_sha: head.into(),
         title: title.map(str::to_owned),
         description: None,
+        media: Vec::new(),
     };
     let subject = |id: Uuid| {
         let pool = pool.clone();
@@ -851,6 +855,7 @@ async fn order(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: heads[i].clone(),
             title: None,
             description: None,
+            media: Vec::new(),
         };
         raised.push(raise_as(&state, actor, org, project, raise).await?);
     }
@@ -1115,6 +1120,7 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: head.clone(),
             title: None,
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;
@@ -1271,6 +1277,7 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: head.clone(),
             title: Some("Name the change".into()),
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;
@@ -1422,6 +1429,7 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: conflict_head,
             title: None,
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;
@@ -1471,6 +1479,7 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
             head_sha: sandbox_head,
             title: Some("Sandbox change".into()),
             description: None,
+            media: Vec::new(),
         },
     )
     .await?;

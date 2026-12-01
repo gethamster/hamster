@@ -39,7 +39,7 @@ async function addEvidence(orgId: string, projectId: string, target: string, fil
  * A change's or a Releases build's Evidence, loaded for `target`. Shows nothing to a member who cannot read the
  * target, and nothing at all when there is no evidence and they cannot add any.
  */
-export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change' }: { orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build' }) {
+export function EvidenceSection({ orgId, projectId, target, headSha, of = 'change', onAdded }: { orgId: string; projectId: string; target: string; headSha?: string; of?: 'change' | 'build'; onAdded?: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState('');
   const [cycle, setCycle] = useState(0);
@@ -59,6 +59,7 @@ export function EvidenceSection({ orgId, projectId, target, headSha, of = 'chang
   return <EvidenceView listing={listing ?? { media: [], canAdd: false }} error={error} headSha={headSha} of={of} onAdd={async (file, caption, side) => {
     await addEvidence(orgId, projectId, target, file, caption, side);
     setCycle(value => value + 1);
+    onAdded?.();
     toast.success('Evidence added.', { id: 'evidence:add' });
   }} />;
 }

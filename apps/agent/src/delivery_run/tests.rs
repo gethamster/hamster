@@ -4024,3 +4024,64 @@ async fn a_held_conflicting_submission_falls_back_cleanly_after_merge_retry_cap(
     assert_eq!(fake.writes("submit").len(), (MERGE_RETRIES + 1) as usize);
     assert_eq!(result["changes"][0]["state"], "held");
 }
+
+/// Foundry, 1 December 2026: delivery changes that touched screens were raised with
+/// "not checked: screenshots" and no media. Studio's evidence check on the raised change says
+/// what is short, and the session gets one turn to capture it on the stack it can run.
+#[tokio::test]
+async fn a_change_short_of_evidence_gets_one_turn_to_capture_it() {
+    let short = || {
+        json!({
+            "changeId": "submission:1",
+            "state": "pending",
+            "evidenceCheck": {"state": "missing", "needs": ["screens"], "required": 2, "attached": 0,
+                "missing": "This change touches what people see (apps/web/src/Tabs.tsx), so it needs a before and an after screenshot; it has 0."}
+        })
+    };
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), delivered()])
+    .with_checks(&[true, true])
+    .with_submit_responses(vec![short(), short()]);
+
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let steers: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("steer:"))
+        .collect();
+    assert_eq!(steers.len(), EVIDENCE_RETRIES as usize, "{steers:?}");
+    assert!(
+        steers[0].contains("apps/web/src/Tabs.tsx")
+            && steers[0].contains("\"No live stack\" is not a reason"),
+        "{steers:?}"
+    );
+    assert_eq!(fake.count("complete:"), 1, "completes after the one turn");
+}
+
+#[tokio::test]
+async fn a_change_with_its_evidence_completes_without_extra_turn() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true])
+    .with_submit_responses(vec![json!({
+        "changeId": "submission:1",
+        "state": "pending",
+        "evidenceCheck": {"state": "attached", "needs": ["screens"], "required": 2, "attached": 2}
+    })]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), 0, "{:?}", fake.calls());
+}

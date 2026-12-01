@@ -99,10 +99,16 @@ On an instance without threads to join (see the fallback in step 1), the work fi
 records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
 "Claim released or refreshed".
 
-Tick items as they finish. The session hooks write three lines themselves: `joined: yes`
+Tick items as they finish. The session hooks write these lines themselves: `joined: yes`
 when a join succeeds, `last-shared: <time>` each time the session puts something on the
-thread, and `proposed: <time>` when it publishes a decision proposal there or revises a
-document (`create knowledge/<documentId>/revisions`). Add
+thread, `proposed: <time>` when it publishes a decision proposal there or revises a
+document (`create knowledge/<documentId>/revisions`), and `media-before`, `media-after` and
+`evidence-on-change` when it adds media on that side or shows media on the change. For a
+branch that changes what people see, the end-of-session check needs those (a before and an
+after, on the change once raised); a comment or a ticked checkbox does not count. When a
+live check truly could not run, write `live-check-blocked: <why>` instead, and put the same
+reason in the change's description as a `Not checked here: <why>` line. Small fixes get
+this check too. Add
 `progress: no` only if the developer asks you not to post progress, and `decision: none`
 when a design choice the hooks point out was already settled.
 
@@ -347,6 +353,14 @@ lists documents in `published`, put each on the thread with
    says, so each change on the thread reads as its own work, not as the thread.
    Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
    space; write a plus sign as `%2B`. Do not encode a space as `+`.
+
+   Pass the before and after already on the thread with the raise:
+   `&media=<beforeId>,<afterId>` (up to 16 items). The result's `evidenceCheck` says whether
+   the change has the evidence its files need (a before and an after for screens, real
+   observed output for code that crosses a runtime boundary). When it reads `missing`, add
+   what its `howToAdd` says before you report the change: reviewers see "No evidence" on it.
+   A change that touches what people see is refused when it brings no media, holds none and
+   its description has no `Not checked here: <why>` line.
 
    Raising again with a new body replaces the description. An instance that refuses
    `title` as unknown, or the body as unexpected, is older: raise without it, under a
