@@ -58,7 +58,10 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
     }
     if(value.completed.has(data.turnId))continue;
     if(event.type==="turn.started"){
-      if(!value.active.has(data.turnId)){value.active.add(data.turnId);value.streaming.delete(data.turnId);value.waiting=false;value.stage=AGENT_WORKING_LABEL;}
+      if(!value.active.has(data.turnId)){value.active.add(data.turnId);value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+      // A history replayed over what the stream already showed repeats an earlier question before
+      // this turn: the turn still starts after it, so it is no longer waiting for an answer.
+      value.waiting=false;
     }
     if(!value.active.has(data.turnId))continue;
     if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage="Thinking…";}
