@@ -1915,7 +1915,7 @@ mod tests {
             assert_eq!(reason(freed_job).await?, None);
 
             // A hand-off member without approve starts nothing, and neither does a start still
-            // failing a day after the incident arrived. Each incident records why.
+            // failing past the job's age limit. Each incident records why.
             sqlx::query("UPDATE team_work SET state='completed' WHERE project_id=$1")
                 .bind(project).execute(&state.pool).await?;
             let editor = Uuid::new_v4();

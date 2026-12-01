@@ -518,10 +518,12 @@ const OPEN_WORK_LIMIT: i64 = 3;
 /// next thread opens and the member is told.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
-/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, and the
-/// project has under [`OPEN_WORK_LIMIT`] incidents' work open. A start held back by that
-/// limit, refused by the member's rights, or failing until the job's age limit tells the
-/// member and leaves the thread without work. A retry reuses the job's thread.
+/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
+/// project has under [`OPEN_WORK_LIMIT`] incidents' work open, and it has a repository
+/// selected in Source ([`source_selected`]). A start held back by that limit or by no
+/// repository, refused by the member's rights, or failing until the job's age limit saves
+/// its [`NoStart`] reason on the job, tells the member, and leaves the thread without work.
+/// A retry reuses the job's thread.
 async fn record_incident(
     state: &AppState,
     grant: &agent_access::Grant,
@@ -760,13 +762,16 @@ impl NoStart {
     }
 }
 
-/// Whether the project has a repository selected in Source, as a delivery sandbox's
-/// binding reads it. Start work needs one to change code.
+/// Whether the project has a usable repository selected in Source, as a delivery sandbox's
+/// binding reads it. Start work needs one to change code; a selection Source cannot use
+/// (an Our Git repository with no remote) counts as none.
 pub(super) async fn source_selected(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
     let mut conn = state.pool.acquire().await?;
-    Ok(!crate::source::project_sources_in(&mut conn, project, org)
-        .await?
-        .is_empty())
+    match crate::source::project_sources_in(&mut conn, project, org).await {
+        Ok(sources) => Ok(!sources.is_empty()),
+        Err(AppError::Unavailable(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The newest thread of the incident's Signals issue, if it has one.
