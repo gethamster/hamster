@@ -125,18 +125,38 @@ def normalize_adam(root, platform):
     (root / 'adam').rename(root / 'bin/adam')
 
 
-def normalize_openshell(root, gateway):
+# The gateway starts these compute drivers as separate programs found next to it
+# (OpenShell 0.1.11-system.1 and later), so a build that publishes them ships them
+# beside the gateway. Podman runs Standalone's standard gateway.
+OPENSHELL_DRIVERS = {
+    'linux/amd64': ('openshell-driver-docker', 'openshell-driver-podman'),
+    'linux/arm64': ('openshell-driver-docker', 'openshell-driver-podman'),
+    'darwin/arm64': ('openshell-driver-docker',),
+}
+
+
+def openshell_archive(cli_name, executable, platform):
+    """The archive of `executable` from the same release and target as the CLI archive."""
+    name = cli_name.replace('openshell-', executable + '-', 1)
+    if platform in {'linux/amd64', 'linux/arm64'}:
+        name = name.replace('-unknown-linux-musl', '-unknown-linux-gnu')
+    return name
+
+
+def normalize_openshell(root, gateway, drivers=()):
+    """Combine the CLI payload with the gateway and its compute driver archives."""
     expected = {'bin/openshell', 'LICENSE', 'LICENSE-UPSTREAM'}
     producer.require(set(producer.inventory(root)) == expected, 'Unexpected OpenShell CLI contents')
-    with tempfile.TemporaryDirectory(prefix='.openshell-gateway-', dir=root.parent) as temporary:
-        incoming = Path(temporary)
-        unpack(gateway, incoming)
-        expected = {'bin/openshell-gateway', 'LICENSE', 'LICENSE-UPSTREAM'}
-        producer.require(set(producer.inventory(incoming)) == expected, 'Unexpected OpenShell gateway contents')
-        for license_name in ('LICENSE', 'LICENSE-UPSTREAM'):
-            producer.require((root / license_name).read_bytes() == (incoming / license_name).read_bytes(),
-                             'OpenShell CLI and gateway licenses differ')
-        shutil.copy2(incoming / 'bin/openshell-gateway', root / 'bin/openshell-gateway')
+    for executable, archive in [('openshell-gateway', gateway), *drivers]:
+        with tempfile.TemporaryDirectory(prefix='.' + executable + '-', dir=root.parent) as temporary:
+            incoming = Path(temporary)
+            unpack(archive, incoming)
+            expected = {'bin/' + executable, 'LICENSE', 'LICENSE-UPSTREAM'}
+            producer.require(set(producer.inventory(incoming)) == expected, 'Unexpected ' + executable + ' contents')
+            for license_name in ('LICENSE', 'LICENSE-UPSTREAM'):
+                producer.require((root / license_name).read_bytes() == (incoming / license_name).read_bytes(),
+                                 'OpenShell CLI and ' + executable + ' licenses differ')
+            shutil.copy2(incoming / ('bin/' + executable), root / ('bin/' + executable))
 
 
 
@@ -273,12 +293,18 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                                  and not artifact_name.startswith('openshell-gateway-'),
                                  'Select the OpenShell CLI archive')
                 inputs[-1].update(role='cli', asset=artifact_name)
-                gateway_name = artifact_name.replace('openshell-', 'openshell-gateway-', 1)
-                if platform in {'linux/amd64', 'linux/arm64'}:
-                    gateway_name = gateway_name.replace('-unknown-linux-musl', '-unknown-linux-gnu')
+                gateway_name = openshell_archive(artifact_name, 'openshell-gateway', platform)
                 gateway = measured(gateway_name)
                 inputs[-1].update(role='gateway', asset=gateway_name)
-                normalize_openshell(root, gateway)
+                drivers = []
+                for executable in OPENSHELL_DRIVERS[platform]:
+                    driver_name = openshell_archive(artifact_name, executable, platform)
+                    if driver_name not in artifacts:
+                        # Releases before 0.1.11 run these drivers inside the gateway.
+                        continue
+                    drivers.append((executable, measured(driver_name)))
+                    inputs[-1].update(role=executable.removeprefix('openshell-'), asset=driver_name)
+                normalize_openshell(root, gateway, drivers)
         else:
             producer.require(name == 'releases' and artifact_name == 'releases', 'Expected a native component archive')
             (root / 'bin').mkdir()

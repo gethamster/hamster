@@ -103,13 +103,16 @@ Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 in your shell or `.env` uses that identity service instead.
 
 Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
-OpenShell 0.1.6-system.3 on first run, verifying the published archive digests.
+OpenShell 0.1.11-system.1 on first run (the CLI, the gateway and the Docker
+compute driver the gateway starts from its own directory), verifying the
+published archive digests.
 The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
-an explicit directory containing both tools at that qualified version; an older
-binary on `PATH` is not selected.
+an explicit directory containing all three tools at that qualified version; an
+older binary on `PATH` is not selected.
 For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
-binary independently while keeping the pinned CLI. The launcher reports its
-actual development version; this does not change the release pin.
+binary independently while keeping the pinned CLI; put a matching
+`openshell-driver-docker` beside it. The launcher reports its actual development
+version; this does not change the release pin.
 `SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE` selects a local supervisor image for testing
 matching gateway/supervisor changes. Use a task-specific tag or image digest;
 without this override, the launcher uses the pinned release image.
