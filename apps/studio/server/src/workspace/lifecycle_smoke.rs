@@ -478,9 +478,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     merge.commit().await?;
+    sqlx::query(
+        "INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer)
+         VALUES($1,$2,'before-stop','Which index?',$3,true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(stopped)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
     assert_eq!(
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
-        "done"
+        "done",
+        "the Threads list must read the stopped delivery's question as withdrawn, as overlap does"
     );
     let found = super::overlap::check(&state, other, org, project, stopped_title, None).await;
     assert!(found.overlaps.is_empty(), "{:?}", found.json());
@@ -572,15 +582,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(branch)
         .execute(&pool)
     };
-    sqlx::query(
-        "INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer)
-         VALUES($1,$2,'before-stop','Which index?',$3,true)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(stopped)
-    .bind(owner)
-    .execute(&pool)
-    .await?;
     merge_follow_up("other/follow-up", "g").await?;
     let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
     assert_eq!(
@@ -730,6 +731,96 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
         "closed"
     );
+
+    // Done hides on rejoin for every finished thread, not only a reopened stopped delivery.
+    for (delivery, title) in [
+        (false, "Rotate webhook signing secrets every night"),
+        (true, "Compress exported audit logs before upload"),
+    ] {
+        let thread = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)").bind(thread).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, thread, owner)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'Brief.')")
+            .bind(thread)
+            .bind(title)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')")
+            .bind(thread)
+            .bind(owner)
+            .bind(other)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_participant(&mut tx, org, thread, admin, other, false)
+            .await?;
+        if delivery {
+            let conversation = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(conversation).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
+                .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant)
+                .execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        let candidate = || async {
+            Ok::<_, AppError>(
+                super::overlap::candidates(&pool, org, project, None)
+                    .await?
+                    .into_iter()
+                    .find(|candidate| candidate.thread == thread),
+            )
+        };
+        run(&state, owner, thread, "finish", json!({})).await?;
+        let done = candidate().await?.expect("done candidate");
+        assert_eq!((done.state.as_str(), done.finished), ("Done", true));
+        run(
+            &state,
+            other,
+            thread,
+            "join",
+            json!({"branch":"other/rejoin"}),
+        )
+        .await?;
+        let rejoined = candidate().await?.expect("rejoined candidate");
+        assert_eq!(
+            (rejoined.state.as_str(), rejoined.finished),
+            ("in progress in a local session", false),
+            "delivery: {delivery}"
+        );
+        let found = super::overlap::check(&state, other, org, project, title, None)
+            .await
+            .json();
+        assert!(
+            found["notice"].as_str().is_some_and(|notice| {
+                notice.contains("in progress in a local session") && !notice.contains(", Done")
+            }),
+            "delivery: {delivery}: {found}"
+        );
+        if delivery {
+            // An unanswered question on a delivery that is not stopped keeps the thread unfinished.
+            sqlx::query("DELETE FROM thread_activity WHERE thread_id=$1 AND kind='joined'")
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+            assert!(candidate().await?.expect("settled again").finished);
+            sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,'running','Which queue?',$3,true)")
+                .bind(Uuid::new_v4()).bind(thread).bind(owner).execute(&pool).await?;
+            assert!(!candidate().await?.expect("asked candidate").finished);
+            sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+            assert!(!candidate().await?.expect("running candidate").finished);
+        }
+    }
 
     // Chief's default list is the newest 100. A search by brief still finds an older Done thread.
     let ancient = Uuid::new_v4();
