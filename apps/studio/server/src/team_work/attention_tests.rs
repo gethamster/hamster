@@ -1356,3 +1356,37 @@ async fn postgres_a_thread_whose_changes_all_ended_stops_asking_for_review() -> 
     })
     .await
 }
+
+/// Foundry thread d69b0358, 1 Dec 2026: the owner stopped trying to move a lost sandbox,
+/// and the thread read "In progress" for hours. Once the owner says it stopped, the thread
+/// asks for a retry or a message; while that retry is pending it reads as working again.
+#[test]
+fn a_thread_whose_sandbox_the_owner_gave_up_on_needs_a_person() {
+    let signals = |wake_requested: bool| Signals {
+        state: "running".into(),
+        environment: Some("lost".into()),
+        lost_reason: Some(
+            "restarts stopped after 3 failed tries; last cause: the move stopped".into(),
+        ),
+        wake_requested,
+        last_delivery: None,
+        ..failed(false, true)
+    };
+    let viewer = Uuid::new_v4();
+    let stopped = derive(&signals(false), viewer);
+    assert_eq!(stopped["state"], "Needs you", "{stopped}");
+    assert_eq!(stopped["stage"], "Execution needs attention", "{stopped}");
+    assert_eq!(
+        stopped["waitingFor"]["kind"], "environment_stopped",
+        "{stopped}"
+    );
+    assert!(
+        stopped["waitingFor"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Send a message or retry the thread to try again."),
+        "{stopped}"
+    );
+    let retrying = derive(&signals(true), viewer);
+    assert_ne!(retrying["state"], "Needs you", "{retrying}");
+}

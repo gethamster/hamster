@@ -244,7 +244,9 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     .map(|(thread, repository, head): (Uuid, Uuid, String)| ((thread, repository), head))
     .collect();
     // A thread whose turn is still running keeps its branch to itself until it settles.
-    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting'))) recent WHERE n<=20")
+    // A thread whose sandbox the owner gave up on runs nothing until a person acts, so its
+    // branch is brought up to date like a settled one's.
+    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(&format!("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{{\"provider\":\"our_git\"}}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting') OR {})) recent WHERE n<=20", crate::team_work::minion::given_up_sql("r.id")))
         .fetch_all(&state.pool).await?;
     let mut groups: Vec<(Uuid, Uuid, RepositoryBinding, Vec<Uuid>)> = Vec::new();
     for (org, project, thread) in threads {
@@ -470,7 +472,7 @@ pub(in crate::source::changes) async fn bring_up_to_date_now(
     let task = tokio::spawn(async move {
         let outcome = async {
             let merge_base = merge_base.as_deref();
-            let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting'))")
+            let working: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting')) AND NOT {}", crate::team_work::minion::given_up_sql("$1")))
                 .bind(thread).fetch_one(&state.pool).await?;
             if working {
                 return resolving(&state, project, thread, &binding, &checkout, merge_base).await;
