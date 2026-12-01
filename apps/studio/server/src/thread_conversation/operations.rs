@@ -166,6 +166,7 @@ struct CommentThread {
     operation_id: String,
     body: String,
     media_ids: Option<Vec<Uuid>>,
+    recipient_ids: Option<Vec<Uuid>>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -187,7 +188,11 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             operation_id: input.operation_id.clone(),
             expected_version: None,
             action: "comment".into(),
-            payload: json!({"text": input.body, "mediaIds": input.media_ids.unwrap_or_default()}),
+            payload: json!({
+                "text": input.body,
+                "mediaIds": input.media_ids.unwrap_or_default(),
+                "recipientIds": input.recipient_ids.unwrap_or_default(),
+            }),
         },
     ))
     .await?;

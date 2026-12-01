@@ -553,7 +553,10 @@ pub(super) static ROUTES: [Route; 145] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::List("media", "mediaIds")],
+        query: &[
+            Query::List("media", "mediaIds"),
+            Query::List("to", "recipientIds"),
+        ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
             "threads.comment",

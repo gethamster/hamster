@@ -1309,6 +1309,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            format!("threads/{D}/comments?key=k1&to={D}"),
+            Some("Please check this"),
+            "threads.comment",
+            json!({"threadId":D,"operationId":"k1","body":"Please check this","recipientIds":[D]}),
+        ),
+        (
+            Verb::Create,
             format!("threads/{D}/participants/{D}?key=k1"),
             None,
             "threads.participants.add",
