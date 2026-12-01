@@ -23,7 +23,7 @@ type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
   const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.telemetryConfigured;
-  const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
+  const [loaded, setData] = useState<(Data & { selection: string; confirmed: RecordRow[] }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
@@ -53,7 +53,13 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   async function refresh(signal?: AbortSignal) {
     const current = generation.current;
     const result = await request<Data>(selection, { signal });
-    if (current === generation.current && !signal?.aborted) setData({ ...result, selection });
+    if (current !== generation.current || signal?.aborted) return;
+    setData(previous => {
+      const confirmed = previous?.selection === selection
+        ? previous.confirmed.filter(row => !result.items.some(item => item.id === row.id))
+        : [];
+      return { ...result, selection, confirmed };
+    });
   }
   // The reload after a successful change: its failure is not the change's failure.
   async function reload() {
@@ -71,12 +77,13 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = issued.current && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? issued.current.grpc_endpoint : issued.current.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
-  const visible = data?.items.filter(item => (!filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''))) ?? [];
-  const environments = [...new Set([...filterEnvironment, ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
-  const noMatches = !!data?.items.length && visible.length === 0;
+  const items = data ? [...data.items, ...data.confirmed] : [];
+  const visible = items.filter(item => !filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''));
+  const environments = [...new Set([...filterEnvironment, ...items.map(item => item.environment).filter((value): value is string => Boolean(value))])];
+  const noMatches = items.length > 0 && visible.length === 0;
   const loading = configured && !data && !error;
   return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={busy || loading}>
-    <PanelContentHeader title="Telemetry" titleAccessory={!!data?.items.length && <FilterPill
+    <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
@@ -86,8 +93,14 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {data && <>
       <div className={formClass}><Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><SettingsRow label="OTLP endpoint" control={<CopyValue value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} label="OTLP endpoint" toastId="telemetry:copy-endpoint" />} /></div>
       {adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
-        const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
+        const result = await post<{ id: string; token?: string }>(base, { operationId: operation.current, environment, name });
         if (current !== generation.current) return;
+        const row = { id: result.id, name, environment, scope: 'product' };
+        setData(previous => {
+          if (!previous || previous.selection !== selection || !row.id) return previous;
+          if (previous.items.some(item => item.id === row.id) || previous.confirmed.some(item => item.id === row.id)) return previous;
+          return { ...previous, confirmed: [...previous.confirmed, row] };
+        });
         issued.current = data; setToken(result.token ?? ''); setAdding(false);
         if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
         await reload();
@@ -99,12 +112,13 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       </form>}
     </>}
     {token && <div className="grid min-w-0 gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex flex-wrap gap-2"><CopyValue value={snippet} displayValue="Copy configuration" label="Configuration" toastId="telemetry:copy" /><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
-    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !items.length ? <SettingsStatus label="No application credentials" /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
+          setData(previous => previous?.selection === selection ? { ...previous, confirmed: previous.confirmed.filter(row => row.id !== item.id) } : previous);
           setRevoking(null);
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
