@@ -161,7 +161,7 @@ pub(super) fn open_change(
             &[held.requested_by],
             "Resolve the conflicts in your change",
             "Change held",
-            json!({"kind":"change_held","message":"The change conflicts with its base branch. Who raised it merges the base, resolves the conflicts, pushes and raises it again."}),
+            json!({"kind":"change_held","message":"The change conflicts with its base branch. Who raised it merges the base, resolves the conflicts and pushes: the change follows the branch."}),
         ));
     }
     if changes.iter().any(|c| c.state == "approved") {

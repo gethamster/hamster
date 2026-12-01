@@ -461,7 +461,13 @@ pub(super) async fn approve_as(
         .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
     let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
-    if row.get::<String, _>("head_sha") != input.head_sha {
+    let recorded: String = row.get("head_sha");
+    if recorded != input.head_sha {
+        // A raised change follows its branch: name the head it moved to, so the approver
+        // reviews and approves that one.
+        if let Some(branch) = row.get::<Option<String>, _>("source_branch") {
+            return Err(super::follow::moved_on(id, &branch, &recorded));
+        }
         return Err(AppError::Conflict(
             "Approve the exact submitted commit.".into(),
         ));

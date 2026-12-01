@@ -10,6 +10,8 @@ export type ReleaseChange = {
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
   state: ChangeState;
   latestChangeId?: string;
+  /** Earlier heads of a change raised from a member's branch, oldest first: it follows its branch. */
+  previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: { name: string; state: 'pending' | 'passed' | 'failed'; reportOnly?: boolean; output?: string }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];

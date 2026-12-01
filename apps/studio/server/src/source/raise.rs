@@ -1,10 +1,10 @@
 //! A member raises a branch they pushed to Our Git as a change on a thread: a submission like
-//! any other, frozen at the exact head, base and tree, that also names the branch. The
-//! branch stays the member's: Studio fetches it to freeze, review and merge the change, and
+//! any other, recorded at the exact head, base and tree, that also names the branch. From
+//! then on the change follows the branch (`source::follow`): each push moves it to the new
+//! head. The branch stays the member's: Studio fetches it to review and merge the change, and
 //! never writes to it or deletes it. When its base moves, approving it still merges the
 //! approved head into the base as it is now, with a merge commit. Only a conflict with the
-//! base holds it, until the member merges the base, resolves the conflicts and raises it
-//! again.
+//! base holds it, until the member merges the base, resolves the conflicts and pushes.
 use super::{
     RepositoryBinding, config::valid_branch, git::Checkout, landing::Landing, submissions,
 };
@@ -78,13 +78,16 @@ pub(crate) fn held_blocker(branch: &str, base_branch: &str, paths: &[String]) ->
         ),
     };
     format!(
-        "{conflicts} Merge {base_branch} into {branch}, resolve the conflicts, push, and raise it again."
+        "{conflicts} Merge {base_branch} into {branch}, resolve the conflicts, and push: the change follows the branch."
     )
 }
 
-/// The blocker of a raised change whose branch moved past the commit it was frozen at.
+/// The blocker of a raised change whose branch is gone, or moved to a head the change could
+/// not follow (one with no commits beyond its base): a change follows its branch otherwise.
 pub(crate) fn moved_blocker(branch: &str) -> String {
-    format!("{branch} moved since this change was raised. Raise it again at its new head.")
+    format!(
+        "{branch} is not at the head this change was raised at. Push {branch} again, then raise it again."
+    )
 }
 
 /// The refusal to approve a raised change that is held.
@@ -221,12 +224,12 @@ async fn replayed(state: &AppState, project: Uuid, raise: &Raise) -> AppResult<O
 }
 
 /// The exact commits a raise freezes.
-struct Frozen {
-    base: String,
-    head: String,
-    tree: String,
-    state: &'static str,
-    file_stats: Option<serde_json::Value>,
+pub(super) struct Frozen {
+    pub(super) base: String,
+    pub(super) head: String,
+    pub(super) tree: String,
+    pub(super) state: &'static str,
+    pub(super) file_stats: Option<serde_json::Value>,
 }
 
 /// Read the branch and its base from Our Git, and check the branch is still at the head the
@@ -264,6 +267,21 @@ async fn freeze(
             format!("Read the head of {branch} again, and raise it at that commit."),
         ));
     }
+    freeze_in(app, binding, branch, &checkout, (base, head), others, title).await
+}
+
+/// Freeze `branch` at `head` against its base at `base`, from a `checkout` of both: the state
+/// the change takes (pending, or held on a conflict), its tree, counts and kept patch. A head
+/// the base already contains, or that is the base, is refused: there is nothing to merge.
+pub(super) async fn freeze_in(
+    app: &AppState,
+    binding: &RepositoryBinding,
+    branch: &str,
+    checkout: &Checkout,
+    (base, head): (String, String),
+    others: &super::changes::our_git::Others,
+    title: Option<&str>,
+) -> AppResult<Frozen> {
     let no_commits = || {
         refused(
             format!("{branch} has no commits beyond {}.", binding.base_branch),
@@ -275,7 +293,7 @@ async fn freeze(
     }
     // A branch behind its base is pending all the same when the two merge cleanly: approving
     // it merges the head into the base as it is then. Only a conflict holds it.
-    let landed = super::landing::landing(&checkout, &base, &head).await;
+    let landed = super::landing::landing(checkout, &base, &head).await;
     let kept_landing = landed.as_ref().ok().cloned();
     let (state, conflicts) = match landed {
         Ok(Landing::Tree(_)) => ("pending", Vec::new()),
@@ -294,7 +312,7 @@ async fn freeze(
     // The counts and the summary the thread page shows, kept now for a held change too: it
     // waits for its member, so nothing reads it again. A count that fails is read later.
     // A held change keeps its conflicting files, so its reads name them (`file_stats.conflicts`).
-    let file_stats = super::changes::our_git::kept_stats(&checkout, &base, &head, others, title)
+    let file_stats = super::changes::our_git::kept_stats(checkout, &base, &head, others, title)
         .await
         .ok()
         .map(|mut stats| {
@@ -309,7 +327,7 @@ async fn freeze(
     });
     super::changes::our_git::patch::keep_from(
         app,
-        &checkout,
+        checkout,
         &binding.repository_id,
         (&base, &head),
         files,
@@ -476,11 +494,11 @@ mod tests {
     fn a_held_raised_change_names_the_conflicts_and_the_merge_to_do() {
         assert_eq!(
             held_blocker("max/pc1", "main", &[]),
-            "max/pc1 conflicts with main. Merge main into max/pc1, resolve the conflicts, push, and raise it again."
+            "max/pc1 conflicts with main. Merge main into max/pc1, resolve the conflicts, and push: the change follows the branch."
         );
         assert_eq!(
             held_blocker("max/pc1", "main", &["a.rs".into(), "b.rs".into()]),
-            "max/pc1 conflicts with main in a.rs, b.rs. Merge main into max/pc1, resolve the conflicts, push, and raise it again."
+            "max/pc1 conflicts with main in a.rs, b.rs. Merge main into max/pc1, resolve the conflicts, and push: the change follows the branch."
         );
     }
 }

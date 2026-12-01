@@ -49,7 +49,8 @@ pub(in crate::source::changes) async fn submission_status(
     match change.state.as_str() {
         // A held change of the thread's own branch reads in full: that read may bring the
         // thread up to date. A held raised change waits for its member to merge the base and
-        // raise it again, so its record and kept counts are all there is to read.
+        // push (the Source worker's pass then moves it to that head), so its record and kept
+        // counts are all there is to read.
         "held" if !super::raised(&change) => {
             return submission(state, org, project, id, true).await;
         }
@@ -94,6 +95,14 @@ pub(in crate::source::changes) async fn submission_status(
         let current_head = heads.get(&change.branch).map(String::as_str);
         let current_base = heads.get(&binding.base_branch).map(String::as_str);
         let head_moved = current_head != Some(change.head_sha.as_str());
+        // A raised change follows its branch to the new head, and reads there.
+        if head_moved
+            && current_head.is_some()
+            && super::raised(&change)
+            && crate::source::follow::follow(state, org, project, id).await?
+        {
+            return Box::pin(submission_status(state, org, project, id)).await;
+        }
         let base_moved = current_base != Some(base.as_str());
         // The change read settles a raised change from its merge (`against_base`). This
         // read does too, so a clean base move stays approvable and a conflict does not.
