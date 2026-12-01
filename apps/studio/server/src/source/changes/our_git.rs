@@ -43,13 +43,44 @@ pub(super) async fn list(
     let mut changes = recorded(state, org, project).await?;
     let threads: Vec<(Uuid, String)> = sqlx::query_as("SELECT r.id,COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 20")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
+    let ids: Vec<Uuid> = threads.iter().map(|(id, _)| *id).collect();
+    let rejected = rejected_heads(state, project, &ids).await?;
     let results = list_threads(state, actor, org, project, threads).await;
+    let available: Vec<&Change> = results
+        .iter()
+        .flatten()
+        .filter(|item| item.state == "available")
+        .collect();
+    let empty = patch::empty_heads(
+        state,
+        (
+            available
+                .iter()
+                .filter_map(|item| item.repository_id.parse().ok())
+                .collect(),
+            available.iter().map(|item| item.head_sha.clone()).collect(),
+        ),
+    )
+    .await?;
     let mut errors = Vec::new();
     for result in results {
         match result {
             Ok(item)
                 if item.state != "merged"
-                    && item.head_sha != item.base_sha.clone().unwrap_or_default() =>
+                    && item.head_sha != item.base_sha.clone().unwrap_or_default()
+                    && !rejected.contains(&(
+                        item.thread_id,
+                        item.repository_id.clone(),
+                        item.head_sha.clone(),
+                    ))
+                    // A thread whose own changes are empty offers nothing: its work is
+                    // already on the base.
+                    && !(item.state == "available"
+                        && empty.contains(&(
+                            item.repository_id.clone(),
+                            item.head_sha.clone(),
+                            item.base_sha.clone().unwrap_or_default(),
+                        ))) =>
             {
                 // A held submission stands for its thread until Studio has brought the thread
                 // up to date, so the live branch is not listed beside it.
@@ -73,6 +104,23 @@ pub(super) async fn list(
         }
     }
     Ok((changes, errors))
+}
+
+/// The thread heads whose latest own submission rejected that exact head, however long ago.
+/// The Git host may keep a rejected thread branch (it can refuse to delete it), and the
+/// listing reads only the most recent submissions, so without this an old rejection drops
+/// out and its branch would list again as a change waiting to be brought up to date.
+async fn rejected_heads(
+    state: &AppState,
+    project: Uuid,
+    threads: &[Uuid],
+) -> AppResult<std::collections::HashSet<(Option<Uuid>, String, String)>> {
+    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as("SELECT thread_id,repository_id,head_sha FROM (SELECT DISTINCT ON (thread_id,repository_id) thread_id,repository_id,head_sha,state FROM source_submissions WHERE project_id=$1 AND thread_id=ANY($2) AND source_branch IS NULL ORDER BY thread_id,repository_id,created_at DESC,id DESC) latest WHERE state='rejected'")
+        .bind(project).bind(threads).fetch_all(&state.pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(thread, repository, head)| (Some(thread), repository.to_string(), head))
+        .collect())
 }
 
 fn add_to_group(
@@ -1300,6 +1348,9 @@ mod follow_tests;
 #[cfg(test)]
 #[path = "our_git_raise_tests.rs"]
 mod raise_tests;
+#[cfg(test)]
+#[path = "our_git_rejected_tests.rs"]
+mod rejected_tests;
 
 #[cfg(test)]
 #[path = "our_git_pool_tests.rs"]

@@ -331,6 +331,48 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"), "read alone does not run it");
         sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
 
+        let without_create = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Runs without create',ARRAY['read','execute','manage_access'])")
+            .bind(without_create).bind(org).execute(&state.pool).await?;
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1")
+            .bind(managed).bind(without_create).execute(&state.pool).await?;
+        state.authz.check(manager, org, project, "read").await?;
+        state.authz.check(manager, org, project, "execute").await?;
+        assert!(matches!(state.authz.check(manager, org, project, "create").await, Err(AppError::Forbidden)));
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"));
+
+        let selected = held().await?;
+        sqlx::query("UPDATE signals_discovery_cursors SET grant_id=$2,cursor=\'\' WHERE project_id=$1")
+            .bind(project).bind(selected).execute(&state.pool).await?;
+        sqlx::query("UPDATE signals_discovery_jobs SET state='started' WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
+        let (job, feedback) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,created_at) VALUES($1,$2,$3,'incident:access','incident','Incident',$4,now()-interval '3 hours')")
+            .bind(job).bind(org).bind(project).bind(json!({"scope":"product"})).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload) VALUES($1,$2,$3,'studio:signals.feedback','feedback-access','inbox','signals.feedback.received','fixture',$4)")
+            .bind(feedback).bind(org).bind(project).bind(json!({"evidence":{"feedbackId":feedback,"body":"Feedback stays recorded"}}))
+            .execute(&state.pool).await?;
+        worker::tick(&state, project, selected, chrono::Utc::now()).await?;
+        let job_state = || {
+            sqlx::query_as::<_, (Option<Uuid>, String)>("SELECT grant_id,state FROM signals_discovery_jobs WHERE id=$1")
+                .bind(job).fetch_one(&state.pool)
+        };
+        assert_eq!(job_state().await?, (None, "pending".into()), "member hand-off must not admit without create");
+        let recorded: bool = sqlx::query_scalar("SELECT state='complete' FROM intelligence_events WHERE id=$1")
+            .bind(feedback).fetch_one(&state.pool).await?;
+        assert!(recorded, "feedback intake still records the report");
+
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id":project,"grant_id":selected}]).to_string());
+        }
+        worker::tick(&state, project, selected, chrono::Utc::now()).await?;
+        assert_eq!(job_state().await?, (Some(selected), "failed".into()), "operator hand-off still admits and advances");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
+
         // A member who loses the access it needs stops it: the card says why, and no pass
         // replaces its connection, so nothing runs it again.
         let next = held().await?;

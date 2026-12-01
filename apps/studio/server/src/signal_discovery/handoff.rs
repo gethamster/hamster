@@ -75,6 +75,16 @@ async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> Ap
     Ok(true)
 }
 
+pub(super) async fn worker_may_run(
+    state: &AppState,
+    grant: &agent_access::Grant,
+) -> AppResult<bool> {
+    if operator_set(grant.project_id)? == Some(grant.id) {
+        return Ok(true);
+    }
+    may_run(state, grant.org_id, grant.project_id, grant.actor_id).await
+}
+
 /// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
 /// still reaches the project, and Signals answers the project's event head. A member's
 /// hand-off whose member lost the access it needs says so, even while its connection still

@@ -852,6 +852,135 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_only_signals_auto_start_is_quiet() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("quiet_signals_start", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let (automatic, invocation) = work(&pool, &owner).await?;
+        sqlx::query("UPDATE agent_conversations SET creation_operation='first' WHERE id=$1")
+            .bind(invocation)
+            .execute(&pool)
+            .await?;
+        let (manual, _) = work(&pool, &owner).await?;
+        let job = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO signals_discovery_jobs
+              (id,org_id,project_id,source_key,kind,incident_id,title,reference,thread_id)
+             VALUES($1,$2,$3,'automatic','incident',$5,'Investigation','{}',$4)",
+        )
+        .bind(job)
+        .bind(owner.org_id)
+        .bind(owner.project_id)
+        .bind(automatic)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+        let (url, callback) = listen(true).await;
+        subscribe(
+            &scoped(&state, &owner),
+            &owner,
+            &params(THREAD_UPDATED, json!({}), &url, &secret()),
+            &Sender::loopback(),
+        )
+        .await?;
+        let (watch_url, watcher) = listen(true).await;
+        subscribe(
+            &scoped(&state, &owner),
+            &owner,
+            &params(
+                THREAD_UPDATED,
+                json!({"threadId":automatic}),
+                &watch_url,
+                &secret(),
+            ),
+            &Sender::loopback(),
+        )
+        .await?;
+
+        sqlx::query(
+            "UPDATE team_work SET state='running',updated_at=now(),
+             start_operation=CASE WHEN thread_id=$1 THEN $3 ELSE start_operation END
+             WHERE thread_id IN ($1,$2)",
+        )
+        .bind(automatic)
+        .bind(manual)
+        .bind(format!("signals-incident:{job}"))
+        .execute(&pool)
+        .await?;
+        sweep_and_settle(&state).await?;
+        let seen = received(&callback, 1).await;
+        let starts: Vec<_> = seen
+            .iter()
+            .filter(|(_, event, _)| event["data"]["change"] == "started")
+            .map(|(_, event, _)| &event["data"]["threadId"])
+            .collect();
+        assert_eq!(starts, [&json!(manual)]);
+        let watched_start = nth(&watcher, 0)
+            .await
+            .map(|(_, event)| event["change"].clone());
+
+        step(
+            &state,
+            automatic,
+            "UPDATE team_work SET state='blocked',updated_at=now() WHERE thread_id=$1",
+        )
+        .await?;
+        let delivery = Uuid::new_v4();
+        let mut retry = pool.begin().await?;
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Retry')")
+            .bind(delivery)
+            .bind(automatic)
+            .execute(&mut *retry)
+            .await?;
+        sqlx::query(
+            "INSERT INTO team_delivery_retries
+             (thread_id,actor_id,operation_id,delivery_id,grant_id)
+             VALUES($1,$2,'manual-retry',$3,$4)",
+        )
+        .bind(automatic)
+        .bind(owner.actor_id)
+        .bind(delivery)
+        .bind(owner.id)
+        .execute(&mut *retry)
+        .await?;
+        sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            .bind(automatic)
+            .execute(&mut *retry)
+            .await?;
+        retry.commit().await?;
+        step(
+            &state,
+            automatic,
+            "UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1",
+        )
+        .await?;
+        let retry_start = nth(&callback, seen.len() + 1)
+            .await
+            .map(|(_, event)| (event["change"].clone(), event["threadId"].clone()));
+        assert_eq!(
+            (watched_start, retry_start),
+            (Some(json!("started")), Some((json!("started"), json!(automatic)))),
+            "the explicit watch sees the automatic start; the broad watch sees the manual retry"
+        );
+
+        step(
+            &state,
+            automatic,
+            "UPDATE team_work SET state='completed',updated_at=now() WHERE thread_id=$1",
+        )
+        .await?;
+        let (_, completed) = nth(&callback, seen.len() + 2)
+            .await
+            .expect("completion still arrives");
+        assert_eq!(completed["change"], "completed");
+        assert_eq!(completed["threadId"], json!(automatic));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_studio_webhooks_report_progress_and_route_questions() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_studio_webhooks", studio_webhook).await
 }
@@ -1446,8 +1575,7 @@ async fn postgres_notifications_profile_is_this_connection_only() -> anyhow::Res
     .await
 }
 
-/// A Signals hand-off notice reaches the member's agent connections in the hand-off's own
-/// organization only, never the same member's connections in another organization.
+/// Only the hand-off member's connections in its organization get the notice.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result<()> {
@@ -1458,7 +1586,7 @@ async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result
         // SAFETY: database tests run one at a time.
         unsafe { std::env::set_var("STUDIO_DEV_WEBHOOKS", "loopback") };
         let state = state_for(pool.clone()).await?;
-        let handoff = member(&state, "Hand-off member").await?;
+        let (handoff, teammate) = decider_and_editor(&state).await?;
         let elsewhere = member(&state, "Another organization").await?;
         let other_connection = Uuid::new_v4();
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Elsewhere',$5,now()+interval '1 hour')")
@@ -1466,9 +1594,11 @@ async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result
             .bind(Uuid::new_v4().to_string()).execute(&pool).await?;
         let (inside, heard) = listen(false).await;
         let (outside, overheard) = listen(false).await;
+        let (teammate_url, teammate_callback) = listen(false).await;
         for (id, grant, url) in [
             ("sub_00000000000000000000000000000001", handoff.id, &inside),
             ("sub_00000000000000000000000000000002", other_connection, &outside),
+            ("sub_00000000000000000000000000000003", teammate.id, &teammate_url),
         ] {
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',now()+interval '1 day')")
                 .bind(id).bind(grant).bind(SETUP_UPDATED).bind(url).bind(secret()).execute(&pool).await?;
@@ -1480,6 +1610,7 @@ async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result
         assert_eq!(data["step"], crate::system_mcp::setup::SIGNALS_HANDOFF, "{data}");
         assert_eq!(data["summary"], "No work started.", "{data}");
         assert!(overheard.seen.lock().unwrap().is_empty(), "another organization heard the notice");
+        assert!(teammate_callback.seen.lock().unwrap().is_empty(), "a teammate heard the notice");
         Ok(())
     }).await
 }

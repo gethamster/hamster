@@ -115,7 +115,7 @@ fn error_type(error: &AppError) -> &'static str {
     }
 }
 
-async fn tick(
+pub(super) async fn tick(
     state: &AppState,
     project: Uuid,
     grant_id: Uuid,
@@ -127,14 +127,22 @@ async fn tick(
     }
     let org = grant.org_id;
     // A disconnected telemetry source must not delay the project's durable feedback queue.
-    let (signals, feedback, job) = tokio::join!(
-        ingest_signals(state, org, project, grant_id, worker_started_at),
-        ingest_feedback(state, org, project),
-        run_one(state, &grant)
+    let (work, feedback) = tokio::join!(
+        async {
+            if !super::handoff::worker_may_run(state, &grant).await? {
+                return Ok(());
+            }
+            let (signals, job) = tokio::join!(
+                ingest_signals(state, org, project, grant_id, worker_started_at),
+                run_one(state, &grant)
+            );
+            signals?;
+            job
+        },
+        ingest_feedback(state, org, project)
     );
-    signals?;
-    feedback?;
-    job
+    work?;
+    feedback
 }
 
 #[derive(Deserialize)]
@@ -621,6 +629,9 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         || live.actor_id != grant.actor_id
     {
         return Err(AppError::Forbidden);
+    }
+    if !super::handoff::worker_may_run(state, &live).await? {
+        return Ok(());
     }
     let enrolled: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2)",
