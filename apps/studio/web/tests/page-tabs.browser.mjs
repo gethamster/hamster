@@ -6,7 +6,8 @@ import { createServer } from 'vite';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
-const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || process.env.AGENT_BROWSER_EXECUTABLE_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  args: (process.env.AGENT_BROWSER_ARGS || '').split(',').filter(Boolean), headless: true });
 const page = await browser.newPage();
 page.setDefaultTimeout(10000);
 const errors = [];
