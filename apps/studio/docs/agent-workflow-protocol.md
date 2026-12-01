@@ -150,8 +150,9 @@ operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the p
 that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
 names is the relay's name. Since 21 November it also carries product reports and reports from
 people on the account site, told apart by `about` and by `installationId` versus
-`origin`/`userId`. `create feedback/hamster` sends `about: product` on the relay, the same value
-the account site's `send_feedback` sends when it has no `tool`.
+`origin`/`userId`. A product report from `create feedback/hamster` sends `about: product` on the
+relay, the same value the account site's `send_feedback` sends when it has no `tool`; a tool
+report sends no `about`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
