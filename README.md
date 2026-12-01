@@ -124,6 +124,30 @@ flowchart TD
 - **Releases** promotes verified artifacts, and **Signals** turns telemetry into
   findings and incidents.
 
+## Built on great open-source software
+
+Hamster OSS stands on the work of these projects, and we are grateful to the
+people who build them. The one-command install sets up and connects each of
+them for you, so there is nothing to put together yourself.
+
+- [PostgreSQL](https://www.postgresql.org) stores accounts, threads, knowledge
+  and decisions.
+- [RustFS](https://rustfs.com) is the S3-compatible storage for files, media
+  and knowledge.
+- [Zitadel](https://zitadel.com) handles sign-in for people and services.
+- [WALGIT](https://github.com/tobi/walgit) is the Git server behind Our Git.
+- [OpenShell](https://github.com/ai-openshell/openshell) runs the sandboxes
+  that Chief and delivery agents work in.
+- [Kata Containers](https://katacontainers.io) runs a sandbox as its own small
+  virtual machine on Linux, so agents can use Docker inside it.
+- [OpenTelemetry](https://opentelemetry.io) carries traces and logs from Hamster
+  OSS's services.
+- [ClickHouse](https://clickhouse.com) and
+  [ClickStack](https://clickhouse.com/docs/clickstack/overview) store and
+  search that telemetry for Signals.
+- [Dagger](https://dagger.io) builds Hamster OSS's own releases, and your
+  changes when you turn on build and release.
+
 ## Repository layout
 
 | Directory | What it holds |
