@@ -2512,6 +2512,20 @@ fn calls_that_moved_to_another_verb_name_it() {
         ),
         (
             Verb::Create,
+            "feedback/tools?kind=broken&tool=%20".to_owned(),
+            Some("The tool returned 500."),
+            "create",
+            "leave out tool if the old call had none or the name was blank",
+        ),
+        (
+            Verb::Create,
+            "feedback/tools?kind=missing".to_owned(),
+            Some("No way to list releases."),
+            "create",
+            "leave out tool if the old call had none or the name was blank",
+        ),
+        (
+            Verb::Create,
             "feedback/supabuild?kind=confusing".to_owned(),
             Some("The account site is clunky."),
             "create",
