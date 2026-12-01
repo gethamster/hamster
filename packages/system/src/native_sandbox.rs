@@ -23,7 +23,7 @@ use std::{
 pub const TENANT: &str = "local";
 const GATEWAY_NAME: &str = "system-local";
 
-// The sandbox images OpenShell 0.1.6 was qualified with (see `dev/gateway.rs`).
+// The sandbox images qualified with the pinned OpenShell (see `dev/gateway.rs`).
 const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
 const RUNTIME_IMAGE: &str = "ghcr.io/nvidia/openshell/sandbox@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63";
 const SUPERVISOR_IMAGE: &str = "ghcr.io/nvidia/openshell/supervisor@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b";
@@ -324,6 +324,12 @@ fn prepare(options: &Options) -> Result<Value> {
         .as_deref()
         .context("--openshell is required")?;
     let gateway = find_executable(openshell, "openshell-gateway")?;
+    // The gateway starts the Docker compute driver from its own directory.
+    ensure!(
+        gateway.with_file_name("openshell-driver-docker").is_file(),
+        "openshell-driver-docker must sit beside {}",
+        gateway.display()
+    );
     let (thread_image, workspace_image) = load_images(
         &cli,
         options.images.as_deref().context("--images is required")?,

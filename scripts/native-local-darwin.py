@@ -222,6 +222,17 @@ def source_identity(repository, commit, tree):
     require(actual == tree, "owning source tree differs from build receipt")
 
 
+def openshell_roles(version):
+    """Archives an OpenShell release ships for this Mac, by role, and their executables.
+
+    From 0.1.11-system.1 the gateway starts the Docker compute driver as a separate
+    program found next to it, so the release carries that driver too."""
+    roles = {"cli": "openshell", "gateway": "openshell-gateway"}
+    if not str(version).startswith("0.1.6-system."):
+        roles["driver-docker"] = "openshell-driver-docker"
+    return roles
+
+
 def owning_payload(name, row, root, receipt, repository, catalog):
     require(receipt.get("schemaVersion") == 1 and receipt.get("artifact") == row.get("artifact_id", name)
             and receipt.get("sourceCommit") == row["source_commit"] and receipt.get("platform") == PLATFORM,
@@ -234,18 +245,19 @@ def owning_payload(name, row, root, receipt, repository, catalog):
         inputs = receipt.get("inputs", [])
         require(isinstance(inputs, list) and all(isinstance(item, dict) for item in inputs),
                 "owning OpenShell CLI and gateway provenance required")
-        acquisitions = [item for item in inputs if item.get("role") in {"cli", "gateway"}]
+        roles = openshell_roles(row["version"])
+        acquisitions = [item for item in inputs if item.get("role") in roles]
         owners = [item for item in inputs if hexadecimal(item.get("buildId"), 64)]
-        require(len(acquisitions) == 2 and {item["role"] for item in acquisitions} == {"cli", "gateway"}
-                and len(owners) <= 1 and len(inputs) == 2 + len(owners),
+        require(len(acquisitions) == len(roles) and {item["role"] for item in acquisitions} == set(roles)
+                and len(owners) <= 1 and len(inputs) == len(roles) + len(owners),
                 "owning OpenShell CLI and gateway provenance required")
         for owner in owners:
             require(owner.get("sourceCommit") == row["source_commit"], "owning OpenShell source differs")
             source_identity(repository, row["source_commit"], owner.get("sourceTree"))
         require(all(relative(item.get("asset")) for item in acquisitions)
-                and len({item["asset"] for item in acquisitions}) == 2, "distinct owning OpenShell assets required")
+                and len({item["asset"] for item in acquisitions}) == len(roles), "distinct owning OpenShell assets required")
         for acquisition in acquisitions:
-            executable = "openshell" if acquisition['role'] == 'cli' else "openshell-gateway"
+            executable = roles[acquisition["role"]]
             source = Path(acquisition.get("path", ""))
             check_file(source, acquisition.get("sha256"), acquisition.get("bytes"))
             with tarfile.open(source) as bundle:
