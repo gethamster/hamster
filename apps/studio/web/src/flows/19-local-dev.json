@@ -804,7 +804,7 @@
             "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
             "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
             "blockers": [
-              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, push, and raise it again."
+              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, and push: the change follows the branch."
             ],
             "canReview": false,
             "canApprove": false,
@@ -815,8 +815,54 @@
       ],
       "given": "Priya's branch is raised as a change on the idea's thread, and main then moves with commits that touch other files; Lena holds Merge Git",
       "when": "Lena presses Approve and merge in Releases › Changes, or her bot approves the change at its head",
-      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them, push and raise it again",
+      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them and push; the change follows the branch",
       "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
+    },
+    {
+      "id": "a-change-follows-its-branch",
+      "label": "Follows its branch",
+      "title": "A raised change follows its branch when Priya pushes again, and approval still names the exact head",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Cart totals",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:6",
+            "branch": "priya/cart-totals",
+            "headSha": "9b1f0c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+            "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+            "previousHeads": [
+              {
+                "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
+                "at": "2026-12-01T09:00:00Z",
+                "rewritten": false
+              },
+              {
+                "headSha": "4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d",
+                "at": "2026-12-01T09:20:00Z",
+                "rewritten": true
+              }
+            ],
+            "blockers": [],
+            "canReview": true,
+            "canApprove": true,
+            "canReject": true,
+            "state": "pending"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread, Lena was asked to review it, and an approval named its first head",
+      "when": "Priya pushes a follow-up commit, and later force-pushes a rewritten branch",
+      "then": "each push moves the same change to the new head by itself: same change, title and description, the diff read at the new head, the earlier heads listed (the rewritten one marked), the approval of the old head dropped, and Lena and the thread's followers told once per push that it was updated to a new head. Approving the old head is refused with \"priya/cart-totals moved to <new head>. Approve that head.\", and approving the new head merges it. Nobody raises it again; a deleted branch leaves the change where it was",
+      "falsifier": "A push leaves the change saying \"Raise it again at its new head\", makes a second change, keeps an approval of the old head, tells the thread more than once per push or not at all, or an approval of the old head merges code nobody approved"
     },
     {
       "id": "a-change-already-on-main-reads-merged",

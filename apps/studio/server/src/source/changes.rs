@@ -116,6 +116,11 @@ pub(super) struct Change {
     /// running) or `unavailable` (the update could not run). Absent when it was not tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_reason: Option<String>,
+    /// The heads a change raised from a member's branch was at before its current one, oldest
+    /// first: it follows its branch, so each push moves it (`source::follow`). Each says
+    /// whether the push that moved it on rewrote the branch's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_heads: Option<Vec<Value>>,
     /// Whether the change's head merges with its base branch as the base is now: read with
     /// the change's detail while it can still merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -725,6 +730,15 @@ async fn approve_as(
     match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(state, org, project, id, true).await?;
+            // A raised change follows its branch, so the head this approval names may be one
+            // it has moved past: refuse it with the head to approve now.
+            if our_git::raised(&current) && current.head_sha != input.head_sha {
+                return Err(crate::source::follow::moved_on(
+                    id,
+                    &current.branch,
+                    &current.head_sha,
+                ));
+            }
             // A member's raised branch whose base moved is held, not refused: Studio records
             // the hold and never writes to the branch (decision ee25dd77, rule 3.5).
             if current.state == "held" && our_git::raised(&current) {
@@ -1065,7 +1079,7 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
         "canReview": change.can_review, "canApprove": change.can_approve, "access": access,
         "latestChangeId": change.latest_change_id, "heldReason": change.held_reason,
-        "files": listed, "fileCount": files.len(),
+        "previousHeads": change.previous_heads, "files": listed, "fileCount": files.len(),
         "additions": total("additions"), "deletions": total("deletions"),
         "project": project,
     })
@@ -1437,6 +1451,7 @@ mod tests {
             merge_sha: Some("c".repeat(40)),
             latest_change_id: None,
             held_reason: None,
+            previous_heads: None,
             merge: None,
             blockers: Vec::new(),
             can_review: true,
@@ -1507,6 +1522,7 @@ mod tests {
             merge_sha: None,
             latest_change_id: None,
             held_reason: None,
+            previous_heads: None,
             merge: None,
             blockers: Vec::new(),
             can_review: true,

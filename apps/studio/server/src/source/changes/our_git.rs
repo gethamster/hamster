@@ -228,6 +228,7 @@ fn project_submission(row: &Value) -> Change {
         can_reject: matches!(state, "pending" | "held"),
         latest_change_id: None,
         held_reason: None,
+        previous_heads: None,
         merge: None,
         checks: Vec::new(),
         files: None,
@@ -372,6 +373,7 @@ pub(super) async fn submission(
     id: Uuid,
     detail: bool,
 ) -> AppResult<Change> {
+    let submission_id = id;
     let mut change = recorded_submission(state, org, project, id).await?;
     // A held submission waits for nothing its reader can do, so the read brings its thread
     // up to date and returns it for approval instead of leaving that to the next pass.
@@ -390,6 +392,10 @@ pub(super) async fn submission(
             }
             Hold::Kept(Some(kept)) => change = kept.apply(change),
         }
+    }
+    if detail && raised(&change) {
+        let heads = crate::source::follow::previous_heads(state, org, id, &change.head_sha).await?;
+        change.previous_heads = (!heads.is_empty()).then_some(heads);
     }
     // A rejected change's thread branch is retired; its record stands without a diff.
     if detail && change.state != "rejected" {
@@ -453,6 +459,15 @@ pub(super) async fn submission(
                 let current_head = checkout
                     .run(&["rev-parse", "refs/heads/submission"], None, None)
                     .await?;
+                // A raised change whose branch was rewritten may no longer have its head in
+                // the branch to merge: it follows the branch before anything reads that head.
+                if current_head != change.head_sha
+                    && raised(&change)
+                    && matches!(change.state.as_str(), "pending" | "held")
+                    && crate::source::follow::follow(state, org, project, submission_id).await?
+                {
+                    return Box::pin(submission(state, org, project, submission_id, detail)).await;
+                }
                 // Whether the frozen head still merges with the base as it is now, and if
                 // not, which files conflict: the review says so whether or not the base moved.
                 let landing = if live {
@@ -468,6 +483,14 @@ pub(super) async fn submission(
             }
         };
         let head_moved = current_head != change.head_sha;
+        // A raised change follows its branch: it moves to the new head, and is read there.
+        if head_moved
+            && raised(&change)
+            && matches!(change.state.as_str(), "pending" | "held")
+            && crate::source::follow::follow(state, org, project, submission_id).await?
+        {
+            return Box::pin(submission(state, org, project, submission_id, detail)).await;
+        }
         let base_moved = Some(&current_base) != change.base_sha.as_ref();
         if let Some(landing) = &landing {
             change.merge = Some(super::MergeCheck::read(
@@ -661,7 +684,8 @@ pub(super) fn raised(change: &Change) -> bool {
 
 /// A pending submission whose branch or base moved since it was frozen: it can no longer be
 /// approved, and its blocker names what moves it on. A thread's branch is submitted again
-/// from its live change. A member's raised branch is raised again at its new head. A base
+/// from its live change. A member's raised change follows its branch (`source::follow`), so
+/// it is stale here only when it could not follow: the branch is gone. A base
 /// move alone is not stale for a raised change: [`against_base`] settles that from the merge.
 pub(super) fn stale(change: &mut Change, head_moved: bool) -> AppResult<()> {
     change.can_approve = false;
@@ -1006,6 +1030,7 @@ fn project_thread_change(
         can_reject: true,
         latest_change_id: None,
         held_reason: None,
+        previous_heads: None,
         merge: None,
         checks: Vec::new(),
         files: None,
@@ -1267,6 +1292,9 @@ pub(in crate::source) async fn merged_onto(
 #[path = "our_git_tests.rs"]
 mod integration_tests;
 
+#[cfg(test)]
+#[path = "our_git_follow_tests.rs"]
+mod follow_tests;
 #[cfg(test)]
 #[path = "our_git_raise_tests.rs"]
 mod raise_tests;

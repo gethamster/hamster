@@ -327,6 +327,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         blockers,
         latest_change_id: None,
         held_reason: None,
+        previous_heads: None,
         merge: None,
         checks: Vec::new(),
         files: None,

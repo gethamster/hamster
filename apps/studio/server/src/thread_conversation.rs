@@ -354,6 +354,53 @@ pub async fn record_change_with(
     Ok(())
 }
 
+/// Records that a raised change followed its branch from `previous` to the head it has now,
+/// once per head. Its reviewers are named on the entry, so they hear of it as theirs; the
+/// thread's followers hear of it as of any entry. Nobody did this, so no one is named.
+pub async fn record_change_moved(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    previous: &str,
+    rewritten: bool,
+) -> AppResult<()> {
+    let row: Option<(Uuid, Uuid, Uuid, String, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.description,{} FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1", crate::source::change_title::PARTS))
+        .bind(submission)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((org, project, thread, head, description, subject, from, delivered)) = row else {
+        return Ok(());
+    };
+    let title = crate::source::change_title::own_title(
+        subject.as_deref(),
+        from.as_deref(),
+        delivered.as_deref(),
+    );
+    let change = format!("submission:{submission}");
+    let reviewers: Vec<Uuid> = operations::reviewers(conn, org, &change)
+        .await?
+        .iter()
+        .filter_map(|reviewer| reviewer["memberId"].as_str()?.parse().ok())
+        .collect();
+    record(
+        conn,
+        Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread),
+            actor: None,
+            kind: "change",
+            subject: Some(Subject::Change(&change)),
+            addressed: reviewers,
+            body: None,
+            data: json!({"state": "updated", "title": title, "description": description,
+                "headSha": head, "previousHeadSha": previous, "rewritten": rewritten}),
+            operation: format!("change:updated:{submission}:{head}"),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// A thread's organization, project, the time now and its work's last progress.
 type Ending = (Uuid, Option<Uuid>, DateTime<Utc>, Option<String>);
 
@@ -1332,6 +1379,13 @@ pub fn summary(entry: &Value) -> String {
         "change" => match data["state"].as_str() {
             // Releases shipped it: no one did this, so no one is named.
             Some("published") => format!("The change{title} is published"),
+            // Its branch moved, and the change followed: no one did this here either.
+            Some("updated") if data["rewritten"] == true => {
+                format!(
+                    "The change{title} was updated to a new head; its branch's history was rewritten"
+                )
+            }
+            Some("updated") => format!("The change{title} was updated to a new head"),
             Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
                 Some(environment) => format!("The change{title} is live in {environment}"),
                 None => format!("The change{title} is live"),

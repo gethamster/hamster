@@ -6,6 +6,7 @@ mod create;
 mod export;
 mod export_hosts;
 mod export_pulls;
+pub(crate) mod follow;
 mod import_remote;
 pub use config::{Provider, RepositoryBinding};
 pub use create::converge_policies;
