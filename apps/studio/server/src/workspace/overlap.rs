@@ -342,7 +342,7 @@ fn state_label(
         (_, Some("failed")) => "delivery failed".into(),
         (_, Some("completed")) => "delivered".into(),
         (_, Some(_)) => "in progress in a delivery sandbox".into(),
-        _ if sessions > 0 => "in progress in a local session".into(),
+        (_, None) if sessions > 0 => "in progress in a local session".into(),
         _ => "open".into(),
     }
 }
@@ -376,14 +376,15 @@ pub(crate) async fn candidates(
     exclude: Option<Uuid>,
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
-        "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
+        "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,c.kind AS closeout, \
            o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
          LEFT JOIN thread_closures k ON k.thread_id=t.id \
          CROSS JOIN LATERAL (SELECT CASE WHEN reopened THEN NULL ELSE w.state END AS state,reopened \
            FROM (SELECT {reopened_stop} AS reopened) history) delivery \
-         LEFT JOIN thread_closeouts c ON c.thread_id=t.id AND (NOT delivery.reopened OR c.set_at>=k.set_at) \
+         LEFT JOIN thread_closeouts c ON c.thread_id=t.id \
+           AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
@@ -428,10 +429,6 @@ pub(crate) async fn candidates(
             let thread: Uuid = row.get("id");
             let sessions = sessions.remove(&thread).unwrap_or_default();
             let finished: bool = row.get("finished");
-            let closeout = row.get::<Option<String>, _>("closeout");
-            let closeout = closeout
-                .as_deref()
-                .filter(|_| finished || !row.get::<bool, _>("reopened"));
             Candidate {
                 thread,
                 title: row.get("title"),
@@ -442,7 +439,7 @@ pub(crate) async fn candidates(
                     .zip(row.get::<Option<String>, _>("owner")),
                 state: state_label(
                     row.get::<Option<String>, _>("work").as_deref(),
-                    closeout,
+                    row.get::<Option<String>, _>("closeout").as_deref(),
                     sessions.len(),
                     finished,
                 ),
