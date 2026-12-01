@@ -15,7 +15,7 @@ type Stopped = 'access' | 'connection' | 'signals' | null;
 export type Handoff = { on: false; canManage: boolean }
   | { on: true; operator: true; canManage: false; active: boolean; stopped: Stopped }
   | { on: true; operator: false; canManage: boolean; active: boolean; stopped: Stopped; startWork: boolean; canStartWork: boolean;
-      turnedOnBy: { id: string; name: string; at: string } };
+      repository: boolean; turnedOnBy: { id: string; name: string; at: string } };
 
 /** The incident hand-off of one project, in Settings > Telemetry. Mounted once per project (`key`). */
 export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId: string }) {
@@ -76,8 +76,11 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'
           : ` Only ${member.turnedOnBy.name} can change this setting.`)}
+        {!member.repository && <p className="m-0">
+          <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(projectId)}/source`}>Select a repository in Source</a> to start work automatically.
+        </p>}
       </>}
-        control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy} aria-pressed={member.startWork}
+        control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy || (!member.startWork && !member.repository)} aria-pressed={member.startWork}
           aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}
           onClick={() => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on: !member.startWork })}>
           {member.startWork ? 'Turn off' : 'Turn on'}</Button>} />}

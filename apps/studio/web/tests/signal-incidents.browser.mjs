@@ -33,6 +33,8 @@ const fleet = {
 const logsWithRoute = { ...logs, id: "product-logs-route", issue_id: "issue-product-logs-route", service: "queue",
   evidence: { ...logs.evidence, service: "queue", product: { ...logs.evidence.product, route: "GET /jobs" } } };
 const incidents = [route, logs, empty, metric, fleet, logsWithRoute];
+// Why Start work started nothing, saved on each incident whose analysis recommended work.
+const noStart = { [route.id]: "no_repository", [logs.id]: "capacity" };
 
 await page.route("**/api/**", request => reply(request, []));
 await page.route("**/auth/session", request => reply(request, {
@@ -43,7 +45,7 @@ await page.route(url => url.pathname.startsWith(base), request => {
   const url = new URL(request.request().url());
   const path = url.pathname.slice(base.length);
   if (path === "" && url.searchParams.get("view") === "incidents") return reply(request, { items: incidents });
-  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [] });
+  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [], no_start_reason: noStart[path.split("/")[2]] ?? null });
   const incident = incidents.find(item => path === `/incidents/${item.id}`);
   if (incident) return reply(request, incident);
   if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
@@ -64,6 +66,21 @@ try {
   assert.equal(await detailPanel.getByRole("link", { name: "View metric" }).count(), 0);
   await detailPanel.getByText("No verified release recorded", { exact: true }).waitFor();
   await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).waitFor();
+  // A start held back for want of a repository shows once in Activity, with the way to Source.
+  const activity = detailPanel.getByRole("region", { name: "Incident activity" });
+  await activity.getByText("No repository is selected in this project’s Source.", { exact: true }).waitFor();
+  assert.equal(await activity.getByText("Work did not start", { exact: true }).count(), 1);
+  assert.equal(await activity.getByRole("link", { name: "Open Source settings" }).getAttribute("href"), `#settings/projects/${projectId}/source`);
+  if (process.env.SIGNAL_INCIDENT_SCREENSHOTS) {
+    for (const [width, theme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]]) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.evaluate(theme => document.documentElement.classList.toggle("dark", theme === "dark"), theme);
+      await activity.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.SIGNAL_INCIDENT_SCREENSHOTS}/activity-${theme}-${width}.png`, animations: "disabled" });
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  }
   await evidence.getByRole("button", { name: "View trace" }).click();
   await page.waitForURL(/view=traces/);
   assert.match(page.url(), /0af7651916cd43dd8448eb211c80319c/);
@@ -73,9 +90,11 @@ try {
   await detailPanel.getByText("3 error logs, at or above 1", { exact: true }).waitFor();
   await detailPanel.getByText("Signals kept only some of this minute’s error groups.", { exact: true }).waitFor();
   await detailPanel.getByText("Recovery is recorded after enough successful observations in the affected scope.", { exact: true }).waitFor();
+  await detailPanel.getByText("Start work keeps at most 3 incidents’ work open at once. Work can be started from this incident’s thread.", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Open mailer", exact: true }).click();
   await detailPanel.getByText("1 error log, at or above 1", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByText("Work did not start", { exact: true }).count(), 0, "an incident that started work, or never would, says nothing");
   assert.equal(await detailPanel.getByText("Error groups", { exact: true }).count(), 0, "no groups, no group list");
 
   await page.getByRole("button", { name: "Open queue: GET /jobs", exact: true }).click();

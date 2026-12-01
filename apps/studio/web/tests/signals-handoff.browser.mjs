@@ -8,7 +8,7 @@ const server = await createServer({ root: fileURLToPath(new URL('..', import.met
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
-const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
+const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, repository: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
 const other = { id: 'user-2', name: 'Other', at: '2026-11-22T00:00:00Z' };
 
 // The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
@@ -100,6 +100,23 @@ try {
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
+
+  // Start work changes code, so without a repository in Source it says what to select and links
+  // to this project's Source settings. Turning it off stays available.
+  const unlinked = await open({ ...on, repository: false });
+  const select = unlinked.section.getByRole('link', { name: 'Select a repository in Source', exact: true });
+  await select.waitFor();
+  assert.equal(await select.getAttribute('href'), '#settings/projects/project-1/source');
+  assert.equal(await unlinked.section.getByRole('button', { name: 'Turn Start work on', exact: true }).isDisabled(), true);
+  await capture(unlinked, 'start-work-without-repository');
+  await select.click();
+  await unlinked.page.waitForURL(/#settings\/projects\/project-1\/source$/);
+  assert.deepEqual(unlinked.errors, []);
+  await unlinked.page.close();
+  const removed = await open({ ...on, repository: false, startWork: true });
+  await removed.section.getByRole('link', { name: 'Select a repository in Source', exact: true }).waitFor();
+  assert.equal(await removed.section.getByRole('button', { name: 'Turn Start work off', exact: true }).isDisabled(), false);
+  await removed.page.close();
 
   const another = await open({ ...on, canManage: false, canStartWork: false }, false);
   await another.section.getByText(/You need permission to manage this project’s access to change this setting\./).waitFor();

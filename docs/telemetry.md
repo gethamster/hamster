@@ -109,7 +109,9 @@ work unless **Start work** is on.
 **Start work** is off by default. The member who turned the hand-off on turns it
 on or off on the same card, since work starts as them. Turning the
 hand-off off and on again, or another member taking it over, leaves it off. An
-operator's hand-off has no Start work. With it on, an incident starts work on its issue's thread when Chief's
+operator's hand-off has no Start work. Start work changes code, so it turns on only while the
+project has a repository selected in Source, the selection a delivery sandbox binds to; the card
+links to Source until one is. With it on, an incident starts work on its issue's thread when Chief's
 analysis recommends work, Signals still has the incident open, and the thread has
 no work yet: a thread holds one piece of work. The start uses the steps Chief's
 delegation uses: a scope drafted from the incident, accepted as the hand-off
@@ -130,10 +132,13 @@ failing instances yet, and the incident joins the merged thread instead. That
 hold lasts 24 hours from the merge; after it, the incident opens the next thread
 and the hand-off member is told. Without Start work, every incident of an issue
 joins its newest thread, merged or not. The member is also told when a start is refused
-because they lack edit or approve, or when it cannot start within 2 hours of the
-incident arriving; the incident keeps its thread without work. Studio tells them
+because they lack edit or approve, because the project already has three incidents' work
+open, because no repository is selected in Source any more, or when it cannot start within
+2 hours of the incident arriving; the incident keeps its thread without work. Studio tells them
 through their agent connections' webhooks in the project's organization
-(`setup.updated`, step `signalsHandoff`).
+(`setup.updated`, step `signalsHandoff`), and the incident's Activity shows the reason once,
+with its next step, to everyone who can read the incident. Removing the repository later does
+not turn Start work off or touch work already started.
 
 The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
