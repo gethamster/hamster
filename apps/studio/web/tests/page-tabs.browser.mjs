@@ -17,7 +17,7 @@ let reader = false;
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: !reader,
   organizations: [{ id: 'org', name: 'System', canManageOrganization: !reader }],
-  projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true }],
+  projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true, telemetryConfigured: true }],
 }));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
@@ -53,7 +53,8 @@ const cases = [
 let current;
 let navigation = 0;
 try {
-  for (const width of [1440, 390]) for (const dark of [false, true]) for (const item of cases) {
+  for (const width of [1440, 600, 390]) for (const dark of [false, true]) for (const item of cases) {
+    if (width === 600 && item.title !== 'Signals') continue;
     current = { ...item, width, dark };
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}${item.hash}`);
@@ -78,7 +79,7 @@ try {
         stripWidth: list.clientWidth, scrollWidth: list.scrollWidth,
       };
     });
-    if (geometry.headerWidth > 512) {
+    if (geometry.panelHeader ? geometry.headerWidth > 512 : width === 1440) {
       const gap = geometry.stripLeft - geometry.titleRight;
       assert.ok(gap >= 24, `${item.title}: title and tabs have the shared doubled gap`);
       if (geometry.panelHeader) assert.ok(gap <= 25, `${item.title}: the title leaves room for tabs`);
@@ -90,6 +91,13 @@ try {
         assert.equal(geometry.stripWidth, geometry.headerWidth, `${item.title}: tabs span the header`);
         assert.equal(geometry.scrollWidth, geometry.stripWidth, `${item.title}: no tabs are clipped`);
       }
+    }
+    if (item.title === 'Signals' && width !== 1440) {
+      await list.locator('[aria-selected="true"]').focus();
+      await page.keyboard.press('Shift+Tab');
+      const action = page.getByRole('button', { name: 'Suggested Threads' });
+      assert.ok(await action.evaluate(button => document.activeElement === button),
+        'the action precedes the tabs in the stacked header’s focus order');
     }
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
