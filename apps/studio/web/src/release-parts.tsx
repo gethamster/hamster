@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { CircleAlert, TriangleAlert } from 'lucide-react';
 import { cn } from 'cn';
 import { Alert } from './components/ui/alert';
 import { StatusPill } from './components/StatusPill';
@@ -7,10 +8,16 @@ import type { ReleaseChange } from './release-changes';
 
 /** A notice on the Releases page: a failure (`alert`) or a state the reader should know (`status`), with an optional
  * step at its end. */
-export function ReleaseNotice({ children, action, role = 'alert', tone }: { children: ReactNode; action?: ReactNode; role?: 'alert' | 'status'; tone?: 'destructive' | 'default' }) {
-  return <Alert role={role} variant={tone ?? (role === 'alert' ? 'destructive' : 'default')}
-    className="flex flex-wrap items-center justify-between gap-3 bg-surface-panel px-3 py-2">
-    <span className="min-w-0 wrap-anywhere">{children}</span>{action}
+export function ReleaseNotice({ children, action, role = 'alert', tone }: { children: ReactNode; action?: ReactNode; role?: 'alert' | 'status'; tone?: 'destructive' | 'warning' | 'default' }) {
+  const resolvedTone = tone ?? (role === 'alert' ? 'destructive' : 'default');
+  const Icon = resolvedTone === 'destructive' ? CircleAlert : resolvedTone === 'warning' ? TriangleAlert : null;
+  return <Alert role={role} variant={resolvedTone}
+    className="flex flex-wrap items-start justify-between gap-3 px-3 py-2.5">
+    <div className="flex min-w-0 flex-1 items-start gap-2">
+      {Icon && <Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', resolvedTone === 'warning' && 'text-warning')} />}
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+    </div>
+    {action && <div className="shrink-0 text-foreground">{action}</div>}
   </Alert>;
 }
 

@@ -1,5 +1,4 @@
 import { post, request } from './api';
-import { PRODUCT_NAME } from './product-name.mjs';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 export type ModelRole = 'system' | 'discovery' | 'delivery' | 'decisions';
@@ -37,7 +36,7 @@ export async function loadModelSettings(signal?: AbortSignal) {
       || !('installationDefault' in settings)
       || (settings.installationDefault !== null && (typeof settings.installationDefault?.provider !== 'string'
         || typeof settings.installationDefault?.modelId !== 'string' || settings.installationDefault?.source !== 'installation'))) {
-    throw new Error(`Model settings are unavailable. Update the ${PRODUCT_NAME} server and reload.`);
+    throw new Error('Model settings are unavailable. Refresh the page, or ask an administrator to check the installation.');
   }
   return settings;
 }

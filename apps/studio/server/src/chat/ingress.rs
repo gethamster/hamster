@@ -213,14 +213,20 @@ async fn run_command(
     };
     let reply = match in_time(COMMAND_WAIT, run).await {
         Ok(done) => done.map_err(|error| {
-            crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+            tracing::error!(%org, %error, "chat command task stopped");
+            crate::error::AppError::Unavailable(
+                "The command could not finish. Try again in a moment.".into(),
+            )
         })??,
         // The provider shows an error after about three seconds. A command that reads as the
         // member (`pending`) can take longer: it answers now, and its answer replaces this.
         Err(running) => {
             let Some(later) = call.later else {
                 return Ok(Json(provider.private_reply(&running.await.map_err(|error| {
-                    crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+                    tracing::error!(%org, %error, "chat command task stopped");
+                    crate::error::AppError::Unavailable(
+                        "The command could not finish. Try again in a moment.".into(),
+                    )
                 })??))
                 .into_response());
             };
