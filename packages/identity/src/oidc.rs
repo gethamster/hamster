@@ -26,8 +26,10 @@ pub const RIDE_THROUGH: Duration = Duration::from_secs(120);
 /// The most introspection answers kept for [`RIDE_THROUGH`]; the oldest go first.
 const RIDE_THROUGH_ENTRIES: usize = 4096;
 
-/// Recent active introspection answers: when each token's digest was answered, and for whom.
-type Introspected = std::collections::HashMap<[u8; 32], (Instant, String)>;
+/// Recent introspection answers by token digest: when an active answer's question was
+/// asked and for whom (`Some`), or when the token was last refused (`None`), so an
+/// active answer to an older question cannot put a refused token back.
+type Introspected = std::collections::HashMap<[u8; 32], (Instant, Option<String>)>;
 
 /// OIDC access token whose value is never included in debug output.
 #[derive(Clone)]
@@ -363,15 +365,20 @@ impl Authority {
         let mut key = [0u8; 32];
         key.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref());
         let subject = verified.principal.subject().to_owned();
+        // Stamped before the question goes out: an answer that settles late is no fresher
+        // than its question, and never outruns a refusal given meanwhile.
+        let asked = Instant::now();
         match self.introspect(token, client_id, client_secret).await {
             Ok((true, Some(answered))) if answered == subject => {
-                self.remember_active(key, subject);
+                self.remember_active(key, subject, asked);
                 Ok(verified)
             }
             Ok(_) => {
-                self.forget_active(&key);
+                self.forget_active(key);
                 Err(Error::InvalidToken)
             }
+            // A ride-through is not a new answer: the pass keeps its time and is never
+            // extended.
             Err(Error::Unavailable) => match self.recently_active(&key, &subject) {
                 Some(age) => {
                     tracing::warn!(
@@ -383,7 +390,11 @@ impl Authority {
                 }
                 None => Err(Error::Unavailable),
             },
-            Err(error) => Err(error),
+            // A refusal or a failed answer (a 4xx, a 500) is an answer too: it clears the pass.
+            Err(error) => {
+                self.forget_active(key);
+                Err(error)
+            }
         }
     }
 
@@ -431,9 +442,14 @@ impl Authority {
         Ok((status.active, status.sub))
     }
 
-    fn remember_active(&self, key: [u8; 32], subject: String) {
+    /// Remembers an active answer to a question asked at `asked`, unless the token was
+    /// refused after that question went out or a newer pass is already kept.
+    fn remember_active(&self, key: [u8; 32], subject: String, asked: Instant) {
         let mut entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|_, (at, _)| at.elapsed() <= RIDE_THROUGH);
+        if entries.get(&key).is_some_and(|(at, _)| *at >= asked) {
+            return;
+        }
         if entries.len() >= RIDE_THROUGH_ENTRIES
             && let Some(oldest) = entries
                 .iter()
@@ -442,23 +458,25 @@ impl Authority {
         {
             entries.remove(&oldest);
         }
-        entries.insert(key, (Instant::now(), subject));
+        entries.insert(key, (asked, Some(subject)));
     }
 
-    fn forget_active(&self, key: &[u8; 32]) {
+    /// Forgets a token's pass, and records when, so an older question's late active
+    /// answer cannot bring it back.
+    fn forget_active(&self, key: [u8; 32]) {
         self.introspected
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+            .insert(key, (Instant::now(), None));
     }
 
-    /// How long ago the issuer said this token was active for `subject`, within
-    /// [`RIDE_THROUGH`].
+    /// How long ago the question was asked whose answer said this token was active for
+    /// `subject`, within [`RIDE_THROUGH`].
     fn recently_active(&self, key: &[u8; 32], subject: &str) -> Option<Duration> {
         let entries = self.introspected.lock().unwrap_or_else(|e| e.into_inner());
         let (at, answered) = entries.get(key)?;
         let age = at.elapsed();
-        (age <= RIDE_THROUGH && answered == subject).then_some(age)
+        (age <= RIDE_THROUGH && answered.as_deref() == Some(subject)).then_some(age)
     }
 
     fn client_auth(

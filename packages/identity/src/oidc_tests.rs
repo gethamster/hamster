@@ -629,7 +629,7 @@ async fn a_refusal_from_the_identity_service_is_never_ridden_out() {
 fn an_answer_stands_in_for_two_minutes_at_most() {
     assert_eq!(RIDE_THROUGH, Duration::from_secs(120));
     let authority = Authority::new("https://identity.example", None).unwrap();
-    authority.remember_active([1; 32], "agent".into());
+    authority.remember_active([1; 32], "agent".into(), Instant::now());
     assert!(authority.recently_active(&[1; 32], "agent").is_some());
     assert!(
         authority
@@ -640,7 +640,7 @@ fn an_answer_stands_in_for_two_minutes_at_most() {
         [2; 32],
         (
             Instant::now() - RIDE_THROUGH - Duration::from_secs(1),
-            "agent".into(),
+            Some("agent".into()),
         ),
     );
     assert!(authority.recently_active(&[2; 32], "agent").is_none());
@@ -662,12 +662,12 @@ async fn with_a_recent_pass_only_an_outage_rides_through() {
         (
             "500",
             ResponseTemplate::new(500),
-            After::Refuses { clears: false },
+            After::Refuses { clears: true },
         ),
         (
             "401 refusal",
             ResponseTemplate::new(401),
-            After::Refuses { clears: false },
+            After::Refuses { clears: true },
         ),
         (
             "inactive",
@@ -737,4 +737,54 @@ async fn with_a_recent_pass_only_an_outage_rides_through() {
             }
         }
     }
+}
+
+/// A ride-through never extends the pass: the 120 seconds run from the last real answer.
+/// Re-arming the pass when it stands in makes the second outage call pass.
+#[tokio::test]
+async fn a_ride_through_never_extends_the_pass() {
+    let (server, authority, key, claims) = setup().await;
+    let access = token(&key, &claims);
+    let digest = {
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(
+            ring::digest::digest(&ring::digest::SHA256, access.as_bytes()).as_ref(),
+        );
+        digest
+    };
+    Mock::given(method("POST"))
+        .and(path("/introspect"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    authority.introspected.lock().unwrap().insert(
+        digest,
+        (
+            Instant::now() - RIDE_THROUGH + Duration::from_millis(500),
+            Some("agent-123".into()),
+        ),
+    );
+    let verify = || authority.verify_active(&access, "system", 60, "client", "synthetic");
+    assert!(
+        verify().await.is_ok(),
+        "rides through on a pass from just under 120 s ago"
+    );
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(
+        matches!(verify().await, Err(Error::Unavailable)),
+        "the 120 seconds end at the last real answer"
+    );
+}
+
+/// An active answer to a question asked before a refusal never brings the pass back.
+#[test]
+fn a_late_active_answer_does_not_outrun_a_refusal() {
+    let authority = Authority::new("https://identity.example", None).unwrap();
+    let asked = Instant::now();
+    authority.forget_active([3; 32]);
+    authority.remember_active([3; 32], "agent".into(), asked);
+    assert!(authority.recently_active(&[3; 32], "agent").is_none());
+    // A question asked after the refusal does count.
+    authority.remember_active([3; 32], "agent".into(), Instant::now());
+    assert!(authority.recently_active(&[3; 32], "agent").is_some());
 }

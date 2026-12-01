@@ -2249,35 +2249,49 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
         return Ok(false);
     };
     let subject: String = row.get("subject");
+    // Stamped before the question goes out: an answer that settles late is no fresher
+    // than its question, and never outruns a refusal given meanwhile.
+    let asked = std::time::Instant::now();
     let checked = provider_session_and_user_active(&z, &provider_session, &subject).await;
-    match settle_session_check(id, user, &subject, checked)? {
-        SessionCheck::Passed => {}
-        SessionCheck::RodeThrough => return Ok(true),
-        SessionCheck::Refused => {
-            // The 30-second shortcut above must not keep a refused session either.
-            sqlx::query("UPDATE browser_sessions SET provider_verified_at=NULL WHERE id=$1")
-                .bind(id)
-                .execute(&s.pool)
-                .await?;
-            return Ok(false);
-        }
-    }
-    sqlx::query("UPDATE browser_sessions SET provider_verified_at=now() WHERE id=$1")
+    apply_session_check(&s.pool, id, user, &subject, asked, checked).await
+}
+
+/// Settles a session check and records it on the session: a real pass moves the
+/// 30-second shortcut (`provider_verified_at`) to now; a refusal clears it, so the
+/// shortcut cannot keep a refused session either; a ride-through changes nothing.
+pub(super) async fn apply_session_check(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    user: Uuid,
+    subject: &str,
+    asked: std::time::Instant,
+    checked: Result<bool, Failed>,
+) -> AppResult<bool> {
+    let settled = settle_session_check(id, user, subject, asked, checked);
+    let verified_at = match settled {
+        Ok(SessionCheck::RodeThrough) => return Ok(true),
+        Ok(SessionCheck::Passed) => Some(chrono::Utc::now()),
+        Ok(SessionCheck::Refused) | Err(_) => None,
+    };
+    sqlx::query("UPDATE browser_sessions SET provider_verified_at=$2 WHERE id=$1")
         .bind(id)
-        .execute(&s.pool)
+        .bind(verified_at)
+        .execute(pool)
         .await?;
-    Ok(true)
+    settled.map(|settled| settled == SessionCheck::Passed)
 }
 /// How long a passed provider check stands in while the identity service gives no answer:
 /// the same bound as service tokens (`system_identity::oidc::RIDE_THROUGH`, decision
 /// 37008aac). It runs from the last real pass; a stand-in never extends it.
 const SESSION_RIDE_THROUGH: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The last real pass of each browser session's provider check, with the subject it
-/// passed for. Kept only in this process's memory, never stored or shared.
-static SESSION_PASSES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<Uuid, (std::time::Instant, String)>>,
-> = std::sync::LazyLock::new(Default::default);
+/// Each browser session's last real pass of its provider check: when its question was
+/// asked and the subject it passed for (`Some`), or when it was last refused (`None`), so
+/// a pass answering an older question cannot put a refused session back. Kept only in
+/// this process's memory, never stored or shared.
+type SessionPasses = std::collections::HashMap<Uuid, (std::time::Instant, Option<String>)>;
+static SESSION_PASSES: std::sync::LazyLock<std::sync::Mutex<SessionPasses>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SessionCheck {
@@ -2286,31 +2300,45 @@ pub(super) enum SessionCheck {
     Refused,
 }
 
-/// What a session check's outcome means. A pass is remembered; any answer that is not a
-/// pass forgets it at once; no answer is ridden out only on a pass of the same session
-/// and subject within [`SESSION_RIDE_THROUGH`], and each such use is logged by id.
+/// What a session check asked at `asked` means. A pass is remembered from when it was
+/// asked, unless the session was refused after that; any answer that is not a pass
+/// forgets it at once; no answer is ridden out only on a pass of the same session and
+/// subject within [`SESSION_RIDE_THROUGH`], never extending it, and each such use is
+/// logged by id.
 pub(super) fn settle_session_check(
     session: Uuid,
     user: Uuid,
     subject: &str,
+    asked: std::time::Instant,
     checked: Result<bool, Failed>,
 ) -> AppResult<SessionCheck> {
     let mut passes = SESSION_PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    let refused = |passes: &mut SessionPasses| {
+        passes.insert(session, (std::time::Instant::now(), None));
+    };
     match checked {
         Ok(true) => {
             passes.retain(|_, (at, _)| at.elapsed() <= SESSION_RIDE_THROUGH);
-            passes.insert(session, (std::time::Instant::now(), subject.to_owned()));
-            Ok(SessionCheck::Passed)
+            match passes.get(&session) {
+                // Refused after this question went out: the refusal is the newer answer.
+                Some((at, None)) if *at >= asked => Ok(SessionCheck::Refused),
+                // A newer pass is already kept.
+                Some((at, Some(_))) if *at >= asked => Ok(SessionCheck::Passed),
+                _ => {
+                    passes.insert(session, (asked, Some(subject.to_owned())));
+                    Ok(SessionCheck::Passed)
+                }
+            }
         }
         Ok(false) => {
-            passes.remove(&session);
+            refused(&mut passes);
             Ok(SessionCheck::Refused)
         }
         Err(failed) if failed.unanswered => {
             let recent = passes
                 .get(&session)
                 .filter(|(at, passed_for)| {
-                    at.elapsed() <= SESSION_RIDE_THROUGH && passed_for == subject
+                    at.elapsed() <= SESSION_RIDE_THROUGH && passed_for.as_deref() == Some(subject)
                 })
                 .map(|(at, _)| at.elapsed());
             let Some(age) = recent else {
@@ -2325,7 +2353,7 @@ pub(super) fn settle_session_check(
             Ok(SessionCheck::RodeThrough)
         }
         Err(failed) => {
-            passes.remove(&session);
+            refused(&mut passes);
             Err(failed.error)
         }
     }
@@ -2336,7 +2364,7 @@ pub(super) fn remember_session_pass_at(session: Uuid, subject: &str, at: std::ti
     SESSION_PASSES
         .lock()
         .unwrap()
-        .insert(session, (at, subject.to_owned()));
+        .insert(session, (at, Some(subject.to_owned())));
 }
 
 /// Whether the provider session is live for `subject` and the user active, as `active`

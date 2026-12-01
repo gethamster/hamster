@@ -476,6 +476,15 @@ async fn a_session_check_tells_an_unanswered_identity_service_from_an_answer() -
         .route(
             "/v2/users/subject",
             axum::routing::get(|| async { Json(json!({"user":{"state":"USER_STATE_ACTIVE"}})) }),
+        )
+        // A restarting service's front page, and an answer too large to read.
+        .route(
+            "/v2/sessions/html-session",
+            axum::routing::get(|| async { (StatusCode::OK, "<html>Restarting</html>") }),
+        )
+        .route(
+            "/v2/sessions/huge-session",
+            axum::routing::get(|| async { (StatusCode::OK, "x".repeat(600 * 1024)) }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut credential = tempfile::NamedTempFile::new()?;
@@ -518,6 +527,13 @@ async fn a_session_check_tells_an_unanswered_identity_service_from_an_answer() -
         matches!(check().await, Ok(false)),
         "a missing session is an answer"
     );
+    // A 200 Studio cannot read is no answer, never a pass.
+    for unreadable in ["html-session", "huge-session"] {
+        let failed = identity::provider_session_and_user_active(&z, unreadable, "subject")
+            .await
+            .expect_err(unreadable);
+        assert!(failed.unanswered, "{unreadable} must be no answer");
+    }
     // Nothing listens: no answer.
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await?
@@ -549,7 +565,14 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
     let user = Uuid::new_v4();
     let pass = |session: Uuid| {
         assert_eq!(
-            settle_session_check(session, user, "subject", Ok(true)).unwrap(),
+            settle_session_check(
+                session,
+                user,
+                "subject",
+                std::time::Instant::now(),
+                Ok(true)
+            )
+            .unwrap(),
             SessionCheck::Passed
         );
     };
@@ -565,7 +588,8 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
     ] {
         let session = Uuid::new_v4();
         pass(session);
-        let settled = settle_session_check(session, user, "subject", checked);
+        let settled =
+            settle_session_check(session, user, "subject", std::time::Instant::now(), checked);
         assert!(
             !matches!(
                 settled,
@@ -574,7 +598,14 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
             "{case} must refuse"
         );
         assert!(
-            settle_session_check(session, user, "subject", Err(unanswered())).is_err(),
+            settle_session_check(
+                session,
+                user,
+                "subject",
+                std::time::Instant::now(),
+                Err(unanswered())
+            )
+            .is_err(),
             "{case}: then an outage"
         );
     }
@@ -582,15 +613,36 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
     let session = Uuid::new_v4();
     pass(session);
     assert_eq!(
-        settle_session_check(session, user, "subject", Err(unanswered())).unwrap(),
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .unwrap(),
         SessionCheck::RodeThrough
     );
     assert!(
-        settle_session_check(session, user, "another-subject", Err(unanswered())).is_err(),
+        settle_session_check(
+            session,
+            user,
+            "another-subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
         "wrong subject"
     );
     assert!(
-        settle_session_check(Uuid::new_v4(), user, "subject", Err(unanswered())).is_err(),
+        settle_session_check(
+            Uuid::new_v4(),
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
         "another session"
     );
     // The window runs from the last real pass and ends at 120 seconds.
@@ -601,7 +653,14 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
         std::time::Instant::now() - std::time::Duration::from_secs(119),
     );
     assert_eq!(
-        settle_session_check(old, user, "subject", Err(unanswered())).unwrap(),
+        settle_session_check(
+            old,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .unwrap(),
         SessionCheck::RodeThrough
     );
     identity::remember_session_pass_at(
@@ -610,7 +669,125 @@ fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
         std::time::Instant::now() - std::time::Duration::from_secs(121),
     );
     assert!(
-        settle_session_check(old, user, "subject", Err(unanswered())).is_err(),
+        settle_session_check(
+            old,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered())
+        )
+        .is_err(),
         "past 120 seconds"
     );
+}
+
+/// A ride-through never extends the pass: the 120 seconds run from the last real pass.
+/// Re-arming the pass when it stands in makes the second unanswered check pass.
+#[tokio::test]
+async fn a_session_ride_through_never_extends_the_pass() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let unanswered = || Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    let (session, user) = (Uuid::new_v4(), Uuid::new_v4());
+    identity::remember_session_pass_at(
+        session,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(120)
+            + std::time::Duration::from_millis(500),
+    );
+    let check = || {
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered()),
+        )
+    };
+    assert_eq!(check().unwrap(), SessionCheck::RodeThrough);
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert!(
+        check().is_err(),
+        "the 120 seconds end at the last real pass"
+    );
+}
+
+/// A pass answering a question asked before a refusal never brings the session back.
+#[test]
+fn a_late_session_pass_does_not_outrun_a_refusal() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let (session, user) = (Uuid::new_v4(), Uuid::new_v4());
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Ok(false)
+        )
+        .unwrap(),
+        SessionCheck::Refused
+    );
+    assert_eq!(
+        settle_session_check(session, user, "subject", asked, Ok(true)).unwrap(),
+        SessionCheck::Refused,
+        "the refusal is the newer answer"
+    );
+    let unanswered = Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    assert!(
+        settle_session_check(
+            session,
+            user,
+            "subject",
+            std::time::Instant::now(),
+            Err(unanswered)
+        )
+        .is_err()
+    );
+}
+
+/// A refusal also clears the 30-second shortcut on the session, so `active` cannot keep a
+/// refused session through it; a pass sets it and a ride-through leaves it alone.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_a_refused_session_check_clears_the_shortcut() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("identity_ride_through", |pool| async move {
+        use identity::{Failed, apply_session_check};
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Ride-through test')").bind(user).execute(&pool).await?;
+        let shortcut = |session: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT provider_verified_at FROM browser_sessions WHERE id=$1")
+                    .bind(session).fetch_one(&pool).await
+            }
+        };
+        for (case, checked, kept) in [
+            ("refused", Ok(false), false),
+            ("500", Err(Failed { error: AppError::Unavailable("identity 500".into()), unanswered: false }), false),
+        ] {
+            let session = Uuid::new_v4();
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,provider_verified_at) VALUES($1,$2,$3,'csrf','oidc',now()+interval '1 hour',now())")
+                .bind(session).bind(user).bind(session.to_string()).execute(&pool).await?;
+            let active = apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), checked).await;
+            assert!(!matches!(active, Ok(true)), "{case} must refuse");
+            assert_eq!(shortcut(session).await?.is_some(), kept, "{case}: the shortcut is cleared");
+        }
+        // A pass sets the shortcut; a ride-through then leaves it as it was.
+        let session = Uuid::new_v4();
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'csrf','oidc',now()+interval '1 hour')")
+            .bind(session).bind(user).bind(session.to_string()).execute(&pool).await?;
+        assert!(apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), Ok(true)).await?);
+        let passed = shortcut(session).await?.expect("a pass sets the shortcut");
+        let unanswered = Failed { error: AppError::Unavailable("no answer".into()), unanswered: true };
+        assert!(apply_session_check(&pool, session, user, "subject", std::time::Instant::now(), Err(unanswered)).await?);
+        assert_eq!(shortcut(session).await?, Some(passed), "a ride-through does not move it");
+        Ok(())
+    }).await
 }
