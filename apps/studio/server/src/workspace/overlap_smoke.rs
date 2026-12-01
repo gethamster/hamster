@@ -247,6 +247,8 @@ const MEDIA: &str =
     "Media on threads, changes and releases: images and short videos attach to threads";
 const MEDIA_FOLLOW_UP: &str =
     "Media fix: images and short videos on threads, changes and releases keep their orientation";
+const NOTICES: &str = "Overlapping work is caught before anyone codes: one check when a thread opens or a session joins";
+const NOTICES_FOLLOW_UP: &str = "Overlapping work is caught before anyone codes: the overlap check when a thread opens or a session joins stops saying Done on rejoin";
 const DUPLICATE: &str = "Slack decision cards show the decision's thread title and link to the decision in thread context";
 
 async fn follow_ups(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -453,6 +455,47 @@ async fn follow_ups(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .any(|o| o["threadId"] == json!(git)),
         "{again}"
     );
+
+    // A declared follow-up is not an overlap, in either direction: the child of a thread that is
+    // still active alerts nobody and is not even listed, and neither is its parent.
+    let mut tx = pool.begin().await?;
+    let parent = thread(&state, &mut tx, (org, project, max), NOTICES, false).await?;
+    let child = thread(
+        &state,
+        &mut tx,
+        (org, project, jeremiah),
+        NOTICES_FOLLOW_UP,
+        false,
+    )
+    .await?;
+    sqlx::query("UPDATE workspace_threads SET follows_from=$2 WHERE id=$1")
+        .bind(child)
+        .bind(parent)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for (actor, on, key, branch) in [
+        (max, parent, "max-notices", "maxtuzz/overlap-notices"),
+        (
+            jeremiah,
+            child,
+            "jeremiah-notices",
+            "jeremiah/overlap-notices",
+        ),
+        (max, parent, "max-notices-again", "maxtuzz/overlap-notices"),
+    ] {
+        let joined = join(actor, on, key, branch, NOTICES_FOLLOW_UP).await?;
+        let listed = |kind: &str| {
+            joined["overlap"][kind]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["threadId"] == json!(parent) || o["threadId"] == json!(child))
+        };
+        assert!(!listed("overlaps") && !listed("related"), "{joined}");
+        assert!(overlap_entries(&pool, parent).await?.is_empty());
+        assert!(overlap_entries(&pool, child).await?.is_empty());
+    }
 
     // Two active threads on one idea still alert both owners, once per pair.
     join(
