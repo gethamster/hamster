@@ -714,13 +714,9 @@ async fn native_telemetry_scope(
         return Err(AppError::Forbidden);
     }
     if let Some(grant_id) = claims.external_grant_id {
-        let grant = crate::agent_access::conversation_grant(
-            state,
-            grant_id,
-            claims.organization_id,
-            id,
-        )
-        .await?;
+        let grant =
+            crate::agent_access::conversation_grant(state, grant_id, claims.organization_id, id)
+                .await?;
         if grant.actor_id != claims.actor_id || grant.org_id != claims.organization_id {
             return Err(AppError::Forbidden);
         }

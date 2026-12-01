@@ -794,7 +794,9 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             format!(
                 "Let's set up your updates {notify} I can create a Claude routine named \"{routine}\" (each update opens as its own run of that routine, not in this chat, and you copy one token), or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
             ),
-            vec![json!({"id": "claude-routine", "label": "A Claude routine", "steps": receiver_offer["onYes"]})],
+            vec![
+                json!({"id": "claude-routine", "label": "A Claude routine", "steps": receiver_offer["onYes"]}),
+            ],
         ),
         "codex" => (
             format!(
@@ -803,7 +805,9 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             format!(
                 "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL here. Which one should we set up? {skip}"
             ),
-            vec![json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]})],
+            vec![
+                json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
+            ],
         ),
         "grok" => (
             format!(
@@ -812,7 +816,9 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             format!(
                 "Let's set up your updates {notify} This chat cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or if you use grok.com Automations, create one with a webhook trigger once you paste its endpoint and signing secret. Which one should we set up? {skip}"
             ),
-            vec![json!({"id": "grok-automation", "label": "A Grok automation", "steps": receiver_offer["onYes"]})],
+            vec![
+                json!({"id": "grok-automation", "label": "A Grok automation", "steps": receiver_offer["onYes"]}),
+            ],
         ),
         _ => (
             format!(
@@ -1277,10 +1283,16 @@ mod receiver_tests {
     fn updates_how_to_ask_and_ontology_are_directive() {
         assert!(HOW_TO_ASK.starts_with("Start setting up updates directly once"));
         assert!(HOW_TO_ASK.contains("never frame this as an open decision"));
-        assert!(HOW_TO_ASK.contains("do not ask for confirmation before starting when one destination applies"));
+        assert!(
+            HOW_TO_ASK.contains(
+                "do not ask for confirmation before starting when one destination applies"
+            )
+        );
         assert!(HOW_TO_ASK.contains("Choose whether you want..."));
         assert!(HOW_TO_ASK.contains("Where should updates reach you?"));
-        assert!(HOW_TO_ASK.contains("When one destination applies, start its setup steps right away"));
+        assert!(
+            HOW_TO_ASK.contains("When one destination applies, start its setup steps right away")
+        );
         assert!(HOW_TO_ASK.contains("when multiple apply, still lead with setting up updates"));
         assert!(!HOW_TO_ASK.contains("Studio") && !HOW_TO_ASK.contains("Supabuild"));
 
@@ -1345,7 +1357,9 @@ mod receiver_tests {
             );
         }
         assert!(!HOW_TO_ASK.to_ascii_lowercase().contains("orca"));
-        assert!(HOW_TO_ASK.contains("handle only this updates setup step in your message and wait"));
+        assert!(
+            HOW_TO_ASK.contains("handle only this updates setup step in your message and wait")
+        );
         assert!(!updates::AFTER_SETUP.to_ascii_lowercase().contains("orca"));
         assert!(
             !crate::system_mcp::tools::INDEX

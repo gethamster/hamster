@@ -248,8 +248,13 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
-        .layer(axum::middleware::from_fn(studio_core::onboarding::middleware))
-        .layer(axum::middleware::from_fn_with_state(counters, release_health::observe))
+        .layer(axum::middleware::from_fn(
+            studio_core::onboarding::middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            counters,
+            release_health::observe,
+        ))
         .with_state(state)
 }
 

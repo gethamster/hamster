@@ -1369,12 +1369,18 @@ mod tests {
             ),
             "{next}"
         );
-        assert!(next.contains("say skip to leave code unconnected for now"), "{next}");
+        assert!(
+            next.contains("say skip to leave code unconnected for now"),
+            "{next}"
+        );
         assert!(
             next.contains("If the person already named another Git host (such as GitLab, Bitbucket, or Gitea), do not start GitHub authorization"),
             "{next}"
         );
-        assert!(!next.contains("Studio") && !next.contains("Supabuild"), "{next}");
+        assert!(
+            !next.contains("Studio") && !next.contains("Supabuild"),
+            "{next}"
+        );
 
         // Waiting device code must NOT instruct starting a new authorization right away.
         let mut waiting = micro_admin.clone();
