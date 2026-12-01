@@ -191,6 +191,9 @@ struct Owner {
     promotions: HashMap<String, promotion_transfer::Pending>,
     /// Targets a copy failed in, noted by the transfer tasks themselves.
     failed_copies: promotion_transfer::FailedCopies,
+    /// Since when each move target, by identity, has waited for a node
+    /// (`Owner::bound_capacity_wait`).
+    capacity_waits: HashMap<String, Instant>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -490,6 +493,7 @@ impl Owner {
             )?),
             store,
             failed_copies,
+            capacity_waits: HashMap::new(),
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
