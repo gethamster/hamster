@@ -1741,19 +1741,36 @@
       "who": "Priya",
       "screens": [
         {
-          "wireframe": {
-            "page": "Releases",
-            "by": "change review",
+          "web": "change-review",
+          "data": {
+            "id": "submission:7",
+            "provider": "our_git",
             "title": "Add a badge route",
-            "elements": [
-              "No evidence. This change crosses a runtime boundary (…), so it needs real observed output from a live check; it has none.",
-              "View evidence",
-              "Approve and merge"
-            ],
-            "actions": [
-              "View evidence",
-              "Approve and merge"
-            ]
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/badge-route",
+            "baseBranch": "main",
+            "headSha": "5d7f9b1c3e5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": true,
+            "canReject": true,
+            "checks": [],
+            "state": "pending",
+            "evidenceCheck": {
+              "state": "missing",
+              "label": "No evidence",
+              "needs": [
+                "runtime"
+              ],
+              "required": 1,
+              "attached": 0,
+              "runtime": "src/routes/badges.rs",
+              "howToAdd": "Attach a screenshot or recording of a live check's output, such as a log line or API response."
+            }
           }
         }
       ],
