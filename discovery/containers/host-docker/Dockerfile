@@ -38,17 +38,17 @@ FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgcc-s1 curl python3 util-linux \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=native_package / /opt/system-agent
+# The credential-free snapshot must be readable by the scoped host-state owner.
+# Keep archive/file identities intact; runtime writes belong outside this tree.
+# Run chmod right after copying native_package so helper/script/commit edits reuse it.
+RUN find /opt/system-agent -type d -exec chmod 0555 {} +
 COPY --from=helper_build /out/system /usr/local/bin/system
 COPY apps/agent/scripts/native_package.py /usr/local/lib/system/native_package.py
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
-COPY discovery/containers/host-docker/entrypoint.sh /usr/local/bin/system-discovery
-RUN chmod 755 /usr/local/bin/system-discovery
+COPY --chmod=755 discovery/containers/host-docker/entrypoint.sh /usr/local/bin/system-discovery
 ARG NATIVE_PACKAGE_MANIFEST_SHA256
 ARG SYSTEM_SOURCE_COMMIT
-RUN /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT"
-# The credential-free snapshot must be readable by the scoped host-state owner.
-# Keep archive/file identities intact; runtime writes belong outside this tree.
-RUN find /opt/system-agent -type d -exec chmod 0555 {} +
-RUN PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT"
+RUN /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT" \
+    && PYTHONDONTWRITEBYTECODE=1 setpriv --reuid=65534 --regid=65534 --clear-groups /usr/local/bin/system runtime verify-native --package /opt/system-agent --manifest-sha256 "$NATIVE_PACKAGE_MANIFEST_SHA256" --source-commit "$SYSTEM_SOURCE_COMMIT"
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-discovery"]

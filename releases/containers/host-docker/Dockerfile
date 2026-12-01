@@ -15,8 +15,7 @@ COPY --from=registry /bin/registry /usr/local/bin/registry
 COPY --from=docker_cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker_cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
-COPY releases/containers/host-docker/entrypoint.sh /usr/local/bin/system-releases
-RUN chmod 755 /usr/local/bin/system-releases
+COPY --chmod=755 releases/containers/host-docker/entrypoint.sh /usr/local/bin/system-releases
 COPY releases/containers/host-docker/registry.yml /etc/docker/registry/config.yml
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-releases"]
