@@ -287,7 +287,7 @@ class Eval:
 
     def share(self, file, caption: str, target: str, side: str | None = None, pair: str | None = None, poster: str | None = None) -> dict:
         """Put a capture on `target` (`thread:<id>`, `change:<id>`, or "" for none) as media; the
-        item plus `link`. `poster` names a video's poster or an HTML page's picture."""
+        item plus `link`. `poster` names a video's poster or the picture of a chart, table or prototype."""
         item = share_media(self.mcp, Path(file), caption, target, self.key(media_key(file)), side, pair, poster)
         log("media", item["id"], item.get("state", ""), item["link"])
         return item
@@ -314,7 +314,7 @@ def media_type(data: bytes) -> str:
             return kind
     if data.removeprefix(b"\xef\xbb\xbf").lstrip()[:14].lower().startswith((b"<!doctype html", b"<html")):
         return "text/html"
-    raise EvalError("not a PNG, JPEG, GIF, WebP, MP4 or WebM file, or an HTML page")
+    raise EvalError("not a PNG, JPEG, GIF, WebP, MP4 or WebM file, or an .html file")
 
 
 def media_key(file: Path) -> str:

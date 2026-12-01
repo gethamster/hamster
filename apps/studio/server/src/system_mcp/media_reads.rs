@@ -157,7 +157,9 @@ fn caption_line(item: &Value, number: usize, count: usize) -> String {
     }
     let what = match item["kind"].as_str() {
         Some("video") => "the poster of a video (it plays from its url)",
-        Some("html") => "the picture of an HTML page (open the page from its url)",
+        Some("html") => {
+            "a still picture of a live view, such as a chart, table or prototype (it runs from its url)"
+        }
         _ => "an image",
     };
     let by = item["by"].as_str().unwrap_or("someone");

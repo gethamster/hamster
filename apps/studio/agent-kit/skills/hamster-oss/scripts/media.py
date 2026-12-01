@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Describe a screenshot, recording or HTML page before it goes on a thread as media.
+"""Describe a screenshot, recording, or a chart, table or prototype (.html) before it goes on a thread as media.
 
 `media.py describe <file>` prints JSON with the file's media `type`, `size` and
 `sha256`, and the `query` to add to `create media?key=<key>&...&target=thread:<id>`.
@@ -7,7 +7,7 @@ It reads the type from the bytes, as the instance does, and exits 1 with one pla
 sentence for a file the instance would refuse (SVG, HEIC, QuickTime, an unknown type,
 or too large), so the agent does not spend a create call on it.
 
-`media.py picture <page.html> <picture.png>` takes the picture an HTML page needs for
+`media.py picture <chart.html> <picture.png>` takes the picture a chart, table or prototype needs for
 chat apps that cannot run it: a 1,000 px wide screenshot in light theme, made with a
 local headless Chrome or Chromium (`HAMSTER_OSS_CHROME` names one; otherwise the usual
 install places are tried). Upload the picture first, then the page with `poster=<its id>`.
@@ -29,8 +29,8 @@ MAX_IMAGE_BYTES = 10 << 20
 MAX_VIDEO_BYTES = 50 << 20
 MAX_HTML_BYTES = 2 << 20
 UNSUPPORTED = (
-    "This file is not an image, video or HTML page the instance can show. Send a PNG, "
-    "JPEG, WebP or GIF image, an MP4 or WebM video, or one HTML page."
+    "The instance cannot show this file. Send a PNG, JPEG, WebP or GIF image, an MP4 or "
+    "WebM video, or a chart, table or prototype as one .html file that starts with <!doctype html>."
 )
 QUICKTIME = (
     "QuickTime (.mov) recordings are refused. Convert it first, for example "
@@ -82,13 +82,13 @@ def describe(path):
     if media_type == "text/html":
         if len(data) > MAX_HTML_BYTES:
             raise Refused(
-                f"The page is {len(data) >> 20} MiB; an HTML page can be at most 2 MiB. "
+                f"The file is {len(data) >> 20} MiB; a chart, table or prototype can be at most 2 MiB. "
                 "Keep it to one page with inline styles, SVG and data."
             )
         try:
             data.decode("utf-8")
         except UnicodeDecodeError as error:
-            raise Refused("Save the HTML page as UTF-8 text.") from error
+            raise Refused("Save the .html file as UTF-8 text.") from error
     limit = {"video": MAX_VIDEO_BYTES, "image": MAX_IMAGE_BYTES, "text": MAX_HTML_BYTES}[media_type.split("/")[0]]
     if len(data) > limit:
         raise Refused(
@@ -134,7 +134,7 @@ def picture(page, out, height=800):
     """Screenshots `page` 1,000 px wide in light theme into `out` (PNG)."""
     page = Path(page).resolve()
     if describe(page)["type"] != "text/html":
-        raise Refused(f"{page} is not an HTML page.")
+        raise Refused(f"{page} is not an .html file that starts with <!doctype html>.")
     with tempfile.TemporaryDirectory() as profile:
         command = [
             chrome(), "--headless=new", "--disable-gpu", "--hide-scrollbars",
@@ -156,7 +156,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     describing = commands.add_parser("describe", help="type, size and sha256 of a file")
     describing.add_argument("file")
-    picturing = commands.add_parser("picture", help="a PNG picture of an HTML page")
+    picturing = commands.add_parser("picture", help="a PNG picture of a chart, table or prototype (.html)")
     picturing.add_argument("page")
     picturing.add_argument("out")
     picturing.add_argument("--height", type=int, default=800)

@@ -211,7 +211,7 @@ fn line(item: &Item, preview: bool) -> String {
     let kind = match item.kind {
         Kind::Image => "image",
         Kind::Video => "video",
-        Kind::Html => "HTML page",
+        Kind::Html => "chart, table or prototype (a live view)",
     };
     let shown = match (item.kind, preview) {
         (Kind::Image, true) => "its preview follows",

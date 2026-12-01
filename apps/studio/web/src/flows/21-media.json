@@ -1736,63 +1736,63 @@
     },
     {
       "id": "share-an-html-page",
-      "label": "HTML page",
-      "title": "The coding agent shares a chart as an HTML page, with its picture, on the idea's thread",
+      "label": "Share a chart",
+      "title": "The coding agent shares a chart, with its picture, on the idea's thread",
       "who": "Priya",
       "screens": [
         {
-          "missing": "No Studio screen for the upload itself: the agent sends the picture, then the page naming it as its poster. The next step shows the page on the timeline."
+          "missing": "No Studio screen for the upload itself: the agent sends the picture, then the chart naming it as its poster. The next step shows the chart on the timeline."
         }
       ],
       "given": "Priya's agent has before/after timings to show, joined to the idea's thread",
-      "when": "it writes one HTML page with the data inside, takes its picture with a local Chrome, uploads the picture on no target, then creates the page on the thread with the picture as its poster and uploads it",
-      "then": "the page is a ready media item of kind html on the thread, with the picture as its preview; a page over 2 MiB, a file that is not a page, or a page named as a poster is refused with one sentence",
-      "falsifier": "The page is stored as something else, the picture shows on the thread by itself, or an oversized or mislabelled file is stored"
+      "when": "it writes the chart as one .html file with the data inside, takes its picture with a local Chrome, uploads the picture on no target, then creates the chart on the thread with the picture as its poster and uploads it",
+      "then": "the chart is a ready media item of kind html on the thread, with the picture as its preview; one over 2 MiB, a file that is not .html, or a chart named as a poster is refused with one sentence",
+      "falsifier": "The chart is stored as something else, the picture shows on the thread by itself, or an oversized or mislabelled file is stored"
     },
     {
       "id": "an-html-page-runs-isolated",
-      "label": "Page runs isolated",
-      "title": "The page runs inline on the timeline, cut off from Studio, in light, dark and on a phone",
+      "label": "Chart runs isolated",
+      "title": "The chart runs inline on the timeline, cut off from Studio, in light, dark and on a phone",
       "who": "Lena",
       "screens": [
         {
-          "missing": "The page runs in a sandboxed frame; the recorded run shows the timeline in light, dark and at phone width."
+          "missing": "The chart runs in a sandboxed frame; the recorded run shows the timeline in light, dark and at phone width."
         }
       ],
-      "given": "Lena can read the thread where Priya's page is",
+      "given": "Lena can read the thread where Priya's chart is",
       "when": "she scrolls to it on the thread timeline, switches Studio to dark, and opens it on her phone",
-      "then": "the page runs in place, sized to its content, in Studio's theme, inside a Studio shell with its own opaque origin: it cannot reach Studio's cookies, storage or page, other windows, or any host but three library sites; it runs only while on screen, and if it moves its frame Studio removes it",
-      "falsifier": "The page reads Studio's cookies or page, reaches another host, navigates Studio, keeps running off screen, or ignores Studio's theme"
+      "then": "the chart runs in place, sized to its content, in Studio's theme, inside a Studio shell with its own opaque origin: it cannot reach Studio's cookies, storage or chart, other windows, or any host but three library sites; it runs only while on screen, and if it moves its frame Studio removes it",
+      "falsifier": "The chart reads Studio's cookies or chart, reaches another host, navigates Studio, keeps running off screen, or ignores Studio's theme"
     },
     {
       "id": "a-bot-reads-the-html-page",
-      "label": "Bot reads page",
-      "title": "A bot reading the thread gets the page's link and picture, and an agent reads its source as text",
+      "label": "Bot reads chart",
+      "title": "A bot reading the thread gets the chart's link and picture, and an agent reads its source as text",
       "who": "Marcus",
       "screens": [
         {
-          "missing": "MCP results, not a Studio page."
+          "missing": "MCP results, not a Studio chart."
         }
       ],
       "given": "Marcus's bot reads the thread through his own connection",
-      "when": "it reads the thread, then the page item",
-      "then": "the thread read lists the page with kind html, a member-scoped url that opens the shell (never the page bytes as a document) and a previewUrl for its picture; reading the item returns the page source as text",
-      "falsifier": "The url serves the page itself as a document, the picture is missing, or a member without access gets either"
+      "when": "it reads the thread, then the chart item",
+      "then": "the thread read lists the chart with kind html, a member-scoped url that opens the shell (never the chart bytes as a document) and a previewUrl for its picture; reading the item returns the chart's source as text",
+      "falsifier": "The url serves the chart itself as a document, the picture is missing, or a member without access gets either"
     },
     {
       "id": "slack-shows-the-pages-picture",
       "label": "Slack picture",
-      "title": "Slack and Teams show the page's picture and a link that opens it in full",
+      "title": "Slack and Teams show the chart's picture and a link that opens it in full",
       "who": "Lena",
       "screens": [
         {
-          "missing": "A Slack thread, not a Studio page."
+          "missing": "A Slack thread, not a Studio chart."
         }
       ],
       "given": "the thread is mirrored to a Slack conversation where images show inline",
-      "when": "the page is added to the thread",
-      "then": "the post shows the page's picture inline and a link that opens the page in Studio; without a picture it shows the caption and the link; the page itself is never sent as an image",
-      "falsifier": "Slack gets the HTML as an image block, or no way to open the page"
+      "when": "the chart is added to the thread",
+      "then": "the post shows the chart's picture inline and a link that opens the chart in Studio; without a picture it shows the caption and the link; the chart itself is never sent as an image",
+      "falsifier": "Slack gets the HTML as an image block, or no way to open the chart"
     }
   ],
   "observed": {
@@ -2874,11 +2874,11 @@
       },
       {
         "step": "share-an-html-page",
-        "title": "The picture goes up on no target, then the page names it as its poster; both are ready",
+        "title": "The picture goes up on no target, then the chart names it as its poster; both are ready",
         "who": "Priya",
-        "given": "A local cargo dev stack with a seeded thread, the callback-timings chart as one HTML page (inline CSS, data inside) and its 1,000 px picture taken with the kit's media.py picture",
-        "when": "the harness creates the picture with no target, uploads it, then creates the page with type=text/html, poster=<picture> and target=thread:<threadId> and uploads it; a Chart.js version loading from cdnjs goes up the same way",
-        "then": "both pages came back ready with kind html, mediaType text/html and posterId set; an inline data:text/html page was ready at once; a declared 3 MiB page was refused naming 2 MiB, a PNG declared as HTML was refused, and a page named as a poster was refused",
+        "given": "A local cargo dev stack with a seeded thread, the callback-timings chart as one .html file (inline CSS, data inside) and its 1,000 px picture taken with the kit's media.py picture",
+        "when": "the harness creates the picture with no target, uploads it, then creates the chart with type=text/html, poster=<picture> and target=thread:<threadId> and uploads it; a Chart.js version loading from cdnjs goes up the same way",
+        "then": "both charts came back ready with kind html, mediaType text/html and posterId set; an inline data:text/html table was ready at once; a declared 3 MiB .html file was refused naming 2 MiB, a PNG declared as HTML was refused, and a chart named as a poster was refused",
         "screens": [
           {
             "wireframe": {
@@ -2887,7 +2887,7 @@
               "title": "create media?…&type=text/html&poster=<pictureId>&target=thread:<threadId>",
               "elements": [
                 "media: { kind: html, mediaType: text/html, state: ready, posterId }",
-                "refused: over 2 MiB · image declared as HTML · page as poster"
+                "refused: over 2 MiB · image declared as HTML · chart as poster"
               ]
             }
           }
@@ -2903,11 +2903,11 @@
       },
       {
         "step": "an-html-page-runs-isolated",
-        "title": "The page runs on the timeline in light, dark and at phone width, sized to its content",
+        "title": "The chart runs on the timeline in light, dark and at phone width, sized to its content",
         "who": "Lena",
         "given": "The same stack and thread, signed in to Studio in a headless Chrome",
-        "when": "the thread page opens at 1440 px in light and dark, and at 390 px",
-        "then": "both pages ran in their frames, sized from their height messages (619 px and 399 px); the dark theme reached the page through data-theme; Chart.js loaded from cdnjs and drew; a page further down stayed paused until on screen. Screens: light thread media 7ea2df67-7aad-8c5d-bbc6-05f96a898193, dark thread media ce902136-dc61-8c84-b9af-eb44bf82aaf0, phone thread media 7735c893-93ff-8317-9808-7545d65121b4. The hostile-page containment is the browser test tests/html-media.browser.mjs",
+        "when": "the thread chart opens at 1440 px in light and dark, and at 390 px",
+        "then": "both charts ran in their frames, sized from their height messages (619 px and 399 px); the dark theme reached the chart through data-theme; Chart.js loaded from cdnjs and drew; another chart further down stayed paused until on screen. Screens: light thread media 7ea2df67-7aad-8c5d-bbc6-05f96a898193, dark thread media ce902136-dc61-8c84-b9af-eb44bf82aaf0, phone thread media 7735c893-93ff-8317-9808-7545d65121b4. The hostile-chart containment is the browser test tests/html-media.browser.mjs",
         "screens": [
           {
             "wireframe": {
@@ -2915,9 +2915,9 @@
               "by": "live-eval harness",
               "title": "Chief callback timings",
               "elements": [
-                "HTML page running inline, 619 px",
-                "Chart.js page from cdnjs, 399 px",
-                "third page paused until on screen"
+                "Callback timings chart running inline, 619 px",
+                "Chart.js chart from cdnjs, 399 px",
+                "third chart paused until on screen"
               ]
             }
           }
@@ -2933,21 +2933,21 @@
       },
       {
         "step": "a-bot-reads-the-html-page",
-        "title": "The thread read lists the page with member links; the link serves the shell; the item read returns the source",
+        "title": "The thread read lists the chart with member links; the link serves the shell; the item read returns the source",
         "who": "Marcus",
         "given": "The same stack and thread",
-        "when": "the harness reads the thread, fetches the page's url and previewUrl with no session, and reads media/<pageId>",
-        "then": "the page was listed with kind html, url and previewUrl; the url answered 200 text/html; charset=utf-8 with the page policy as Content-Security-Policy and a body that is Studio's shell holding the page in a sandboxed srcdoc frame; previewUrl answered a JPEG; the item read returned page.html equal to the uploaded file",
+        "when": "the harness reads the thread, fetches the chart's url and previewUrl with no session, and reads media/<chartId>",
+        "then": "the chart was listed with kind html, url and previewUrl; the url answered 200 text/html; charset=utf-8 with the isolation policy as Content-Security-Policy and a body that is Studio's shell holding the chart in a sandboxed srcdoc frame; previewUrl answered a JPEG; the item read returned chart.html equal to the uploaded file",
         "screens": [
           {
             "wireframe": {
               "page": "System MCP",
               "by": "live-eval harness",
-              "title": "read threads/<threadId> · read media/<pageId>",
+              "title": "read threads/<threadId> · read media/<chartId>",
               "elements": [
                 "media[]: { kind: html, url, previewUrl }",
                 "GET url → shell, CSP sandbox allow-scripts",
-                "page.html: the source"
+                "chart.html: the source"
               ]
             }
           }
@@ -2963,11 +2963,11 @@
       },
       {
         "step": "slack-shows-the-pages-picture",
-        "title": "The Slack post shows the page's picture and the link that opens it",
+        "title": "The Slack post shows the chart's picture and the link that opens it",
         "who": "Lena",
         "given": "The same stack; no Slack workspace is connected to it",
-        "when": "the post the Slack code makes for the thread's newest page is rendered from the live thread read: the picture from its member link, and the link line it adds",
-        "then": "the picture showed inline and the caption linked to the page in Studio; unit tests cover the same paths in the thread list and channel posts (a page never goes out as an image block). Screen: thread media fd07916b-f755-8607-aa81-c31d85e3006f",
+        "when": "the post the Slack code makes for the thread's newest chart is rendered from the live thread read: the picture from its member link, and the link line it adds",
+        "then": "the picture showed inline and the caption linked to the chart in Studio; unit tests cover the same paths in the thread list and channel posts (a chart never goes out as an image block). Screen: thread media fd07916b-f755-8607-aa81-c31d85e3006f",
         "screens": [
           {
             "wireframe": {
@@ -2975,8 +2975,8 @@
               "by": "live-eval harness",
               "title": "Hamster · Chief callback timings",
               "elements": [
-                "picture: the page's preview",
-                "[caption](<studio>/api/v1/media/<pageId>)"
+                "picture: the chart's preview",
+                "[caption](<studio>/api/v1/media/<chartId>)"
               ]
             }
           }

@@ -41,7 +41,7 @@ pub(crate) async fn create(state: &AppState, new: NewMedia) -> AppResult<Item> {
 pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) -> AppResult<Item> {
     let media_type = kind::MediaType::parse(&new.media_type).ok_or_else(|| {
         AppError::Invalid(
-            "Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or an HTML page (text/html)."
+            "Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or a chart, table or prototype as one .html file (text/html)."
                 .into(),
         )
     })?;
@@ -53,7 +53,7 @@ pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) ->
                     "A video can be at most 50 MiB. Send a shorter or smaller video."
                 }
                 kind::Kind::Html => {
-                    "An HTML page can be at most 2 MiB. Keep it to one page with inline styles and SVG."
+                    "A chart, table or prototype can be at most 2 MiB. Keep it to one .html file with inline styles and SVG."
                 }
             }
             .into(),
@@ -132,7 +132,7 @@ async fn check_poster(
 ) -> AppResult<()> {
     if media_type.kind() == kind::Kind::Image {
         return Err(AppError::Invalid(
-            "Only a video or an HTML page takes a poster (its picture).".into(),
+            "Only a video, or a chart, table or prototype sent as .html, takes a poster (its picture).".into(),
         ));
     }
     let found = item(state, poster).await.ok();

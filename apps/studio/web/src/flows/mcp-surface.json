@@ -12068,7 +12068,7 @@
             "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "The agent uploads the page's picture on no target, then creates the HTML page on the thread with that picture as its poster and uploads it; the page is a ready media item of kind html.",
+            "text": "The agent uploads the chart's picture on no target, then creates the chart on the thread with that picture as its poster and uploads it; the chart is a ready media item.",
             "id": "move-1",
             "references": [
               {
@@ -12088,7 +12088,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "studio",
-            "text": "Studio runs the page on the timeline inside its shell, a sandboxed frame with its own origin, sized to its content and in Studio's theme, only while it is on screen.",
+            "text": "Studio runs the chart on the timeline inside its shell, a sandboxed frame with its own origin, sized to its content and in Studio's theme, only while it is on screen.",
             "id": "move-1",
             "references": [
               {
@@ -12108,7 +12108,7 @@
             "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "A thread read lists the page with a member link that opens its shell and a link to its picture; reading the item returns the page source as text.",
+            "text": "A thread read lists the chart with a member link that opens its shell and a link to its picture; reading the item returns its source as text.",
             "id": "move-1",
             "references": [
               {
@@ -12128,7 +12128,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "The Slack post shows the page's picture inline with a link that opens the page in Studio, never the page itself as an image.",
+            "text": "The Slack post shows the chart's picture inline with a link that opens it in Studio, never the chart itself as an image.",
             "id": "move-1",
             "references": [
               {

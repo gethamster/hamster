@@ -2809,7 +2809,7 @@ fn media_fallback_label(kind: &str) -> &'static str {
     match kind {
         "image" => "Image",
         "video" => "Video",
-        "html" => "HTML page",
+        "html" => "Open in full",
         _ => "File",
     }
 }
@@ -4961,7 +4961,7 @@ pub(super) mod tests {
         let page_id = "33333333-3333-3333-3333-333333333333";
         let page = |preview: Option<String>| {
             json!({
-                "line": "Max added an HTML page to the thread",
+                "line": "Max added a chart to the thread",
                 "media": [{
                     "id": page_id,
                     "kind": "html",

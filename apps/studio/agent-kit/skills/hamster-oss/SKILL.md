@@ -291,8 +291,9 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)). **For a chart, a table or
-  before/after numbers, prefer an HTML page to a screenshot**: one file with its data
-  inside, sent with its picture; keep screenshots for real UI
+  before/after numbers, send the chart itself, not a screenshot of it**: one `.html` file
+  with its data inside, sent with its picture; keep screenshots for real UI. Name it by what it
+  shows, never by its format
   ([media](references/media.md#html-pages-for-charts-and-tables)). For layout, copy, or
   message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
   where booting the full app or capturing a live external surface is not needed, you can

@@ -79,7 +79,7 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
         assert_eq!(headers["content-security-policy"], html::POLICY);
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(headers["x-dns-prefetch-control"], "off");
-        assert_eq!(body, html::shell(PAGE, Some(html::Theme::Dark)));
+        assert_eq!(body, html::shell(PAGE, "Callback timings", Some(html::Theme::Dark)));
         assert!(headers.get("accept-ranges").is_none(), "a page is served whole");
         // The picture is the page's preview, under the page's own access.
         let (status, headers, body) = as_reader.get(&format!("/api/v1/media/{}/preview", page.id), None).await;
@@ -105,11 +105,11 @@ async fn postgres_an_html_page_is_served_in_its_shell_with_its_picture() -> anyh
         assert!(refused(create(&state, big).await).contains("2 MiB"));
         let words = b"just some words".to_vec();
         let words_item = create(&state, new(org, project, owner, &words, "text/html", None, vec![])).await?;
-        assert!(refused(finish(&state, words_item.id, owner, words).await).contains("HTML page"));
+        assert!(refused(finish(&state, words_item.id, owner, words).await) .contains(".html file"));
         let image_as_page = create(&state, new(org, project, owner, &shot, "text/html", None, vec![])).await?;
         assert!(refused(finish(&state, image_as_page.id, owner, shot.clone()).await).contains("image/png"));
         assert!(refused(create(&state, new(org, project, owner, PAGE, "text/html", Some(page.id), vec![])).await).contains("poster"));
-        assert!(refused(create(&state, new(org, project, owner, &shot, "image/png", Some(picture.id), vec![])).await).contains("Only a video or an HTML page"));
+        assert!(refused(create(&state, new(org, project, owner, &shot, "image/png", Some(picture.id), vec![])).await).contains("Only a video"));
 
         // The sweeper keeps the unattached picture while its page lives, then removes it.
         sqlx::query("UPDATE media SET expires_at=now()-interval '1 minute' WHERE id=$1").bind(picture.id).execute(&pool).await?;

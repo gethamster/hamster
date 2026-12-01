@@ -127,7 +127,7 @@ impl MediaType {
     }
 }
 
-const UNSUPPORTED: &str = "This file is not an image, video or HTML page that Studio can show. Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or one HTML page.";
+const UNSUPPORTED: &str = "Studio cannot show this file. Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or a chart, table or prototype as one .html file that starts with <!doctype html>.";
 
 /// The item's type, decided from its bytes. The declared type is never trusted.
 pub(crate) fn sniff(bytes: &[u8]) -> AppResult<MediaType> {
@@ -175,7 +175,7 @@ fn html_page(bytes: &[u8]) -> Option<AppResult<MediaType>> {
     }
     if std::str::from_utf8(text).is_err() {
         return Some(Err(AppError::Invalid(
-            "Save the HTML page as UTF-8 text, then upload it again.".into(),
+            "Save the .html file as UTF-8 text, then upload it again.".into(),
         )));
     }
     Some(Ok(MediaType::Html))
@@ -361,9 +361,9 @@ mod tests {
         };
         assert!(refused(b"<!doctype html><p>\xFF\xFE</p>").contains("UTF-8"));
         // Text that is not a page: a fragment, XML or plain words.
-        assert!(refused(b"<p>Not a page</p>").contains("HTML page"));
-        assert!(refused(b"<?xml version='1.0'?><html/>").contains("HTML page"));
-        assert!(refused(b"just words").contains("HTML page"));
+        assert!(refused(b"<p>Not a page</p>").contains(".html file"));
+        assert!(refused(b"<?xml version='1.0'?><html/>").contains(".html file"));
+        assert!(refused(b"just words").contains(".html file"));
         assert!(refused(b"<svg xmlns='http://www.w3.org/2000/svg'/>").contains("SVG"));
         assert_eq!(
             MediaType::parse("text/html; charset=utf-8"),

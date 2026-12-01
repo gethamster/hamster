@@ -184,7 +184,7 @@ async fn upload(
 pub(crate) fn inline_image(url: &str) -> AppResult<(String, Vec<u8>)> {
     let refused = || {
         AppError::Invalid(
-            "Send the image or HTML page as one data URL: data:image/png;base64,<data> or data:text/html;base64,<data>. A video needs the upload link.".into(),
+            "Send the image, or the chart, table or prototype, as one data URL: data:image/png;base64,<data> or data:text/html;base64,<data>. A video needs the upload link.".into(),
         )
     };
     let rest = url.trim().strip_prefix("data:").ok_or_else(refused)?;

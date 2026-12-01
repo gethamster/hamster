@@ -228,11 +228,7 @@ fn render(origin: &str, shown: &[Shown]) -> String {
             escape(&thread.title)
         ));
         for item in &thread.items {
-            let kind = match (item.video, item.page) {
-                (true, _) => " (video)",
-                (_, true) => " (HTML page)",
-                _ => "",
-            };
+            let kind = if item.video { " (video)" } else { "" };
             text.push_str(&format!(
                 "\n• [{}]({origin}/api/v1/media/{}){kind}",
                 escape(&item.caption),

@@ -49,7 +49,7 @@ pub(crate) const HEIGHT_SCRIPT: &str = "(()=>{let h=0;const s=()=>{const n=Math.
 /// shape `{hamsterMediaHeight: <number>}`, caps it at [`MAX_HEIGHT`], sizes the frame and
 /// passes it on to Studio. On the frame's second load (the page moved it elsewhere), it
 /// removes the frame and says so.
-const SHELL_SCRIPT: &str = "(()=>{const f=document.getElementById('page');let h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='This page tried to open another address, so Studio stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});addEventListener('message',e=>{if(!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()";
+const SHELL_SCRIPT: &str = "(()=>{const f=document.getElementById('page');let h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='\\u201c'+f.title+'\\u201d tried to open another address, so Studio stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});addEventListener('message',e=>{if(!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()";
 
 /// Studio's theme, which a page follows through `data-theme` on its root element. Browsers
 /// do not pass the embedder's theme into a cross-origin frame's `prefers-color-scheme`.
@@ -81,7 +81,7 @@ impl Theme {
 /// [`HEIGHT_SCRIPT`] added at the end of the page (a parser places it in the body). With a
 /// theme, a script right after the page's doctype sets `data-theme` and `color-scheme` on
 /// its root before it draws.
-pub(crate) fn shell(page: &[u8], theme: Option<Theme>) -> Vec<u8> {
+pub(crate) fn shell(page: &[u8], caption: &str, theme: Option<Theme>) -> Vec<u8> {
     let mut page = String::from_utf8_lossy(page).into_owned();
     if let Some(theme) = theme {
         let name = theme.name();
@@ -93,13 +93,19 @@ pub(crate) fn shell(page: &[u8], theme: Option<Theme>) -> Vec<u8> {
     page.push_str("\n<script>");
     page.push_str(HEIGHT_SCRIPT);
     page.push_str("</script>\n");
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+    };
     let escaped = page.replace('&', "&amp;").replace('"', "&quot;");
+    let title = escape(caption);
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
          <style>:root{{color-scheme:light dark}}html,body{{margin:0;padding:0;background:transparent}}\
          iframe{{display:block;border:0;width:100%;height:150px}}\
          p{{margin:0;padding:12px;font:14px system-ui,sans-serif}}</style></head><body>\
-         <iframe id=\"page\" title=\"HTML page\" sandbox=\"allow-scripts\" srcdoc=\"{escaped}\"></iframe>\
+         <iframe id=\"page\" title=\"{title}\" sandbox=\"allow-scripts\" srcdoc=\"{escaped}\"></iframe>\
          <script>{SHELL_SCRIPT}</script></body></html>"
     )
     .into_bytes()
@@ -173,13 +179,17 @@ mod tests {
     #[test]
     fn the_shell_holds_the_page_escaped_in_a_sandboxed_frame() {
         let page = b"<!doctype html><p title=\"a&b\">Hi</p><script>parent.x=1</script>";
-        let shell = String::from_utf8(shell(page, None)).unwrap();
+        let shell = String::from_utf8(shell(page, "Timings <before & after>", None)).unwrap();
         assert!(shell.starts_with("<!doctype html>"));
         assert_eq!(shell.matches("<iframe").count(), 1);
         assert!(shell.contains("sandbox=\"allow-scripts\" srcdoc=\""));
         // The page's quotes and ampersands cannot end the attribute.
         assert!(shell.contains("<p title=&quot;a&amp;b&quot;>Hi</p>"));
         assert!(!shell.contains("title=\"a&b\""));
+        // The caption names the frame and the document, escaped; nothing names the kind.
+        assert!(shell.contains("<title>Timings &lt;before &amp; after></title>"));
+        assert!(shell.contains("title=\"Timings &lt;before &amp; after>\" sandbox"));
+        assert!(!shell.to_ascii_lowercase().contains("html page"));
         let srcdoc = shell.split("srcdoc=\"").nth(1).unwrap();
         let srcdoc = &srcdoc[..srcdoc.find('"').unwrap()];
         assert!(srcdoc.ends_with(&format!("<script>{HEIGHT_SCRIPT}</script>\n")));
@@ -191,17 +201,21 @@ mod tests {
 
     #[test]
     fn a_theme_is_set_right_after_the_doctype() {
-        let dark =
-            String::from_utf8(shell(b"\n<!DOCTYPE html><p>Hi</p>", Some(Theme::Dark))).unwrap();
+        let dark = String::from_utf8(shell(b"\n<!DOCTYPE html><p>Hi</p>", "c", Some(Theme::Dark)))
+            .unwrap();
         assert!(dark.contains(
             "srcdoc=\"\n<!DOCTYPE html><script>document.documentElement.dataset.theme='dark';"
         ));
-        let bare = String::from_utf8(shell(b"<html><p>Hi</p></html>", Some(Theme::Light))).unwrap();
+        let bare =
+            String::from_utf8(shell(b"<html><p>Hi</p></html>", "c", Some(Theme::Light))).unwrap();
         assert!(bare.contains("srcdoc=\"<script>document.documentElement.dataset.theme='light';"));
         assert_eq!(Theme::parse("dark"), Some(Theme::Dark));
         assert_eq!(Theme::parse("light"), Some(Theme::Light));
         assert_eq!(Theme::parse("x';alert(1)"), None);
     }
+
+    /// The caption the browser test's shells carry.
+    const CAPTION: &str = "Callback timings";
 
     /// The web browser test (`web/tests/html-media.browser.mjs`) runs these exact shells and
     /// this policy. `UPDATE_HTML_MEDIA_FIXTURES=1` writes them again after a change here.
@@ -222,11 +236,11 @@ mod tests {
             );
             expected.push((
                 fixtures.join(format!("{page}.shell.html")),
-                shell(&source, None),
+                shell(&source, CAPTION, None),
             ));
             expected.push((
                 fixtures.join(format!("{page}.dark.shell.html")),
-                shell(&source, Some(Theme::Dark)),
+                shell(&source, CAPTION, Some(Theme::Dark)),
             ));
         }
         for (path, bytes) in expected {

@@ -36,6 +36,8 @@ pub(crate) enum Rendition {
 pub(crate) struct Served {
     pub(crate) bytes: Vec<u8>,
     pub(crate) media_type: &'static str,
+    /// The item's caption: the name people see for an HTML item's frame.
+    pub(crate) caption: String,
 }
 
 /// A streaming read of an item's original bytes without buffering the file in memory.
@@ -125,7 +127,11 @@ pub(super) async fn bytes(
                 other => other,
             }
         })?;
-    Ok(Served { bytes, media_type })
+    Ok(Served {
+        bytes,
+        media_type,
+        caption: item.caption.clone(),
+    })
 }
 
 /// `?theme=light|dark`: Studio's theme, which an HTML page follows (see [`super::html`]).
@@ -179,7 +185,7 @@ fn respond_themed(
     theme: Option<super::html::Theme>,
 ) -> AppResult<Response> {
     if served.media_type == super::MediaType::Html.as_str() {
-        return Ok(page(&served.bytes, theme));
+        return Ok(page(&served.bytes, &served.caption, theme));
     }
     let total = served.bytes.len();
     let range = request
@@ -233,8 +239,8 @@ fn respond_themed(
 
 /// An HTML page in its shell, isolated as [`super::html`] says. It is served whole: a page
 /// needs no ranges.
-fn page(bytes: &[u8], theme: Option<super::html::Theme>) -> Response {
-    let mut response = super::html::shell(bytes, theme).into_response();
+fn page(bytes: &[u8], caption: &str, theme: Option<super::html::Theme>) -> Response {
+    let mut response = super::html::shell(bytes, caption, theme).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,

@@ -79,13 +79,13 @@ async fn page_text(state: &AppState, grant: &Grant, media: Uuid) -> Value {
     let bytes = match read {
         Ok(served) => served.bytes,
         Err(error) => {
-            tracing::debug!(%media, ?error, "An HTML page can't be read as text");
+            tracing::debug!(%media, ?error, "A kind html item can't be read as text");
             return Value::Null;
         }
     };
     let text = String::from_utf8_lossy(&bytes);
     if text.chars().count() > PAGE_CHARACTERS {
-        return json!({"omitted": "The page is too long to show here. Open it from its url in a thread or change read."});
+        return json!({"omitted": "This is too long to show here. Open it from its url in a thread or change read."});
     }
     json!({"html": text})
 }
@@ -168,7 +168,7 @@ async fn create(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Valu
         None => {
             let missing = || {
                 AppError::Invalid(
-                    "Name the file's type, size and sha256 in the path (type=image/png&size=<bytes>&sha256=<hex>), or send one image or HTML page of at most 1 MiB as a data URL in the body.".into(),
+                    "Name the file's type, size and sha256 in the path (type=image/png&size=<bytes>&sha256=<hex>), or send one image, or one chart, table or prototype as .html, of at most 1 MiB as a data URL in the body.".into(),
                 )
             };
             (

@@ -863,7 +863,7 @@
         },
         {
           "id": "D104",
-          "label": "Your agent shares a chart as an HTML page",
+          "label": "Your agent shares a chart, not a screenshot of it",
           "actor": "bot",
           "built": true,
           "proof": "local",
@@ -874,7 +874,7 @@
         },
         {
           "id": "D105",
-          "label": "The page runs inline, cut off from Studio",
+          "label": "The chart runs inline, cut off from Studio",
           "actor": "system",
           "built": true,
           "proof": "local",
@@ -885,7 +885,7 @@
         },
         {
           "id": "D106",
-          "label": "Your bot gets the page's link, picture and source",
+          "label": "Your bot gets the chart's link, picture and source",
           "actor": "bot",
           "built": true,
           "proof": "local",
@@ -896,7 +896,7 @@
         },
         {
           "id": "D107",
-          "label": "Slack shows the page's picture and a link",
+          "label": "Slack shows the chart's picture and a link",
           "actor": "system",
           "built": true,
           "proof": "local",

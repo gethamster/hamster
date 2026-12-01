@@ -6,18 +6,20 @@ import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
 import { HtmlFrame } from "./components/HtmlFrame";
 
-/** "2 images, 1 video and 1 HTML page". */
+/** "2 images, 1 video and “Callback timings”": a live view (a chart, table or prototype) is named by its caption,
+ * never by its format. */
 function countLabel(rows: MediaTileImage[][]) {
   const tiles = rows.flat();
   const videos = tiles.filter(tile => tile.kind === "video").length;
-  const pages = tiles.filter(tile => tile.kind === "html").length;
-  const images = tiles.length - videos - pages;
+  const views = tiles.filter(tile => tile.kind === "html").map(tile => `“${tile.name}”`);
+  const images = tiles.length - videos - views.length;
   const part = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const parts = [images && part(images, "image"), videos && part(videos, "video"), pages && part(pages, "HTML page")].filter(Boolean);
+  const named = views.length > 2 ? [views[0], `${views.length - 1} more`] : views;
+  const parts = [images && part(images, "image"), videos && part(videos, "video"), ...named].filter(Boolean);
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts.join("");
 }
 
-/** An item on a line of its own: a video plays in place, an HTML page runs in place. */
+/** An item on a line of its own: a video plays in place, a chart, table or prototype runs in place. */
 const ownLine = (tile: MediaTileImage) => tile.kind === "video" || tile.kind === "html";
 
 /** A video in place: with a poster it shows the still and its controls; without one a play tile stands in until it
