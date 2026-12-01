@@ -26,15 +26,15 @@ fn refused(arguments: Value) -> String {
     error["message"].as_str().unwrap().to_owned()
 }
 
-/// `submit_feedback` is unlisted; its guidance lives in the ontology's `create feedback/tools`
+/// `submit_feedback` is unlisted; its guidance lives in the ontology's `create feedback/hamster`
 /// row, and old clients that still call it are served by the same parser.
 #[test]
 fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     let section = crate::system_mcp::tools::entity_section("feedback").unwrap();
     for rule in [
-        "`feedback/hamster?kind=broken\\|confusing\\|missing\\|idea",
+        "`feedback/hamster?kind=broken\\|confusing\\|missing\\|idea[&tool=<tool and path>][&about=tool\\|product]`",
         concat!(
-            "Reports the person's words about ",
+            "reports the person's words about ",
             studio_core::product_name!(),
             " itself"
         ),
@@ -56,15 +56,15 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
             studio_core::product_name!(),
             " it is about, in the person's words"
         ),
-        "`create feedback/tools` only for your own trouble with these tools",
+        "`create feedback/hamster` with `tool` or `about=tool` only for your own trouble with these tools",
         concat!(
             "The `category` on project feedback does not send anything to the people who run this ",
             studio_core::product_name!(),
             " installation"
         ),
-        "`feedback/tools?kind=broken\\|confusing\\|missing\\|idea",
+        "`tool` with `about=product` is refused.",
         concat!(
-            "Reports a problem with these tools to the people who run this ",
+            "reports a problem with these tools to the people who run this ",
             studio_core::product_name!(),
             " installation"
         ),
@@ -81,7 +81,7 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     for managed in [true, false] {
         let rules = crate::system_mcp::tools::index(managed);
         for call in [
-            "`create feedback/tools`",
+            "`create feedback/hamster?about=tool`",
             "Use `create feedback` when the",
             concat!(
                 "`create feedback/hamster` for their\nwords about ",
@@ -193,6 +193,53 @@ fn refusals_name_what_to_fix() {
     accepted(with(image(&largest, "image/png")));
 }
 
+/// One path makes both reports: a tool name or about=tool makes the agent's own tool report, as
+/// the old tool path and `submit_feedback` did, with the same fingerprint, so a retry across the
+/// change is recorded once; anything else is the person's product report.
+#[test]
+fn the_feedback_path_selects_a_tool_or_product_report() {
+    let tool = |arguments: Value| match select(&arguments) {
+        Ok((EntryPoint::Tool, fields)) => accepted(fields),
+        Ok(_) => panic!("{arguments} was not a tool report"),
+        Err(refused) => panic!("{arguments} refused: {refused}"),
+    };
+    let named = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."});
+    assert_eq!(tool(named.clone()).digest, accepted(named.clone()).digest);
+    let mut explicit = named.clone();
+    explicit["about"] = json!("tool");
+    assert_eq!(tool(explicit).digest, accepted(named).digest);
+    let nameless = tool(json!({"kind":"missing","about":"tool","body":"No way to list releases."}));
+    assert_eq!(nameless.tool, None);
+    assert!(matches!(nameless.about, About::Tool));
+    for arguments in [
+        json!({"kind":"confusing","body":"The account site is clunky."}),
+        json!({"kind":"confusing","about":"product","body":"The account site is clunky."}),
+    ] {
+        let Ok((EntryPoint::Product, fields)) = select(&arguments) else {
+            panic!("{arguments} was not a product report");
+        };
+        assert_eq!(fields, json!({"kind":"confusing","body":"The account site is clunky."}));
+        assert!(matches!(request_supabuild(&fields).unwrap().about, About::Product));
+    }
+    for (arguments, says) in [
+        (
+            json!({"kind":"broken","tool":"  ","body":"It failed."}),
+            "tool is blank.",
+        ),
+        (
+            json!({"kind":"broken","tool":"read threads","about":"product","body":"It failed."}),
+            "tool and about=product don't go together.",
+        ),
+    ] {
+        let Err(refused) = select(&arguments) else {
+            panic!("{arguments} was accepted");
+        };
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        assert!(error["message"].as_str().unwrap().contains(says), "{refused}");
+    }
+}
+
 #[test]
 fn failures_say_whether_to_retry() {
     let error = |outcome: AppResult<Value>, entry| {
@@ -200,7 +247,7 @@ fn failures_say_whether_to_retry() {
     };
     let limited = error(
         Err(AppError::TooMany("Too many.".into())),
-        EntryPoint::Canonical,
+        EntryPoint::Tool,
     );
     assert_eq!(
         (&limited["code"], &limited["status"], &limited["retryable"]),
@@ -212,14 +259,15 @@ fn failures_say_whether_to_retry() {
     );
     let person = error(
         Err(AppError::TooMany("Too many.".into())),
-        EntryPoint::Supabuild,
+        EntryPoint::Product,
     );
     assert_eq!(
         person["recovery"],
         "Tell the person this report was not recorded. They can send it again later."
     );
     for (entry, operation) in [
-        (EntryPoint::Canonical, "create feedback/tools"),
+        (EntryPoint::Tool, "create feedback/hamster"),
+        (EntryPoint::Product, "create feedback/hamster"),
         (EntryPoint::Legacy, "submit_feedback"),
     ] {
         let down = error(Err(AppError::Unavailable("Storage is down.".into())), entry);
@@ -238,7 +286,7 @@ fn failures_say_whether_to_retry() {
             About::Tool,
             false,
         )),
-        EntryPoint::Canonical,
+        EntryPoint::Tool,
     );
     assert_eq!(ok["isError"], false);
     assert_eq!(ok["structuredContent"]["replayed"], false);
@@ -970,7 +1018,7 @@ async fn postgres_canonical_and_legacy_mcp_calls_share_one_tool_report() -> anyh
         let canonical = call(
             "create",
             json!({
-                "path":"feedback/tools?kind=broken&tool=read%20threads", "body":body
+                "path":"feedback/hamster?kind=broken&tool=read%20threads", "body":body
             }),
         )
         .await?;
@@ -1119,7 +1167,7 @@ fn a_supabuild_report_is_separate_from_a_tool_report_on_the_wire() {
     );
     let down = super::outcome(
         Err(AppError::Unavailable("Storage is down.".into())),
-        EntryPoint::Supabuild,
+        EntryPoint::Product,
     );
     assert_eq!(
         down["structuredContent"]["error"]["recovery"],

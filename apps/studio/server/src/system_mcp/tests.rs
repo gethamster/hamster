@@ -193,7 +193,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(
         listed.len(),
         5,
-        "submit_feedback is create feedback/tools now, unlisted"
+        "submit_feedback is create feedback/hamster now, unlisted"
     );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.

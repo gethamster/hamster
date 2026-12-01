@@ -18,7 +18,20 @@ pub const CHANGES_REJECT: &str = "changes.reject";
 /// A branch a member pushed to Our Git, raised as a change on a thread (`source::raise`).
 pub const CHANGES_RAISE: &str = "changes.raise";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 24] = [
+    // Both report paths became one; the old call records nothing.
+    (
+        Verb::Create,
+        &[Seg::Lit("feedback"), Seg::Lit("tools")],
+        None,
+        "create with path feedback/hamster?kind=<kind>&about=tool&tool=<tool and path> and the same body, keeping any projects/<project>/ prefix; leave out tool only when no call is to blame",
+    ),
+    (
+        Verb::Create,
+        &[Seg::Lit("feedback"), Seg::Lit("supabuild")],
+        None,
+        "create with path feedback/hamster?kind=<kind>&about=product and the same body, keeping any projects/<project>/ prefix",
+    ),
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -351,7 +364,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 145] = [
+pub(super) static ROUTES: [Route; 144] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -746,28 +759,22 @@ pub(super) static ROUTES: [Route; 145] = [
             "chief.start",
         )
     },
-    // A report about these tools for the people who run this installation. It needs no key:
-    // the same report from the same person within a day is recorded once.
+    // A report for the people who run this installation: the agent's own trouble with a tool
+    // when it names one or passes about=tool, otherwise a person's words about the product
+    // (`feedback::select`). No key: the same report from the same person within a day is
+    // recorded once, and tool and product reports have separate hourly limits.
     Route {
         verb: Verb::Create,
         body: Body::Required("body"),
-        query: &[Query::Text("kind", "kind"), Query::Text("tool", "tool")],
-        requires: Some("kind"),
-        ..base(
-            &[Seg::Lit("feedback"), Seg::Lit("tools")],
-            crate::system_mcp::feedback::TOOLS_OPERATION,
-        )
-    },
-    // A person's words about Supabuild itself. No tool, image, or key: the same words
-    // within a day are recorded once, and the hourly limit is separate from tool reports.
-    Route {
-        verb: Verb::Create,
-        body: Body::Required("body"),
-        query: &[Query::Text("kind", "kind")],
+        query: &[
+            Query::Text("kind", "kind"),
+            Query::Text("tool", "tool"),
+            Query::Text("about", "about"),
+        ],
         requires: Some("kind"),
         ..base(
             &[Seg::Lit("feedback"), Seg::Lit("hamster")],
-            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+            crate::system_mcp::feedback::REPORT_OPERATION,
         )
     },
     Route {
