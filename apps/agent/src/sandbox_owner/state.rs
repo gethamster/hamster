@@ -184,12 +184,15 @@ impl Promotion {
 }
 
 /// The installed workspace image revision an update failed to reach, and when the
-/// owner gave it up, in Unix seconds.
+/// owner held it, in Unix seconds.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageHold {
     pub revision: String,
     pub since: u64,
+    /// How long the hold lasts, in seconds; none is the full hold (`workspace/image.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u64>,
 }
 
 /// Original create inputs for one uncommitted physical target, without credentials.
