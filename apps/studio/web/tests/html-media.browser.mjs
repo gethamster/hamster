@@ -1,8 +1,8 @@
 // HTML media (decision 8ca7f39e) in a real browser: Studio's shell and policy, as the server
 // serves them (fixtures/html-media, kept equal to the server's by its html.rs test), run in
 // Studio's HtmlFrame. A hostile page is contained, a chart from a CDN library draws, a page
-// that moves its frame is stopped, heights are taken only from the frame, and frames run
-// only on screen while the tab is shown.
+// that moves its frame is stopped, heights are taken only from the frame (in Studio and in
+// the shell), frames run only on screen while the tab is shown, and a theme change keeps them running.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +94,15 @@ try {
   await page.evaluate(() => window.postMessage({ hamsterMediaHeight: 3333 }, '*'));
   await page.waitForTimeout(200);
   assert.equal(await chartFrame.evaluate(element => parseInt(element.style.height, 10)), height);
+  // The shell takes a height only from its page's frame: one Studio posts into the shell is ignored.
+  const chartShell = page.frames().find(frame => frame.url().includes('/media-test/chart'));
+  const pageHeightInShell = () => chartShell.evaluate(() => document.getElementById('page').style.height);
+  const shellBefore = await pageHeightInShell();
+  assert.notEqual(shellBefore, '', 'the page told the shell its height');
+  await page.evaluate(() => document.querySelector('[data-case="chart"] iframe').contentWindow.postMessage({ hamsterMediaHeight: 3333 }, '*'));
+  await page.waitForTimeout(200);
+  assert.equal(await pageHeightInShell(), shellBefore, 'the shell ignored a height from Studio');
+  assert.equal(await chartFrame.evaluate(element => parseInt(element.style.height, 10)), height);
   assert.deepEqual(reached.filter(url => url.includes('evil.test')), [], 'no request reached a host outside the list');
   assert.ok(reached.some(url => url.includes('cdn.jsdelivr.net')), 'the chart library loaded from the CDN');
 
@@ -101,6 +110,11 @@ try {
   const tab = await context.newPage();
   await tab.goto(`${base}media-test/hostile`);
   checkContained(await probesOf(tab), 'as a tab');
+  // As a tab the shell is the top window: a height it posts to itself is not from its page's frame.
+  const tabHeight = await tab.evaluate(() => document.getElementById('page').style.height);
+  await tab.evaluate(() => window.postMessage({ hamsterMediaHeight: 3333 }, '*'));
+  await tab.waitForTimeout(200);
+  assert.equal(await tab.evaluate(() => document.getElementById('page').style.height), tabHeight, 'the shell ignored its own window');
   await tab.waitForTimeout(2500);
   assert.equal(tab.url(), `${base}media-test/hostile`, 'the tab stayed on Studio');
   assert.deepEqual(reached.filter(url => url.includes('evil.test')), []);
@@ -143,7 +157,18 @@ try {
   const dark = await pageFrame(page, () => document.querySelectorAll('#chart rect').length === 4);
   assert.equal(await dark.evaluate(() => document.body.dataset.scheme), 'dark');
 
-  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed');
+  // 8. Changing the theme while an item runs reloads it in the new theme; it keeps running.
+  await page.goto(`${base}tests/html-media.html?frames=chart`);
+  await pageFrame(page, () => document.body.dataset.scheme === 'light');
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await pageFrame(page, () => document.body.dataset.scheme === 'dark');
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await pageFrame(page, () => document.body.dataset.scheme === 'light');
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('[data-case="chart"] [data-html-frame]').getAttribute('data-html-frame'), 'running', 'a theme change does not stop the item');
+  assert.equal(await page.locator('[data-case="chart"] iframe').count(), 1);
+
+  console.log('html-media: hostile page contained in Studio and as a tab; CDN chart drawn; moved frames stopped; heights strict; frames run only on screen; theme followed and switched while running');
 } finally {
   await browser.close();
   await server.close();

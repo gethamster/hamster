@@ -371,9 +371,11 @@ file, not from what you declare. A thread holds at most 500 items and 2 GiB.
 For a chart, a table or before/after numbers, prefer one `.html` file (`type=text/html`, up to
 2 MiB, starting with `<!doctype html>`) to a screenshot; keep screenshots for real UI. Its
 `kind` is `html`, but name it to people by what it shows (a chart, a table, a prototype) and its
-caption, never by its format. {productName} runs it inline, isolated: its scripts run, but it
-reaches nothing except scripts, styles and fonts from cdnjs.cloudflare.com, cdn.jsdelivr.net
-and unpkg.com, so put its data in the file. Style dark under `:root[data-theme="dark"]`
+caption, never by its format. {productName} runs it inline, isolated: its scripts run, and it
+loads nothing except scripts, styles and fonts from cdnjs.cloudflare.com, cdn.jsdelivr.net
+and unpkg.com, so put its data in the file. One known gap: browsers do not block WebRTC, so its
+scripts can send the item's own content, and the viewer's IP address and timing, to another host.
+They cannot reach {productName} or the viewer's other data. Style dark under `:root[data-theme="dark"]`
 ({productName} sets it) and size it to its content. Give it a picture for chat apps that
 cannot run it: upload a screenshot of it as an image first and pass its id as `poster`.
 

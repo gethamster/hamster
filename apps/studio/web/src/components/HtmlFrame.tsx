@@ -51,6 +51,7 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
 
+  // A theme change mounts a new frame (keyed by theme), so its loads count again from zero.
   useEffect(() => {
     if (!running) return;
     loads.current = 0;
@@ -60,7 +61,7 @@ export function HtmlFrame({ src, title, className }: { src: string; title: strin
     };
     window.addEventListener("message", message);
     return () => window.removeEventListener("message", message);
-  }, [running]);
+  }, [running, theme]);
 
   return <div ref={box} data-html-frame={stopped ? "stopped" : running ? "running" : "paused"}
     className={cn("html-frame w-full overflow-hidden rounded-md border bg-background", className)}
