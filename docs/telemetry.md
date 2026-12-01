@@ -48,9 +48,9 @@ In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
 standard `OTEL_EXPORTER_OTLP_*` variables.
-**Last received** shows when the collector accepted a batch. It does not confirm
-that Signals opened an incident. Revocation rejects later exports and leaves
-historical telemetry in place.
+**Last received** shows when the collector accepted a batch, with updates at
+most once a minute. It does not confirm that Signals opened an incident.
+Revocation rejects later exports and leaves historical telemetry in place.
 
 Signals needs its private `CLICKSTACK_PROVISIONING_JSON` configuration and
 ClickHouse administration connection. Studio creates an idempotent project
@@ -60,11 +60,11 @@ credential unissued and reports an error. Existing producers remain usable.
 
 ### What your app needs to send
 
-By default, Signals opens an HTTP incident for a service and route after three
-qualifying one-minute buckets in a rolling five-minute window. A bucket
-qualifies when HTTP 5xx server spans account for at least 5% of requests and
-there are at least two failures, or every request failed. Signals reads each
-minute five minutes later to give slow requests time to finish and export.
+By default, Signals opens an HTTP incident for a service and route when three
+qualifying one-minute buckets end within five minutes of one another.
+Of the server spans with an HTTP status code, at least 5% and at least two
+must report 5xx, or all must report 5xx. Signals waits at least five minutes
+after each minute ends to give slow requests time to finish and export.
 An app that catches an error and returns HTTP 200 does not count as an HTTP
 failure. Signals reads qualifying error logs separately; a trace exporter
 alone does not send those logs.
@@ -74,7 +74,8 @@ to different orders count toward the same route. To give the error a name,
 record an exception event on the server span with `exception.type`. On the
 OpenTelemetry resource, set `service.version` to label the release and
 `source.revision` to the full commit hash so Studio can match the revision to a
-recorded merge. A full commit hash in `service.version` also works for matching.
+recorded merge. If `source.revision` is missing or invalid, Signals uses a full
+lowercase commit hash from `service.version`.
 
 Signals has Traces, Metrics, and Incidents tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
@@ -83,7 +84,8 @@ Incidents links to evidence and the later Discovery thread for that issue.
 
 Incidents shows the merge that shipped the failing revision only when Studio
 can verify an exact, authorized Our Git match. It can show the merge thread and
-its brief. The match does not establish what caused the failure. Separately,
+its brief. The match does not establish who authored the change, why it shipped,
+or what caused the failure. Separately,
 linked work can show its own recorded Our Git or GitHub merge. A merge does not
 prove deployment; verified publication and deployment stay with the work they
 belong to. Signals records recovery from later healthy observations. An operator
@@ -145,12 +147,13 @@ other. Who approves and merges the change does not change.
 With Start work on, later incidents of an issue join its newest thread until that
 thread's own change is merged; then the next incident opens the issue's next
 thread, since a thread holds one piece of work. If Studio finds source revisions
-in the sample that opened the incident, and they all match earlier Our Git
-merges on the fix's repository and branch, the incident joins the merged thread
-instead. Later failures on the same incident do not update that evidence.
-The hold lasts at most 24 hours from the merge. After that, a new incident opens
-the next thread and Studio tells the hand-off member. Without Start work, every
-incident of an issue joins its newest thread, merged or not.
+in the sample that opened the incident, and they all match merge commits recorded
+before the fix on the same repository and branch, the incident joins the merged
+thread instead. Later failures on the same incident do not update that evidence.
+The hold lasts at most 24 hours from the merge. After 24 hours, if a new incident
+still matches those revisions, Studio opens the next thread and tells the
+hand-off member. Without Start work, every incident of an issue joins its newest
+thread, merged or not.
 
 The member is also told when a start is refused
 because they lack edit or approve, because the project already has three incidents' work
@@ -158,8 +161,9 @@ open, or when it cannot start within 2 hours of the incident arriving; the incid
 thread without work. Studio tells them through their agent connections' webhooks in the
 project's organization (`setup.updated`, step `signalsHandoff`). A new start also needs a
 repository selected in Source; without one nothing starts and nobody is told.
-The incident shows the next action below the failure. If work did not start,
-it shows why; links depend on what the reader can open. Removing the repository
+When a next action is available, the incident shows it below the failure.
+If Start work records that it could not start, the incident shows **Work did not
+start**; details and links depend on the reader's access. Removing the repository
 later does not turn Start work off or touch a thread that already has work.
 
 The hand-off also queues suggestions for project feedback, opt-in metric
