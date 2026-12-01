@@ -69,6 +69,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -468,7 +469,7 @@ def read_work(root):
 
 def parse_work(text):
     """Header fields and the checkbox items of each `## Section`."""
-    fields, sections, current = {}, {}, None
+    fields, sections, current, media_lines = {}, {}, None, []
     for line in text.splitlines():
         heading = re.match(r"^##\s+(.+?)\s*$", line)
         if heading:
@@ -483,7 +484,9 @@ def parse_work(text):
         item = re.match(r"^\s*[-*]\s+\[([ xX])\]\s+(.*?)\s*$", line)
         if item:
             sections[current].append((item.group(1) != " ", item.group(2)))
-    return {"fields": fields, "sections": sections}
+        elif current == "media" and re.match(r"^\s*[-*]\s+\S", line):
+            media_lines.append(line.strip())
+    return {"fields": fields, "sections": sections, "media_lines": media_lines}
 
 
 def open_items(work, section):
@@ -568,10 +571,76 @@ def is_evidence_item(text):
     return text.lower().startswith("evidence attached")
 
 
-def evidence_attached(work):
+def media_listed(work, side):
+    """True when the work file's Media section lists an item on `side` (before or after)."""
     return any(
-        done and is_evidence_item(text)
-        for done, text in work["sections"].get("close-out", [])
+        re.search(rf"\b{side}\b", text, re.IGNORECASE)
+        for _, text in work["sections"].get("media", [])
+    ) or any(
+        re.search(rf"\b{side}\b", line, re.IGNORECASE)
+        for line in work.get("media_lines", [])
+    )
+
+
+def has_pair(work):
+    """A before and an after are recorded: by the hooks when the items were created, or
+    listed under Media in the work file."""
+    fields = work["fields"]
+    before = is_yes(fields.get("media-before")) or media_listed(work, "before")
+    after = is_yes(fields.get("media-after")) or media_listed(work, "after")
+    return before and after
+
+
+def on_change(work):
+    """Evidence is recorded on the raised change itself."""
+    return is_yes(work["fields"].get("evidence-on-change")) or any(
+        "change" in text.lower() or "evidence" in text.lower()
+        for _, text in work["sections"].get("media", [])
+    ) or any(
+        "change" in line.lower() or "evidence" in line.lower()
+        for line in work.get("media_lines", [])
+    )
+
+
+def blocked_reason(work):
+    """The developer's stated reason a live check could not run, or their choice not to
+    share media."""
+    return has_field(work, "live-check-blocked") or is_no(work["fields"].get("media"))
+
+
+def evidence_reason(root, work, names):
+    """The stop reason of a branch that changes what people see without the evidence the
+    two-axis rule asks for: a before and an after recorded (on the change once raised), or a
+    stated reason. A comment or a ticked checkbox alone does not count. Small fixes too."""
+    ui = ui_files(names)
+    if not ui:
+        return None
+    label = work_label(root)
+    if work is not None and blocked_reason(work):
+        return None
+    is_raised = work is not None and raised(work)
+    if not is_raised and not (own_head(root) or pushed(root)):
+        return None
+    paired = work is not None and has_pair(work)
+    if paired and (not is_raised or on_change(work)):
+        return None
+    shown = ", ".join(ui[:3]) + (f" and {len(ui) - 3} more" if len(ui) > 3 else "")
+    stage = "raised" if is_raised else ("pushed" if pushed(root) else "committed")
+    if paired:
+        need = ("A before and an after are on the thread, but not on the change: show them "
+                "there (create media/<mediaId>/attachments?key=<key>&target=change:<changeId>"
+                "&side=before, then side=after).")
+    else:
+        need = ("Take a screenshot before the change and one after on the running app, and "
+                "add them (create media?key=<key>&type=<type>&size=<bytes>&sha256=<hex>"
+                "&target=thread:<threadId>&side=before, then side=after; once the change is "
+                "raised, also target=change:<changeId>, or raise with &media=<beforeId>,<afterId>).")
+    return (
+        "no-evidence:" + digest(ui + [stage, str(paired)]),
+        f"This branch changes what people see ({shown}) and is {stage}, but no before "
+        f"and after is recorded for it. A comment or a ticked checkbox is not evidence. "
+        f"{need} If a live check truly could not run, write 'live-check-blocked: <why>' in "
+        f"{label} and put a 'Not checked here: <why>' line in the change's description.",
     )
 
 
@@ -1165,10 +1234,46 @@ def thread_work(client, root, home, project_hook):
     return work, thread_id(work["fields"].get("thread") or "")
 
 
+def evidence_updates(path):
+    """The work-file fields a media or raise call records as evidence: `media-before` and
+    `media-after` for an item created or shown on that side, and `evidence-on-change` for
+    one shown on a change or passed with a raise."""
+    path = path.lstrip("/")
+    route, _, query = path.partition("?")
+    values = urllib.parse.parse_qs(query, keep_blank_values=False)
+    updates = {}
+    if route == "media" or re.fullmatch(r"media/[^/]+/attachments", route):
+        side = (values.get("side") or [""])[0].lower()
+        if side in ("before", "after"):
+            updates[f"media-{side}"] = "yes"
+        targets = ",".join(values.get("target") or [])
+        if "change:" in targets:
+            updates["evidence-on-change"] = "yes"
+    elif re.fullmatch(r"threads/[^/]+/changes", route) and (values.get("media") or [""])[0]:
+        updates["evidence-on-change"] = "yes"
+    return updates
+
+
+def record_evidence(root, event):
+    """Records a successful media or raise call's evidence in the work file, whatever the
+    work's scale."""
+    if event[0] != "posted" or refused(event[2]):
+        return
+    updates = evidence_updates(event[1])
+    work = read_work(root) if updates else None
+    if work is None:
+        return
+    try:
+        set_fields(work["path"], updates)
+    except OSError:
+        pass
+
+
 def post_context(client, root, home, now, payload, project_hook=False):
     """After a tool call: record what the session shared on the thread, or nudge it once
     to share progress. Returns the context for the agent, or None."""
     event = tool_event(payload) or ("idle", [])
+    record_evidence(root, event)
     work, thread = thread_work(client, root, home, project_hook)
     if event[0] == "posted" and work is not None:
         relay = relay_nudge(root, event[1], event[3], event[2])
@@ -1449,9 +1554,10 @@ def stop_reasons(client, root, home, now, project_hook=False):
         return []
     label = work_label(root)
     work = read_work(root)
+    evidence = evidence_reason(root, work, names)
     if work is None:
         if len(names) < UNTRACKED_FEATURE_FILES:
-            return []
+            return [evidence] if evidence else []
         return [(
             "no-thread",
             f"This branch changes {len(names)} files but has no thread or work file. "
@@ -1460,9 +1566,10 @@ def stop_reasons(client, root, home, now, project_hook=False):
             f"record 'scale: small' in {label}.",
         )]
     if work["fields"].get("scale") == "small":
+        reasons = [evidence] if evidence else []
         if missing_web_build(work, names):
-            return [web_build_reason(work)]
-        return []
+            reasons.append(web_build_reason(work))
+        return reasons
     reasons = progress_reasons(root, home, work) + design_reasons(root, work)
     unsaved = open_items(work, "lessons")
     if unsaved:
@@ -1480,18 +1587,9 @@ def stop_reasons(client, root, home, now, project_hook=False):
     missing_build = missing_web_build(work, names)
     if missing_build:
         reasons.append(web_build_reason(work))
-    missing_evidence = raised(work) and not evidence_attached(work) and ui_files(names)
-    if missing_evidence:
-        change = work["fields"].get("change", "").strip()
-        reasons.append((
-            "no-evidence:" + digest([change or "raised"]),
-            "This branch changes what people see and was raised as a change, but no "
-            "evidence is attached to it: attach the final state, and a before/after "
-            "pair, to the change (create media/<mediaId>/attachments?key=<key>&"
-            "target=change:<changeId>, reusing the items on the thread), then mark "
-            "'Evidence attached to the change' done in the work file. If the developer "
-            "chose not to, mark it done and say why.",
-        ))
+    missing_evidence = bool(evidence) and raised(work)
+    if evidence:
+        reasons.append(evidence)
     closing = [
         item
         for item in open_items(work, "close-out")

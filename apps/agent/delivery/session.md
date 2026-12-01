@@ -223,8 +223,16 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.
-- `screenshots` only when the task asks for screenshots; take none it does not
-  ask for. When you capture a screenshot, save it as a PNG of at most 1 MiB
+- `screenshots` are the change's evidence, and the change needs them by what it
+  touches, whether or not the task asks: a change to what people see on screen needs a
+  screenshot before the change (from the base commit) and one after; a change that
+  crosses a runtime boundary (a route, MCP, a migration, proxy or container config, a
+  webhook, a background job) needs one image of what it really did (a log, a
+  response, a terminal shot); other changes need none. Start the app or stack this
+  sandbox can run to take them. "No live stack" is not a reason when this sandbox can
+  start one: only when starting it fails, name the command and its error in
+  `notChecked`. System checks the raised change's evidence and gives you one more turn
+  when it is short. When you capture a screenshot, save it as a PNG of at most 1 MiB
   in `/sandbox/.coding/screenshots` and list it in the report's `screenshots`:
   its absolute `path`, a `caption` as "Writing on a thread" says, and `side`
   (`before` or `after`) when it is half of a pair. List at most 8, in the order to

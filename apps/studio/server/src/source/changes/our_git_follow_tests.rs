@@ -56,6 +56,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         head_sha: head.into(),
         title: Some("Follow the branch".into()),
         description: Some("What changed, why, how it was checked.".into()),
+        media: Vec::new(),
     };
     let id = raise_as(&state, actor, org, project, raise("f1", branch, &first)).await?;
     // An approval recorded at the first head, as a held change keeps one until it merges.

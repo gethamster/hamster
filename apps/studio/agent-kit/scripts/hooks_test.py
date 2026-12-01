@@ -497,8 +497,10 @@ class WorkFileTest(Base):
         self.raised_work_file()
         self.write("web/src/Page.tsx")
         reason = self.run_hook("stop")["reason"]
-        self.assertIn("no evidence is attached", reason)
+        self.assertIn("no before and after is recorded", reason)
+        self.assertIn("A comment or a ticked checkbox is not evidence", reason)
         self.assertIn("target=change:<changeId>", reason)
+        self.assertIn("live-check-blocked: <why>", reason)
         self.assertIsNone(self.run_hook("stop"))
         self.assertIsNotNone(self.run_hook("stop", session="s2"))
 
@@ -507,11 +509,20 @@ class WorkFileTest(Base):
         self.write("server/src/lib.rs")
         self.write("web/src/Page.test.tsx")
         self.assertIsNone(self.run_hook("stop"))
+        # A ticked checkbox alone is no longer evidence; a recorded before and after on the
+        # change is, and so is a stated reason.
         self.raised_work_file(evidence="- [x] Evidence attached to the change\n")
         self.write("web/src/Page.tsx")
-        self.assertIsNone(self.run_hook("stop", session="s2"))
-        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIn("ticked checkbox is not evidence", self.run_hook("stop", session="s2")["reason"])
+        self.raised_work_file(
+            evidence="- [x] Evidence attached to the change\n",
+            media="media-before: yes\nmedia-after: yes\nevidence-on-change: yes")
         self.assertIsNone(self.run_hook("stop", session="s3"))
+        self.raised_work_file(media="live-check-blocked: the page needs a Slack workspace")
+        self.assertIsNone(self.run_hook("stop", session="s4"))
+        # Not committed, pushed or raised yet: nothing to ask for.
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s5"))
 
     def test_evidence_nag_replaces_the_close_out_line_for_it(self):
         self.raised_work_file()
@@ -523,8 +534,52 @@ class WorkFileTest(Base):
         sh(self.repo, "git", "remote", "add", "bare", str(remote))
         sh(self.repo, "git", "push", "-q", "-u", "bare", "feature")
         reason = self.run_hook("stop")["reason"]
-        self.assertIn("no evidence is attached", reason)
+        self.assertIn("no before and after is recorded", reason)
         self.assertIn("close-out is open: Lessons saved.", reason)
+
+    def commit_ui(self, name="web/src/Page.tsx"):
+        self.write(name)
+        sh(self.repo, "git", "add", name)
+        sh(self.repo, "git", "commit", "-q", "-m", "ui")
+
+    def test_a_small_ui_fix_gets_the_evidence_reminder_too(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.commit_ui()
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("is committed, but no before and after is recorded", reason)
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\nlive-check-blocked: needs a phone\n")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+
+    def test_a_ui_fix_with_no_work_file_gets_the_evidence_reminder(self):
+        self.commit_ui()
+        self.assertIn("changes what people see", self.run_hook("stop")["reason"])
+
+    def test_a_listed_pair_on_the_thread_still_needs_the_change_once_raised(self):
+        self.raised_work_file()
+        self.write(
+            ".hamster-oss/work.md",
+            (self.repo / ".hamster-oss/work.md").read_text()
+            + "## Media\n- m1 Tabs before (thread, before)\n- m2 Tabs after (thread, after)\n")
+        self.write("web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("are on the thread, but not on the change", reason)
+
+    def test_media_calls_record_the_evidence_in_the_work_file(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        for path in (f"media?key=a&target=thread:{thread}&side=before",
+                     f"media/m2/attachments?key=b&target=change:submission:c1&side=after"):
+            hooks.main(["post"], io.StringIO(json.dumps({
+                "cwd": str(self.repo), "tool_name": "mcp__foundry__create",
+                "tool_input": {"path": path, "body": "caption"},
+                "tool_response": {"media": {"id": "m"}}})), self.home, NOW)
+        text = (self.repo / ".hamster-oss/work.md").read_text()
+        self.assertIn("media-before: yes", text)
+        self.assertIn("media-after: yes", text)
+        self.assertIn("evidence-on-change: yes", text)
+        self.assertEqual(hooks.evidence_updates(
+            f"threads/{thread}/changes?key=k&media=m1,m2"), {"evidence-on-change": "yes"})
+        self.assertEqual(hooks.evidence_updates(f"threads/{thread}/comments?key=k"), {})
 
     def test_stop_blocks_a_raised_web_change_without_the_build(self):
         self.raised_work_file()
@@ -537,7 +592,8 @@ class WorkFileTest(Base):
     def test_a_recorded_web_build_stays_quiet(self):
         self.raised_work_file(
             evidence="- [x] Evidence attached to the change\n"
-            "- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n")
+            "- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+            media="media-before: yes\nmedia-after: yes\nevidence-on-change: yes")
         self.write("apps/studio/web/src/Page.tsx")
         self.assertIsNone(self.run_hook("stop"))
 

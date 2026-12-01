@@ -131,6 +131,10 @@ pub(super) struct Change {
     #[serde(default)]
     can_reject: bool,
     checks: Vec<Value>,
+    /// The change's evidence against the two-axis rule (`evidence_check`): read with its
+    /// detail, for a change that takes media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence_check: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -456,7 +460,15 @@ async fn detail_as(
     attach_verdict(state, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
-    Ok(access.apply(value))
+    let mut value = access.apply(value);
+    value.evidence_check = evidence_of(state, &value).await;
+    Ok(value)
+}
+
+/// The evidence check of `change` from its files, media and description.
+async fn evidence_of(state: &AppState, change: &Change) -> Option<Value> {
+    let files = change.files.as_deref().unwrap_or_default();
+    super::evidence_check::of_change(state, &change.id, files, change.description.as_deref()).await
 }
 
 /// The dependency's project setting is not available yet. Keep this in one place so
@@ -1217,6 +1229,16 @@ pub(crate) async fn submit_thread_head(
     let mut receipt = receipt(&change);
     receipt["evidence"] =
         json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);
+    // A delivery's raise is never refused for evidence: its close-out reads this and sends the
+    // coding session back once for screenshots (`delivery_run`).
+    if let Some(id) = change
+        .id
+        .strip_prefix("submission:")
+        .and_then(|id| id.parse().ok())
+        && let Some(check) = raised_evidence(state, &change.id, id).await
+    {
+        receipt["evidenceCheck"] = check;
+    }
     if change.state == "held" {
         receipt["baseBranch"] = json!(change.base_branch);
         if let Some(merge) = &change.merge {
@@ -1289,6 +1311,7 @@ pub(crate) async fn raise_as_member(
     head_sha: String,
     title: Option<String>,
     description: Option<String>,
+    media: Vec<Uuid>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -1306,6 +1329,7 @@ pub(crate) async fn raise_as_member(
             head_sha,
             title,
             description,
+            media,
         },
     )
     .await?;
@@ -1323,7 +1347,27 @@ pub(crate) async fn raise_as_member(
     receipt["branch"] = json!(change.branch);
     receipt["threadId"] = json!(thread);
     receipt["blockers"] = json!(change.blockers);
+    if let Some(check) = raised_evidence(&member, &change.id, id).await {
+        receipt["evidenceCheck"] = check;
+    }
     Ok(receipt)
+}
+
+/// The evidence check of the submission `id` just raised or submitted, from the files it
+/// was frozen with.
+async fn raised_evidence(state: &AppState, change: &str, id: Uuid) -> Option<Value> {
+    let row: Option<(Option<Value>, Option<String>)> = sqlx::query_as(
+        "SELECT file_stats->'files',description FROM source_submissions WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()?;
+    let (files, description) = row?;
+    let files: Vec<Value> = files
+        .and_then(|files| serde_json::from_value(files).ok())
+        .unwrap_or_default();
+    super::evidence_check::of_change(state, change, &files, description.as_deref()).await
 }
 
 /// A member's approval from their agent host, on their own policy, at the exact submitted
@@ -1458,6 +1502,7 @@ mod tests {
             can_approve: false,
             can_reject: false,
             checks: Vec::new(),
+            evidence_check: None,
             files: None,
             diff: None,
         };
@@ -1529,6 +1574,7 @@ mod tests {
             can_approve: true,
             can_reject: false,
             checks: Vec::new(),
+            evidence_check: None,
             files: Some(files.clone()),
             diff: Some("secret patch".into()),
         };
