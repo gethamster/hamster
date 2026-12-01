@@ -411,6 +411,8 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.revise"
         // Targeted edits: a replacement proposal, or a proposal amended in place.
         | "knowledge.amend"
+        // Topic proposals for lessons without one: proposals only, decided by a person.
+        | "knowledge.lesson_topics"
         | "knowledge.decide"
         // A member's own step on a Source change; approval merges it into the base branch.
         | "changes.submit"
@@ -561,6 +563,7 @@ fn search_and_read_split_queries_from_lookups() {
             "knowledge.shares.add",
             "knowledge.revise",
             "knowledge.amend",
+            "knowledge.lesson_topics",
             "knowledge.create",
             "changes.comment",
             "changes.reviewers.add",
@@ -1971,6 +1974,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some(r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#),
             "knowledge.amend",
             json!({"operationId":"amend-1","id":D,"revision":D,"amendment":r#"{"rationale":"r","edits":[{"old":"a","new":"b"}]}"#}),
+        ),
+        (
+            Verb::Create,
+            "knowledge/lesson-topics?key=topics-1".into(),
+            None,
+            "knowledge.lesson_topics",
+            json!({"operationId":"topics-1"}),
         ),
         (
             Verb::Update,

@@ -461,6 +461,13 @@ fn lesson_effective_at(graph: &Graph, id: Uuid, depth: usize) -> bool {
     ) {
         return false;
     }
+    // A pending version of another lesson (a topic proposal, `lesson_topics`) waits for a
+    // person; until then the lesson it revises is the one served.
+    if graph.status(id) == Some(Status::Proposed)
+        && graph.outgoing(id).any(|e| e.rel == super::okf::REVISES)
+    {
+        return false;
+    }
     depth >= MAX_DEPTH
         || !graph.incoming(id).any(|e| {
             e.rel == "supersedes"

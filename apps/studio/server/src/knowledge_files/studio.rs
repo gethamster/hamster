@@ -182,6 +182,7 @@ pub(super) async fn create_with_storage(
             files: Some(files),
             changed: None,
             removed: None,
+            topic_optional: false,
         },
         storage,
     )
@@ -293,6 +294,7 @@ pub(super) async fn update_with_storage(
             files: Some(files),
             changed: None,
             removed: None,
+            topic_optional: false,
         },
         storage,
     )

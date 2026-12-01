@@ -42,19 +42,28 @@ fn receipt(id: Uuid, path: &str, revision: Uuid) -> Value {
     json!({"documentId":id,"path":path,"revision":revision})
 }
 
+/// Who publishes: a person's agent or Chief must give a lesson a topic; a delivery sandbox,
+/// which cannot name keys yet, publishes its lesson without one when its thread has none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Author {
+    Member,
+    DeliverySandbox,
+}
+
 pub(super) async fn create(
     state: &AppState,
     grant: &Authority<'_>,
     input: Create,
     storage: &Storage,
+    author: Author,
 ) -> AppResult<Value> {
     let Some(thread) = input.thread_id else {
-        return publish_new(state, grant, input, storage).await;
+        return publish_new(state, grant, input, storage, author).await;
     };
     // Refused before anything is published when the thread can't be read. A retry with the
     // same key finds its document and puts it on the thread then.
     super::thread::readable_thread(state, grant, thread).await?;
-    let mut receipt = publish_new(state, grant, input, storage).await?;
+    let mut receipt = publish_new(state, grant, input, storage, author).await?;
     let id = serde_json::from_value(receipt["documentId"].clone()).map_err(anyhow::Error::from)?;
     receipt["thread"] = super::thread::attach(state, grant, thread, id).await?;
     Ok(receipt)
@@ -65,6 +74,7 @@ async fn publish_new(
     grant: &Authority<'_>,
     input: Create,
     storage: &Storage,
+    author: Author,
 ) -> AppResult<Value> {
     authorize(state, grant, "edit").await?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
@@ -88,12 +98,13 @@ async fn publish_new(
             }
             None => Vec::new(),
         };
+        let (new, topic) = with_topic(state, &base, input.thread_id, new.clone(), author).await?;
         if let Some((existing, path, content, _)) = base.iter().find(|f| f.1 == input.path) {
             // A retry of this same create finds its own document already published.
             if *content == new.content
                 && let Some(head) = head
             {
-                return Ok(receipt(*existing, path, head));
+                return Ok(with_receipt(receipt(*existing, path, head), &topic));
             }
             return Err(AppError::Conflict(format!(
                 "{path} already exists as document {existing}. Revise it instead of publishing a copy: read knowledge/{existing}, then fix wording or the title with create knowledge/{existing}/amendments?key=<key>&revision=<revision>, or make a real change with create knowledge/{existing}/revisions?key=<key>&revision=<revision> and its full new text. Nothing changed."
@@ -115,6 +126,7 @@ async fn publish_new(
             files: Some(files),
             changed: None,
             removed: None,
+            topic_optional: author == Author::DeliverySandbox,
         };
         match publish(state, grant, publication, storage).await {
             Ok(published) => {
@@ -137,7 +149,7 @@ async fn publish_new(
                     outcome = "ok",
                     "knowledge document created"
                 );
-                return Ok(receipt(id, &input.path, revision));
+                return Ok(with_receipt(receipt(id, &input.path, revision), &topic));
             }
             // Someone published between our read and our write: rebuild on the new head.
             Err(AppError::Conflict(message))
@@ -151,6 +163,60 @@ async fn publish_new(
     Err(AppError::Conflict(
         "Knowledge changed while publishing. Reload the page and try again.".into(),
     ))
+}
+
+/// The new document with a lesson's topic filled from its thread (decision 73f6eecd), and that
+/// topic. A lesson that has keys, or a document that is no lesson, is unchanged. A member's
+/// lesson with no topic to take is refused; a delivery sandbox's goes on without one.
+async fn with_topic(
+    state: &AppState,
+    base: &[(Uuid, String, String, ObjectRef)],
+    thread: Option<Uuid>,
+    new: File,
+    author: Author,
+) -> AppResult<(File, Option<topics::Topic>)> {
+    if !topics::lacks_topic(&new.path, &new.content) {
+        return Ok((new, None));
+    }
+    let topic = match thread {
+        Some(thread) => {
+            let graph = super::graph::Graph::build(
+                Uuid::nil(),
+                base.iter()
+                    .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
+                    .collect(),
+            );
+            let scope = topics::thread_scope(state, &graph, thread).await?;
+            topics::of_thread(
+                &graph,
+                &scope.seeds,
+                &scope.text,
+                &topics::lesson_text(&new.content),
+            )
+        }
+        None => None,
+    };
+    match topic {
+        Some(topic) => {
+            let content = topics::with_keys(&new.content, &topic.keys)?;
+            Ok((File { content, ..new }, Some(topic)))
+        }
+        None if author == Author::DeliverySandbox => Ok((new, None)),
+        None => Err(topics::missing(
+            &okf::parse(&new.content)
+                .map(|c| c.title)
+                .unwrap_or_default(),
+            thread.is_some(),
+        )),
+    }
+}
+
+/// The receipt, saying which topic was filled in and from where, so the author can correct it.
+fn with_receipt(mut receipt: Value, topic: &Option<topics::Topic>) -> Value {
+    if let Some(topic) = topic {
+        receipt["topic"] = topic.receipt();
+    }
+    receipt
 }
 
 #[cfg(test)]
