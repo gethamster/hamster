@@ -6,6 +6,10 @@
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
 
+> [!TIP]
+> **Hosted:** if you would rather not run it yourself, use
+> [Hamster at tryhamster.dev](https://tryhamster.dev). We run it for you.
+
 Work happens in **threads**. A thread follows one piece of work from start to
 end, with its brief, discussion, decisions, evidence and changes. People and
 agents work on the same thread from wherever they are:
@@ -49,6 +53,18 @@ machine or server, with the models you choose.
   keeps that in a private memory. It also picks up facts from your own private
   conversations in the background, and forgets any fact you ask it to. No
   teammate or other agent can see your memory.
+
+## Optional: go all in
+
+You do not need any of this. Hamster OSS works with your GitHub repositories as
+they are. Teams that want Hamster OSS to run more of their delivery can also
+turn on:
+
+- **Build and release.** A pipeline made for the speed agents work at. It builds
+  each change, runs the required checks and promotes verified builds to your
+  environments.
+- **Managed Git (Our Git).** Hamster OSS hosts your repositories itself, so
+  people and agents push, review and merge in the same place they plan.
 
 ## Quickstart
 
@@ -192,6 +208,12 @@ npm --prefix apps/studio/web run build
 > The complete local stack (`cargo dev`) still needs a Google Cloud project for
 > models and an identity image we do not publish yet. Building and testing each
 > component does not. CONTRIBUTING.md says exactly what works today.
+
+### Where this repository lives
+
+The team develops Hamster OSS in its own Git and mirrors it to this GitHub
+repository. Pull requests we accept on GitHub are synced both ways, so they
+reach the team's Git too.
 
 ## Community and support
 
