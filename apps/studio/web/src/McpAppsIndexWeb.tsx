@@ -70,7 +70,7 @@ const nothing = () => {};
 /** A flow's media have no stored file: each tile shows a drawn stand-in with its caption, so the card's layout is real. */
 const standIn = (name: string, video: boolean) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#e7ecf5"/><rect x="80" y="80" width="1120" height="560" rx="24" fill="#fff" stroke="#c4cddc" stroke-width="4"/>${video ? '<path d="M600 300v120l100-60z" fill="#7b879c"/>' : ""}<text x="640" y="${video ? 500 : 370}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="#4a5568">${name.replace(/[<>&"]/g, "")}</text></svg>`)}`;
 const drawn = (card: MediaCardModel): MediaCardModel => ({ ...card, rows: card.rows.map(row => row.map(tile => ({
-  ...tile, src: tile.kind === "video" ? tile.src : standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}),
+  ...tile, src: tile.kind === "video" ? tile.src : standIn(tile.name, false), ...(tile.poster || tile.kind === "video" ? { poster: standIn(tile.name, true) } : {}),
 }))) });
 
 /** A stand-in screenshot for a flow's media item, drawn from its caption: no file is fetched. */
