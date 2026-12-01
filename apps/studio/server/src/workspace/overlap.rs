@@ -354,17 +354,11 @@ const SETTLED_AT_SQL: &str = "GREATEST(CASE WHEN c.kind='done' THEN c.set_at END
 /// proposal or question, no "more coming", no delivery under way and no change pending, held or
 /// merging; it is Done, its delivery completed, or a change on it settled; and since it settled
 /// no live session joined (`LIVE_JOIN`: one that raised no change since joining, which settled)
-/// and nobody reopened it. The same facts the Threads list reads Done from (`team_work::status`),
-/// with every change settled counting as finished too.
+/// and nobody reopened it. The open proposal and question facts are `team_work::attention::open_work`
+/// itself, so a stopped delivery's question is withdrawn here exactly as in the Threads list;
+/// every change settled counts as finished here too.
 fn finished_sql() -> String {
-    let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
-    // Like team_work::attention::open_work, except a stopped delivery's question is withdrawn, as in team_work's question view.
-    let open_work = format!(
-        "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id=t.id AND NOT {decided}) \
-         OR (w.state IS DISTINCT FROM 'stopped' AND EXISTS(SELECT 1 FROM team_questions q \
-              WHERE q.thread_id=t.id AND q.answer IS NULL AND q.wait_for_answer)) \
-         OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id=t.id AND q.status='open'))"
-    );
+    let open_work = crate::team_work::attention::open_work("t.id");
     format!(
         "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
          AND (delivery.state IS NULL OR delivery.state='completed') \
@@ -377,7 +371,8 @@ fn finished_sql() -> String {
     )
 }
 
-/// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude`.
+/// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude` and the
+/// threads it follows from or that follow from it (one hop): a declared follow-up is not an overlap.
 pub(crate) async fn candidates(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -387,7 +382,7 @@ pub(crate) async fn candidates(
     let rows = sqlx::query(&format!(
         "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
            o.user_id AS owner_id,u.name AS owner,{finished} AS finished, \
-           CASE WHEN delivery.reopened AND c.kind='done' THEN EXISTS(SELECT 1 FROM thread_activity j \
+           CASE WHEN c.kind='done' THEN EXISTS(SELECT 1 FROM thread_activity j \
              WHERE j.thread_id=t.id AND j.kind='joined' AND {live} AND j.created_at>{SETTLED_AT_SQL}) \
              ELSE false END AS live_join \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
@@ -401,7 +396,8 @@ pub(crate) async fn candidates(
            AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
-         WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
+         WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR (t.id<>$3 AND t.follows_from IS DISTINCT FROM $3 \
+              AND NOT EXISTS(SELECT 1 FROM workspace_threads x WHERE x.id=$3 AND x.follows_from=t.id))) \
          AND ({closed_as}) IS NULL \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
@@ -444,11 +440,11 @@ pub(crate) async fn candidates(
             let thread: Uuid = row.get("id");
             let sessions = sessions.remove(&thread).unwrap_or_default();
             let finished: bool = row.get("finished");
-            let reopened: bool = row.get("reopened");
             let closeout: Option<String> = row.get("closeout");
-            let hide_done = reopened && !finished && closeout.as_deref() == Some("done");
+            let hide_done = !finished && closeout.as_deref() == Some("done");
+            let live_join: bool = row.get("live_join");
             let (closeout, local_sessions) = if hide_done {
-                (None, usize::from(row.get::<bool, _>("live_join")))
+                (None, usize::from(live_join))
             } else {
                 (closeout.as_deref(), sessions.len())
             };
@@ -460,12 +456,19 @@ pub(crate) async fn candidates(
                 owner: row
                     .get::<Option<Uuid>, _>("owner_id")
                     .zip(row.get::<Option<String>, _>("owner")),
-                state: state_label(
-                    row.get::<Option<String>, _>("work").as_deref(),
-                    closeout,
-                    local_sessions,
-                    finished,
-                ),
+                state: if hide_done
+                    && live_join
+                    && row.get::<Option<String>, _>("work").as_deref() == Some("completed")
+                {
+                    "in progress in a local session".into()
+                } else {
+                    state_label(
+                        row.get::<Option<String>, _>("work").as_deref(),
+                        closeout,
+                        local_sessions,
+                        finished,
+                    )
+                },
                 decisions: decisions.remove(&thread).unwrap_or_default(),
                 sessions,
                 finished,

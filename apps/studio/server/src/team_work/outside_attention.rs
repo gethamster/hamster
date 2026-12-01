@@ -37,12 +37,14 @@ const ACTIVE_WITHIN: &str = "7 days";
 pub(crate) const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
 
 /// An open proposal or an open question on `thread` (a `thread_id` SQL expression). Either one
-/// reopens a thread a session marked finished, the same way a later join does.
+/// reopens a thread a session marked finished, the same way a later join does. A stopped
+/// delivery's question is withdrawn and does not count, as in the pending-questions view.
 pub(crate) fn open_work(thread: &str) -> String {
     let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
     format!(
         "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id={thread} AND NOT {decided}) \
-         OR EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
+         OR (EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
+              AND NOT EXISTS(SELECT 1 FROM team_work sw WHERE sw.thread_id={thread} AND sw.state='stopped')) \
          OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id={thread} AND q.status='open'))"
     )
 }

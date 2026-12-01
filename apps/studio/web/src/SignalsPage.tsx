@@ -222,7 +222,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
 
   return <ReorderablePanels hidden={!active} scope={`signals:${orgId}`} className="signals-panels">
     <Panel id="list" label="Signals" surface="page" fill contentWidth="wide" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
-      <ListPanel title="Signals" className="signals-list"
+      <ListPanel title="Signals" className="signals-list @max-lg/list-toolbar:[&_.list-panel-tools]:ml-0"
         actions={view === "alerts" ? accessible && project ? <div ref={setAlertActionTarget} /> : <PageAddAction label="Add alert" disabled onClick={() => {}} />
           : canOpenSuggestions && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}
         views={{ ariaLabel: "Signals views", value: view, items: tabs, onChange: nextView => navigate(nextView),
