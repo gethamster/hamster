@@ -84,6 +84,27 @@ try {
   await open(snapshot(fullOpening, 'member-opening'));
   await opening.getByText(fullOpening, { exact: true }).waitFor();
   assert.equal(await details.count(), 0);
+
+  const failedOpening = [
+    title, 'Discovery could not complete a supported analysis of this evidence.', `Signals incident ${incident}`,
+  ].join('\n\n');
+  await open(snapshot(failedOpening));
+  const failedAnalysisUnfolded = await details.count() === 0
+    && await opening.getByText(failedOpening, { exact: true }).isVisible();
+
+  const multiline = `${summary}\nThe gateway remained unreachable.\n\nRetry after checking its health.`;
+  const multilineOpening = fullOpening.replace(summary, multiline);
+  await open(snapshot(multilineOpening));
+  const fullFinding = opening.getByText(multiline, { exact: true });
+  const multilineFindingFolded = await details.count() === 1 && await fullFinding.isVisible();
+  assert.deepEqual({ failedAnalysisUnfolded, multilineFindingFolded }, {
+    failedAnalysisUnfolded: true, multilineFindingFolded: true,
+  });
+  assert.equal(await fullFinding.textContent(), multiline);
+  await details.click();
+  const multilineDetails = opening.getByText(multilineOpening, { exact: true });
+  assert.equal(await multilineDetails.textContent(), multilineOpening);
+  console.log('PASS failed analysis stays unfolded; multiline findings fold without losing text.');
   console.log('PASS Chief analysis summary, full Details, and unchanged question and other openings.');
 } finally {
   await browser?.close();

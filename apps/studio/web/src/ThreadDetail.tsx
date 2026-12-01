@@ -1024,11 +1024,13 @@ const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).joi
 function signalsOpeningSummary({ operationId, text }: { operationId?: string; text: string }) {
   if (!operationId?.startsWith("signals-thread:")) return null;
 
-  const [headline, summary, detail] = text.split("\n\n", 3);
-  if (!headline?.trim() || !summary?.trim() || summary.includes("\n")) return null;
-  const section = detail === "Observations" || detail === "Hypotheses";
-  const reference = /^Signals (incident|suggestion) [\da-f-]{36}$/i.test(detail ?? "");
-  return section || reference ? summary : null;
+  const headlineEnd = text.indexOf("\n\n");
+  if (headlineEnd <= 0) return null;
+
+  const analysis = text.slice(headlineEnd + "\n\n".length);
+  const sectionStart = analysis.search(/\n\n(?:Observations|Hypotheses)\n\n- /);
+  if (sectionStart < 0) return null;
+  return analysis.slice(0, sectionStart).trim() || null;
 }
 
 /** A message's delivery notice, under its bubble at the bubble's side. */
