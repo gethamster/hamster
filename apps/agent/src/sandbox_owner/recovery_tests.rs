@@ -105,6 +105,8 @@ struct Scripted {
     serving: Mutex<Option<Value>>,
     /// What the entry recorded in `current/stopped` when the agent stopped.
     stopped: Mutex<Option<String>>,
+    /// The bootstrap's answer to `agent_bundle::AWAITING_SCRIPT`.
+    awaiting: Mutex<Option<&'static str>>,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
@@ -248,6 +250,10 @@ impl Placement for Scripted {
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
+        }
+        if command.get(2).map(String::as_str) == Some(agent_bundle::AWAITING_SCRIPT) {
+            let answer = (*self.awaiting.lock().unwrap()).context("no bootstrap answer")?;
+            return Ok(format!("{answer}\n").into_bytes());
         }
         if command.get(2).map(String::as_str) == Some(boot::STOPPED_SCRIPT) {
             let stopped = self.stopped.lock().unwrap().clone();
@@ -798,8 +804,13 @@ impl Harness {
             .register(
                 Mock::given(method("POST"))
                     .and(path(LIFECYCLE))
-                    .and(body_partial_json(json!({"action": "workspace_transcripts_sync"})))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"synced": true, "unsynced": []})))
+                    .and(body_partial_json(
+                        json!({"action": "workspace_transcripts_sync"}),
+                    ))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(json!({"synced": true, "unsynced": []})),
+                    )
                     .with_priority(10),
             )
             .await;
@@ -1677,6 +1688,60 @@ async fn not_serving_is_reported_only_after_the_window() {
         "sandbox stayed Failed beyond the startup window"
     );
     assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
+}
+
+/// A Ready sandbox with this owner's agent whose agent does not answer: `awaiting` is
+/// what its bootstrap says.
+async fn unanswered_delivered_agent(awaiting: Option<&'static str>) -> (Harness, MockServer) {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    let health = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&health)
+        .await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.port = health.address().port();
+            record.agent_digest = Some("a".repeat(64));
+            record
+        })
+        .unwrap();
+    h.owner.tunnels.insert(
+        THREAD.to_owned(),
+        [tokio::spawn(async {}), tokio::spawn(async {})],
+    );
+    *h.placement.awaiting.lock().unwrap() = awaiting;
+    (h, health)
+}
+
+#[tokio::test]
+async fn a_sandbox_restarted_outside_system_is_replaced_without_waiting_for_the_window() {
+    // A gateway restart restarts the workload: the bootstrap waits for an agent again.
+    let (mut h, _health) = unanswered_delivered_agent(Some("waiting")).await;
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1, "replaced at the first check: {lost:?}");
+    assert_eq!(lost[0]["reason"], "sandbox restarted outside System");
+    assert_eq!(
+        h.owner.losses(THREAD),
+        0,
+        "not counted, as a stop outside System"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_still_started_keeps_the_startup_window() {
+    for awaiting in [Some("started"), Some("carried"), None] {
+        let (mut h, _health) = unanswered_delivered_agent(awaiting).await;
+        h.owner.converge(&desired("run", "active")).await.unwrap();
+        assert!(
+            h.sent("lost").await.is_empty(),
+            "{awaiting:?}: the window has just opened"
+        );
+        assert!(h.owner.starting_since.contains_key(THREAD), "{awaiting:?}");
+    }
 }
 
 #[tokio::test]
