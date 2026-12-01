@@ -12062,6 +12062,86 @@
         "findings": [],
         "otherPaths": []
       },
+      "D104": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The agent uploads the chart's picture on no target, then creates the chart on the thread with that picture as its poster and uploads it; the chart is a ready media item.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "share-an-html-page"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D105": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio runs the chart on the timeline inside its shell, a sandboxed frame with its own origin, sized to its content and in Studio's theme, only while it is on screen.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "an-html-page-runs-isolated"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D106": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A thread read lists the chart with a member link that opens its shell and a link to its picture; reading the item returns its source as text.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "a-bot-reads-the-html-page"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D107": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The Slack post shows the chart's picture inline with a link that opens it in Studio, never the chart itself as an image.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "21-media.json",
+                "step": "slack-shows-the-pages-picture"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D38": {
         "moves": [
           {

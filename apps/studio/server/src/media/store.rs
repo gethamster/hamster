@@ -21,7 +21,7 @@ pub(crate) struct NewMedia {
     pub(crate) size: u64,
     pub(crate) sha256: String,
     pub(crate) caption: String,
-    /// A video's poster: a ready image item of the same project.
+    /// A video's poster or an HTML page's picture: a ready image item of the same project.
     pub(crate) poster: Option<Uuid>,
     /// Where the item shows once uploaded. May be empty: the item is then readable only by
     /// its uploader, and swept after 24 hours unless something attaches it.
@@ -40,7 +40,10 @@ pub(crate) async fn create(state: &AppState, new: NewMedia) -> AppResult<Item> {
 /// taken is a `Conflict`; the caller reads that item instead.
 pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) -> AppResult<Item> {
     let media_type = kind::MediaType::parse(&new.media_type).ok_or_else(|| {
-        AppError::Invalid("Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.".into())
+        AppError::Invalid(
+            "Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or a chart, table or prototype as one .html file (text/html)."
+                .into(),
+        )
     })?;
     if new.size == 0 || new.size > media_type.max_bytes() {
         return Err(AppError::Invalid(
@@ -48,6 +51,9 @@ pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) ->
                 kind::Kind::Image => "An image can be at most 10 MiB. Send a smaller image.",
                 kind::Kind::Video => {
                     "A video can be at most 50 MiB. Send a shorter or smaller video."
+                }
+                kind::Kind::Html => {
+                    "A chart, table or prototype can be at most 2 MiB. Keep it to one .html file with inline styles and SVG."
                 }
             }
             .into(),
@@ -68,6 +74,12 @@ pub(crate) async fn create_with_id(state: &AppState, id: Uuid, new: NewMedia) ->
         ));
     }
     if let Some(poster) = new.poster {
+        if poster == id {
+            // A retried key that made the poster: this call declares another item.
+            return Err(AppError::Conflict(
+                "This key was already used for another media item. Use a new key.".into(),
+            ));
+        }
         check_poster(state, &new, media_type, poster).await?;
     }
     let draft = Item {
@@ -118,8 +130,10 @@ async fn check_poster(
     media_type: kind::MediaType,
     poster: Uuid,
 ) -> AppResult<()> {
-    if media_type.kind() != kind::Kind::Video {
-        return Err(AppError::Invalid("Only a video takes a poster.".into()));
+    if media_type.kind() == kind::Kind::Image {
+        return Err(AppError::Invalid(
+            "Only a video, or a chart, table or prototype sent as .html, takes a poster (its picture).".into(),
+        ));
     }
     let found = item(state, poster).await.ok();
     let usable = found.is_some_and(|poster| {

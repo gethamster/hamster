@@ -211,12 +211,15 @@ fn line(item: &Item, preview: bool) -> String {
     let kind = match item.kind {
         Kind::Image => "image",
         Kind::Video => "video",
+        Kind::Html => "chart, table or prototype (a live view)",
     };
     let shown = match (item.kind, preview) {
         (Kind::Image, true) => "its preview follows",
         (Kind::Video, true) => "its poster follows",
+        (Kind::Html, true) => "its picture follows; read media/<id> for its source",
         (Kind::Image, false) => "no preview was sent",
         (Kind::Video, false) => "no poster was sent",
+        (Kind::Html, false) => "no picture was sent; read media/<id> for its source",
     };
     format!(
         "[media {}: {kind} on the thread timeline, captioned {:?}; {shown}]",

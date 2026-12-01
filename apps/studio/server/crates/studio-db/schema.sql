@@ -2549,14 +2549,14 @@ CREATE TABLE public.media (
     deleted_at timestamp with time zone,
     swept_at timestamp with time zone,
     CONSTRAINT media_caption_check CHECK (((char_length(caption) >= 1) AND (char_length(caption) <= 200))),
-    CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)))),
+    CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)) OR ((kind = 'html'::text) AND (media_type = 'text/html'::text) AND (size <= 2097152)))),
     CONSTRAINT media_check1 CHECK (((state <> 'ready'::text) OR ((object IS NOT NULL) AND (ready_at IS NOT NULL)))),
     CONSTRAINT media_check2 CHECK (((state = 'deleted'::text) = (deleted_at IS NOT NULL))),
     CONSTRAINT media_check3 CHECK (((swept_at IS NULL) OR (state = 'deleted'::text))),
     CONSTRAINT media_check4 CHECK (((poster_id IS NULL) OR (poster_id <> id))),
     CONSTRAINT media_height_check CHECK (((height >= 1) AND (height <= 8000))),
-    CONSTRAINT media_kind_check CHECK ((kind = ANY (ARRAY['image'::text, 'video'::text]))),
-    CONSTRAINT media_media_type_check CHECK ((media_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text, 'video/mp4'::text, 'video/webm'::text]))),
+    CONSTRAINT media_kind_check CHECK ((kind = ANY (ARRAY['image'::text, 'video'::text, 'html'::text]))),
+    CONSTRAINT media_media_type_check CHECK ((media_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text, 'video/mp4'::text, 'video/webm'::text, 'text/html'::text]))),
     CONSTRAINT media_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT media_size_check CHECK ((size >= 1)),
     CONSTRAINT media_state_check CHECK ((state = ANY (ARRAY['uploading'::text, 'ready'::text, 'deleted'::text]))),
@@ -7373,6 +7373,12 @@ CREATE INDEX media_expiry ON public.media USING btree (expires_at) WHERE ((expir
 --
 
 CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
+
+--
+-- Name: media_poster; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_poster ON public.media USING btree (poster_id) WHERE (poster_id IS NOT NULL);
 
 --
 -- Name: media_unswept; Type: INDEX; Schema: public; Owner: -

@@ -6,6 +6,8 @@ use image::ImageFormat;
 pub(crate) const MAX_IMAGE_BYTES: u64 = 10 << 20;
 /// The largest video, in bytes.
 pub(crate) const MAX_VIDEO_BYTES: u64 = 50 << 20;
+/// The largest HTML page, in bytes. It stays under the 2 MiB Studio-to-agent limit.
+pub(crate) const MAX_HTML_BYTES: u64 = 2 << 20;
 /// An image's longest side, in pixels. It guards decoding against decompression bombs.
 pub(crate) const MAX_IMAGE_SIDE: u32 = 8_000;
 /// A preview's longest side, in pixels.
@@ -23,6 +25,8 @@ pub(crate) const CAPTION_CHARS: usize = 200;
 pub(crate) enum Kind {
     Image,
     Video,
+    /// One self-contained HTML page, shown isolated (decision 8ca7f39e, see `html`).
+    Html,
 }
 
 impl Kind {
@@ -30,12 +34,14 @@ impl Kind {
         match self {
             Self::Image => "image",
             Self::Video => "video",
+            Self::Html => "html",
         }
     }
 }
 
 /// The media types an item may have. SVG (it can carry script), HEIC and audio-only files
-/// are not media; other files stay chat attachments.
+/// are not media; other files stay chat attachments. HTML is media only because it is
+/// served isolated (`html`): its scripts never run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaType {
     Png,
@@ -44,16 +50,18 @@ pub(crate) enum MediaType {
     Gif,
     Mp4,
     Webm,
+    Html,
 }
 
 impl MediaType {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Png,
         Self::Jpeg,
         Self::Webp,
         Self::Gif,
         Self::Mp4,
         Self::Webm,
+        Self::Html,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -64,6 +72,7 @@ impl MediaType {
             Self::Gif => "image/gif",
             Self::Mp4 => "video/mp4",
             Self::Webm => "video/webm",
+            Self::Html => "text/html",
         }
     }
 
@@ -76,6 +85,7 @@ impl MediaType {
             Self::Gif => "gif",
             Self::Mp4 => "mp4",
             Self::Webm => "webm",
+            Self::Html => "html",
         }
     }
 
@@ -93,6 +103,7 @@ impl MediaType {
     pub(crate) fn kind(self) -> Kind {
         match self {
             Self::Mp4 | Self::Webm => Kind::Video,
+            Self::Html => Kind::Html,
             _ => Kind::Image,
         }
     }
@@ -101,6 +112,7 @@ impl MediaType {
         match self.kind() {
             Kind::Image => MAX_IMAGE_BYTES,
             Kind::Video => MAX_VIDEO_BYTES,
+            Kind::Html => MAX_HTML_BYTES,
         }
     }
 
@@ -110,12 +122,12 @@ impl MediaType {
             Self::Jpeg => Some(ImageFormat::Jpeg),
             Self::Webp => Some(ImageFormat::WebP),
             Self::Gif => Some(ImageFormat::Gif),
-            Self::Mp4 | Self::Webm => None,
+            Self::Mp4 | Self::Webm | Self::Html => None,
         }
     }
 }
 
-const UNSUPPORTED: &str = "This file is not an image or video that Studio can show. Send a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video.";
+const UNSUPPORTED: &str = "Studio cannot show this file. Send a PNG, JPEG, WebP or GIF image, an MP4 or WebM video, or a chart, table or prototype as one .html file that starts with <!doctype html>.";
 
 /// The item's type, decided from its bytes. The declared type is never trusted.
 pub(crate) fn sniff(bytes: &[u8]) -> AppResult<MediaType> {
@@ -125,6 +137,10 @@ pub(crate) fn sniff(bytes: &[u8]) -> AppResult<MediaType> {
         ));
     }
     if let Some(found) = iso_media(bytes) {
+        return found;
+    }
+    // Before the text check below: an HTML page may hold inline SVG.
+    if let Some(found) = html_page(bytes) {
         return found;
     }
     if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
@@ -146,6 +162,23 @@ pub(crate) fn sniff(bytes: &[u8]) -> AppResult<MediaType> {
         )),
         _ => Err(AppError::Invalid(UNSUPPORTED.into())),
     }
+}
+
+/// One HTML page: UTF-8 text that starts, after a byte-order mark and white space, with
+/// `<!doctype html` or `<html`. None when the bytes do not start that way.
+fn html_page(bytes: &[u8]) -> Option<AppResult<MediaType>> {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let start = text.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    let head = text[start..text.len().min(start + 14)].to_ascii_lowercase();
+    if !(head.starts_with(b"<!doctype html") || head.starts_with(b"<html")) {
+        return None;
+    }
+    if std::str::from_utf8(text).is_err() {
+        return Some(Err(AppError::Invalid(
+            "Save the .html file as UTF-8 text, then upload it again.".into(),
+        )));
+    }
+    Some(Ok(MediaType::Html))
 }
 
 /// HEIF still images, which share the ISO base media file format with MP4.
@@ -311,6 +344,35 @@ mod tests {
         assert!(refused(b"hello").contains("PNG, JPEG"));
         assert!(refused(b"PK\x03\x04").contains("PNG, JPEG"));
         assert!(refused(b"").contains("empty"));
+    }
+
+    #[test]
+    fn an_html_page_is_told_from_its_bytes_and_other_text_is_refused() {
+        for page in [
+            &b"<!DOCTYPE html><html><body><svg><rect/></svg></body></html>"[..],
+            b"\xEF\xBB\xBF\n  <!doctype HTML>\n<p>Hi</p>",
+            b"<html lang=\"en\"><script>alert(1)</script></html>",
+        ] {
+            assert_eq!(sniff(page).unwrap(), MediaType::Html, "{page:?}");
+        }
+        let refused = |bytes: &[u8]| match sniff(bytes) {
+            Err(AppError::Invalid(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(b"<!doctype html><p>\xFF\xFE</p>").contains("UTF-8"));
+        // Text that is not a page: a fragment, XML or plain words.
+        assert!(refused(b"<p>Not a page</p>").contains(".html file"));
+        assert!(refused(b"<?xml version='1.0'?><html/>").contains(".html file"));
+        assert!(refused(b"just words").contains(".html file"));
+        assert!(refused(b"<svg xmlns='http://www.w3.org/2000/svg'/>").contains("SVG"));
+        assert_eq!(
+            MediaType::parse("text/html; charset=utf-8"),
+            Some(MediaType::Html)
+        );
+        assert_eq!(MediaType::Html.kind(), Kind::Html);
+        assert_eq!(MediaType::Html.max_bytes(), 2 * 1024 * 1024);
+        assert_eq!(MediaType::Html.extension(), "html");
+        assert_eq!(MediaType::Html.image_format(), None);
     }
 
     #[test]

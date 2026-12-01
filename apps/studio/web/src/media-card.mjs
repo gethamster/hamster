@@ -1,5 +1,5 @@
-// The thread timeline's media card (decision 622a0587, section 6.1): the images and videos on a
-// thread, each shown at the time it was attached. One person's uploads within two minutes of
+// The thread timeline's media card (decision 622a0587, section 6.1): the images, videos and
+// HTML pages (decision 8ca7f39e) on a thread, each shown at the time it was attached. One person's uploads within two minutes of
 // the first share one card; a delivery walkthrough generation is one card labelled
 // "Walkthrough"; a Before / After pair sits side by side. Items a message refers to (sent with
 // the composer) show under that message instead, so nothing shows twice. URLs are rebuilt from
@@ -18,11 +18,12 @@ const mediaUrl = (id, preview) => `/api/v1/media/${encodeURIComponent(id)}${prev
 
 /** One item as a card shows it, or null for a record it can't show: `{ key, kind, name, src,
  * poster? }`, where `name` is the caption with its side ("Before · The plan picker"), `src` the
- * original file, and `poster` a video's still when it has one. */
+ * original file (for an HTML page, Studio's isolated shell for it), and `poster` a video's
+ * still or an HTML page's picture when it has one. */
 export function mediaTile(item) {
   if (typeof item?.id !== 'string' || !item.id) return null;
   const caption = typeof item.caption === 'string' ? item.caption.trim() : '';
-  if (!caption || (item.kind !== 'image' && item.kind !== 'video')) return null;
+  if (!caption || !['image', 'video', 'html'].includes(item.kind)) return null;
   const side = SIDES[item.side];
   return {
     side,
@@ -32,7 +33,7 @@ export function mediaTile(item) {
       kind: item.kind,
       name: side && !caption.toLowerCase().startsWith(side.toLowerCase()) ? `${side} · ${caption}` : caption,
       src: mediaUrl(item.id, false),
-      ...(item.kind === 'video' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
+      ...(item.kind !== 'image' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
     },
   };
 }

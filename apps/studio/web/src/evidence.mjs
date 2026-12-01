@@ -46,10 +46,11 @@ export function evidenceRows(shown) {
   return rows;
 }
 
-/** Session links to an item's file and still. A video's still is its poster's, when it has one. */
+/** Session links to an item's file and still. A video's still is its poster's, and an HTML page's its picture's,
+ * when it has one. */
 export function mediaLinks(media) {
   const base = `/api/v1/media/${encodeURIComponent(media.id)}`;
-  const still = media.kind === 'video' ? (media.posterId ? `${base}/preview` : null) : `${base}/preview`;
+  const still = media.kind === 'image' ? `${base}/preview` : (media.posterId ? `${base}/preview` : null);
   return { src: base, still };
 }
 

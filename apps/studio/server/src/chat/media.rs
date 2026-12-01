@@ -95,6 +95,8 @@ struct Item {
     id: Uuid,
     caption: String,
     video: bool,
+    /// An HTML page (decision 8ca7f39e).
+    page: bool,
     media_type: String,
     /// The member-scoped link, in a private conversation.
     member_link: Option<String>,
@@ -151,10 +153,14 @@ pub(crate) async fn section(
 }
 
 /// The link an image loads from inline: its JPEG preview, else the original when the
-/// provider shows that type. A video never shows inline.
+/// provider shows that type. A video never shows inline; an HTML page shows only its
+/// picture (the preview), and its link stays in the text.
 fn inline_link(item: &Item, link: &media::MemberLinks) -> Option<String> {
     if item.video {
         return None;
+    }
+    if item.page {
+        return link.preview_url.clone();
     }
     link.preview_url.clone().or_else(|| {
         INLINE_TYPES
@@ -203,6 +209,7 @@ async fn thread_media(state: &AppState, grant: &Grant, thread: Uuid) -> AppResul
                 id: row.get("id"),
                 caption: row.get("caption"),
                 video: row.get::<&str, _>("kind") == "video",
+                page: row.get::<&str, _>("kind") == "html",
                 media_type: row.get("media_type"),
                 member_link: None,
                 inline: None,
@@ -287,6 +294,7 @@ mod tests {
                     id: image,
                     caption: "Sign-in form *after* the fix".into(),
                     video: false,
+                    page: false,
                     media_type: "image/png".into(),
                     member_link: Some("https://s.example/m/x/original/1/sig".into()),
                     inline: None,
@@ -295,6 +303,7 @@ mod tests {
                     id: video,
                     caption: "Walkthrough".into(),
                     video: true,
+                    page: false,
                     media_type: "video/mp4".into(),
                     member_link: None,
                     inline: None,
@@ -322,6 +331,7 @@ mod tests {
             id: Uuid::new_v4(),
             caption: "c".into(),
             video,
+            page: media_type == "text/html",
             media_type: media_type.into(),
             member_link: None,
             inline: None,
@@ -347,6 +357,12 @@ mod tests {
             "Slack shows no WebP"
         );
         assert_eq!(inline_link(&item("video/mp4", true), &links(preview)), None);
+        // An HTML page shows its picture, never the page itself.
+        assert_eq!(
+            inline_link(&item("text/html", false), &links(preview)).as_deref(),
+            preview
+        );
+        assert_eq!(inline_link(&item("text/html", false), &links(None)), None);
     }
 
     #[test]
