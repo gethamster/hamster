@@ -17,6 +17,8 @@ pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
 pub(crate) mod sources;
+#[cfg(test)]
+mod telemetry_scope_smoke;
 pub(crate) mod workspace;
 
 use crate::{
@@ -305,6 +307,30 @@ fn previews_are_offered_only_where_a_preview_runtime_serves_them() {
     assert_eq!(offered(true), (true, true));
 }
 
+#[cfg(test)]
+#[test]
+fn only_offered_reads_retry_and_only_on_an_access_rule_change() {
+    let catalog = capability_catalog(false);
+    for read in RETRIED_READS {
+        assert!(catalog.iter().any(|c| c == read), "{read} is not offered");
+    }
+    for write in [
+        "knowledge.publish",
+        "knowledge.decide",
+        "memory.remember",
+        "team.message",
+    ] {
+        assert!(!RETRIED_READS.contains(&write), "{write} must not retry");
+    }
+    assert!(knowledge::access_rules_changed(&AppError::Conflict(
+        knowledge::ACCESS_RULES_CHANGED.into()
+    )));
+    assert!(!knowledge::access_rules_changed(&AppError::Conflict(
+        "The resource changed. Read its current version first.".into()
+    )));
+    assert!(!knowledge::access_rules_changed(&AppError::Forbidden));
+}
+
 fn native_assertion(
     headers: &HeaderMap,
     id: Uuid,
@@ -330,6 +356,39 @@ fn native_assertion(
     }
     Ok(claims)
 }
+
+/// Attempts a read gets when the access rules change while it runs.
+const READ_ATTEMPTS: u32 = 3;
+/// Agent capabilities that only read, so running one again changes nothing. A read whose
+/// access check finds the rules changed since its context was built runs again with a
+/// context built under the current rules. Writes are never retried this way.
+const RETRIED_READS: &[&str] = &[
+    "collaboration.decisions",
+    "collaboration.feature",
+    "knowledge.read",
+    "knowledge.search",
+    "knowledge.list",
+    "knowledge.get",
+    "knowledge.neighbors",
+    "knowledge.context",
+    "knowledge.accepted",
+    "goals.list",
+    "goals.get",
+    "organization.list",
+    "organization.directory",
+    "research.list",
+    "research.read",
+    "research.search",
+    "memory.recall",
+    "memory.search",
+    "guidance.list",
+    "guidance.get",
+    "people.list",
+    "vocabulary.glossary",
+    "vocabulary.terms",
+    "vocabulary.term",
+    "vocabulary.coverage",
+];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
 /// and was verified against the binding key of its thread's current generation, so it
@@ -624,6 +683,77 @@ async fn native_operation(
     result
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TelemetryScope {
+    pub organization_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub conversation_id: Option<Uuid>,
+}
+
+/// Minimal authenticated scope for metadata-only native telemetry callbacks.
+/// Skips `operation_guard` (dedicated PG advisory lock), `sources::revalidate`,
+/// `browser_context`, `chat_audience`, and `team_work::scope` because telemetry
+/// neither reads nor mutates domain records.
+async fn native_telemetry_scope(
+    state: &AppState,
+    claims: &Claims,
+    runtime: bool,
+    binding: Option<Uuid>,
+) -> AppResult<TelemetryScope> {
+    let id = claims.conversation_id;
+    let root = claims
+        .root_session_id
+        .as_deref()
+        .unwrap_or(&claims.session_id);
+    if claims.specialist.is_some()
+        || claims.session_id != root
+        || claims.parent_session_id.is_some()
+        || claims.parent_call_id.is_some()
+    {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(grant_id) = claims.external_grant_id {
+        let grant = crate::agent_access::conversation_grant(
+            state,
+            grant_id,
+            claims.organization_id,
+            id,
+        )
+        .await?;
+        if grant.actor_id != claims.actor_id || grant.org_id != claims.organization_id {
+            return Err(AppError::Forbidden);
+        }
+    }
+    let current = || {
+        sqlx::query(
+            "SELECT project_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'",
+        )
+        .bind(id)
+        .bind(claims.organization_id)
+        .bind(root)
+        .bind(runtime)
+    };
+    let mut row = current().fetch_optional(&state.pool).await?;
+    if row.is_none()
+        && let Some(binding) = binding
+        && crate::integrations::conversations::transcripts::adopt_resumed_session(
+            &state.pool,
+            id,
+            root,
+            binding,
+        )
+        .await?
+    {
+        row = current().fetch_optional(&state.pool).await?;
+    }
+    let row = row.ok_or(AppError::Forbidden)?;
+    Ok(TelemetryScope {
+        organization_id: claims.organization_id,
+        project_id: row.get("project_id"),
+        conversation_id: Some(id),
+    })
+}
+
 async fn native_operation_inner(
     state: AppState,
     id: Uuid,
@@ -635,6 +765,41 @@ async fn native_operation_inner(
     if minion.is_some() && !minion_permits(&input.capability, crate::team_work::preview::offered())
     {
         return Err(AppError::Forbidden);
+    }
+    let runtime = minion.is_some()
+        && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
+    if input.capability == "telemetry.agent" {
+        let scope = native_telemetry_scope(
+            &state,
+            &claims,
+            runtime,
+            minion.as_ref().map(|binding| binding.id),
+        )
+        .await?;
+        crate::telemetry_http::native_agent(
+            &scope,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            minion.is_some(),
+            input.arguments,
+        )?;
+        return Ok(Json(serde_json::json!({"accepted":true})));
+    }
+    if input.capability == "telemetry.inference" {
+        let scope = native_telemetry_scope(
+            &state,
+            &claims,
+            runtime,
+            minion.as_ref().map(|binding| binding.id),
+        )
+        .await?;
+        crate::telemetry_http::native_inference(
+            &scope,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            input.arguments,
+        )?;
+        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     let guard = match claims.external_grant_id {
         Some(grant) => Some(crate::agent_access::operation_guard(&state, grant).await?),
@@ -670,47 +835,15 @@ async fn native_operation_inner(
     } else {
         state
     };
-    let runtime = minion.is_some()
-        && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
-    let mut context = native_context(
-        &state,
-        &claims,
-        runtime,
-        // The thread binding `native_claims` verified as current. Workspace sessions
-        // keep `recover_workspace_session`, with its execution revision guard.
-        minion.as_ref().map(|binding| binding.id),
-    )
-    .await?;
+    // The thread binding `native_claims` verified as current. Workspace sessions
+    // keep `recover_workspace_session`, with its execution revision guard.
+    let binding = minion.as_ref().map(|binding| binding.id);
+    let mut context = native_context(&state, &claims, runtime, binding).await?;
     crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
     if input.capability == "model.selection" {
         return Ok(Json(
             crate::provider_models::native(&state, &context, &input.arguments).await?,
         ));
-    }
-    if input.capability == "telemetry.agent" {
-        crate::telemetry_http::native_agent(
-            &context,
-            &claims.session_id,
-            crate::team_work::minion::requested_binding(&headers)?,
-            minion.is_some(),
-            input.arguments,
-        )?;
-        if let Some(guard) = guard {
-            guard.commit().await?;
-        }
-        return Ok(Json(serde_json::json!({"accepted":true})));
-    }
-    if input.capability == "telemetry.inference" {
-        crate::telemetry_http::native_inference(
-            &context,
-            &claims.session_id,
-            crate::team_work::minion::requested_binding(&headers)?,
-            input.arguments,
-        )?;
-        if let Some(guard) = guard {
-            guard.commit().await?;
-        }
-        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     if matches!(
         input.capability.as_str(),
@@ -768,7 +901,40 @@ async fn native_operation_inner(
             );
     }
     slow.prepared();
-    let result = execute(&state, &context, &input.capability, arguments).await?;
+    let mut attempt = 1;
+    let result = loop {
+        // Boxed: a retry keeps this handler's own future the size it was before retries.
+        match Box::pin(execute(
+            &state,
+            &context,
+            &input.capability,
+            arguments.clone(),
+        ))
+        .await
+        {
+            // A read that met an access-rule change runs again under the current rules, so
+            // the agent does not spend a model round on it (decision 5915c1e7).
+            Err(error)
+                if attempt < READ_ATTEMPTS
+                    && knowledge::access_rules_changed(&error)
+                    && RETRIED_READS.contains(&input.capability.as_str()) =>
+            {
+                attempt += 1;
+                tracing::info!(
+                    capability = %input.capability,
+                    conversation = %claims.conversation_id,
+                    attempt,
+                    "access rules changed during a read; reading again under the current rules"
+                );
+                context = Box::pin(native_context(&state, &claims, runtime, binding)).await?;
+                crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
+                if !context.capabilities.contains(&input.capability) {
+                    return Err(AppError::Forbidden);
+                }
+            }
+            result => break result?,
+        }
+    };
     // A delegation receipt references only the thread this call created. A vocabulary
     // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
     // linked artifact; the isolated run conversation cites nothing, so it records no

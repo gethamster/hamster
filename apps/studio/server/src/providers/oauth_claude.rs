@@ -6,23 +6,15 @@ use super::oauth_native::{
     CodeEntry, CodeOutcome, CodeRequest, LOGIN_TIMEOUT, NativeLogin, challenge, http_client,
     json_body, random_token, text, unavailable,
 };
+use super::provider_identities::{self, ClaudeCode};
 use crate::error::{AppError, AppResult};
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::mpsc;
 
-// Copied from Claude Code 2.1.312 (`claude setup-token`). Check them again when the
-// thread image's Claude Code changes how it signs in.
-const AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
-const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
-/// Claude's page shows the code instead of redirecting to a loopback listener.
-const REDIRECT_URI: &str = "https://platform.claude.com/oauth/code/callback";
-const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-const SCOPE: &str = "user:inference";
+// The client id, URLs, scope and user agent live in `provider_identities.rs`.
 /// One year, in seconds: the lifetime `setup-token` asks for.
 pub(super) const TOKEN_LIFETIME: i64 = 31_536_000;
-/// The CLI posts with axios 1.15.2, which names itself in its requests.
-const USER_AGENT: &str = "axios/1.15.2";
 const TOKEN_PREFIX: &str = "sk-ant-oat01-";
 
 /// How long a pasted code waits for Claude to accept or reject it. Past it the code
@@ -51,16 +43,17 @@ pub(super) struct Endpoints {
 
 impl Endpoints {
     pub(super) fn current() -> Self {
+        let identity = provider_identities::claude_code();
         #[cfg(test)]
         if let Some(token) = tests::token_override() {
             return Self {
-                authorize: AUTHORIZE_URL.into(),
+                authorize: identity.authorize_url.clone(),
                 token,
             };
         }
         Self {
-            authorize: AUTHORIZE_URL.into(),
-            token: TOKEN_URL.into(),
+            authorize: identity.authorize_url.clone(),
+            token: identity.token_url.clone(),
         }
     }
 }
@@ -77,14 +70,15 @@ impl Link {
     fn new(endpoints: &Endpoints) -> AppResult<Self> {
         let state = random_token()?;
         let verifier = random_token()?;
+        let identity: &ClaudeCode = provider_identities::claude_code();
         let mut url = url::Url::parse(&endpoints.authorize)
             .map_err(|error| AppError::Internal(error.into()))?;
         url.query_pairs_mut().extend_pairs([
             ("code", "true"),
-            ("client_id", CLIENT_ID),
+            ("client_id", &identity.client_id),
             ("response_type", "code"),
-            ("redirect_uri", REDIRECT_URI),
-            ("scope", SCOPE),
+            ("redirect_uri", &identity.redirect_uri),
+            ("scope", &identity.scope),
             ("code_challenge", &challenge(&verifier)),
             ("code_challenge_method", "S256"),
             ("state", &state),
@@ -196,11 +190,12 @@ async fn exchange(
     link: &Link,
     code: &str,
 ) -> Exchange {
+    let identity = provider_identities::claude_code();
     let body = json!({
         "grant_type": "authorization_code",
         "code": code,
-        "redirect_uri": REDIRECT_URI,
-        "client_id": CLIENT_ID,
+        "redirect_uri": identity.redirect_uri,
+        "client_id": identity.client_id,
         "code_verifier": link.verifier,
         "state": link.state,
         "expires_in": TOKEN_LIFETIME,
@@ -208,7 +203,7 @@ async fn exchange(
     let response = client
         .post(&endpoints.token)
         .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, &identity.user_agent)
         .json(&body)
         .send()
         .await;
@@ -252,6 +247,11 @@ fn token_shape(token: &str) -> bool {
 pub(super) mod tests {
     use super::*;
     use crate::providers::oauth_native::mock;
+    use crate::providers::provider_identities::{
+        CLAUDE_CODE_AUTHORIZE_URL as AUTHORIZE_URL, CLAUDE_CODE_CLIENT_ID as CLIENT_ID,
+        CLAUDE_CODE_REDIRECT_URI as REDIRECT_URI, CLAUDE_CODE_SCOPE as SCOPE,
+        CLAUDE_CODE_TOKEN_URL as TOKEN_URL,
+    };
     use axum::{Json, Router, http::StatusCode, routing::post};
     use serde_json::Value;
     use std::sync::{Arc, Mutex};

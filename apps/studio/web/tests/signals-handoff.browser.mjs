@@ -55,7 +55,7 @@ try {
   // The analysis row names its outcome, state, who it runs as and its controls. It runs as the member who
   // turns it on, with nothing to pick.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText('Off. Turn this on to run analysis with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
   await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
   await off.section.getByText('Chief records each analysis on the incident’s issue thread.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
@@ -68,7 +68,7 @@ try {
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
   assert.equal(await off.section.getByRole('button', { name: /^(Turn on|Run as you)$/ }).count(), 0, 'Running as you, it only turns off');
   await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
-  await off.section.getByText('Off. Turn this on to run analysis with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
@@ -91,12 +91,12 @@ try {
   await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText('Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.', { exact: true }).waitFor();
+  await starting.section.getByText('Starts the work Chief recommends on an incident.', { exact: true }).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
   await starting.section.getByText(/^When Chief recommends work .* as you\. It uses your edit and approve permission\./).waitFor();
   await capture(starting, 'analysis-and-work-on');
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText('Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.', { exact: true }).waitFor();
+  await starting.section.getByText('Starts the work Chief recommends on an incident.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();

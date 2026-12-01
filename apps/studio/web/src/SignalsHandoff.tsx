@@ -44,7 +44,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const actor = you ? 'you' : member?.turnedOnBy.name;
   const their = you ? 'your' : 'their';
   const state = !handoff ? '' : !handoff.on ? (handoff.canManage
-    ? 'Off. Turn this on to run analysis with your project access.'
+    ? 'Runs with your project access.'
     : 'Off. Ask a member who manages this project’s access to turn this on.')
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
     : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
@@ -71,6 +71,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
       {member && <SettingsRow label="Start work" description={<>
         {member.startWork
           ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.`
+          : member.canStartWork ? 'Starts the work Chief recommends on an incident.'
           : 'Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.'}
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'

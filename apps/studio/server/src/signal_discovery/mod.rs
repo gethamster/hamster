@@ -468,6 +468,24 @@ fn thread_request(job: &Job) -> workspace::CreateThread {
     }
 }
 
+/// The message Start work drafts its scope from: the thread's idea, led for an application
+/// incident by a first step the delivery sandbox can take with the project's code alone.
+/// Chief's analysis may recommend production traces or logs the sandbox cannot read.
+fn work_scope(job: &Job, record: Option<&Value>) -> String {
+    let idea = thread_request(job).idea;
+    match record {
+        Some(record) if worker::application_incident(&job.reference, &record["evidence"]) => {
+            format!(
+                "Find the reported route and error in the project repositories. Make a bounded \
+                 fix only if the code and incident evidence support it. If a fix still needs \
+                 production traces or logs, ask for the specific missing evidence.\n\n\
+                 Incident analysis (context):\n\n{idea}"
+            )
+        }
+        _ => idea,
+    }
+}
+
 /// How long after the issue's thread merged its change a recurrence waits on that thread
 /// while Signals shows the failing instances still run code from before the merge.
 const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
@@ -645,7 +663,7 @@ async fn record_incident(
             thread,
             &format!("signals-incident:{}", job.id),
             &job.title,
-            &thread_request(job).idea,
+            &work_scope(job, incident.as_ref().and_then(|read| read.as_ref().ok())),
         )
         .await
         .map(Some),

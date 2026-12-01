@@ -308,6 +308,14 @@ pub(crate) async fn attach(
         made.push(attach_in_tx(&mut tx, &item, actor, target).await?);
     }
     made.reverse();
+    // An item already `ready` before it is attached to a thread still emits `thread_activity`
+    // (`kind='media'`), idempotently (`operation_id = media:<media>:<thread>`), matching `finish`.
+    if targets
+        .iter()
+        .any(|target| matches!(target.target, TargetRef::Thread(_)))
+    {
+        crate::thread_conversation::record_media(&mut tx, media).await?;
+    }
     tx.commit().await?;
     Ok(made)
 }

@@ -1,16 +1,65 @@
-use super::{export_inference, export_system};
+use super::{export_inference, export_system, unpack_spans};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Agent and tool spans use the same signed identity as native inference.
+/// Accepts either a single span object (level 1+) or `{"spans": [...]}` (level 26+).
+/// Every span is checked before any is recorded: one refused span refuses the whole batch.
 pub(crate) fn native_agent(
-    context: &crate::intelligence::ExecutionContext,
+    context: &crate::intelligence::TelemetryScope,
+    session: &str,
+    binding: Option<Uuid>,
+    delivery: bool,
+    payload: Value,
+) -> crate::error::AppResult<()> {
+    use crate::error::AppError;
+    let spans = agent_spans(context, session, binding, delivery, payload)?;
+    let (mut inference_spans, mut system_spans) = (Vec::new(), Vec::new());
+    for (safe, inference) in spans {
+        record_agent_span(&safe);
+        if inference {
+            inference_spans.push(safe);
+        } else {
+            system_spans.push(safe);
+        }
+    }
+    let envelope = |spans: Vec<Value>| json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":spans}]}]});
+    if !inference_spans.is_empty() && !export_inference(envelope(inference_spans)) {
+        return Err(AppError::Unavailable(
+            "Agent telemetry export is unavailable.".into(),
+        ));
+    }
+    if !system_spans.is_empty() && !export_system(envelope(system_spans)) {
+        return Err(AppError::Unavailable(
+            "Agent telemetry export is unavailable.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The batch's spans, each stamped with the caller's own scope, or a refusal for the whole
+/// batch. Records nothing.
+pub(super) fn agent_spans(
+    context: &crate::intelligence::TelemetryScope,
+    session: &str,
+    binding: Option<Uuid>,
+    delivery: bool,
+    payload: Value,
+) -> crate::error::AppResult<Vec<(Value, bool)>> {
+    unpack_spans(payload)?
+        .into_iter()
+        .map(|span| sanitize_agent_span(context, session, binding, delivery, span))
+        .collect()
+}
+
+fn sanitize_agent_span(
+    context: &crate::intelligence::TelemetryScope,
     session: &str,
     binding: Option<Uuid>,
     delivery: bool,
     span: Value,
-) -> crate::error::AppResult<()> {
+) -> crate::error::AppResult<(Value, bool)> {
     use crate::error::AppError;
     let name = span["name"]
         .as_str()
@@ -175,6 +224,44 @@ pub(crate) fn native_agent(
             .unwrap_or("agent_span")
     };
     let inference = operation == "chat" || name.starts_with("chat ");
+    let failed = code == 2 || text_attribute("mcp.outcome") == Some("error");
+    let status_message = text_attribute("exception.message").unwrap_or("").to_owned();
+    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":if failed { 2 } else { code },"message":status_message}});
+    if hex("parentSpanId", 16) {
+        safe["parentSpanId"] = span["parentSpanId"].clone();
+    }
+    Ok((safe, inference))
+}
+
+/// Platform metrics and error details for one span that `agent_spans` accepted.
+fn record_agent_span(safe: &Value) {
+    let name = safe["name"].as_str().unwrap_or_default();
+    let attributes = safe["attributes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let code = safe["status"]["code"].as_u64().unwrap_or_default();
+    let time = |key: &str| {
+        safe[key]
+            .as_str()
+            .and_then(|s| s.parse::<u128>().ok())
+            .unwrap_or_default()
+    };
+    let (start, end) = (time("startTimeUnixNano"), time("endTimeUnixNano"));
+    let text_attribute = |key: &str| {
+        attributes
+            .iter()
+            .find(|a| a["key"] == key)
+            .and_then(|a| a["value"]["stringValue"].as_str())
+    };
+    let mcp = name.starts_with("mcp.") || text_attribute("rpc.system") == Some("jsonrpc");
+    let operation = if mcp {
+        text_attribute("rpc.method").unwrap_or("mcp_operation")
+    } else {
+        text_attribute("gen_ai.operation.name")
+            .or_else(|| text_attribute("operation.name"))
+            .unwrap_or("agent_span")
+    };
     let component = if mcp {
         "mcp"
     } else {
@@ -204,7 +291,7 @@ pub(crate) fn native_agent(
                 "success"
             },
             error_code,
-            Duration::from_nanos((end - start).min(u128::from(u64::MAX)) as u64),
+            Duration::from_nanos((end.saturating_sub(start)).min(u128::from(u64::MAX)) as u64),
         );
         if failed {
             let fallback = format!("Agent operation {name} failed ({error_code})");
@@ -233,27 +320,10 @@ pub(crate) fn native_agent(
                 error_code,
                 text_attribute("exception.type").unwrap_or(error_code),
                 message,
-                span["traceId"].as_str(),
+                safe["traceId"].as_str(),
                 stacktrace,
                 source_revision,
             );
         }
     }
-    let status_message = text_attribute("exception.message").unwrap_or("").to_owned();
-    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":if failed { 2 } else { code },"message":status_message}});
-    if hex("parentSpanId", 16) {
-        safe["parentSpanId"] = span["parentSpanId"].clone();
-    }
-    let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":[safe]}]}]});
-    let accepted = if inference {
-        export_inference(body)
-    } else {
-        export_system(body)
-    };
-    if !accepted {
-        return Err(AppError::Unavailable(
-            "Agent telemetry export is unavailable.".into(),
-        ));
-    }
-    Ok(())
 }

@@ -1485,6 +1485,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     .bind(org)
     .fetch_all(&state.pool)
     .await?;
+    let mut transient_error: Option<AppError> = None;
     for install_id in installs {
         let install_id: Uuid = install_id.get("id");
         let Some(install) = super::install(state, install_id).await? else {
@@ -1507,110 +1508,35 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
         )
         .await
         {
-            // One install must not stop the others. A dead channel is not retried. A transient
-            // Slack failure is tried again on a later sweep, and the reply key stops a second post.
-            if posting_problem(&error.to_string()).is_some()
-                || super::slack::api::lost_thread(&error)
-            {
+            // One install must not stop the others. A dead channel or revoked token is skipped
+            // so it never wedges the sweep. A transient Slack failure returns Err so the sweep
+            // leaves the observation and cursor uncommitted in Postgres and retries durably;
+            // `slack_thread_list_rows` and `slack_thread_list_events` keep retries idempotent.
+            if is_permanent_list_error(&error) {
                 tracing::warn!(%error, install = %install.id, "thread list skipped a post");
             } else {
-                tracing::warn!(%error, install = %install.id, "thread list will retry a post");
-                enqueue_retry(install.id, body);
+                tracing::warn!(%error, install = %install.id, "thread list delivery failed transiently; will retry next sweep");
+                if transient_error.is_none() {
+                    transient_error = Some(error);
+                }
             }
         }
+    }
+    if let Some(error) = transient_error {
+        return Err(error);
     }
     Ok(())
 }
 
-/// A list post Slack refused for a moment. The sweep tries it again. The process keeps this
-/// list; a restart does not, and the next change to the thread posts the current text.
-struct PendingPost {
-    at: std::time::Instant,
-    attempts: u8,
-    install: Uuid,
-    body: String,
-}
-
-fn pending_posts() -> &'static std::sync::Mutex<Vec<PendingPost>> {
-    static PENDING: std::sync::OnceLock<std::sync::Mutex<Vec<PendingPost>>> =
-        std::sync::OnceLock::new();
-    PENDING.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-
-fn enqueue_retry(install: Uuid, body: &str) {
-    let Ok(mut pending) = pending_posts().lock() else {
-        return;
-    };
-    if pending
-        .iter()
-        .any(|post| post.install == install && post.body == body)
-    {
-        return;
-    }
-    if pending.len() >= 64 {
-        pending.remove(0);
-    }
-    pending.push(PendingPost {
-        at: std::time::Instant::now() + std::time::Duration::from_secs(15),
-        attempts: 1,
-        install,
-        body: body.to_owned(),
-    });
-}
-
-/// Posts any list update Slack refused for a moment. One install's failure does not stop the rest.
-pub(crate) async fn retry_pending(state: &AppState) {
-    let due = {
-        let Ok(mut pending) = pending_posts().lock() else {
-            return;
-        };
-        let now = std::time::Instant::now();
-        let mut due = Vec::new();
-        let mut later = Vec::new();
-        for post in pending.drain(..) {
-            if post.at <= now {
-                due.push(post);
-            } else {
-                later.push(post);
-            }
-        }
-        *pending = later;
-        due
-    };
-    for post in due {
-        if post.attempts >= 5 {
-            tracing::warn!(
-                install = %post.install,
-                "thread list dropped a post after repeated Slack failures"
-            );
-            continue;
-        }
-        // `project` keeps a transient failure on the queue at attempt 1. Count this try on top.
-        if let Err(error) = project(state, &post.body).await {
-            tracing::warn!(%error, install = %post.install, "thread list will retry a post");
-        }
-        let Ok(mut pending) = pending_posts().lock() else {
-            continue;
-        };
-        let Some(index) = pending
-            .iter()
-            .position(|item| item.install == post.install && item.body == post.body)
-        else {
-            continue;
-        };
-        let attempts = post.attempts + 1;
-        if attempts >= 5 {
-            pending.remove(index);
-            tracing::warn!(
-                install = %post.install,
-                "thread list dropped a post after repeated Slack failures"
-            );
-            continue;
-        }
-        pending[index].attempts = attempts;
-        pending[index].at =
-            std::time::Instant::now() + std::time::Duration::from_secs(15 * u64::from(attempts));
-    }
+/// Slack errors that will not clear on a retry and must not wedge the durable sweep cursor.
+fn is_permanent_list_error(error: &AppError) -> bool {
+    let text = error.to_string();
+    posting_problem(&text).is_some()
+        || super::slack::api::lost_thread(error)
+        || text.contains("invalid_auth")
+        || text.contains("account_inactive")
+        || text.contains("token_revoked")
+        || text.contains("missing_scope")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7161,5 +7087,636 @@ pub(super) mod tests {
         assert!(!reply.video_only);
         assert_eq!(reply.videos.len(), 1);
         assert!(reply.text.contains("Here is the repro recording"));
+    }
+
+    #[test]
+    fn permanent_list_error_distinguishes_dead_channel_from_transient_slack_failure() {
+        for permanent in [
+            "Slack refused chat.postMessage (not_in_channel).",
+            "Slack refused chat.postMessage (channel_not_found).",
+            "Slack refused chat.postMessage (is_archived).",
+            "Slack refused chat.postMessage (invalid_auth).",
+            "Slack refused chat.postMessage (account_inactive).",
+            "Slack refused chat.postMessage (token_revoked).",
+            "Slack refused chat.postMessage (missing_scope).",
+            "Slack posted outside the thread.",
+        ] {
+            let err = AppError::Unavailable(permanent.into());
+            assert!(
+                is_permanent_list_error(&err),
+                "expected permanent Slack error: {permanent}"
+            );
+        }
+        for transient in [
+            "Slack refused chat.postMessage (ratelimited).",
+            "Slack refused chat.postMessage (internal_error).",
+            "Slack returned HTTP 502 Bad Gateway",
+            "connection reset by peer",
+        ] {
+            let err = AppError::Unavailable(transient.into());
+            assert!(
+                !is_permanent_list_error(&err),
+                "expected transient Slack error to retry: {transient}"
+            );
+        }
+    }
+
+    fn fake_secret_cli() -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("thread-list-secret-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create fake secret dir");
+        let path = dir.join("gcloud");
+        std::fs::write(&path, "#!/bin/sh\nprintf xoxb-test\n").expect("write fake gcloud");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake gcloud");
+        path
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_sweep_retries_failed_delivery_and_survives_mid_sweep_restart()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        // Mode: 0 = ok, 1 = transient HTTP 500 on chat.postMessage, 2 = permanent channel_not_found.
+        let mode = Arc::new(AtomicUsize::new(1));
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let mode = mode.clone();
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let mode = mode.clone();
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        match method.as_str() {
+                            "conversations.info" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {"id": "CDUR", "is_private": true, "is_archived": false, "is_member": true}
+                                })),
+                            ),
+                            "chat.postMessage" => match mode.load(Ordering::SeqCst) {
+                                1 => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(json!({"ok": false, "error": "internal_error"})),
+                                ),
+                                2 => (
+                                    StatusCode::OK,
+                                    Json(json!({"ok": false, "error": "channel_not_found"})),
+                                ),
+                                _ => {
+                                    let seq = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ts = format!("200.{seq}");
+                                    let mut resp =
+                                        json!({"ok": true, "channel": "CDUR", "ts": ts});
+                                    if let Some(thread_ts) = fields.get("thread_ts") {
+                                        resp["message"] = json!({"thread_ts": thread_ts});
+                                    }
+                                    (StatusCode::OK, Json(resp))
+                                }
+                            },
+                            "chat.update" => (
+                                StatusCode::OK,
+                                Json(json!({"ok": true, "channel": "CDUR", "ts": fields.get("ts").cloned().unwrap_or_default()})),
+                            ),
+                            _ => (StatusCode::OK, Json(json!({"ok": true}))),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        // SAFETY: ignored database test runs isolated; env vars restored before return.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-media-link-secret-for-isolated-smoke-0123456789",
+            );
+        }
+
+        let result = studio_db::test_util::isolated("slack_sweep_durable_delivery", |pool| {
+            let mode = mode.clone();
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Edwin Chow',$2)")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                    .bind(thread_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Durable Slack Sync','Verify sweep commits after delivery','building')")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'CDUR')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+
+                ensure_list_feed(&state, install_id, owner, Some(project)).await?;
+                let connection = list_connection(&pool, install_id)
+                    .await?
+                    .expect("thread_list_connection");
+                let activity_sub: String = sqlx::query_scalar(
+                    "SELECT id FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list' AND event='thread.activity'",
+                )
+                .bind(connection)
+                .fetch_one(&pool)
+                .await?;
+                let cursor_before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                    "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+                )
+                .bind(&activity_sub)
+                .fetch_one(&pool)
+                .await?;
+
+                let mut conn = pool.acquire().await?;
+                let entry_id = crate::thread_conversation::record(
+                    &mut conn,
+                    crate::thread_conversation::Entry {
+                        org,
+                        project: Some(project),
+                        thread: Some(thread_id),
+                        actor: Some(owner),
+                        kind: "comment",
+                        subject: None,
+                        addressed: Vec::new(),
+                        body: Some("Must survive Slack 500 and restart"),
+                        data: json!({}),
+                        operation: format!("comment:durable:{thread_id}"),
+                    },
+                )
+                .await?;
+                drop(conn);
+
+                // 1. Transient Slack 500 during sweep: observation and cursor must NOT commit.
+                mode.store(1, Ordering::SeqCst);
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+
+                let obs_after_fail: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+                )
+                .bind(&activity_sub)
+                .bind(entry_id)
+                .fetch_one(&pool)
+                .await?;
+                let cursor_after_fail: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                    "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+                )
+                .bind(&activity_sub)
+                .fetch_one(&pool)
+                .await?;
+                let slack_events_after_fail: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2",
+                )
+                .bind(install_id)
+                .bind(thread_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(obs_after_fail, 0, "failed delivery must not commit observation");
+                assert_eq!(
+                    cursor_after_fail, cursor_before,
+                    "failed delivery must not advance observed_through"
+                );
+                assert_eq!(slack_events_after_fail, 0);
+
+                // 2. Slack recovers: next sweep retries durably from Postgres and commits.
+                calls.lock().unwrap().clear();
+                mode.store(0, Ordering::SeqCst);
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+
+                let obs_after_ok: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+                )
+                .bind(&activity_sub)
+                .bind(entry_id)
+                .fetch_one(&pool)
+                .await?;
+                let cursor_after_ok: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                    "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+                )
+                .bind(&activity_sub)
+                .fetch_one(&pool)
+                .await?;
+                let slack_events_after_ok: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_events WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
+                )
+                .bind(install_id)
+                .bind(thread_id)
+                .bind(entry_id.to_string())
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(obs_after_ok, 1, "observation must commit once delivery succeeds");
+                assert!(
+                    cursor_after_ok > cursor_before,
+                    "observed_through must advance once all deliveries succeed"
+                );
+                assert_eq!(slack_events_after_ok, 1);
+                {
+                    let posted = calls.lock().unwrap();
+                    assert_eq!(posted.len(), 2, "expected parent + comment reply: {posted:?}");
+                    assert!(
+                        posted[1]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Must survive Slack 500 and restart")),
+                        "reply text should contain comment body: {:?}",
+                        posted[1]
+                    );
+                }
+
+                // 3. Simulated crash AFTER Slack delivery + slack_thread_list_events commit,
+                //    BEFORE mcp_event_observations commit: replay must NOT duplicate Slack posts.
+                sqlx::query(
+                    "DELETE FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+                )
+                .bind(&activity_sub)
+                .bind(entry_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "UPDATE mcp_event_subscriptions SET observed_through=$2 WHERE id=$1",
+                )
+                .bind(&activity_sub)
+                .bind(cursor_before)
+                .execute(&pool)
+                .await?;
+                calls.lock().unwrap().clear();
+
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "replay after mid-sweep crash must not duplicate Slack posts"
+                );
+                let obs_after_replay: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+                )
+                .bind(&activity_sub)
+                .bind(entry_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(obs_after_replay, 1, "replay must re-commit observation");
+
+                // 4. Permanent channel error (channel_not_found) must skip and advance cursor
+                //    so a dead channel never wedges the sweep.
+                let mut conn = pool.acquire().await?;
+                let second_entry = crate::thread_conversation::record(
+                    &mut conn,
+                    crate::thread_conversation::Entry {
+                        org,
+                        project: Some(project),
+                        thread: Some(thread_id),
+                        actor: Some(owner),
+                        kind: "comment",
+                        subject: None,
+                        addressed: Vec::new(),
+                        body: Some("Dead channel must not wedge"),
+                        data: json!({}),
+                        operation: format!("comment:dead-channel:{thread_id}"),
+                    },
+                )
+                .await?;
+                drop(conn);
+                mode.store(2, Ordering::SeqCst);
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+                let obs_dead: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+                )
+                .bind(&activity_sub)
+                .bind(second_entry)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(
+                    obs_dead, 1,
+                    "permanent Slack channel error must commit observation and not wedge sweep"
+                );
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_media_attach_ready_records_and_mirrors_to_slack()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, routing::post};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        let response = match method.as_str() {
+                            "conversations.info" => json!({
+                                "ok": true,
+                                "channel": {"id": "CMED", "is_private": true, "is_archived": false, "is_member": true}
+                            }),
+                            "chat.postMessage" => {
+                                let seq = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ts = format!("300.{seq}");
+                                let mut resp = json!({"ok": true, "channel": "CMED", "ts": ts});
+                                if let Some(thread_ts) = fields.get("thread_ts") {
+                                    resp["message"] = json!({"thread_ts": thread_ts});
+                                }
+                                resp
+                            }
+                            "chat.update" => {
+                                json!({"ok": true, "channel": "CMED", "ts": fields.get("ts").cloned().unwrap_or_default()})
+                            }
+                            _ => json!({"ok": true}),
+                        };
+                        Json(response)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        // SAFETY: ignored database test runs isolated; env vars restored before return.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-media-link-secret-for-isolated-smoke-0123456789",
+            );
+        }
+
+        let result = studio_db::test_util::isolated("slack_media_attach_ready", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Edwin Chow',$2)")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                    .bind(thread_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Ready Media Attach','Attach already-ready media to thread','building')")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'CMED')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+
+                ensure_list_feed(&state, install_id, owner, Some(project)).await?;
+
+                // Create an already-Ready media item with NO thread attachment yet.
+                let media_id = Uuid::new_v4();
+                let media_sha = "b".repeat(64);
+                let object_ref = json!({
+                    "store": "test",
+                    "key": format!("media/{media_id}"),
+                    "version": "v1",
+                    "sha256": &media_sha,
+                });
+                sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'image','image/png',128,$5,'Pre-uploaded screenshot',$6,'ready',now())")
+                    .bind(media_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(&media_sha)
+                    .bind(&object_ref)
+                    .execute(&pool)
+                    .await?;
+
+                let before_count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='media'",
+                )
+                .bind(thread_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(before_count, 0, "no media activity before attach");
+
+                // Attach Ready item to thread -> must write thread_activity(kind='media').
+                let target = crate::media::Target {
+                    target: crate::media::TargetRef::Thread(thread_id),
+                    side: None,
+                    pair: None,
+                    source: crate::media::Source::Upload,
+                    walkthrough: None,
+                    head_sha: None,
+                };
+                crate::media::attach(&state, owner, media_id, target.clone()).await?;
+                // Re-attaching the same Ready item must be idempotent (still 1 row).
+                crate::media::attach(&state, owner, media_id, target).await?;
+
+                let activity_rows: Vec<(Uuid, String)> = sqlx::query_as(
+                    "SELECT id, operation_id FROM thread_activity WHERE thread_id=$1 AND kind='media'",
+                )
+                .bind(thread_id)
+                .fetch_all(&pool)
+                .await?;
+                assert_eq!(
+                    activity_rows.len(),
+                    1,
+                    "attach of Ready item must record exactly one thread_activity(kind='media')"
+                );
+                assert_eq!(
+                    activity_rows[0].1,
+                    format!("media:{media_id}:{thread_id}")
+                );
+
+                // Sweep must mirror the media activity to mock Slack.
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+                {
+                    let posted = calls.lock().unwrap();
+                    assert_eq!(
+                        posted.len(),
+                        2,
+                        "expected parent card + inline image reply: {posted:?}"
+                    );
+                    assert_eq!(posted[1].0, "chat.postMessage");
+                    let blocks = posted[1].1.get("blocks").cloned().unwrap_or_default();
+                    assert!(
+                        blocks.contains("Pre-uploaded screenshot"),
+                        "mock Slack image reply should include media caption: {blocks}"
+                    );
+                }
+
+                // Second sweep must be a no-op (no duplicate Slack posts).
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &crate::webhooks::Sender::loopback())
+                    .await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "second sweep must not repost already-synced media"
+                );
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
     }
 }

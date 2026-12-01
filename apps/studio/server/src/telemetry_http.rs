@@ -11,6 +11,8 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 mod agent;
+#[cfg(test)]
+mod scope_tests;
 pub(crate) use agent::native_agent;
 
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
@@ -210,9 +212,33 @@ pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
         outcome != "completed",
     );
 }
+const MAX_NATIVE_TELEMETRY_BATCH: usize = 64;
+
+/// Accepts either a single span object (level 1+) or `{"spans": [...]}` (level 26+).
+/// Rejects empty, oversized, or extra-keyed batch envelopes.
+pub(super) fn unpack_spans(payload: Value) -> crate::error::AppResult<Vec<Value>> {
+    use crate::error::AppError;
+    if let Value::Object(mut map) = payload {
+        if let Some(spans) = map.remove("spans") {
+            if !map.is_empty() {
+                return Err(AppError::Forbidden);
+            }
+            let Value::Array(spans) = spans else {
+                return Err(AppError::Forbidden);
+            };
+            if spans.is_empty() || spans.len() > MAX_NATIVE_TELEMETRY_BATCH {
+                return Err(AppError::Forbidden);
+            }
+            return Ok(spans);
+        }
+        return Ok(vec![Value::Object(map)]);
+    }
+    Err(AppError::Forbidden)
+}
+
 /// A signed native callback relays only fixed inference metadata, never guest credentials.
 fn native_span(
-    context: &crate::intelligence::ExecutionContext,
+    context: &crate::intelligence::TelemetryScope,
     session: &str,
     binding: Option<Uuid>,
     mut span: Value,
@@ -346,20 +372,36 @@ fn accepted_outcome(attributes: &Value) -> &str {
         .unwrap_or("unknown")
 }
 
-pub(crate) fn native_inference(
-    context: &crate::intelligence::ExecutionContext,
+/// The batch's inference spans, each stamped with the caller's own scope, or a refusal for
+/// the whole batch. Meters and exports nothing.
+fn inference_spans(
+    context: &crate::intelligence::TelemetryScope,
     session: &str,
     binding: Option<Uuid>,
-    span: Value,
+    payload: Value,
+) -> crate::error::AppResult<Vec<Value>> {
+    unpack_spans(payload)?
+        .into_iter()
+        .map(|span| native_span(context, session, binding, span))
+        .collect()
+}
+
+pub(crate) fn native_inference(
+    context: &crate::intelligence::TelemetryScope,
+    session: &str,
+    binding: Option<Uuid>,
+    payload: Value,
 ) -> crate::error::AppResult<()> {
-    let safe = native_span(context, session, binding, span)?;
-    crate::model_access::sessions::usage(&safe);
+    let safe_spans = inference_spans(context, session, binding, payload)?;
+    for safe in &safe_spans {
+        crate::model_access::sessions::usage(safe);
+    }
     let Some(exporter) = inference_exporter() else {
         return Err(crate::error::AppError::Unavailable(
             "Inference telemetry export is unavailable.".into(),
         ));
     };
-    if exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
+    if exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":safe_spans}]}]})).is_err() {
         tracing::warn!("Studio native telemetry queue full");
         return Err(crate::error::AppError::Unavailable("Inference telemetry export is busy.".into()));
     }
@@ -684,17 +726,10 @@ mod native_tests {
         let org = Uuid::new_v4();
         let project = Uuid::new_v4();
         let conversation = Uuid::new_v4();
-        let context = crate::intelligence::ExecutionContext {
+        let context = crate::intelligence::TelemetryScope {
             organization_id: org,
-            actor_id: Uuid::new_v4(),
-            initiating_actor_id: Uuid::new_v4(),
             conversation_id: Some(conversation),
-            audience: vec![],
             project_id: Some(project),
-            resource_id: None,
-            policy_revision: 1,
-            external_grant_id: None,
-            capabilities: vec![],
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -724,5 +759,22 @@ mod native_tests {
         input["attributes"] =
             json!([{"key":"inference.first_token_ms","value":{"doubleValue":-1}}]);
         assert!(native_span(&context, "session", None, input).is_err());
+    }
+
+    #[test]
+    fn unpack_spans_accepts_single_and_bounded_batch_and_rejects_invalid() {
+        let single = json!({"name": "span"});
+        assert_eq!(unpack_spans(single.clone()).unwrap(), vec![single.clone()]);
+
+        let batch = json!({"spans": [single.clone(), single.clone()]});
+        assert_eq!(unpack_spans(batch).unwrap().len(), 2);
+
+        assert!(unpack_spans(json!({"spans": []})).is_err());
+        assert!(unpack_spans(json!({"spans": [single.clone()], "extra": true})).is_err());
+        assert!(unpack_spans(json!({"spans": "not-an-array"})).is_err());
+        let oversized: Vec<Value> = (0..=MAX_NATIVE_TELEMETRY_BATCH)
+            .map(|_| single.clone())
+            .collect();
+        assert!(unpack_spans(json!({"spans": oversized})).is_err());
     }
 }

@@ -6,16 +6,14 @@
 use super::oauth_native::{
     LOGIN_TIMEOUT, NativeLogin, http_client, json_body, jwt_claims, random_token, text, unavailable,
 };
+use super::provider_identities;
 use crate::error::AppResult;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
-// Copied from Codex 0.167.0 (`codex-rs/login`, tag rust-v0.167.0). Check them again
-// when the thread image's Codex changes how it signs in.
-const ISSUER: &str = "https://auth.openai.com";
-/// Also the client the provider save refreshes with (`credentials.rs`).
-const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+// The issuer and client id live in `provider_identities.rs`. The flow below is copied
+// from Codex 0.167.0 (`codex-rs/login`, tag rust-v0.167.0).
 /// Codex stops polling after 15 minutes; a Studio attempt ends sooner.
 const DEVICE_CODE_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// The model picker Codex 0.167.0 lists without a sign-in (`models-manager/models.json`,
@@ -54,7 +52,7 @@ pub(super) struct Endpoints {
 impl Endpoints {
     pub(super) fn current() -> Self {
         Self {
-            issuer: ISSUER.into(),
+            issuer: provider_identities::codex().issuer.clone(),
         }
     }
 
@@ -103,7 +101,7 @@ async fn request_device_code(
 ) -> AppResult<DeviceCode> {
     let response = client
         .post(endpoints.accounts("deviceauth/usercode"))
-        .json(&json!({"client_id": CLIENT_ID}))
+        .json(&json!({"client_id": provider_identities::codex().client_id}))
         .send()
         .await
         .map_err(|error| {
@@ -224,7 +222,7 @@ async fn exchange(
         .post(format!("{}/oauth/token", endpoints.issuer))
         .form(&[
             ("grant_type", "authorization_code"),
-            ("client_id", CLIENT_ID),
+            ("client_id", provider_identities::codex().client_id.as_str()),
             ("code", &code.code),
             ("redirect_uri", &redirect_uri),
             ("code_verifier", &code.verifier),
@@ -289,8 +287,8 @@ fn auth_json(tokens: &Tokens) -> AppResult<String> {
             access_token: &tokens.access_token,
             refresh_token: &tokens.refresh_token,
             oauth_provenance: Provenance {
-                issuer: ISSUER,
-                client_id: CLIENT_ID,
+                issuer: &provider_identities::codex().issuer,
+                client_id: &provider_identities::codex().client_id,
             },
             login_owner_id: random_token()?,
             account_id,
@@ -305,6 +303,9 @@ fn auth_json(tokens: &Tokens) -> AppResult<String> {
 mod tests {
     use super::*;
     use crate::providers::oauth_native::mock;
+    use crate::providers::provider_identities::{
+        CODEX_CLIENT_ID as CLIENT_ID, CODEX_ISSUER as ISSUER,
+    };
     use axum::{Form, Json, Router, http::StatusCode, routing::post};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::sync::{

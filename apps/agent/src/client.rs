@@ -355,6 +355,20 @@ struct Assertion<'a> {
 }
 
 impl StudioClient {
+    /// Stable scope key for coalescing metadata-only telemetry spans belonging to
+    /// the exact same authenticated conversation, actor, session, and grant.
+    pub(crate) fn telemetry_scope_key(
+        &self,
+    ) -> (String, String, String, String, Option<String>) {
+        (
+            self.organization.clone(),
+            self.conversation.clone(),
+            self.actor.clone(),
+            self.session.clone(),
+            self.external_grant.clone(),
+        )
+    }
+
     /// Trusted transport metadata for private broker calls, never a model tool input.
     pub fn broker_scope(&self) -> Value {
         #[derive(Serialize)]
@@ -830,12 +844,18 @@ fn call_of(capability: &str) -> Call {
     }
 }
 
-/// Knowledge calls fail at once instead: a delivery keeps working with what it has, and a
-/// use the log did not receive is sent again on the next tick (decision 23d01bb1).
+/// Knowledge and telemetry calls fail at once instead: a delivery keeps working with what
+/// it has, a use the log did not receive is sent again on the next tick (decision 23d01bb1),
+/// and best-effort telemetry must never stall behind Studio availability waits.
 fn waits_for_studio(capability: &str) -> bool {
     !matches!(
         capability,
-        "budget.reserve" | "team.knowledge.used" | "team.knowledge.read" | "team.knowledge.search"
+        "budget.reserve"
+            | "team.knowledge.used"
+            | "team.knowledge.read"
+            | "team.knowledge.search"
+            | "telemetry.agent"
+            | "telemetry.inference"
     )
 }
 
