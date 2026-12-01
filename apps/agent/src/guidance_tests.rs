@@ -178,6 +178,21 @@ fn chief_asks_one_short_line_and_does_not_relay_a_session_to_its_own_member() {
 }
 
 #[test]
+fn chief_comments_on_record_threads_and_messages_only_running_deliveries() {
+    // Foundry, 1 December 2026: Chief posted on a record thread with message_thread, which has
+    // no delivery to steer, and Studio answered with a server error.
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "A record thread has no delivery, so comment on it; use message_thread only to steer a thread whose delivery is running.",
+        "If message_thread says the thread has no delivery to steer, post the same words with comment_thread.",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+    let tools = source("src/capabilities.rs");
+    assert!(tools.contains("\"comment_thread\",\n            \"threads.comment\","));
+}
+
+#[test]
 fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
     // 19 November 2026: two threads on a repository the starter's GitHub account could only
     // read did the work, then GitHub refused the push. Chief explained it with a server-side

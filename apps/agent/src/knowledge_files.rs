@@ -1446,6 +1446,15 @@ pub struct ThreadMessage {
     pub operation_id: String,
     pub message: String,
 }
+/// A comment on a thread, posted as the member's own comment.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadComment {
+    pub thread_id: String,
+    pub operation_id: String,
+    /// The comment, in Markdown.
+    pub body: String,
+}
 /// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
