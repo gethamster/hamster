@@ -927,6 +927,27 @@ pub(crate) async fn sync_project(state: &AppState, project: Uuid) -> AppResult<(
     Ok(())
 }
 
+/// Copies every active conversation of a project, carrying on past a failure, and
+/// returns each conversation that could not be copied with why (at most 200 bytes).
+/// The owner asks for this before it ends a workspace for its image (ADR 0008):
+/// the harness session store does not move with the workspace.
+pub(crate) async fn sync_project_each(
+    state: &AppState,
+    project: Uuid,
+) -> AppResult<Vec<(Uuid, String)>> {
+    let conversations: Vec<Uuid> = sqlx::query_scalar("SELECT s.conversation_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.project_id=$1 AND s.state='active'")
+        .bind(project)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut unsynced = Vec::new();
+    for conversation in conversations {
+        if let Err(error) = sync_conversation(state, conversation).await {
+            unsynced.push((conversation, error.to_string().chars().take(200).collect()));
+        }
+    }
+    Ok(unsynced)
+}
+
 #[cfg(test)]
 #[path = "transcripts_smoke.rs"]
 mod smoke;

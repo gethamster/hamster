@@ -793,6 +793,16 @@ impl Harness {
         for mock in mocks {
             system.register(mock).await;
         }
+        // Studio copies every transcript before an image update unless a test says otherwise.
+        system
+            .register(
+                Mock::given(method("POST"))
+                    .and(path(LIFECYCLE))
+                    .and(body_partial_json(json!({"action": "workspace_transcripts_sync"})))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"synced": true, "unsynced": []})))
+                    .with_priority(10),
+            )
+            .await;
         let owner = Owner::with_placement(
             config(root.path(), &system.uri(), &identity.path),
             placement.clone(),
