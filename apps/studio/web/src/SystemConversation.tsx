@@ -28,6 +28,7 @@ import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 import { useScrollbarSize } from "./components/useScrollbarSize";
+import { PRODUCT_NAME } from "./product-name.mjs";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
@@ -447,9 +448,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
-          {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">Studio stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
+          {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
-          {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
+          {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} inlineFreeform={!unifiedAnswerInput} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>

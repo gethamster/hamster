@@ -14,6 +14,7 @@ import { updateFailed } from './update-phase.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -194,7 +195,7 @@ export function SystemUpdates() {
         {operationMessage && <p>{operationMessage}</p>}
         {runningPhase && status?.services.length ? <p>Services: {status.services.join(', ')}</p> : null}
         {statusError && !updateFailed(status!.phase) && <p>{statusError}</p>}
-        {runningPhase && status?.phase !== 'checking' && <p>Studio may reconnect while its service updates. You can return to Settings to see the result.</p>}
+        {runningPhase && status?.phase !== 'checking' && <p>{PRODUCT_NAME} may reconnect while its service updates. You can return to Settings to see the result.</p>}
       </div>}
       {phaseFailure && !preferencePending && <p role="alert" className="text-sm text-destructive">{phaseFailure}</p>}
       {(manifestDigest || artifacts.length > 0 || features?.flags['studio.release-details']) && <EvidenceDialog label="Release details" onOpenChange={open => {

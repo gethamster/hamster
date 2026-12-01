@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { preferenceSaved } from "../run-action";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
+import { PRODUCT_NAME } from "../product-name.mjs";
 import {
   readSidebarCollapsed,
   saveSidebarCollapsed,
@@ -224,7 +225,7 @@ export function WorkspaceNavigation({
             finalFocus={mobileTrigger}
           >
             <div className="mobile-navigation-drawer-header">
-              <Dialog.Title className="nav-brand" aria-label="Studio navigation">
+              <Dialog.Title className="nav-brand" aria-label={`${PRODUCT_NAME} navigation`}>
                 <HamsterLogo className="nav-logo-icon size-5" size={20} aria-hidden="true" />
               </Dialog.Title>
               <Dialog.Close

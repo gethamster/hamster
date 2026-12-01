@@ -17,6 +17,7 @@ import { groupResults, matches, relativeTime, starterLabel } from "../chief-sear
 import { useChiefConversations, type ChiefConversation } from "./chief-conversations";
 import { useIntelligence } from "../agent-intelligence";
 import { IntelligenceInbox } from "../IntelligenceInbox";
+import { PRODUCT_NAME } from "../product-name.mjs";
 
 type Knowledge = { id: string; title: string; type?: string; snippet?: string; standing?: string };
 type Result =
@@ -157,11 +158,11 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
   let index = -1;
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent showCloseButton={false} className="flex h-[min(40rem,calc(100dvh-6rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl max-sm:h-dvh max-sm:max-w-full max-sm:rounded-none">
-      <DialogTitle className="sr-only">Search Studio</DialogTitle>
+      <DialogTitle className="sr-only">Search {PRODUCT_NAME}</DialogTitle>
       <div className="flex items-center gap-3 border-b border-border px-5">
         <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input autoFocus value={query} onChange={event => { setQuery(event.target.value); setActive(0); }} onKeyDown={onKeyDown}
-          placeholder="Search conversations, threads, knowledge and changes…" aria-label="Search Studio" role="combobox" aria-expanded aria-controls="global-search-list"
+          placeholder="Search conversations, threads, knowledge and changes…" aria-label={`Search ${PRODUCT_NAME}`} role="combobox" aria-expanded aria-controls="global-search-list"
           aria-activedescendant={highlighted ? `global-search-${highlighted.kind}-${highlighted.id}` : undefined}
           className="h-14 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground" />
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Close search" className="sm:hidden" onClick={() => onOpenChange(false)}><X /></Button>

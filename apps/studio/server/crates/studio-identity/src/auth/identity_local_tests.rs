@@ -1421,7 +1421,7 @@ async fn postgres_standalone_invitation_is_emailed_where_identity_has_mail() -> 
         let sent = calls_ending(&calls, "/invite_code");
         assert_eq!(sent.len(), 1, "{calls:?}");
         let named = &sent[0]["body"]["sendCode"]["applicationName"];
-        assert_eq!(named, "Studio", "no display name is configured");
+        assert_eq!(named, studio_core::PRODUCT_NAME, "no display name is configured");
         assert!(
             calls_ending(&calls, "/password_reset").is_empty(),
             "{calls:?}"

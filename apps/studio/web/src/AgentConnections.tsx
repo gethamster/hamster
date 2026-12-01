@@ -29,6 +29,7 @@ import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -232,7 +233,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       </section>;
     }
     if (mode === 'revoke') return <ConfirmInline label={`Revoke ${connection.label}`}
-      message={`Revoke ${connection.label}? It loses access to ${projectNames(connection)}. The token stops working and Studio stops sending events. You cannot undo this.`}
+      message={`Revoke ${connection.label}? It loses access to ${projectNames(connection)}. The token stops working and ${PRODUCT_NAME} stops sending events. You cannot undo this.`}
       confirmLabel="Revoke access" busy={busy} onCancel={close} onConfirm={() => void act(async () => {
         try { await revokeAgentAccess(connection.id); }
         catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${userMessage(failure)}`); }
@@ -256,7 +257,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
   const tokenBlock = access && <fieldset aria-label="New access token" className="m-0 grid min-w-0 grid-cols-1 gap-3 border-0 p-0">
     <SettingsRow label="Token" control={<CopyValue key={access.token} value={access.token} label="Token" secret disabled={busy} toastId="agents:copy-token" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} />
-    <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
+    <p className="text-muted-foreground">Copy the token now. {PRODUCT_NAME} shows the token only one time.</p>
     <div className="grid gap-2">
       <p>In your agent, add a remote MCP server. Use these values:</p>
       <ul className="list-disc pl-5 text-muted-foreground">
@@ -282,7 +283,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         {adding && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
           {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
           {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
-            <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens Studio. Create a token only for an agent that asks for a header.</p>
+            <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
             <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
             <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
             {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}

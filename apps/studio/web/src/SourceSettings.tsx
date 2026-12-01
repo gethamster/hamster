@@ -20,6 +20,7 @@ import {RepositoryPicker,type PickedRepository} from './components/RepositoryPic
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
 import {SourceExports,kindLabel,kinds,type ExportKind,type SourceExportState} from './SourceExport';
+import {PRODUCT_NAME} from './product-name.mjs';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -148,8 +149,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
-   <p className="text-sm text-muted-foreground">Studio copies this branch into a new repository hosted on this instance. The token needs read access. Studio keeps it only if you connect the remote repository below.</p>
-   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep the remote repository connected</label><p id="import-keep-hint" className="text-sm text-muted-foreground">Studio opens a remote pull request when a thread submits a change for review. Merges here update its base branch. Changes on the remote are not read back. The token must write repository contents and pull requests.</p></div>}
+   <p className="text-sm text-muted-foreground">{PRODUCT_NAME} copies this branch into a new repository hosted on this instance. The token needs read access. {PRODUCT_NAME} keeps it only if you connect the remote repository below.</p>
+   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep the remote repository connected</label><p id="import-keep-hint" className="text-sm text-muted-foreground">{PRODUCT_NAME} opens a remote pull request when a thread submits a change for review. Merges here update its base branch. Changes on the remote are not read back. The token must write repository contents and pull requests.</p></div>}
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
    <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" />
   </form>}
