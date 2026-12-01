@@ -3360,7 +3360,6 @@ CREATE TABLE public.signals_discovery_jobs (
     no_start_reason text,
     CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
-    CONSTRAINT signals_discovery_jobs_no_start_reason_check CHECK ((no_start_reason = ANY (ARRAY['capacity'::text, 'permission'::text, 'timed_out'::text, 'no_repository'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
 );
 
@@ -6317,6 +6316,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.signals_discovery_cursors
     ADD CONSTRAINT signals_discovery_cursors_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_no_start_reason_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_no_start_reason_check CHECK ((no_start_reason = ANY (ARRAY['capacity'::text, 'permission'::text, 'timed_out'::text, 'no_repository'::text]))) NOT VALID;
 
 --
 -- Name: signals_discovery_jobs signals_discovery_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -

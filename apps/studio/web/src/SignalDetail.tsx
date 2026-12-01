@@ -167,8 +167,9 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
       {data && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong></TimelineRow>}
       {data?.no_start_reason && <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />}>
         <strong className="font-medium">Work did not start</strong>
-        <p className="m-0">{noStartNextStep(data.no_start_reason)}</p>
-        {data.no_start_reason === "no_repository" && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#settings/projects/${encodeURIComponent(project)}/source`}>Open Source settings <ArrowUpRight aria-hidden="true" /></a>}
+        <p className="m-0">{data.no_start_reason === "no_repository"
+          ? <><a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(project)}/source`}>Select a repository in Source</a> to start work automatically.</>
+          : noStartNextStep(data.no_start_reason)}</p>
       </TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
         <strong className="font-medium">Recorded merge</strong>
@@ -206,7 +207,7 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
   </section>;
 }
 
-function noStartNextStep(reason: NonNullable<IncidentWork["no_start_reason"]>) {
+function noStartNextStep(reason: Exclude<IncidentWork["no_start_reason"], "no_repository" | null | undefined>) {
   switch (reason) {
     case "capacity":
       return "Start work keeps at most 3 incidents’ work open at once. Work can be started from this incident’s thread.";
@@ -214,8 +215,6 @@ function noStartNextStep(reason: NonNullable<IncidentWork["no_start_reason"]>) {
       return "The member who turned on Start work lacks the edit or approve permission it needs. A project admin can grant it.";
     case "timed_out":
       return "Work kept failing to start, so Start work stopped trying. It can be started from this incident’s thread.";
-    case "no_repository":
-      return "No repository is selected in this project’s Source.";
   }
 }
 

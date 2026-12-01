@@ -68,9 +68,14 @@ try {
   await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).waitFor();
   // A start held back for want of a repository shows once in Activity, with the way to Source.
   const activity = detailPanel.getByRole("region", { name: "Incident activity" });
-  await activity.getByText("No repository is selected in this project’s Source.", { exact: true }).waitFor();
+  const sourceLink = activity.getByRole("link", { name: "Select a repository in Source" });
+  await sourceLink.waitFor();
   assert.equal(await activity.getByText("Work did not start", { exact: true }).count(), 1);
-  assert.equal(await activity.getByRole("link", { name: "Open Source settings" }).getAttribute("href"), `#settings/projects/${projectId}/source`);
+  assert.equal(await sourceLink.getAttribute("href"), `#settings/projects/${projectId}/source`);
+  assert.match(await sourceLink.locator("xpath=..").innerText(), /^Select a repository in Source to start work automatically\.$/);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  const [link, panel] = await Promise.all([sourceLink.boundingBox(), detailPanel.boundingBox()]);
+  assert.ok(link.x + link.width <= panel.x + panel.width, `Source link ends at ${link.x + link.width}, past the panel's right edge at ${panel.x + panel.width}`);
   if (process.env.SIGNAL_INCIDENT_SCREENSHOTS) {
     for (const [width, theme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]]) {
       await page.setViewportSize({ width, height: 850 });
