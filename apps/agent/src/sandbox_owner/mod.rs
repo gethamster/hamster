@@ -19,8 +19,8 @@
 //!   waking, stopping and replacing it, its start status, image revision and quiet-time
 //!   agent upgrades. It is persistent and never moves to Docker.
 mod agent_activity;
-mod alert;
 mod agent_bundle;
+mod alert;
 mod backoff;
 mod boot;
 mod cleanup;
@@ -2033,11 +2033,35 @@ impl Owner {
                         "generation": generation}));
                     return false;
                 }
+                // Every process in it restarted outside System (a gateway restart does
+                // this on Docker and Podman): its bootstrap waits for an agent and will
+                // not answer however long the window runs. Replace it now, as a stop
+                // outside System is.
+                if self.restarted_outside_system(&record).await {
+                    let reason = "sandbox restarted outside System";
+                    self.lose(key, &record, generation, reason, Loss::Uncounted)
+                        .await;
+                    return false;
+                }
                 self.not_serving(key, &record, generation, "agent did not answer", false)
                     .await;
                 false
             }
         }
+    }
+
+    /// Whether a sandbox this owner delivered an agent to waits for one again
+    /// (`agent_bundle::awaits_delivery`). A sandbox whose image carries its own agent
+    /// has no recorded digest and is never asked.
+    async fn restarted_outside_system(&self, record: &Record) -> bool {
+        let (Some(_), Some(authority), Some(id)) = (
+            record.agent_digest.as_ref(),
+            record.authority.as_ref(),
+            record.sandbox_id.as_deref(),
+        ) else {
+            return false;
+        };
+        agent_bundle::awaits_delivery(self.placement.as_ref(), authority, &record.name, id).await
     }
 
     /// A sandbox that exists but does not serve gets CAPACITY_WINDOW while it waits

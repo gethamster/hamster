@@ -8,6 +8,9 @@ import { PROOF_STATES } from "./MapLanguage.mjs";
 import { buildToolIndex, toolException, toolKey, toolLabel } from "./mcp-surface-index.mjs";
 import { buildJourneyFlow } from "./journey-flow.mjs";
 
+// A path into a repository that is not public (the account site, website or operations).
+const PRIVATE_FILE = /\boss-(dashboard|website|sre)\/[\w./-]+\.\w+/;
+
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
 /** The journey files the page reads, excluding catalogs and the overview artboard. */
@@ -355,9 +358,12 @@ test("every screen resolves, ours and recorded: a real card and the copy put ove
         if (screen.wireframe) {
           const { page, by, source, title, elements, actions } = screen.wireframe;
           assert.ok(page && typeof title === "string" && elements.length && actions.length, where);
-          // A drawn page is another app's or a vendor's, and says whose; ours names the file it is drawn from.
+          // A drawn page is another app's or a vendor's, and says whose. This repository is public and
+          // the account site, website and operations repositories are not: a page never names a file
+          // in one of them.
           assert.ok(by?.trim(), `${where}: say whose page ${page} is`);
-          if (["Dashboard", "Website"].includes(by)) assert.match(source ?? "", /^oss-(dashboard|website)\//, `${where}: name the ${by} file it is drawn from`);
+          assert.equal(source, undefined, `${where}: a drawn page names no source file`);
+          assert.doesNotMatch(JSON.stringify(screen.wireframe), PRIVATE_FILE, `${where}: name no file of a private repository`);
           // A Studio instance's page is Studio's own React: render it as a web screen, never draw it.
           assert.doesNotMatch(page, /^[a-z0-9-]+\.tryhamster\.dev(\/|$)/, `${where}: render Studio's page with \`web\``);
         }
