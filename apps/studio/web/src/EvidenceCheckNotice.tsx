@@ -5,7 +5,12 @@ import type { EvidenceCheck } from './release-changes';
 
 /** Short words for the reviewer, from Studio's evidence check state. */
 export function evidenceSentence(check: EvidenceCheck): string | null {
-  if (check.state === 'missing') return check.missing ?? 'This change has less evidence than its files need.';
+  if (check.state === 'missing') {
+    if (check.needs.length === 1 && check.needs[0] === 'runtime') {
+      return 'Attach output from a live check, such as a log, API response, or screenshot.';
+    }
+    return check.missing ?? 'This change has less evidence than its files need.';
+  }
   if (check.state === 'blocked') return `The live check could not run: ${check.reason ?? 'the description says why.'}`;
   return null;
 }
