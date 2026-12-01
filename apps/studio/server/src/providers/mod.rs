@@ -11,6 +11,8 @@ mod oauth_native;
 mod provider_identities;
 mod recipes;
 mod repository;
+mod revocations;
+pub use revocations::run as finish_revocations;
 mod routes;
 #[cfg(test)]
 mod tests;
