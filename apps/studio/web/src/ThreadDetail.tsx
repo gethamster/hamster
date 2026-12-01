@@ -39,6 +39,7 @@ import { useThreadViewState } from "./components/useThreadViewState";
 import { useFollowLatest } from "./components/useFollowLatest";
 import { JumpToLatest } from "./components/JumpToLatest";
 import { useScrollbarSize } from "./components/useScrollbarSize";
+import { PRODUCT_NAME } from "./product-name.mjs";
 import {
   Link,
   UserPlus,
@@ -851,7 +852,7 @@ export function Detail({
                     {message.text ? mentionText(message.text) : undefined}
                   </MessageBubble>
                   {message.state === "unconfirmed" && (
-                    <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
+                    <RetryRow sentence={`${PRODUCT_NAME} has not confirmed this message.`} disabled={outbox.sending} onRetry={resend} />
                   )}
                   {/* Stored but not delivered: the answer's sentence until the read's own Retry row takes over. */}
                   {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}

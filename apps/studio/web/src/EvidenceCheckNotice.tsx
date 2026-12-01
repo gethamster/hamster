@@ -1,5 +1,6 @@
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { hasAttachedEvidence } from './evidence.mjs';
 import { ReleaseNotice } from './release-parts';
 import type { EvidenceCheck } from './release-changes';
 
@@ -7,7 +8,7 @@ import type { EvidenceCheck } from './release-changes';
 export function evidenceSentence(check: EvidenceCheck): string | null {
   if (check.state === 'missing') {
     if (check.needs.length === 1 && check.needs[0] === 'runtime') {
-      return "Attach a screenshot or recording of a live check's output, such as a log line or API response.";
+      return "Attach a screenshot or recording of a live check’s output, such as a log line or API response.";
     }
     return check.missing ?? 'This change has less evidence than its files need.';
   }
@@ -29,8 +30,8 @@ export function EvidenceCheckNotice({ check, onOpen }: { check?: EvidenceCheck; 
   if (!check) return null;
   const sentence = evidenceSentence(check);
   if (!sentence) return null;
-  return <ReleaseNotice role="status" tone={check.state === 'missing' ? 'destructive' : 'default'}
-    action={onOpen && <Button variant="outline" size="sm" onClick={onOpen}>View evidence</Button>}>
+  return <ReleaseNotice role="status" tone={check.state === 'missing' ? 'destructive' : 'warning'}
+    action={onOpen && hasAttachedEvidence(check) ? <Button variant="outline" size="sm" onClick={onOpen}>View evidence</Button> : undefined}>
     <span className="font-medium">{check.label}.</span> {sentence}
   </ReleaseNotice>;
 }

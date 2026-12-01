@@ -327,3 +327,90 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+  # System's published components on dl.tryhamster.dev, read-only: `cargo dev` installs
+  # the pinned OpenShell release from there (the System CLI that cargo runs downloads
+  # it), and distribution/install.sh fetches the signed track catalog with curl. Both
+  # run in a Docker-capable sandbox, which admits by destination, not by program.
+  system_releases:
+    name: system_releases
+    binaries:
+      - path: /usr/local/rustup/toolchains/*/bin/cargo
+      - path: /usr/local/toolchains/rust/rustup/toolchains/*/bin/cargo
+      - path: /sandbox/.rustup/toolchains/*/bin/cargo
+      - path: /usr/bin/curl
+    endpoints:
+      - host: dl.tryhamster.dev
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # The image sources `cargo dev up` builds and runs System's stack from, for the
+  # Docker daemon of a Docker-capable delivery sandbox: NVIDIA's registry for the
+  # thread image base and the OpenShell default image (blobs on layers.nvcr.io), GitHub's
+  # registry for the OpenShell sandbox and supervisor images (blobs on
+  # pkg-containers.githubusercontent.com), the Ubuntu, Debian and Alpine package mirrors
+  # the image recipes install from (apt verifies signatures, so plain HTTP on 80), and the
+  # thread image toolchain downloads (go.dev redirects to dl.google.com). Only dockerd
+  # exists to use them, so a normal sandbox gains nothing. The release already admits
+  # every one of these hosts for builds (oss-sre RELEASE_BUILD_EGRESS).
+  docker_image_sources:
+    name: docker_image_sources
+    binaries:
+      - path: /usr/sbin/dockerd
+      - path: /usr/bin/dockerd
+    endpoints:
+      - host: nvcr.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: layers.nvcr.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: ghcr.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: pkg-containers.githubusercontent.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: archive.ubuntu.com
+        port: 80
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: security.ubuntu.com
+        port: 80
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: deb.debian.org
+        port: 80
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: dl-cdn.alpinelinux.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: downloads.cursor.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: go.dev
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: dl.google.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce

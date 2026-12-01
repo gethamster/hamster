@@ -15,7 +15,7 @@ function Entries({ entries, icon, why = "subtitle" }: { entries: GuidanceEntry[]
 }
 
 function Incomplete() {
-  return <p className="mcp-apps-notice" role="status"><CircleAlert size={16} />Guidance may be incomplete</p>;
+  return <p className="mcp-apps-notice" role="status"><CircleAlert size={16} aria-hidden="true" />Guidance may be incomplete</p>;
 }
 
 export function Guidance({ card, full }: { card: GuidanceCard; full: boolean }) {

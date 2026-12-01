@@ -578,8 +578,8 @@ pub(super) async fn observe<K: Observed>(
         THREAD_UPDATED => {
             let mut changed =
                 store::changed_threads(&pool, &scopes.home, &projects, only, since).await?;
-            // A rename is not team work. Only the list mirror hears it; other subscribers
-            // keep the delivery events they already had.
+            // A rename or local-session join is not team work. Only the list mirror hears it;
+            // other subscribers keep the delivery events they already had.
             if subscription.origin == super::thread_list_feed::ORIGIN {
                 let titles = store::changed_thread_titles(
                     &pool,
@@ -591,6 +591,16 @@ pub(super) async fn observe<K: Observed>(
                 )
                 .await?;
                 changed = merge_changed(changed, titles);
+                let joins = store::changed_thread_joins(
+                    &pool,
+                    &scopes.home,
+                    &projects,
+                    only,
+                    since,
+                    &subscription.id,
+                )
+                .await?;
+                changed = merge_changed(changed, joins);
             }
             paged(changed, now)
         }
@@ -769,19 +779,24 @@ pub(super) async fn observe<K: Observed>(
         }
         let list_mirror = subscription.origin == super::thread_list_feed::ORIGIN;
         let mut key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
-        if list_mirror && offer.name == THREAD_UPDATED {
+        let latest_joined = if list_mirror && offer.name == THREAD_UPDATED {
             key = super::thread_list_feed::with_title(&key, status["title"].as_str().unwrap_or(""));
-        }
+            let latest = store::latest_thread_join(&pool, grant.org_id, resource).await?;
+            key = super::thread_list_feed::with_joined(&key, latest.map(|(id, _)| id));
+            latest
+        } else {
+            None
+        };
         let previous_row = store::peek(&pool, &subscription.id, resource).await?;
         if previous_row
             .as_ref()
-            .is_some_and(|(stored, _)| stored == &key)
+            .is_some_and(|(stored, _, _)| stored == &key)
         {
             continue;
         }
-        let (previous_raw, revision) = match previous_row {
-            Some((stored, rev)) => (Some(stored), rev + 1),
-            None => (None, 1),
+        let (previous_raw, revision, previous_observed_at) = match previous_row {
+            Some((stored, rev, observed_at)) => (Some(stored), rev + 1, Some(observed_at)),
+            None => (None, 1, None),
         };
         let previous: Option<K> = previous_raw
             .as_deref()
@@ -900,33 +915,40 @@ pub(super) async fn observe<K: Observed>(
             }
             delivered = true;
         }
-        // A title change edits the list parent and is not a delivery event. describe() would
-        // call an unknown change a failure, so this notice carries no status sentence.
-        if !delivered
-            && list_mirror
-            && offer.name == THREAD_UPDATED
-            && super::thread_list_feed::title_renamed(
+        // A title edit, local-session join, or brand-new open thread updates the list parent
+        // without posting a delivery status sentence.
+        if !delivered && list_mirror && offer.name == THREAD_UPDATED {
+            let thread_created_at = if previous_raw.is_none() {
+                store::resource_created_at(&pool, resource).await?
+            } else {
+                None
+            };
+            if let Some(change) = super::thread_list_feed::list_mirror_change(
                 previous_raw.as_deref(),
+                previous_observed_at,
                 status["title"].as_str().unwrap_or(""),
-            )
-        {
-            let mut data = thread_payload("title", &status);
-            data["summary"] = json!("");
-            data["project"] = scope.project.clone();
-            let id = event_id(&subscription.id, resource, revision, "title");
-            let body = json!({
-                "eventId": id,
-                "name": subscription.event,
-                "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                "data": data,
-                "cursor": null,
-            })
-            .to_string();
-            events.push(Outgoing {
-                subscription: subscription.clone(),
-                id,
-                body,
-            });
+                latest_joined,
+                thread_created_at,
+                subscription.created_at,
+            ) {
+                let mut data = thread_payload(change, &status);
+                data["summary"] = json!("");
+                data["project"] = scope.project.clone();
+                let id = event_id(&subscription.id, resource, revision, change);
+                let body = json!({
+                    "eventId": id,
+                    "name": subscription.event,
+                    "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    "data": data,
+                    "cursor": null,
+                })
+                .to_string();
+                events.push(Outgoing {
+                    subscription: subscription.clone(),
+                    id,
+                    body,
+                });
+            }
         }
         if !deferred_to_waited {
             deliveries.push(PendingDelivery {

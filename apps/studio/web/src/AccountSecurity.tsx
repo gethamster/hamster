@@ -19,10 +19,11 @@ import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mj
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
-const defaultPasskeyName = 'Studio passkey';
+const defaultPasskeyName = `${PRODUCT_NAME} passkey`;
 /** Reads a factor's `{ configured }` status, such as the password or the authenticator. */
 const loadConfigured = (path: string) => request<{ configured: boolean }>(path).then(value => {
   if (typeof value.configured !== 'boolean') throw new Error('Security settings are unavailable.');
@@ -122,7 +123,7 @@ export function AccountSecurity() {
         if (alive.current) { if (reauthenticate) setReauthenticate(true); if (expired) clearEnrollment(); }
         // A reauthentication refusal of a button is shown by <Reauthenticate> in place, so it does not toast as well.
         if (toastId && reauthenticate) return null;
-        return expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.');
+        return expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'Your security settings couldn’t be updated. Try again.');
       } });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
@@ -236,7 +237,7 @@ export function AccountSecurity() {
         <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
-          <Field label="Verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
+          <Field label="Verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} aria-invalid={Boolean(error) || undefined} aria-describedby={error ? `${id}-operation-error` : undefined} onChange={e => { setCode(e.target.value); setError(''); }} required /></Field>
           <SettingsActions busy={busy} submitLabel="Verify" busyLabel="Verifying…" onCancel={clearEnrollment} />
         </fieldset>
       </form>}
@@ -247,13 +248,14 @@ export function AccountSecurity() {
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         {/* Password managers tie the new password to the account through this username field. */}
         {session.user.email && <input type="text" name="username" autoComplete="username" value={session.user.email} readOnly hidden />}
-        {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
+        {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => { setCurrent(e.target.value); setPasswordError(''); }} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
         <Field label={passwordConfigured ? 'New password' : 'Password'}>
           <Input type="password" autoComplete="new-password" value={next} ref={passwordInput}
             maxLength={1024}
             onChange={event => {
               setNext(event.target.value);
               setPasswordRuleError('');
+              setPasswordError('');
             }}
             aria-invalid={Boolean(passwordError || passwordRuleError)}
             aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`}

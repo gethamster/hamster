@@ -263,7 +263,7 @@ async fn download(token: &str, file_id: &str, url: &str) -> AppResult<Body> {
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Could not reach Slack. Try again in a moment.".into())
         })?;
     let response = client
         .get(url)
@@ -271,13 +271,13 @@ async fn download(token: &str, file_id: &str, url: &str) -> AppResult<Body> {
         .send()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Could not reach Slack. Try again in a moment.".into())
         })?;
     let status = response.status();
     if status.is_server_error() || status.as_u16() == 429 {
         tracing::warn!(file_id, %status, "slack file download refused");
         return Err(AppError::Unavailable(
-            "Studio could not reach Slack. Try again in a moment.".into(),
+            "Could not reach Slack. Try again in a moment.".into(),
         ));
     }
     if !status.is_success() {
@@ -293,7 +293,7 @@ async fn download(token: &str, file_id: &str, url: &str) -> AppResult<Body> {
     let mut bytes = Vec::new();
     let mut response = response;
     while let Some(chunk) = response.chunk().await.map_err(|_| {
-        AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+        AppError::Unavailable("Could not reach Slack. Try again in a moment.".into())
     })? {
         if bytes.len() + chunk.len() > DOWNLOAD_CAP {
             return Ok(Body::Skip);

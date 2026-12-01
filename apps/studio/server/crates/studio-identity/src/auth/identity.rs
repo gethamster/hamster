@@ -1498,7 +1498,7 @@ fn instance_name() -> String {
     studio_core::env::var("STUDIO_DISPLAY_NAME")
         .ok()
         .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Studio".into())
+        .unwrap_or_else(|| studio_core::PRODUCT_NAME.into())
 }
 async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Response> {
     let config = IdentityConfig::from_env()?;
@@ -2036,7 +2036,7 @@ async fn complete_at(
     let name = u
         .pointer("/user/human/profile/displayName")
         .and_then(Value::as_str)
-        .unwrap_or("Studio member");
+        .unwrap_or(concat!(studio_core::product_name!(), " member"));
     let email = u.pointer("/user/human/email/email").and_then(Value::as_str);
     let user = ensure_identity(&mut tx, &z.config.issuer, sub, name, email, recovery).await?;
     if new_local_account {

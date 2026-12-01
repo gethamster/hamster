@@ -49,7 +49,11 @@ pub(crate) const HEIGHT_SCRIPT: &str = "(()=>{let h=0;const s=()=>{const n=Math.
 /// shape `{hamsterMediaHeight: <number>}`, caps it at [`MAX_HEIGHT`], sizes the frame and
 /// passes it on to Studio. On the frame's second load (the page moved it elsewhere), it
 /// removes the frame and says so.
-const SHELL_SCRIPT: &str = "(()=>{const f=document.getElementById('page');let h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='\\u201c'+f.title+'\\u201d tried to open another address, so Studio stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});addEventListener('message',e=>{if(!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()";
+const SHELL_SCRIPT: &str = concat!(
+    "(()=>{const f=document.getElementById('page');let h=0,loads=0;const tell=n=>{if(n!==h){h=n;if(parent!==window)parent.postMessage({hamsterMediaHeight:n},'*')}};f.addEventListener('load',()=>{loads+=1;if(loads<2)return;f.remove();const p=document.createElement('p');p.id='stopped';p.textContent='\\u201c'+f.title+'\\u201d tried to open another address, so ",
+    studio_core::product_name!(),
+    " stopped it.';document.body.append(p);tell(Math.ceil(document.documentElement.getBoundingClientRect().height))});addEventListener('message',e=>{if(!f.isConnected||e.source!==f.contentWindow)return;const d=e.data;if(typeof d!=='object'||d===null||Array.isArray(d))return;const k=Object.keys(d);if(k.length!==1||k[0]!=='hamsterMediaHeight'||typeof d.hamsterMediaHeight!=='number'||!Number.isFinite(d.hamsterMediaHeight))return;const n=Math.max(1,Math.min(4000,Math.ceil(d.hamsterMediaHeight)));f.style.height=n+'px';tell(n)})})()",
+);
 
 /// Studio's theme, which a page follows through `data-theme` on its root element. Browsers
 /// do not pass the embedder's theme into a cross-origin frame's `prefers-color-scheme`.

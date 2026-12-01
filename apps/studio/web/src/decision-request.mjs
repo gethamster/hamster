@@ -1,4 +1,5 @@
 import { withinTextLimit } from './text-limit.mjs';
+import { PRODUCT_NAME } from './product-name.mjs';
 export const validDecisionId = value => typeof value === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value);
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 10000;
 export function parseDecisionRequest(value, id) {
@@ -18,7 +19,7 @@ export function decisionDetails(value) {
 export const mayRespond=(value,userId)=>value.state==='pending' && value.canRespond && value.respondentId===userId;
 export function responseIdentity(existing,decision,createId) {
  const body=existing || {operationId:createId(),decision};
- if (!validResponseOperation(body.operationId) || !['approve','decline'].includes(body.decision)) throw Error('Studio can’t read the saved response.');
+ if (!validResponseOperation(body.operationId) || !['approve','decline'].includes(body.decision)) throw Error(`${PRODUCT_NAME} can’t read the saved response.`);
  return {operationId:body.operationId,decision:body.decision};
 }
 export const responseFinished = view => ['completed','declined','expired','rejected'].includes(view.state) || (['approved','admitted'].includes(view.state) && Boolean(view.receipt));

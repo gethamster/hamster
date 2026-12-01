@@ -29,14 +29,16 @@ fn redact_userinfo(text: &str) -> String {
     URL_USERINFO
         .replace_all(text, |caps: &regex::Captures| {
             // With a port, the path starts at the first `/`: no password crosses it. Keep the
-            // text only when the `@` is also a known non-credential shape; otherwise fail closed.
-            let port_then_path = caps.get(3).is_some_and(|password| {
-                password.as_str().split_once('/').is_some_and(|(port, _)| {
+            // text only for a known non-credential shape: no `@` inside the password, and the
+            // `@` either ends a retina asset name or follows exactly the port and a slash.
+            // Anything else fails closed.
+            let password = caps.get(3).map_or("", |password| password.as_str());
+            let port_then_path = !password.contains('@')
+                && password.split_once('/').is_some_and(|(port, _)| {
                     !port.is_empty()
                         && port.len() <= 5
                         && port.bytes().all(|byte| byte.is_ascii_digit())
-                })
-            });
+                });
             let after = &text[caps.get(0).map_or(0, |whole| whole.end())..];
             let word = after
                 .split(|c: char| {
@@ -44,8 +46,12 @@ fn redact_userinfo(text: &str) -> String {
                 })
                 .next()
                 .unwrap_or("");
-            let handle_segment = caps[0].trim_end_matches('@').ends_with('/');
-            let port_then_path = port_then_path && (handle_segment || ASSET_SUFFIX.is_match(word));
+            let bare_port_slash = password.strip_suffix('/').is_some_and(|port| {
+                !port.is_empty()
+                    && port.len() <= 5
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            let port_then_path = port_then_path && (bare_port_slash || ASSET_SUFFIX.is_match(word));
             if port_then_path {
                 caps[0].to_owned()
             } else {
@@ -572,6 +578,42 @@ mod tests {
         "connect https://admin:2024/Secret1@db:5432/x",
         "Secret1"
     );
+    hides!(
+        hides_slash_password_before_a_later_handle_at,
+        "postgres://app:123/pwfx40/@db:5432/app",
+        "pwfx40"
+    );
+    hides!(
+        hides_redis_slash_password_before_a_later_at,
+        "redis://default:6379/k3yfx45/@cache:6379",
+        "k3yfx45"
+    );
+    hides!(
+        hides_slash_password_before_a_handle_path,
+        "http://svc:8/Pwfx42@10.0.0.5:3000/users/@handle",
+        "Pwfx42"
+    );
+    hides!(
+        hides_slash_password_before_an_asset_at,
+        "http://svc:8/Pwfx43@10.0.0.5:3000/img/logo@2x.png",
+        "Pwfx43"
+    );
+    hides!(
+        hides_digit_slash_password_before_a_later_at,
+        "https://admin:2024/Secretfx44@db:5432/x/@me",
+        "Secretfx44"
+    );
+    #[test]
+    fn keeps_asset_and_handle_urls_with_a_port() {
+        for url in [
+            "http://localhost:3000/img/logo@2x.png",
+            "http://localhost:3000/@handle",
+            "https://cdn.example.com:443/img/a@2x.png",
+        ] {
+            let out = sanitized(&format!("GET {url} failed"));
+            assert!(out.contains(url), "{out}");
+        }
+    }
     hides!(
         hides_password_with_digits_and_a_slash,
         "postgres://app:123/pw2@localhost/db",

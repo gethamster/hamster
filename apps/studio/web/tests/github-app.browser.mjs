@@ -210,7 +210,7 @@ async function run(theme) {
       assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
       assert.equal(await source.getByText('Connect your own GitHub account', { exact: false }).count(), mustLink ? 1 : 0);
       assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'The reconnect hint waits in the repository picker');
-      assert.equal(await source.getByText('No member linked in Studio', { exact: false }).count(), 0);
+      assert.equal(await source.getByText('No member linked in Hamster', { exact: false }).count(), 0);
       assert.equal(await source.getByText('must reconnect their GitHub account once', { exact: false }).count(), 0);
       await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
       assert.equal(await source.getByRole('alert').filter({ hasText: 'acme/waiting-' }).count(), 0, 'Only the current binder approval replaces binder guidance');
@@ -707,7 +707,7 @@ async function run(theme) {
       ['expired', 'That app setup expired. To start again, select Create your own app.'],
       ['refused', 'GitHub did not accept the new app. The app in use did not change. To start again, select Create your own app.'],
       ['connected', 'GitHub was connected while you created the app, so the app in use did not change. Disconnect GitHub for everyone, then select Create your own app again.'],
-      ['failed', 'Studio could not confirm the app setup. Reload this page to see which app is in use.'],
+      ['failed', 'Hamster could not confirm the app setup. Reload this page to see which app is in use.'],
     ]) {
       await page.goto(`${base}?githubAppError=${code}`);
       await section.getByText(message, { exact: true }).waitFor();

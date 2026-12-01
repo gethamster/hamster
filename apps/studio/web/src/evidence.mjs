@@ -61,3 +61,8 @@ export function captionFromFile(name) {
 }
 
 export const EVIDENCE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm'];
+
+/** Whether an evidence check has any attached evidence items to view. */
+export function hasAttachedEvidence(check) {
+  return (check?.attached ?? 0) > 0;
+}

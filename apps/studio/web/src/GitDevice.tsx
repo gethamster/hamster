@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Field } from './admin/AdminControls';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
@@ -8,6 +8,7 @@ import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from './api-errors.mjs';
 import type { GitConsent } from './AgentConsent';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 /** An open Git sign-in from a machine with no browser, as the approval page shows it. */
 export type GitDeviceView = {
@@ -22,8 +23,8 @@ export type GitDeviceView = {
 };
 type Outcome = { status: 'approved'; label: string } | { status: 'denied' };
 
-const loadFailure = 'Studio couldn’t load this Git sign-in. Reload the page.';
-const decideFailure = 'Studio couldn’t record your answer. Try again.';
+const loadFailure = `${PRODUCT_NAME} couldn’t load this Git sign-in. Reload the page.`;
+const decideFailure = `${PRODUCT_NAME} couldn’t record your answer. Try again.`;
 
 function codeFromAddress(): string {
   return new URLSearchParams(window.location.hash.slice(1)).get('user_code') ?? '';
@@ -38,6 +39,7 @@ export function GitDevice() {
   const [loading, setLoading] = useState(Boolean(code));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const codeErrorId = useId();
 
   async function load(userCode: string, signal?: AbortSignal) {
     setLoading(true); setError('');
@@ -94,11 +96,14 @@ export function GitDevice() {
         : <>
           <PageHeader title="Connect Git on another machine" />
           {loading && <LoadingPulse label="Loading Git sign-in…" />}
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           {!loading && <form onSubmit={submit} className="grid gap-4">
             <p>Enter the code that Git shows on the other machine.</p>
-            <Field label="Code"><Input value={code} onChange={event => setCode(event.target.value)} placeholder="BCDF-GHJK"
-              autoComplete="off" autoCapitalize="characters" spellCheck={false} className="font-mono uppercase" /></Field>
+            <div className="grid gap-1.5">
+              <Field label="Code"><Input value={code} onChange={event => { setCode(event.target.value); setError(''); }} placeholder="BCDF-GHJK"
+                aria-invalid={Boolean(error) || undefined} aria-describedby={error ? codeErrorId : undefined}
+                autoComplete="off" autoCapitalize="characters" spellCheck={false} className="font-mono uppercase" /></Field>
+              {error && <p id={codeErrorId} role="alert" className="text-sm text-destructive">{error}</p>}
+            </div>
             <Button type="submit" className="justify-self-start" disabled={!code.trim()}>Continue</Button>
           </form>}
         </>}

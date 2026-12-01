@@ -319,7 +319,9 @@ test("malformed Chief session and turn identities never manufacture work",()=>{
 });
 
 const apiSource=await readFile(new URL("./api.ts",import.meta.url),"utf8");
-const apiJavascript=stripTypeScriptTypes(apiSource.replaceAll('"./api-errors.mjs"',JSON.stringify(new URL("./api-errors.mjs",import.meta.url).href)),{mode:"transform"});
+const apiJavascript=stripTypeScriptTypes(apiSource
+  .replaceAll('"./api-errors.mjs"',JSON.stringify(new URL("./api-errors.mjs",import.meta.url).href))
+  .replaceAll('"./product-name.mjs"',JSON.stringify(new URL("./product-name.mjs",import.meta.url).href)),{mode:"transform"});
 const {consumeNdjson}=await import(`data:text/javascript;base64,${Buffer.from(apiJavascript).toString("base64")}`);
 
 test("NDJSON transport contact precedes blank, control, and duplicate event handling",async t=>{

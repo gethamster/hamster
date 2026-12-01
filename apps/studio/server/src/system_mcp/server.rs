@@ -1401,7 +1401,10 @@ impl SystemMcp {
         access: &Access,
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-        let outcome = self.changes_now(call, access).await;
+        let outcome = match self.changes_now(call, access).await {
+            Err(AppError::NotFound) => Err(self.change_elsewhere(call, &access.grant).await),
+            outcome => outcome,
+        };
         // The row names the change, so "which connection moved this change" is answered by
         // the record and not by matching the member and the time: the id and head the call
         // named, the Source operation its key derives (a submission's or rejection's own id,
@@ -1440,6 +1443,47 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         })
+    }
+
+    /// A change the path's project does not hold: when the member may read it in another
+    /// project of this instance, the refusal names that project and the path that reaches it.
+    /// A change the member cannot read stays a plain not found.
+    async fn change_elsewhere(
+        &self,
+        call: &tools::Call,
+        grant: &crate::agent_access::Grant,
+    ) -> AppError {
+        let Some(change) = call.arguments["changeId"].as_str() else {
+            return AppError::NotFound;
+        };
+        let found = match crate::member_state(&self.state).await {
+            Ok(member) => {
+                crate::source::owning_project(&member, grant.actor_id, grant.org_id, change).await
+            }
+            Err(error) => Err(error),
+        };
+        let project = match found {
+            Ok(Some(project)) if project != grant.project_id => project,
+            Ok(_) => return AppError::NotFound,
+            Err(error) => {
+                tracing::warn!(%error, "could not look up the project of a change");
+                return AppError::NotFound;
+            }
+        };
+        let named: Option<(String, String)> =
+            sqlx::query_as("SELECT name,slug FROM projects WHERE id=$1")
+                .bind(project)
+                .fetch_optional(&self.state.pool)
+                .await
+                .ok()
+                .flatten();
+        let (name, prefix) = named.unwrap_or_else(|| (project.to_string(), project.to_string()));
+        AppError::NotFoundWithRecovery {
+            message: format!("This change is not in this project. It is in the {name} project."),
+            recovery: format!(
+                "Call the same path in the {name} project: put projects/{prefix}/ before it, for example read projects/{prefix}/changes/{change}. If that project is not covered by this connection, the person adds it at Settings > Agents."
+            ),
+        }
     }
 
     async fn changes_now(&self, call: &tools::Call, access: &Access) -> Result<Value, AppError> {

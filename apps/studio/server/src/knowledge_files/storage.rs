@@ -104,7 +104,9 @@ impl Storage {
             .put(&Path::from(key), bytes.into())
             .await
             .map_err(|_| {
-                AppError::Unavailable("Studio could not save the knowledge file. Try again.".into())
+                AppError::Unavailable(
+                    "Hamster could not save the knowledge file. Try again.".into(),
+                )
             })?;
         let version = result
             .version
@@ -129,7 +131,7 @@ impl Storage {
             .await
             .map_err(|_| {
                 AppError::Unavailable(
-                    "Studio could not delete the knowledge file. Try again.".into(),
+                    "Hamster could not delete the knowledge file. Try again.".into(),
                 )
             })
     }
@@ -140,7 +142,7 @@ impl Storage {
     pub async fn purge(&self, reference: &ObjectRef) -> AppResult<()> {
         if reference.store != self.identity {
             return Err(AppError::Unavailable(
-                "Studio could not delete a stored file: it belongs to another store.".into(),
+                "Hamster could not delete a stored file: it belongs to another store.".into(),
             ));
         }
         let request = self.configuration.signed_version_delete(
@@ -149,7 +151,7 @@ impl Storage {
             chrono::Utc::now(),
         )?;
         let failed =
-            || AppError::Unavailable("Studio could not delete a stored file. Try again.".into());
+            || AppError::Unavailable("Hamster could not delete a stored file. Try again.".into());
         let response = purge_client()
             .delete(request.url)
             .header("x-amz-date", request.amz_date)
@@ -262,7 +264,7 @@ impl Storage {
                 AppError::Unavailable("Published knowledge version is unavailable.".into())
             })?;
         let bytes = result.bytes().await.map_err(|_| {
-            AppError::Unavailable("Studio could not read published knowledge. Try again.".into())
+            AppError::Unavailable("Hamster could not read published knowledge. Try again.".into())
         })?;
         if digest(&bytes) != reference.sha256 {
             return Err(AppError::Unavailable(

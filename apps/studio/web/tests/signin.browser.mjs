@@ -76,7 +76,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
         : { redirectUrl: origin + '/password-complete' } });
     }
     const response = path === '/auth/session' ? {} : path === '/auth/config'
-      ? { instance: { name: options.unnamed ? 'Studio' : 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
+      ? { instance: { name: options.unnamed ? 'Hamster' : 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
       : path === '/auth/password' && options.passwordReturn
@@ -573,7 +573,7 @@ try {
   // the instance, and finishes with the body it carries.
   async function finishInvitation(hosted, hash, options = {}) {
     const { context, page, requests } = await fixture(false, hosted, { path: `/#invite=${hash}`, ready: false, ...options });
-    const instance = options.unnamed ? 'Studio' : 'Example workspace';
+    const instance = options.unnamed ? 'Hamster' : 'Example workspace';
     await page.getByRole('heading', { name: `You’re invited to ${instance}`, exact: true }).waitFor();
     await page.getByText('Choose a password to finish signing in.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('heading', { name: 'Reset password', exact: true }).count(), 0);
@@ -628,7 +628,7 @@ try {
   {
     const { context, page } = await fixture(false, true);
     await page.goto(`${origin}/#invite=not-a-link`);
-    await page.getByText('This recovery link is invalid. Request a new link to reset your password.', { exact: true }).waitFor();
+    await page.getByText('This recovery link no longer works. Request a new link to reset your password.', { exact: true }).waitFor();
     await context.close();
   }
   // A link pasted while another step is open replaces that step with the password entry.
