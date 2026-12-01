@@ -48,7 +48,7 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
         return json(response, { inputs });
       }
       if (path.endsWith('/outbound-connections')) { reads.connections++; return json(response, { requests: connections }); }
-      const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', messages: [], agentSessionId: 'active-session', streamCursor: { sessionId: 'active-session', nextIndex: 7 } };
+      const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', produced: [], waiting: 0, messages: [], agentSessionId: 'active-session', streamCursor: { sessionId: 'active-session', nextIndex: 7 } };
       if (ownScenario && (path === '/api/v1/conversations' || path === '/api/v1/conversations/old' || path.endsWith('/stream') || path === '/api/v1/conversations/old/messages')) {
         const fixture = ownScenario;
         if (path === '/api/v1/conversations/old/messages') {
@@ -123,6 +123,11 @@ const settle = () => page.evaluate(() => new Promise(resolve => requestAnimation
 // A refusal of the conversation shows in the conversation, never in the composer's error slot.
 const conversationAlert = text => page.getByRole('log', { name: 'Conversation', exact: true }).getByRole('alert').filter({ hasText: text });
 const composerAlerts = () => page.locator('form.chat-composer p.chat-composer-error').count();
+// Chief opens as a new, empty chat; a member opens an earlier conversation from search.
+async function openConversation() {
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('option', { name: /Conversation/ }).first().click();
+}
 async function waitFor(predicate, attempts = 100) { for (let i = 0; i < attempts; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
@@ -130,6 +135,7 @@ try {
     if (location.origin === origin) sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old');
   }, new URL(server.resolvedUrls.local[0]).origin);
   await page.goto(`${server.resolvedUrls.local[0]}#system`);
+  await openConversation();
   await page.getByText('Live history', { exact: true }).waitFor();
   await waitFor(() => presentationFailures === 0 && reads.presentation === 4, 500);
   assert.equal(await page.getByRole('alert').count(), 0, 'An ancillary readiness read recovers without a technical error.');
@@ -166,7 +172,7 @@ try {
   assert.equal(streams[1].writableEnded, false, 'The HTTP reply stream remains open.');
   assert.equal(await input.isEditable(), true, 'An accepted message must not lock the composer until stream EOF.');
   assert.equal(await input.evaluate(element => document.activeElement === element), true, 'Accepted sends restore input focus.');
-  assert.equal(await page.getByRole('button', { name: 'New conversation', exact: true }).isEnabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'New chat', exact: true }).isEnabled(), true);
   await page.keyboard.type('Second message');
   assert.equal(await input.inputValue(), 'Second message');
   await input.press('Enter');
@@ -193,8 +199,9 @@ try {
   assert.equal(await page.evaluate(() => sessionStorage.getItem('studio:recovery-user:operation:chief-message:old')), null);
   await input.press('Enter');
   await waitFor(() => requests.length === 3);
-  await page.getByRole('button', { name: 'Conversation history', exact: true }).click();
-  await page.getByRole('button', { name: 'Conversation history', exact: true }).click();
+  // Leave Chief and come back while the send is pending.
+  await page.getByRole('button', { name: 'Threads', exact: true }).click();
+  await page.getByRole('button', { name: 'Chief', exact: true }).click();
   assert.equal(await input.isDisabled(), true);
   requests[2].acknowledge();
   await page.waitForFunction(() => !document.querySelector('#system-message')?.disabled);
@@ -203,7 +210,7 @@ try {
   await waitFor(() => streams.length === 4);
   const current = streams.at(-1);
   const startIndex = Number(streamQueries.at(-1).get('startIndex'));
-  inputs = [{ id: 'question', inputRequestId: 'question', state: 'pending', title: 'Live question', kind: 'question' }];
+  inputs = [{ id: 'question', inputRequestId: 'question', state: 'pending', title: 'Live question', question: 'Live question', kind: 'question' }];
   connections = [{ id: 'live', label: 'Fixture', credentialOwnerId: 'recovery-user', state: 'pending', verified: false, challengeUrl: '/api/v1/outbound-connections/live/challenge' }];
   current.write(JSON.stringify({ type: 'input.requested', meta: { id: 'input-event' }, data: {} }) + '\n');
   current.write(JSON.stringify({ type: 'authorization.required', meta: { id: 'auth-event' }, data: {} }) + '\n');
@@ -250,6 +257,7 @@ try {
     connections = [];
     ownScenario = { events, agentSessionId: 'active-session', postSessionId: 'replacement-session', posts: [], pendingMessages: [], streams: [], held: [], contacts: { stream: 0, snapshot: 0 }, status: {}, hold: {}, error: '', ...options };
     await page.goto(`${server.resolvedUrls.local[0]}#system`);
+    await openConversation();
     await waitFor(() => options.hold?.snapshot ? ownScenario.held.some(item => item.kind === 'snapshot') : ownScenario.streams.length > 0);
     await input.waitFor();
     await settle();
@@ -293,7 +301,14 @@ try {
     } else assert.equal(await failedTurn.count(), 0, `${terminal} shows no failed-turn row`);
     assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
     if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-ended.png');
-    if (terminal.startsWith('session.')) await consumed(fixture, event('session.started', undefined, { sessionId: `replacement-${terminal}` }));
+    if (terminal.startsWith('session.')) {
+      // A new session has its own stream: Studio's snapshot names it, and Chief follows it there.
+      fixture.agentSessionId = `replacement-${terminal}`;
+      const opened = fixture.streams.length;
+      fixture.streams.at(-1).end();
+      await waitFor(() => fixture.streams.length > opened, 250);
+      await consumed(fixture, event('session.started'));
+    }
     await consumed(fixture, event('turn.started', 'new-valid-turn'));
     await assertOwnMark(true, 'A genuinely new turn may work after a terminal turn.');
     assert.equal(await failedTurn.count(), 0, 'The next turn clears the failed-turn row');
@@ -384,7 +399,14 @@ try {
     }
   }
   await page.getByText('Terminal recovery snapshot consumed', { exact: true }).waitFor();
+  // The history shows the message received and the turn complete, so nothing is awaited: an idle
+  // conversation stops reading. Coming back to the window reads again and follows the session.
   await page.clock.fastForward(1001);
+  await settle();
+  assert.equal(outage.streams.length, 1, 'An idle conversation does not reopen its stream.');
+  // By then Studio no longer lists the received message as pending.
+  outage.pendingMessages = [];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await waitFor(() => outage.streams.length > 1);
   await consumed(outage, event('turn.started', 'outage-turn'));
   await assertOwnMark(false, 'Authoritative terminal history beats retained local pending and late same-turn start.');
@@ -628,9 +650,13 @@ try {
   {
     const failure = 'Hamster hit an unexpected error (500). Refresh the page.';
     await page.route(url => new URL(url).pathname === '/api/v1/conversations', route => route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { error: failure } }) : route.fallback());
-    await freshOwnScenario();
+    // Chief opens as a new chat, so there is no conversation to open here.
+    await page.goto('about:blank');
+    ownScenario = { events: [], agentSessionId: 'active-session', postSessionId: 'replacement-session', posts: [], pendingMessages: [], streams: [], held: [], contacts: { stream: 0, snapshot: 0 }, status: {}, hold: {}, error: '' };
+    await page.goto(`${server.resolvedUrls.local[0]}#system`);
+    await input.waitFor();
     await conversationAlert(failure).waitFor();
-    assert.equal(await page.getByText('What’s on your mind?', { exact: true }).count(), 0, 'The empty state does not hide the failure');
+    assert.equal(await page.getByText('What should Chief work on?', { exact: true }).count(), 0, 'The empty state does not hide the failure');
     await sendEnabled('A failed list read leaves Send available');
     await page.unrouteAll();
   }
