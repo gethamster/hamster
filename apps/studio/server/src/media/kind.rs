@@ -41,7 +41,8 @@ impl Kind {
 
 /// The media types an item may have. SVG (it can carry script), HEIC and audio-only files
 /// are not media; other files stay chat attachments. HTML is media only because it is
-/// served isolated (`html`): its scripts never run.
+/// served isolated (`html`): its scripts run in a sandboxed frame with an opaque origin, so
+/// they never reach Studio or the viewer's session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaType {
     Png,
