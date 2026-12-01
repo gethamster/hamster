@@ -87,7 +87,9 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         AppError::Invalid(_) => ("rejected", "invalid_input"),
         AppError::PasswordPolicy(_) => ("rejected", "password_policy"),
         AppError::AuthenticatorCode => ("rejected", "invalid_credentials"),
-        AppError::SourceGitHubReach(_) | AppError::MustLinkGitHub => ("rejected", "github_unlinked"),
+        AppError::SourceGitHubReach(_) | AppError::MustLinkGitHub => {
+            ("rejected", "github_unlinked")
+        }
         AppError::Conflict(_) | AppError::ConflictWithRecovery { .. } => ("rejected", "conflict"),
         AppError::ExistingAccount => ("rejected", "existing_account"),
         AppError::ResetCodeDead => ("rejected", "expired_reset_code"),
@@ -243,7 +245,11 @@ fn is_https_request(headers: &HeaderMap, scheme: Option<&str>) -> bool {
     if headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').next().is_some_and(|p| p.trim().eq_ignore_ascii_case("https")))
+        .is_some_and(|v| {
+            v.split(',')
+                .next()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        })
     {
         return true;
     }
@@ -319,13 +325,12 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
     let request_id =
         extract_request_id(request.headers()).unwrap_or_else(|| Uuid::new_v4().to_string());
     let had_traceparent_header = request.headers().contains_key("traceparent");
-    let (trace_id, traceparent) =
-        extract_traceparent(request.headers()).unwrap_or_else(|| {
-            let trace_id = Uuid::new_v4().simple().to_string();
-            let span_id = Uuid::new_v4().simple().to_string();
-            let traceparent = format!("00-{trace_id}-{}-01", &span_id[..16]);
-            (trace_id, traceparent)
-        });
+    let (trace_id, traceparent) = extract_traceparent(request.headers()).unwrap_or_else(|| {
+        let trace_id = Uuid::new_v4().simple().to_string();
+        let span_id = Uuid::new_v4().simple().to_string();
+        let traceparent = format!("00-{trace_id}-{}-01", &span_id[..16]);
+        (trace_id, traceparent)
+    });
     if !had_traceparent_header && let Ok(value) = HeaderValue::from_str(&traceparent) {
         request
             .headers_mut()
@@ -439,10 +444,9 @@ mod tests {
         assert!(set_cookie.contains("hamster_osid="));
         assert!(set_cookie.contains("Domain=.tryhamster.dev"));
         assert!(set_cookie.contains("Secure"));
-        let body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
         let generated = body["onboarding_session_id"].as_str().unwrap();
         assert!(Uuid::parse_str(generated).is_ok());
         assert!(set_cookie.starts_with(&format!("hamster_osid={generated};")));
@@ -460,10 +464,9 @@ mod tests {
             .await
             .unwrap();
         assert!(!resp2.headers().contains_key(header::SET_COOKIE));
-        let body2: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp2.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap();
+        let body2: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp2.into_body(), 4096).await.unwrap())
+                .unwrap();
         assert_eq!(body2["onboarding_session_id"], existing);
 
         // 3. x-onboarding-session-id header takes precedence over cookie
@@ -478,10 +481,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let body3: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp3.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap();
+        let body3: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp3.into_body(), 4096).await.unwrap())
+                .unwrap();
         assert_eq!(body3["onboarding_session_id"], from_header);
     }
 

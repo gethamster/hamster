@@ -169,7 +169,8 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         let guidance = one["guidance"].as_str().expect("guidance");
         assert!(
             guidance.contains("without asking to confirm again")
-                && guidance.contains("Never show internal check names, raw JSON fields, or script flags")
+                && guidance
+                    .contains("Never show internal check names, raw JSON fields, or script flags")
                 && guidance.contains("client_setup.plugin: false")
                 && guidance.contains("translate any remaining action into plain English"),
             "{guidance}"
@@ -182,7 +183,8 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         let doctor = one["steps"]["doctor"].to_string();
         assert!(
             doctor.contains("Never surface internal check names, raw JSON fields, or script flags")
-                && doctor.contains("translate any remaining setup or Git action into plain English"),
+                && doctor
+                    .contains("translate any remaining setup or Git action into plain English"),
             "{doctor}"
         );
     }

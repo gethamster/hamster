@@ -539,7 +539,8 @@ pub(crate) async fn execute_native(
         } => part(state, &viewers, media_id, rendition, offset).await,
         Request::Item { media_id } => {
             visible(state, &viewers, media_id).await?;
-            let (entries, _) = entries(state, &viewers, org, project, &Scope::Media(media_id)).await?;
+            let (entries, _) =
+                entries(state, &viewers, org, project, &Scope::Media(media_id)).await?;
             let entry = entries
                 .iter()
                 .find(|entry| entry.item.id == media_id)

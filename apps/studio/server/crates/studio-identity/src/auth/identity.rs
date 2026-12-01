@@ -1565,11 +1565,7 @@ async fn password_login(
     log_auth_event("password", &result);
     result
 }
-async fn password_login_inner(
-    s: &AppState,
-    h: &HeaderMap,
-    i: LoginInput,
-) -> AppResult<Response> {
+async fn password_login_inner(s: &AppState, h: &HeaderMap, i: LoginInput) -> AppResult<Response> {
     preauth(s, h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
         return Err(AppError::Invalid(
@@ -1725,11 +1721,7 @@ async fn passkey_begin(
     log_auth_event("passkey_begin", &result);
     result
 }
-async fn passkey_begin_inner(
-    s: &AppState,
-    h: &HeaderMap,
-    i: PasskeyBegin,
-) -> AppResult<Response> {
+async fn passkey_begin_inner(s: &AppState, h: &HeaderMap, i: PasskeyBegin) -> AppResult<Response> {
     preauth(s, h, &i.login_token)?;
     let return_path = signin::return_path(i.return_path.as_deref())?;
     let z = ZitadelClient::for_state(s)?;
@@ -2079,7 +2071,10 @@ async fn complete_at(
     for inv in invitations {
         if admit_invited(s, &mut tx, &inv, user).await? {
             admitted.push(inv.get::<Uuid, _>("id"));
-            admitted_invites.push((inv.get::<Uuid, _>("org_id"), inv.get::<Uuid, _>("invited_by")));
+            admitted_invites.push((
+                inv.get::<Uuid, _>("org_id"),
+                inv.get::<Uuid, _>("invited_by"),
+            ));
         }
     }
     // An invitation whose organization still holds the person suspended stays pending.
@@ -2971,11 +2966,7 @@ async fn mfa_finish(
     log_auth_event("mfa_finish", &result);
     result
 }
-async fn mfa_finish_inner(
-    s: &AppState,
-    h: &HeaderMap,
-    i: MfaFinish,
-) -> AppResult<Response> {
+async fn mfa_finish_inner(s: &AppState, h: &HeaderMap, i: MfaFinish) -> AppResult<Response> {
     preauth(s, h, &i.login_token)?;
     if i.code.len() != 6 || !i.code.bytes().all(|b| b.is_ascii_digit()) {
         return Err(AppError::Invalid(

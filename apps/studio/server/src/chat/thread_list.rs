@@ -344,9 +344,9 @@ type MessageLockKey = (Uuid, String, String);
 /// Per-`(install_id, channel_id, message_ts)` async lock to serialize concurrent sibling-image
 /// cleanups against the same Slack message so two detaches never clobber each other's `chat.update`
 /// or miss the final `chat.delete`.
-fn message_cleanup_locks()
--> &'static std::sync::Mutex<std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>>
-{
+fn message_cleanup_locks() -> &'static std::sync::Mutex<
+    std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<
             std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
@@ -571,8 +571,7 @@ async fn cleanup_mirrored_message_entry(
                     "deleted empty media-only Slack message"
                 );
                 let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
-                let _ =
-                    clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
+                let _ = clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
             }
             Err(error) => {
                 tracing::warn!(
