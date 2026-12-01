@@ -8,8 +8,12 @@
 //!
 //! Thread sandboxes in Docker must reach `/git/`, Studio listens on loopback only,
 //! and an Our Git credential may not go to a loopback or link-local address. A
-//! small edge therefore publishes on this machine's private LAN address and passes
-//! only `/git/` to Studio; without such an address Our Git is skipped.
+//! small edge therefore publishes on a private address of this machine and passes
+//! only `/git/` to Studio; without such an address Our Git is skipped. It prefers the
+//! container runtime's own bridge network (OrbStack's `bridge100`), whose address
+//! stays when the machine joins another network, over the LAN address: sandboxes keep
+//! the address they started with, and a LAN address that went away left every one of
+//! them without Git (1 Dec 2026).
 use super::{
     layout::{Layout, ports, slot},
     s3,
@@ -183,14 +187,14 @@ pub fn ensure(layout: &Layout, secrets: &Secrets) -> Option<OurGit> {
 }
 
 fn start(layout: &Layout, secrets: &Secrets) -> Result<Option<OurGit>> {
-    let Some(address) = private_address() else {
+    let candidates = candidate_addresses();
+    if candidates.is_empty() {
         eprintln!(
             "[dev] Our Git skipped: this machine has no private LAN address that both Studio and \
              sandboxes can reach. Set STUDIO_OUR_GIT_URL to use another host."
         );
         return Ok(None);
-    };
-    eprintln!("==> Prepare Our Git on {address}:{}", ports().our_git);
+    }
     require_git()?;
     let directory = layout.path("our-git");
     private_dir(&directory)?;
@@ -207,12 +211,8 @@ fn start(layout: &Layout, secrets: &Secrets) -> Result<Option<OurGit>> {
     let edge_file = edge_config_directory.join("default.conf");
     fs::write(&edge_file, edge_config(ports().studio))?;
     fs::set_permissions(&edge_file, fs::Permissions::from_mode(0o644))?;
-    run_edge(address, &edge_config_directory)?;
-    // The Git service itself starts with Studio; only the edge is up now.
-    wait("Our Git edge", || {
-        let target = SocketAddr::new(IpAddr::V4(address), ports().our_git);
-        TcpStream::connect_timeout(&target, Duration::from_millis(500)).is_ok()
-    })?;
+    let address = publish_edge(&candidates, &edge_config_directory)?;
+    eprintln!("==> Our Git for sandboxes on {address}:{}", ports().our_git);
     Ok(Some(OurGit {
         address,
         tokens,
@@ -477,6 +477,90 @@ fn run_edge(address: Ipv4Addr, config: &Path) -> Result<()> {
     )
 }
 
+/// Publishes the edge on the first candidate that a container reaches, and returns it.
+/// A candidate no container reaches (a bridge of another VM tool) is skipped; the last
+/// one, the LAN address, is used as before when none answers.
+fn publish_edge(candidates: &[Ipv4Addr], config: &Path) -> Result<Ipv4Addr> {
+    for (index, address) in candidates.iter().enumerate() {
+        run_edge(*address, config)?;
+        // The Git service itself starts with Studio; only the edge is up now.
+        wait("Our Git edge", || {
+            let target = SocketAddr::new(IpAddr::V4(*address), ports().our_git);
+            TcpStream::connect_timeout(&target, Duration::from_millis(500)).is_ok()
+        })?;
+        if index + 1 == candidates.len() || reached_from_a_container(*address) {
+            return Ok(*address);
+        }
+        eprintln!("[dev] Containers do not reach {address}; trying the next address for Our Git");
+    }
+    bail!("no address for Our Git")
+}
+
+/// Whether a container reaches the edge at `address`: the edge asks itself through the
+/// host, as a sandbox does. Any HTTP answer counts; `000` is no connection.
+fn reached_from_a_container(address: Ipv4Addr) -> bool {
+    let url = format!("http://{address}:{}/git/", ports().our_git);
+    docker(&[
+        "exec",
+        &edge(),
+        "curl",
+        "-s",
+        "-o",
+        "/dev/null",
+        "-m",
+        "3",
+        "-w",
+        "%{http_code}",
+        &url,
+    ])
+    .is_ok_and(|code| answered(&code))
+}
+
+fn answered(code: &str) -> bool {
+    let code = code.trim();
+    code.len() == 3 && code != "000" && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Where sandboxes may reach Our Git, most stable first: the container runtime's bridge
+/// networks on this machine, then the LAN address this machine routes from.
+fn candidate_addresses() -> Vec<Ipv4Addr> {
+    let interfaces = Command::new("ifconfig")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let mut candidates = bridge_addresses(&interfaces);
+    if let Some(address) = private_address() {
+        candidates.retain(|candidate| *candidate != address);
+        candidates.push(address);
+    }
+    candidates
+}
+
+/// The private IPv4 addresses of this machine's `bridgeN` interfaces in `ifconfig`
+/// output: macOS container runtimes give their VM network one (OrbStack `bridge100`).
+fn bridge_addresses(ifconfig: &str) -> Vec<Ipv4Addr> {
+    let mut addresses = Vec::new();
+    let mut bridge = false;
+    for line in ifconfig.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            let name = line.split(':').next().unwrap_or_default();
+            bridge = name.strip_prefix("bridge").is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+            });
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        if bridge
+            && words.next() == Some("inet")
+            && let Some(Ok(address)) = words.next().map(str::parse::<Ipv4Addr>)
+            && usable(address)
+        {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
 /// The private IPv4 address this machine routes from. Connecting a UDP socket
 /// only selects the route; nothing is sent.
 fn private_address() -> Option<Ipv4Addr> {
@@ -510,6 +594,38 @@ mod tests {
             "100.64.0.1",
         ] {
             assert!(!usable(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_runtime_bridge_comes_before_the_lan_address() {
+        let ifconfig = "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.1.14 netmask 0xffffff00 broadcast 192.168.1.255
+bridge100: flags=8a63<UP,BROADCAST,SMART,RUNNING,ALLMULTI,SIMPLEX,MULTICAST> mtu 1500
+\tinet6 fe80::1%bridge100 prefixlen 64 scopeid 0x13
+\tinet 192.168.139.3 netmask 0xfffffe00 broadcast 192.168.139.255
+bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet 100.64.0.2 --> 100.64.0.2 netmask 0xffffffff
+bridgeX: flags=8863<UP> mtu 1500
+\tinet 10.9.9.9 netmask 0xffffff00
+";
+        assert_eq!(
+            bridge_addresses(ifconfig),
+            [Ipv4Addr::new(192, 168, 139, 3)]
+        );
+        assert!(bridge_addresses("").is_empty());
+    }
+
+    #[test]
+    fn only_an_http_answer_means_a_container_reached_the_edge() {
+        for code in ["404", "401", "200\n"] {
+            assert!(answered(code), "{code}");
+        }
+        for code in ["000", "", "curl: (7)", "4044"] {
+            assert!(!answered(code), "{code}");
         }
     }
 
