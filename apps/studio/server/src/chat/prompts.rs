@@ -795,10 +795,29 @@ pub(crate) async fn record(
     {
         closing.push(("approval", thread, None));
     }
+    let pending_stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
     for (kind, target, open) in closing {
-        sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND (state='open' OR ($7 AND kind='approval' AND state='closed')) AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
-            .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
-            .execute(&state.pool).await?;
+        // Leave an open prompt alone while a non-stale Slack click is in flight (for example,
+        // while Chief's workspace is cold-starting) so a concurrent sweep cannot flip the card
+        // to "Answered in Hamster" before the click settles or fails.
+        sqlx::query(
+            "UPDATE chat_prompts \
+             SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() \
+             WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
+               AND ((state='open' AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $8)) \
+                    OR ($7 AND kind='approval' AND state='closed')) \
+               AND ($5::text[] IS NULL OR NOT request_id=ANY($5))",
+        )
+        .bind(install)
+        .bind(&user)
+        .bind(kind)
+        .bind(target)
+        .bind(open)
+        .bind(&outcome)
+        .bind(merged)
+        .bind(pending_stale_before)
+        .execute(&state.pool)
+        .await?;
     }
     let mut items = items_for(&event, viewer.as_deref());
     if items.is_empty()
@@ -810,12 +829,11 @@ pub(crate) async fn record(
     // Enrich comment-mention cards with the thread's title so Slack shows "on <url|title>".
     for item in &mut items {
         if item.kind == "comment_mention" && item.detail["card"].get("thread").is_none() {
-            if let Ok(Some(title)) = sqlx::query_scalar::<_, String>(
-                "SELECT title FROM workspace_threads WHERE id=$1",
-            )
-            .bind(item.target)
-            .fetch_optional(&state.pool)
-            .await
+            if let Ok(Some(title)) =
+                sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
+                    .bind(item.target)
+                    .fetch_optional(&state.pool)
+                    .await
             {
                 let title = flat(&title);
                 if !title.is_empty() {
@@ -2532,8 +2550,11 @@ pub(crate) async fn answer(
     };
     match outcome {
         Ok(_) => {
-            let answered =
+            let mut answered =
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
+            if let Some(event) = operation.strip_prefix("chat:") {
+                answered["event"] = json!(event);
+            }
             settle(&state.pool, prompt.id, "answered", answered).await?;
             touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
             Ok(if prompt.kind == "message" {
@@ -3191,6 +3212,13 @@ pub(crate) async fn fail_click(
     worker::tell(&install, &message, &note).await
 }
 
+/// Whether `event_id` is a retry of the click already pending or settled on `detail`.
+fn same_click_event(detail: &Value, event_id: &str) -> bool {
+    !event_id.is_empty()
+        && (detail["pending"]["event"].as_str() == Some(event_id)
+            || detail["outcome"]["event"].as_str() == Some(event_id))
+}
+
 /// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
 /// updates the card with a transient progress state (removing buttons), records the answer, and
 /// shows the settled outcome directly without waiting for `show_next`.
@@ -3228,7 +3256,13 @@ pub(crate) async fn click(
         return Ok(true);
     };
     if prompt.state != "open" {
-        worker::tell(install, &message, &already(&prompt.detail)).await?;
+        if same_click_event(&prompt.detail, event_id) {
+            if prompt.detail.get("shown").is_none() {
+                let _ = show_prompt_outcome(state, install, prompt.id).await;
+            }
+        } else {
+            worker::tell(install, &message, &already(&prompt.detail)).await?;
+        }
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {

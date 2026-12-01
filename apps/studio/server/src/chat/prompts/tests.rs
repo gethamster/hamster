@@ -4018,4 +4018,203 @@ async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligibl
     result
 }
 
+#[test]
+fn same_click_event_matches_pending_or_settled_event_id() {
+    assert!(same_click_event(
+        &json!({"pending": {"event": "ev-1", "at": 100}}),
+        "ev-1"
+    ));
+    assert!(same_click_event(
+        &json!({"outcome": {"answer": "Yes", "event": "ev-1"}}),
+        "ev-1"
+    ));
+    assert!(!same_click_event(
+        &json!({"pending": {"event": "ev-1", "at": 100}}),
+        "ev-2"
+    ));
+    assert!(!same_click_event(
+        &json!({"outcome": {"elsewhere": true}}),
+        "ev-1"
+    ));
+    assert!(!same_click_event(&json!({"pending": {"event": ""}}), ""));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_event_already_answered()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_cold_start_race", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+
+        let invocation_id = Uuid::new_v4();
+        let ask_event = json!({
+            "name": "discovery.updated",
+            "data": {
+                "change": "input_required",
+                "invocationId": invocation_id,
+                "studioUrl": "https://foundry.tryhamster.dev/#chief",
+                "answerWith": {"tool": "update"},
+                "inputRequests": {
+                    "req-1": {
+                        "prompt": "Which queue design should we use?",
+                        "options": [
+                            {"id": "opt_a", "label": "Single queue"},
+                            {"id": "opt_b", "label": "Two queues"}
+                        ],
+                        "allowFreeform": true
+                    }
+                }
+            }
+        });
+        let item = items(&ask_event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        sqlx::query(
+            "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='3.0' WHERE external_user_id='UBOB'",
+        )
+        .execute(&pool)
+        .await?;
+        let prompt_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+                .fetch_one(&pool)
+                .await?;
+
+        // Claim an in-flight click and mark it waking (cold-start state).
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-cold-1", "UBOB", "Single queue").await?,
+            PendingClaim::Fresh
+        );
+        assert!(mark_click_waking(&pool, prompt_id, "ev-cold-1").await?);
+
+        // Part 2: A concurrent discovery.updated (change=progress) sweep event must NOT close
+        // the open prompt as elsewhere:true while a non-stale detail.pending click is in flight.
+        let sub = Subscription {
+            id: "sub_cold_start".into(),
+            grant_id: bob.id,
+            event: "discovery.updated".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+            batch: false,
+        };
+        let progress_body = json!({
+            "name": "discovery.updated",
+            "data": {
+                "change": "progress",
+                "invocationId": invocation_id,
+                "summary": "Chief is working."
+            }
+        })
+        .to_string();
+        record(&state, &sub, &progress_body).await?;
+
+        let (prompt_state, detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            prompt_state, "open",
+            "non-stale pending click must keep prompt open: {detail}"
+        );
+        assert!(
+            detail.get("outcome").is_none(),
+            "non-stale pending click must not flip card to elsewhere: {detail}"
+        );
+
+        // Once detail.pending becomes stale (> PENDING_STALE_SECS), record DOES close it.
+        let stale_at = chrono::Utc::now().timestamp() - PENDING_STALE_SECS - 10;
+        sqlx::query(
+            "UPDATE chat_prompts SET detail = jsonb_set(detail, '{pending,at}', to_jsonb($2::bigint)) WHERE id=$1",
+        )
+        .bind(prompt_id)
+        .bind(stale_at)
+        .execute(&pool)
+        .await?;
+        record(&state, &sub, &progress_body).await?;
+
+        let (prompt_state, detail): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(prompt_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(prompt_state, "closed");
+        assert_eq!(detail["outcome"]["elsewhere"], true, "{detail}");
+        assert_eq!(detail["pending"]["event"], "ev-cold-1", "{detail}");
+
+        // Part 3: A retry of the same pending event_id ("ev-cold-1") on a closed prompt must
+        // suppress "This was already answered.", whereas a separate click ("ev-other-2") must
+        // still post "This was already answered.".
+        let install_val = Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "B1".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let click_val = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "3.0".into(),
+            prompt: prompt_id,
+            option: "opt_a".into(),
+        };
+        // Mark shown so click does not emit a chat.update side-effect.
+        sqlx::query(
+            "UPDATE chat_prompts SET detail = detail || jsonb_build_object('shown', true) WHERE id=$1",
+        )
+        .bind(prompt_id)
+        .execute(&pool)
+        .await?;
+
+        assert!(click(&state, &install_val, click_val, "ev-cold-1").await?);
+        let posts_after_same: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            posts_after_same.is_empty(),
+            "same event_id retry must not post 'This was already answered.': {posts_after_same:?}"
+        );
+
+        let separate_click = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "3.0".into(),
+            prompt: prompt_id,
+            option: "opt_a".into(),
+        };
+        assert!(click(&state, &install_val, separate_click, "ev-other-2").await?);
+        let posts_after_other: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert_eq!(posts_after_other.len(), 1, "{posts_after_other:?}");
+        assert!(
+            posts_after_other[0].contains("This+was+already+answered"),
+            "separate click must still receive 'This was already answered.': {posts_after_other:?}"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 mod burst;
