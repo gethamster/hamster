@@ -44,7 +44,9 @@ def compose(catalog):
         "artifact": "openshell", "role": "service", "executable": "bin/openshell-gateway",
         "arguments": ["--config", sandbox + "/gateway.toml"],
         "environment": {"XDG_CONFIG_HOME": sandbox + "/xdg-config", "XDG_STATE_HOME": sandbox + "/gateway-state",
-                        "OPENSHELL_WORKSPACE": "system-local", "RUST_LOG": "info,openshell_server::multiplex=warn"},
+                        "OPENSHELL_WORKSPACE": "system-local",
+                        # Hamster OSS turns OpenShell's upstream telemetry off.
+                        "OPENSHELL_TELEMETRY_ENABLED": "false", "RUST_LOG": "info,openshell_server::multiplex=warn"},
         "inheritEnvironment": ["HOME"], "ports": {"http": GATEWAY_PORT}, "stateDirectories": ["config/sandbox/gateway-state"],
     }
     services["sandbox-access"] = {
