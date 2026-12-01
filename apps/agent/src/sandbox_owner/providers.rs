@@ -330,52 +330,74 @@ impl Refresh {
         .await?;
         // OpenShell injects updated references into new processes, not the
         // already-running agent. Publish its current references before acking.
-        // The gateway does not project custom profile config, so Studio supplies
-        // the member's non-secret Codex account.
-        let codex_account = self.work["codexAccountId"]
-            .as_str()
-            .filter(|account| crate::provider_environment::valid_account(account));
-        let mut publish: Vec<String> = vec![
-            "/usr/local/bin/system-agent".into(),
-            "provider-environment".into(),
-        ];
-        if let Some(account) = codex_account {
-            publish.extend(["--codex-account".into(), account.to_owned()]);
-        }
-        self.placement
-            .exec(authority, &record.name, sandbox, publish, Vec::new())
-            .await?;
-        // Whether the built-in coding session may start, when this Studio says. Its own
-        // call, and a failure only logs: an agent from before the flag refuses it, and
-        // then never starts that session anyway.
-        if let Some(offered) = self.work["hostedCoding"].as_bool().filter(|_| !workspace) {
-            let command = vec![
-                "/usr/local/bin/system-agent".into(),
-                "provider-environment".into(),
-                "--hosted-coding".into(),
-                offered.to_string(),
-            ];
-            if let Err(error) = self
-                .placement
-                .exec(authority, &record.name, sandbox, command, Vec::new())
-                .await
-            {
-                tracing::warn!(error = %format!("{error:#}"), subject, "the hosted coding flag was not published");
-            }
-        }
-        if !workspace && self.work["providerSlots"]["codex"].is_string() {
-            let mut command: Vec<String> =
-                vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];
-            command.extend(codex_account.map(str::to_owned));
-            self.placement
-                .exec(authority, &record.name, sandbox, command, Vec::new())
-                .await?;
-        }
+        publish_references(
+            self.placement.as_ref(),
+            authority,
+            &record.name,
+            sandbox,
+            &self.work,
+        )
+        .await?;
         let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":self.work["generation"],"providerRevision":self.work["providerRevision"]});
         result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
         readiness::api(&self.http, &self.identity, &self.system_url, result).await?;
         Ok(())
     }
+}
+
+/// Publishes to a sandbox's agent the provider references its own OpenShell environment
+/// carries now. The agent reads them from a file under `/sandbox`, which a present copy
+/// makes authoritative over its process environment, and an OpenShell reference resolves
+/// only in the sandbox and provider revision that issued it.
+/// The gateway does not project custom profile config, so Studio supplies the member's
+/// non-secret Codex account.
+pub(super) async fn publish_references(
+    placement: &dyn Placement,
+    authority: &Authority,
+    name: &str,
+    sandbox: &str,
+    work: &Value,
+) -> Result<()> {
+    let workspace = work["kind"] == "workspace";
+    let codex_account = work["codexAccountId"]
+        .as_str()
+        .filter(|account| crate::provider_environment::valid_account(account));
+    let mut publish: Vec<String> = vec![
+        "/usr/local/bin/system-agent".into(),
+        "provider-environment".into(),
+    ];
+    if let Some(account) = codex_account {
+        publish.extend(["--codex-account".into(), account.to_owned()]);
+    }
+    placement
+        .exec(authority, name, sandbox, publish, Vec::new())
+        .await?;
+    // Whether the built-in coding session may start, when this Studio says. Its own
+    // call, and a failure only logs: an agent from before the flag refuses it, and
+    // then never starts that session anyway.
+    if let Some(offered) = work["hostedCoding"].as_bool().filter(|_| !workspace) {
+        let command = vec![
+            "/usr/local/bin/system-agent".into(),
+            "provider-environment".into(),
+            "--hosted-coding".into(),
+            offered.to_string(),
+        ];
+        if let Err(error) = placement
+            .exec(authority, name, sandbox, command, Vec::new())
+            .await
+        {
+            tracing::warn!(error = %format!("{error:#}"), sandbox, "the hosted coding flag was not published");
+        }
+    }
+    if !workspace && work["providerSlots"]["codex"].is_string() {
+        let mut command: Vec<String> =
+            vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];
+        command.extend(codex_account.map(str::to_owned));
+        placement
+            .exec(authority, name, sandbox, command, Vec::new())
+            .await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn release_replaced(
