@@ -35,11 +35,16 @@
 //!   planned target is deleted and the current sandbox restarts on its own image
 //!   (Foundry, 1 Dec 2026: Chief's workspace parked for an hour on a copy over the
 //!   helper's limits). The update is retried after [`HOLD`], or at once for another
-//!   installed revision.
+//!   installed revision;
+//! - before it ends a workspace for its image, at a quiet check or at a start, the
+//!   owner checks that the files fit one copy (`image_copy_fits`). A workspace that
+//!   does not fit keeps serving on its image, held, and the owner alerts. A
+//!   stopped workspace wakes in place and is checked when it next serves quiet.
 //!
 //! A record from an owner that tracked image digests, or none, is taken to be at the
 //! installed revision: the first owner with this rule replaces nothing.
 use crate::sandbox_owner::delivery::docker_move::MOVE_COPY_FAILURES;
+use crate::sandbox_owner::placement::HelperRefused;
 use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent, cleanup, state};
 use anyhow::Result;
 use serde_json::json;
@@ -70,6 +75,9 @@ const LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// harness state the copy failed on shrinks with idle retention, so a later copy can
 /// pass; each attempt ends the workspace only when it is quiet.
 const HOLD: Duration = LIMIT;
+/// How long a copy check that failed for another reason than the helper's refusal
+/// (the sandbox did not answer, say) holds the update.
+const RETRY: Duration = Duration::from_secs(60 * 60);
 /// How long an ended workspace may take to record its replacement before the owner
 /// stops holding the others back for it.
 const BEGIN: Duration = Duration::from_secs(300);
@@ -88,7 +96,8 @@ fn undeclared(revision: Option<&str>) -> bool {
 /// Whether a given-up update to `installed` still holds the workspace on its image.
 fn held(hold: Option<&state::ImageHold>, installed: &str, now: u64) -> bool {
     hold.is_some_and(|hold| {
-        hold.revision == installed && now.saturating_sub(hold.since) < HOLD.as_secs()
+        hold.revision == installed
+            && now.saturating_sub(hold.since) < hold.seconds.unwrap_or(HOLD.as_secs())
     })
 }
 
@@ -190,11 +199,8 @@ impl Owner {
         if !due(quiet_seconds, now().saturating_sub(since)) || self.replacing_another(key) {
             return false;
         }
-        // A source that cannot export its files keeps serving; the check repeats.
-        if let Err(error) = self.preflight_workspace(&record).await {
-            self.store
-                .record(json!({"event": "workspace_transfer_preflight_failed",
-                "subject": key, "error": format!("{error:#}")}));
+        // A source that cannot export its files keeps serving, held (`image_copy_fits`).
+        if !self.image_copy_fits(key, &record).await {
             return false;
         }
         self.image_replacement = Some((key.to_owned(), Instant::now()));
@@ -244,13 +250,75 @@ impl Owner {
             .and_then(|intent| intent.workspace_image_revision.clone())
             .or_else(|| self.config.workspace_image_revision.clone())
             .unwrap_or_default();
-        let since = now();
         self.store.update(key, |record| Record {
             promotion: None,
+            ..record
+        })?;
+        self.hold_image_update(
+            key,
+            record,
+            revision,
+            None,
+            "workspace_image_update_given_up",
+            cause,
+        )
+    }
+
+    /// Checks, without stopping the workspace, that its files fit one copy
+    /// (`kata-workspace export`, the same limits as the move). A failure holds the
+    /// update and alerts: [`HOLD`] when the helper refused the export (it refuses
+    /// again until the files change), [`RETRY`] for any other failure. The workspace
+    /// keeps serving on its current image, and the export is not run again at every
+    /// check.
+    pub(in crate::sandbox_owner) async fn image_copy_fits(
+        &mut self,
+        key: &str,
+        record: &Record,
+    ) -> bool {
+        let Err(error) = self.preflight_workspace(record).await else {
+            return true;
+        };
+        let refused = error.downcast_ref::<HelperRefused>().is_some();
+        let revision = self
+            .config
+            .workspace_image_revision
+            .clone()
+            .unwrap_or_default();
+        let seconds = (!refused).then_some(RETRY.as_secs());
+        let cause = format!("the workspace copy check failed: {error:#}");
+        if let Err(saved) = self.hold_image_update(
+            key,
+            record,
+            revision,
+            seconds,
+            "workspace_image_update_held",
+            &cause,
+        ) {
+            self.store.record(
+                json!({"event": "workspace_image_hold_unsaved", "subject": key,
+                "error": format!("{saved:#}")}),
+            );
+        }
+        false
+    }
+
+    /// Holds a workspace on its current image and alerts (`alert.rs`).
+    fn hold_image_update(
+        &mut self,
+        key: &str,
+        record: &Record,
+        revision: String,
+        seconds: Option<u64>,
+        event: &str,
+        cause: &str,
+    ) -> Result<()> {
+        let since = now();
+        self.store.update(key, |record| Record {
             image_behind_since: None,
             image_update_held: Some(state::ImageHold {
                 revision: revision.clone(),
                 since,
+                seconds,
             }),
             ..record
         })?;
@@ -262,18 +330,26 @@ impl Owner {
             self.image_replacement = None;
         }
         let cause = cause.chars().take(200).collect::<String>();
+        let retry = seconds.unwrap_or(HOLD.as_secs());
+        let from = record.workspace_image_revision.as_deref().unwrap_or("none");
         tracing::error!(
             subject = key,
-            from = record.workspace_image_revision.as_deref().unwrap_or("none"),
+            from,
             to = revision,
-            cause,
-            retry_after_seconds = HOLD.as_secs(),
-            "workspace image update given up; the workspace restarts on its current image"
+            retry_after_seconds = retry,
+            error = %cause,
+            "workspace image update held; the workspace keeps its current image"
         );
-        self.store
-            .record(json!({"event": "workspace_image_update_given_up",
-            "subject": key, "from": record.workspace_image_revision, "to": revision,
-            "cause": cause, "retryAfterSeconds": HOLD.as_secs()}));
+        self.alerts.send(
+            event,
+            key,
+            &format!(
+                "Team workspace {key} stays on image {from}, not {revision}, for {retry} s: {cause}"
+            ),
+        );
+        self.store.record(json!({"event": event, "subject": key,
+            "from": record.workspace_image_revision, "to": revision,
+            "cause": cause, "retryAfterSeconds": retry}));
         Ok(())
     }
 
@@ -330,6 +406,7 @@ mod tests {
         let hold = state::ImageHold {
             revision: "image-2".into(),
             since: 1_000,
+            seconds: None,
         };
         assert!(!held(None, "image-2", 1_000));
         assert!(held(Some(&hold), "image-2", 1_000));
@@ -339,6 +416,12 @@ mod tests {
             !held(Some(&hold), "image-3", 1_000),
             "a new revision tries at once"
         );
+        let short = state::ImageHold {
+            seconds: Some(RETRY.as_secs()),
+            ..hold
+        };
+        assert!(held(Some(&short), "image-2", 1_000 + RETRY.as_secs() - 1));
+        assert!(!held(Some(&short), "image-2", 1_000 + RETRY.as_secs()));
     }
 
     #[test]

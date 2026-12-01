@@ -288,3 +288,61 @@ async fn an_image_update_whose_copy_keeps_failing_restarts_the_workspace_on_its_
     h.owner.config.workspace_image_revision = Some("image-3".into());
     assert!(h.owner.workspace_image_behind(&key));
 }
+
+/// Foundry, 1 Dec 2026, the path the incident took: a lost workspace behind its
+/// image was stopped and copied with no check, and every new revision did so again.
+/// A start now checks the copy first and boots the current sandbox when it would fail.
+#[tokio::test]
+async fn a_lost_workspace_whose_copy_would_fail_boots_on_its_image_without_a_copy() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.preflight_refused.lock().unwrap() = true;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    h.owner.provision_workspace(&work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.promotion.is_none(), "no copy is planned");
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(
+        h.owner.workspace_steps.contains_key(&key),
+        "it boots in place"
+    );
+    assert_eq!(record.workspace_image_revision.as_deref(), Some("image-1"));
+    let hold = record.image_update_held.expect("held");
+    assert_eq!((hold.revision.as_str(), hold.seconds), ("image-2", None));
+    assert!(journal(&h).iter().any(|event| event["event"]
+        == "workspace_image_update_held"
+        && event["subject"] == key));
+}
+
+/// A serving workspace whose copy check fails keeps serving, is held and alerts once;
+/// the next checks do not export it again.
+#[tokio::test]
+async fn a_failed_copy_check_holds_the_update_instead_of_exporting_at_every_check() {
+    let (mut h, key) = behind().await;
+    *h.placement.preflight_refused.lock().unwrap() = true;
+    for _ in 0..3 {
+        h.owner.next_check.remove(&key);
+        h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    }
+    assert_eq!(image_losses(&h).await, 0, "the workspace keeps serving");
+    assert_eq!(h.placement.preflight_requests.lock().unwrap().len(), 1);
+    let record = h.owner.store.get(&key).unwrap();
+    assert!(record.image_update_held.is_some());
+    let held = journal(&h)
+        .iter()
+        .filter(|event| event["event"] == "workspace_image_update_held")
+        .count();
+    assert_eq!(held, 1);
+}
+
+/// A check that failed for another reason than the helper's refusal holds briefly.
+#[tokio::test]
+async fn a_copy_check_that_did_not_answer_holds_the_update_for_an_hour() {
+    let (mut h, key) = behind().await;
+    *h.placement.preflight_fails.lock().unwrap() = true;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    let hold = h.owner.store.get(&key).unwrap().image_update_held.clone();
+    assert_eq!(hold.and_then(|hold| hold.seconds), Some(60 * 60));
+    assert_eq!(image_losses(&h).await, 0);
+}
