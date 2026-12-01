@@ -281,7 +281,9 @@ async fn recorded(
 
 /// Delete the thread branch only while it is still the rejected head, so newer work and
 /// anything merged since stay. A failure leaves the rejection in place; retrying the same
-/// rejection retires the branch.
+/// rejection retires the branch. A Git host may refuse every branch delete (Foundry's
+/// `retain-history` rule does): the branch then stays, and the rejection record alone keeps
+/// that head out of the change list and the bring-up pass (`our_git::rejected_heads`).
 async fn retire(state: &AppState, binding: &RepositoryBinding, thread: Uuid, head: &str) {
     let Some(remote) = binding.remote.as_deref() else {
         return;
