@@ -78,7 +78,8 @@ flowchart LR
   [Adam][adam]. They run in sandboxes and reach your data only through Studio's
   API, with the permissions of the person they work for.
 - **Sandbox access** stands between the agents and [OpenShell][openshell], the
-  sandbox runtime. It asks Studio to authorize every sandbox operation.
+  sandbox runtime. It asks Studio to authorize every sandbox operation. Hamster
+  OSS installs turn off OpenShell's upstream usage telemetry.
 - **The model broker** holds model credentials, so sandboxes never see them.
   **Sandbox preview** serves a thread's running app only to people allowed to see it.
 - **Releases** promotes verified artifacts, and **Signals** turns telemetry into
