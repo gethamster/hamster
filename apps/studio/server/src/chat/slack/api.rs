@@ -755,9 +755,95 @@ where
     Ok(file_id.to_owned())
 }
 
+/// Outcome of a best-effort Slack deletion (`files.delete` or `chat.delete`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeleteOutcome {
+    Deleted,
+    AlreadyGone,
+}
+
+/// Deletes an uploaded Slack file (`files.delete`, requires `files:write`).
+/// Treats `file_not_found` as [`DeleteOutcome::AlreadyGone`] so retries are idempotent.
+pub(crate) async fn delete_file(token: &str, file_id: &str) -> AppResult<DeleteOutcome> {
+    let response = request(token, "files.delete", json!({ "file": file_id })).await?;
+    delete_file_outcome(&response)
+}
+
+fn delete_file_outcome(response: &Value) -> AppResult<DeleteOutcome> {
+    if response["ok"] == json!(true) {
+        return Ok(DeleteOutcome::Deleted);
+    }
+    match response["error"].as_str().unwrap_or("unknown") {
+        "file_not_found" => Ok(DeleteOutcome::AlreadyGone),
+        code => Err(slack_refused("files.delete", code)),
+    }
+}
+
+/// Deletes a Slack message (`chat.delete`, requires `chat:write`).
+/// Treats `message_not_found` and `channel_not_found` as [`DeleteOutcome::AlreadyGone`] so
+/// retries are idempotent.
+pub(crate) async fn delete_message(
+    token: &str,
+    channel: &str,
+    ts: &str,
+) -> AppResult<DeleteOutcome> {
+    let response = request(
+        token,
+        "chat.delete",
+        json!({ "channel": channel, "ts": ts }),
+    )
+    .await?;
+    delete_message_outcome(&response)
+}
+
+fn delete_message_outcome(response: &Value) -> AppResult<DeleteOutcome> {
+    if response["ok"] == json!(true) {
+        return Ok(DeleteOutcome::Deleted);
+    }
+    match response["error"].as_str().unwrap_or("unknown") {
+        "message_not_found" | "channel_not_found" => Ok(DeleteOutcome::AlreadyGone),
+        code => Err(slack_refused("chat.delete", code)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_outcomes_treat_missing_resources_as_already_gone() {
+        assert_eq!(
+            delete_file_outcome(&json!({"ok": true})).unwrap(),
+            DeleteOutcome::Deleted
+        );
+        assert_eq!(
+            delete_file_outcome(&json!({"ok": false, "error": "file_not_found"})).unwrap(),
+            DeleteOutcome::AlreadyGone
+        );
+        for err in ["cant_delete_file", "missing_scope", "ratelimited"] {
+            let msg = delete_file_outcome(&json!({"ok": false, "error": err}))
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(err), "{msg}");
+        }
+
+        assert_eq!(
+            delete_message_outcome(&json!({"ok": true})).unwrap(),
+            DeleteOutcome::Deleted
+        );
+        for gone in ["message_not_found", "channel_not_found"] {
+            assert_eq!(
+                delete_message_outcome(&json!({"ok": false, "error": gone})).unwrap(),
+                DeleteOutcome::AlreadyGone
+            );
+        }
+        for err in ["cant_delete_message", "missing_scope", "ratelimited"] {
+            let msg = delete_message_outcome(&json!({"ok": false, "error": err}))
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(err), "{msg}");
+        }
+    }
 
     #[test]
     fn a_reaction_refusal_is_a_failure_except_when_already_present() {
@@ -1588,5 +1674,77 @@ mod tests {
 
         assert!(err.to_string().contains("missing_scope"), "{err}");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn delete_file_and_delete_message_handle_success_idempotency_and_errors() {
+        use axum::{Json, Router, body::Bytes, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let raw = String::from_utf8_lossy(&body).to_string();
+                recorded.lock().unwrap().push((method.clone(), raw.clone()));
+                match method.as_str() {
+                    "files.delete" if raw.contains("F_OK") => Json(json!({"ok": true})),
+                    "files.delete" if raw.contains("F_GONE") => {
+                        Json(json!({"ok": false, "error": "file_not_found"}))
+                    }
+                    "files.delete" => Json(json!({"ok": false, "error": "cant_delete_file"})),
+                    "chat.delete" if raw.contains("1700.1") => Json(json!({"ok": true})),
+                    "chat.delete" if raw.contains("1700.2") => {
+                        Json(json!({"ok": false, "error": "message_not_found"}))
+                    }
+                    "chat.delete" => Json(json!({"ok": false, "error": "cant_delete_message"})),
+                    other => panic!("unexpected Slack method: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let ok_file = delete_file("xoxb-secret", "F_OK").await;
+        let gone_file = delete_file("xoxb-secret", "F_GONE").await;
+        let err_file = delete_file("xoxb-secret", "F_ERR").await;
+        let ok_msg = delete_message("xoxb-secret", "C1", "1700.1").await;
+        let gone_msg = delete_message("xoxb-secret", "C1", "1700.2").await;
+        let err_msg = delete_message("xoxb-secret", "C1", "1700.3").await;
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert_eq!(ok_file.unwrap(), DeleteOutcome::Deleted);
+        assert_eq!(gone_file.unwrap(), DeleteOutcome::AlreadyGone);
+        assert!(
+            err_file
+                .unwrap_err()
+                .to_string()
+                .contains("cant_delete_file")
+        );
+        assert_eq!(ok_msg.unwrap(), DeleteOutcome::Deleted);
+        assert_eq!(gone_msg.unwrap(), DeleteOutcome::AlreadyGone);
+        assert!(
+            err_msg
+                .unwrap_err()
+                .to_string()
+                .contains("cant_delete_message")
+        );
+        assert_eq!(seen.lock().unwrap().len(), 6);
     }
 }
