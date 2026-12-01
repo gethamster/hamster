@@ -282,17 +282,25 @@ pub(crate) async fn work_for(
     incident: &Value,
 ) -> AppResult<Value> {
     let link = crate::signal_discovery::incident_link(state, actor, org, project, id).await?;
-    let analysis_outcome = link.analysis_outcome;
-    let no_start_reason = link.no_start_reason;
-    let shipping = shipping_for(state, actor, org, project, incident).await?;
+    let mut work = json!({
+        "releases": [],
+        "analysis_outcome": link.analysis_outcome,
+        "no_start_reason": link.no_start_reason,
+    });
+    match shipping_for(state, actor, org, project, incident).await {
+        Ok(shipping) => work["shipping"] = shipping,
+        Err(error) => {
+            tracing::warn!(%error, %id, "Incident failing revision merge verification unavailable");
+            work["merge_verification_unavailable"] = json!(true);
+        }
+    }
     let Some(thread) = link.thread_id else {
-        return Ok(json!({
-            "releases": [],
-            "analysis_outcome": analysis_outcome,
-            "no_start_reason": no_start_reason,
-            "shipping": shipping,
-        }));
+        return Ok(work);
     };
+    work["thread_id"] = json!(thread);
+    if let Some(work_state) = link.work_state {
+        work["work_state"] = json!(work_state);
+    }
     let environment = incident["environment"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
@@ -305,21 +313,11 @@ pub(crate) async fn work_for(
             ),
             Err(error) => (None, true, Err(error)),
         };
-    let mut work = json!({
-        "thread_id": thread,
-        "releases": [],
-        "analysis_outcome": analysis_outcome,
-        "no_start_reason": no_start_reason,
-        "shipping": shipping,
-    });
-    if let Some(work_state) = link.work_state {
-        work["work_state"] = json!(work_state);
-    }
     if let Some(commit) = fix_merge_commit {
         work["fix_merge_commit"] = json!(commit);
     }
     if fix_merge_unavailable {
-        work["fix_merge_unavailable"] = json!(true);
+        work["merge_verification_unavailable"] = json!(true);
     }
     match releases {
         Ok(releases) => work["releases"] = json!(releases),
@@ -1147,6 +1145,39 @@ mod tests {
                 .fetch_one(&state.pool)
                 .await?;
             assert_eq!(deliveries, 0);
+
+            let conversation = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO agent_conversations(
+                    id,org_id,project_id,thread_id,creator_id,creation_operation
+                 ) VALUES($1,$2,$3,$4,$5,'incident-delivery-fixture')",
+            )
+            .bind(conversation)
+            .bind(org)
+            .bind(project)
+            .bind(issue)
+            .bind(reader)
+            .execute(&state.pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO team_work(
+                    thread_id,org_id,project_id,conversation_id,actor_id,grant_id,
+                    start_operation,request_sha256,state
+                 ) VALUES($1,$2,$3,$4,$5,$6,'incident-delivery-fixture',$7,'running')",
+            )
+            .bind(issue)
+            .bind(org)
+            .bind(project)
+            .bind(conversation)
+            .bind(reader)
+            .bind(handoff.id)
+            .bind("a".repeat(64))
+            .execute(&state.pool)
+            .await?;
+            let running = work_for(&state, reader, org, project, incident, &evidence).await?;
+            assert_eq!(running["work_state"], "running");
+            assert!(running["no_start_reason"].is_null(), "a saved refusal no longer asks for action");
+
             Ok(())
         })
         .await

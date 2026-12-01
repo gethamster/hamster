@@ -194,9 +194,11 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
   const route = item.kind === "service.http_5xx" && item.evidence && "product" in item.evidence && item.evidence.product.route?.trim();
-  const verificationNotice = error || (data?.status === "unavailable"
-    ? "Release verification is temporarily unavailable."
-    : data?.fix_merge_unavailable && "Merge verification is temporarily unavailable.");
+  const verificationNotice = error || (data?.merge_verification_unavailable
+    ? (data.status === "unavailable"
+      ? "Merge and release verification are temporarily unavailable."
+      : "Merge verification is temporarily unavailable.")
+    : data?.status === "unavailable" && "Release verification is temporarily unavailable.");
   return <>
     {verificationNotice && <div className="flex flex-wrap items-center gap-2">
       <p className="signal-evidence" role={error ? "alert" : "status"}>{verificationNotice}</p>

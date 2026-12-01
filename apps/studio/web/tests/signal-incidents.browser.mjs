@@ -182,9 +182,10 @@ try {
   assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
   assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
 
-  fixWork.shipping = { status: "unknown" };
+  delete fixWork.shipping;
+  delete fixWork.work_state;
   fixWork.no_start_reason = "blocked";
-  fixWork.fix_merge_unavailable = true;
+  fixWork.merge_verification_unavailable = true;
   fixWork.releases = [{
     stage: "deployed", build_id: "build-1", commit_sha: fixWork.fix_merge_commit, artifacts: [],
   }];
@@ -202,15 +203,18 @@ try {
   assert.equal(await activity.getByText("Release evidence", { exact: true }).count(), 1);
   assert.equal(await activity.locator("details[open]").count(), 0);
   assert.equal(await fix.count(), 1);
-  delete fixWork.fix_merge_unavailable;
+  delete fixWork.merge_verification_unavailable;
+  fixWork.shipping = { status: "unknown" };
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await detailPanel.getByText("Merge verification is temporarily unavailable.").waitFor({ state: "hidden" });
 
   fixWork.shipping = { status: "verified", commit: fixWork.fix_merge_commit, thread_id: fixWork.thread_id };
+  fixWork.work_state = "running";
   delete fixWork.no_start_reason;
   await page.reload();
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
   await activity.getByText("Merge that shipped the failing revision", { exact: true }).waitFor();
+  await evidence.getByText("Running", { exact: true }).waitFor();
   assert.equal(await fix.count(), 1, "a recurrence can be running the linked change");
   assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
   assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
