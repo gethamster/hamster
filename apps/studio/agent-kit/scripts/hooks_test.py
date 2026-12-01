@@ -1206,11 +1206,19 @@ class PreEditHookConfigTest(unittest.TestCase):
             (entry,) = json.loads(path.read_text()).values()
             gate = entry["PreToolUse"][0]
             pattern = re.compile(gate["matcher"])
-            for tool in ("write_to_file", "replace_file_content", "multi_replace_file_content"):
-                self.assertTrue(pattern.search(tool), tool)
+            for tool in ("write_file", "edit_file", "write_to_file",
+                         "replace_file_content", "multi_replace_file_content"):
+                self.assertTrue(pattern.search(tool), (path, tool))
             for tool in ("view_file", "run_command"):
-                self.assertFalse(pattern.search(tool), tool)
+                self.assertFalse(pattern.search(tool), (path, tool))
             self.assertIn("pre --client antigravity", gate["hooks"][0]["command"])
+            post = entry["PostToolUse"][0]
+            post_pattern = re.compile(post["matcher"])
+            for tool in ("run_command", "call_mcp_tool", "mcp__foundry__create"):
+                self.assertTrue(post_pattern.search(tool), (path, tool))
+            for tool in ("read_file", "write_file"):
+                self.assertFalse(post_pattern.search(tool), (path, tool))
+            self.assertIn("post --client antigravity", post["hooks"][0]["command"])
 
 
 class KitTest(Base):
@@ -1288,19 +1296,21 @@ class KitTest(Base):
         hooks._write_json(cursor, {"version": 1, "hooks": {"stop": [{"command": "mine"}]}})
         antigravity = self.home / ".gemini" / "config" / "hooks.json"
         hooks._write_json(antigravity, {"my-hook": {"Stop": [{"type": "command", "command": "mine"}]}})
-        for client, path, skill in (
-                ("cursor", cursor, self.home / ".cursor" / "skills" / "hamster-oss"),
+        for client, path, skill, expected_hooks in (
+                ("cursor", cursor, self.home / ".cursor" / "skills" / "hamster-oss", 3),
                 ("antigravity", antigravity,
-                 self.home / ".gemini" / "antigravity" / "skills" / "hamster-oss")):
+                 self.home / ".gemini" / "config" / "skills" / "hamster-oss", 4)):
             self.kit_command(kit_dir, "install", "--client", client)
             self.kit_command(kit_dir, "install", "--client", client)  # again: no duplicates
             text = path.read_text()
             self.assertEqual(text.count(f"pre --client {client}"), 1, text)
+            if client == "antigravity":
+                self.assertEqual(text.count("post --client antigravity"), 2, text)  # fast-path + idle branch
             self.assertIn("mine", text)
             self.assertTrue((skill / "SKILL.md").is_file())
             report = self.kit_command(kit_dir, "doctor", "--client", client)
             self.assertTrue(report["client_setup"]["skill"], report)
-            self.assertEqual(report["client_setup"]["hooks"], 3, report)
+            self.assertEqual(report["client_setup"]["hooks"], expected_hooks, report)
             self.kit_command(kit_dir, "uninstall", "--client", client)
             self.assertNotIn("hamster-oss-kit", path.read_text())
             self.assertIn("mine", path.read_text())
@@ -1557,10 +1567,167 @@ class GitCredentialTest(Base):
         self.studio["readOnly"] = True
         self.assertIn("Write Git", self.doctor()["next"])
         revoked = lambda url: (self.store.delete(self.origin), {"ok": False, "detail": "401"})[1]  # noqa: E731
-        self.assertEqual(self.doctor(revoked)["state"], "revoked")
+        revoked_report = self.doctor(revoked)
+        self.assertEqual(revoked_report["state"], "revoked")
+        self.assertIn("Hamster", revoked_report["next"])
+        self.assertNotIn("Studio", revoked_report["next"])
         self.get()
         self.store.put(self.origin, {**self.store.get(self.origin), "expiresAt": 1})
         self.assertEqual(self.doctor()["state"], "expired")
+
+
+class AntigravityTest(Base):
+    """End-to-end coverage of Antigravity CLI/IDE configs, MCP serverUrl, pre/post/stop hooks."""
+
+    THREAD = "7c8a8c62-3702-4e2b-b008-5703e387854a"
+
+    def setUp(self):
+        super().setUp()
+        self.link_project()
+
+    def connect(self, folder="config", key="serverUrl", disabled=False):
+        path = self.home / ".gemini" / folder / "mcp_config.json"
+        server = {key: URL}
+        if disabled:
+            server["disabled"] = True
+        hooks._write_json(path, {"mcpServers": {"foundry": server}})
+        return path
+
+    def agy(self, event, payload, now=NOW):
+        return hooks.main(
+            [event, "--client", "antigravity"],
+            io.StringIO(json.dumps({"cwd": str(self.repo), **payload})),
+            self.home, now, lambda origin: None,
+        )
+
+    def test_mcp_detection_reads_serverUrl_and_url_in_config_and_legacy_paths(self):
+        # Global ~/.gemini/config/mcp_config.json with serverUrl
+        cfg = self.connect(folder="config", key="serverUrl")
+        self.assertEqual(hooks.find_instance("antigravity", self.repo, self.home, URL),
+                         ("foundry", URL))
+        start = self.agy("start", {"conversationId": "conv-1"})
+        msg = start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("Hamster instance 'foundry'", msg)
+        self.assertNotIn("not connected", msg)
+        self.assertNotIn("Supabuild", msg)
+        # Disabled server is ignored
+        self.connect(folder="config", key="serverUrl", disabled=True)
+        self.assertIsNone(hooks.find_instance("antigravity", self.repo, self.home, URL))
+        cfg.unlink()
+        # Global ~/.gemini/config/mcp_config.json with url
+        cfg = self.connect(folder="config", key="url")
+        self.assertEqual(hooks.find_instance("antigravity", self.repo, self.home, URL),
+                         ("foundry", URL))
+        cfg.unlink()
+        # Legacy ~/.gemini/antigravity/mcp_config.json with serverUrl
+        self.connect(folder="antigravity", key="serverUrl")
+        self.assertEqual(hooks.find_instance("antigravity", self.repo, self.home, URL),
+                         ("foundry", URL))
+
+    def test_pre_gates_agy_cli_and_ide_edit_tools(self):
+        self.connect()
+        for tool, arg_key in (("write_file", "Path"), ("edit_file", "Path"),
+                              ("write_to_file", "TargetFile"),
+                              ("replace_file_content", "TargetFile"),
+                              ("multi_replace_file_content", "TargetFile")):
+            res = self.agy("pre", {"toolCall": {
+                "name": tool, "args": {arg_key: str(self.repo / "src/main.rs")}}})
+            self.assertEqual(res["decision"], "deny", tool)
+            self.assertIn("threads/overlaps", res["reason"])
+            # Work file is always allowed
+            ok = self.agy("pre", {"toolCall": {
+                "name": tool, "args": {arg_key: str(self.repo / ".hamster-oss/work.md")}}})
+            self.assertIsNone(ok, tool)
+        # Once joined, edits pass
+        self.write(".hamster-oss/work.md",
+                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n")
+        self.assertIsNone(self.agy("pre", {"toolCall": {
+            "name": "edit_file", "args": {"Path": str(self.repo / "src/main.rs")}}}))
+
+    def test_post_tracks_join_share_proposal_commit_media_and_idle(self):
+        self.connect()
+        work_path = self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\n",
+        )
+        # Failed call_mcp_tool (error set) does not mark joined
+        self.agy("post", {
+            "toolCall": {"name": "call_mcp_tool", "args": {
+                "ServerName": "foundry", "ToolName": "create",
+                "Arguments": {"path": f"threads/{self.THREAD}/participants?key=k1", "body": "working"}}},
+            "error": "unauthorized",
+        })
+        self.assertNotIn("joined: yes", work_path.read_text())
+        # Successful call_mcp_tool join records joined: yes
+        self.agy("post", {
+            "toolCall": {"name": "call_mcp_tool", "args": {
+                "ServerName": "foundry", "ToolName": "create",
+                "Arguments": {"path": f"threads/{self.THREAD}/participants?key=k1", "body": "working"}}},
+        })
+        self.assertIn("joined: yes", work_path.read_text())
+        # Successful call_mcp_tool comment records last-shared
+        self.agy("post", {
+            "toolCall": {"name": "call_mcp_tool", "args": {
+                "ServerName": "foundry", "ToolName": "create",
+                "Arguments": {"path": f"threads/{self.THREAD}/comments?key=k2", "body": "Done."}}},
+        }, now=NOW + dt.timedelta(minutes=5))
+        self.assertIn("last-shared:", work_path.read_text())
+        # Successful decision proposal records proposed
+        self.agy("post", {
+            "toolCall": {"name": "call_mcp_tool", "args": {
+                "ServerName": "foundry", "ToolName": "create",
+                "Arguments": {"path": f"knowledge/decisions/x.md?key=k3&thread={self.THREAD}",
+                              "body": "---\ntype: decision\n---\n# Choice\n"}}},
+        }, now=NOW + dt.timedelta(minutes=6))
+        self.assertIn("proposed:", work_path.read_text())
+        # Commit via run_command triggers commit nudge and returns Antigravity's {} contract
+        self.write("src/app.py", "print(1)\n")
+        sh(self.repo, "git", "add", "src/app.py")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: app")
+        later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)
+        payload = {"cwd": str(self.repo), "toolCall": {
+            "name": "run_command", "args": {"CommandLine": "git commit -m 'feat: app'"}}}
+        nudge = hooks.post_context("antigravity", self.repo, self.home, later, payload)
+        self.assertIn("committed on a branch", nudge or "")
+        # Fresh commit on a clean progress state via main() returns {} (Antigravity PostToolUse contract)
+        (self.repo / ".hamster-oss" / hooks.PROGRESS_FILE).unlink()
+        self.assertEqual(self.agy("post", payload, now=later), {})
+        # Fresh screenshot via run_command triggers media nudge
+        media_at = later + dt.timedelta(minutes=11)
+        shot = self.write("shot.png", "png")
+        os.utime(shot, (media_at.timestamp(), media_at.timestamp()))
+        media_payload = {"cwd": str(self.repo), "toolCall": {
+            "name": "run_command", "args": {"CommandLine": "cp /tmp/a.png shot.png"}}}
+        media_nudge = hooks.post_context("antigravity", self.repo, self.home,
+                                         media_at, media_payload)
+        self.assertIn("shot.png", media_nudge or "")
+        # Idle marker older than IDLE_MINUTES triggers idle nudge
+        idle_at = later + dt.timedelta(minutes=60)
+        idle_nudge = hooks.post_context("antigravity", self.repo, self.home, idle_at,
+                                        {"cwd": str(self.repo), "toolCall": {
+                                            "name": "run_command", "args": {"CommandLine": "ls"}}})
+        self.assertIn("nothing from this session has reached the thread", idle_nudge or "")
+
+    def test_stop_respects_continuationActive_and_conversationId(self):
+        self.connect()
+        self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={self.THREAD}\njoined: yes\n",
+        )
+        self.write("src/app.py", "print(1)\n")
+        sh(self.repo, "git", "add", "src/app.py")
+        sh(self.repo, "git", "commit", "-q", "-m", "feat: app")
+        # continuationActive: true stops immediately (no infinite loop)
+        self.assertIsNone(self.agy("stop", {"conversationId": "conv-a", "continuationActive": True}))
+        # First stop in conv-a asks to continue
+        first = self.agy("stop", {"conversationId": "conv-a", "continuationActive": False})
+        self.assertEqual(first["decision"], "continue")
+        self.assertIn("Nothing from this session reached the thread", first["reason"])
+        # Second stop in same conv-a is deduped by conversationId
+        self.assertIsNone(self.agy("stop", {"conversationId": "conv-a", "continuationActive": False}))
+        # A different conversationId gets its own reminder
+        other = self.agy("stop", {"conversationId": "conv-b", "continuationActive": False})
+        self.assertEqual(other["decision"], "continue")
 
 
 def kit_module():
