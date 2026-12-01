@@ -341,8 +341,8 @@ fn state_label(
         _ if finished => "finished: every change on it is settled".into(),
         (_, Some("failed")) => "delivery failed".into(),
         (_, Some("completed")) => "delivered".into(),
-        (_, Some(_)) => "in progress in a delivery sandbox".into(),
-        (_, None) if sessions > 0 => "in progress in a local session".into(),
+        (_, Some(work)) if work != "stopped" => "in progress in a delivery sandbox".into(),
+        _ if sessions > 0 => "in progress in a local session".into(),
         _ => "open".into(),
     }
 }
@@ -383,10 +383,12 @@ pub(crate) async fn candidates(
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
-         AND k.state IS DISTINCT FROM 'closed' AND w.state IS DISTINCT FROM 'stopped' \
+         AND ({closed_as}) IS NULL \
+         AND (w.state IS DISTINCT FROM 'stopped' OR w.ended_by IS DISTINCT FROM 'change_merged') \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
+        closed_as = super::lifecycle::CLOSED_AS_SQL,
     ))
     .bind(org)
     .bind(project)

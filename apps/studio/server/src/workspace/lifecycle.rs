@@ -11,6 +11,9 @@ const NOTE_MAX: usize = 500;
 const REASONS: [&str; 3] = ["finished", "replaced", "dropped"];
 const NOT_ALLOWED: &str =
     "Only the thread's owner or an admin of its project can close or reopen it.";
+pub(super) const CLOSED_AS_SQL: &str = "CASE WHEN k.state='closed' THEN k.reason \
+    WHEN w.state='stopped' AND w.ended_by IS DISTINCT FROM 'change_merged' \
+      AND (k.set_at IS NULL OR k.set_at<w.updated_at) THEN 'dropped' END";
 
 /// Why a thread is closed, or none when it is open. A stopped delivery with no Reopen after it
 /// reads Closed (dropped), as `team_work/status.rs` maps it.
@@ -18,11 +21,11 @@ pub(crate) async fn closed_as(
     conn: &mut sqlx::PgConnection,
     thread: Uuid,
 ) -> AppResult<Option<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT CASE WHEN k.state='closed' THEN k.reason \
-         WHEN w.state='stopped' AND w.ended_by IS DISTINCT FROM 'change_merged' AND (k.set_at IS NULL OR k.set_at<w.updated_at) THEN 'dropped' END \
-         FROM resources r LEFT JOIN thread_closures k ON k.thread_id=r.id LEFT JOIN team_work w ON w.thread_id=r.id WHERE r.id=$1",
-    )
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT {CLOSED_AS_SQL} FROM resources r \
+         LEFT JOIN thread_closures k ON k.thread_id=r.id \
+         LEFT JOIN team_work w ON w.thread_id=r.id WHERE r.id=$1",
+    ))
     .bind(thread)
     .fetch_optional(&mut *conn)
     .await?

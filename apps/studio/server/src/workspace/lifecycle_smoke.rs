@@ -181,6 +181,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "Replaced by “Checkout retries v2”: Folded into v2"
     );
     assert_eq!(read[&record.to_string()]["closed"]["byName"], "Owner");
+    assert!(
+        super::overlap::candidates(&pool, org, project, None)
+            .await?
+            .iter()
+            .all(|candidate| candidate.thread != record)
+    );
     // The replacing thread follows from the closed one, on the thread read too.
     let detail = super::project_thread(&state, other, next).await?;
     assert_eq!(detail["followsFrom"]["id"], json!(record));
@@ -401,6 +407,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let read = statuses(&state, other, org, project).await?;
     assert_eq!(read[&stopped.to_string()]["key"], "closed");
     assert_eq!(read[&stopped.to_string()]["closed"]["reason"], "dropped");
+    assert!(
+        super::overlap::candidates(&pool, org, project, None)
+            .await?
+            .iter()
+            .all(|candidate| candidate.thread != stopped)
+    );
     assert!(matches!(
         run(&state, other, stopped, "join", json!({})).await,
         Err(AppError::Conflict(_))
@@ -417,7 +429,26 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
         "closed"
     );
+    let reopened = super::overlap::candidates(&pool, org, project, None)
+        .await?
+        .into_iter()
+        .find(|candidate| candidate.thread == stopped)
+        .expect("a reopened thread must be an overlap candidate");
+    assert_eq!(reopened.state, "open");
+    assert!(!reopened.finished);
+    let delivery_state: String =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+            .bind(stopped)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(delivery_state, "stopped");
     run(&state, other, stopped, "join", json!({})).await?;
+    let rejoined = super::overlap::candidates(&pool, org, project, None)
+        .await?
+        .into_iter()
+        .find(|candidate| candidate.thread == stopped)
+        .expect("a joined reopened thread must remain an overlap candidate");
+    assert_eq!(rejoined.state, "in progress in a local session");
 
     // Follows from: set by hand, refused for the thread itself.
     assert!(matches!(
@@ -435,6 +466,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         super::project_thread(&state, other, stopped).await?["followsFrom"]["id"],
         json!(record)
+    );
+    sqlx::query(
+        "UPDATE team_work SET updated_at=k.set_at+interval '1 second' \
+         FROM thread_closures k WHERE team_work.thread_id=$1 AND k.thread_id=$1",
+    )
+    .bind(stopped)
+    .execute(&pool)
+    .await?;
+    assert!(
+        super::overlap::candidates(&pool, org, project, None)
+            .await?
+            .iter()
+            .all(|candidate| candidate.thread != stopped)
     );
 
     // Closing a thread whose delivery still runs stops that delivery, as cancellation does.
