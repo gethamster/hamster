@@ -347,7 +347,7 @@ fn state_label(
     }
 }
 
-/// Whether thread `t` (with its delivery `w` and close-out `c` joined) is finished: no open
+/// Whether thread `t` (with its effective delivery state and close-out `c` joined) is finished: no open
 /// proposal or question, no "more coming", no delivery under way and no change pending, held or
 /// merging; it is Done, its delivery completed, or a change on it settled; and since it settled
 /// no live session joined (`LIVE_JOIN`: one that raised no change since joining, which settled)
@@ -355,12 +355,13 @@ fn state_label(
 /// with every change settled counting as finished too.
 fn finished_sql() -> String {
     format!(
-        "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' AND (w.state IS NULL OR w.state='completed') \
+        "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
+         AND (delivery.state IS NULL OR delivery.state='completed') \
          AND NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id AND s.state NOT IN ('merged','rejected')) \
-         AND (c.kind='done' OR w.state='completed' OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
+         AND (c.kind='done' OR delivery.state='completed' OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
          AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=t.id \
            AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) \
-           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,CASE WHEN w.state='completed' THEN w.updated_at END,\
+           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,CASE WHEN delivery.state='completed' THEN w.updated_at END,\
              (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id)))),false)",
         open_work = crate::team_work::attention::open_work("t.id"),
         live = crate::team_work::attention::LIVE_JOIN,
@@ -375,18 +376,24 @@ pub(crate) async fn candidates(
     exclude: Option<Uuid>,
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
-        "SELECT t.id,t.title,t.brief,r.private,w.state AS work,c.kind AS closeout,o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
+        "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,c.kind AS closeout, \
+           o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
          LEFT JOIN thread_closures k ON k.thread_id=t.id \
+         CROSS JOIN LATERAL (SELECT CASE WHEN reopened THEN NULL ELSE w.state END AS state,reopened \
+           FROM (SELECT {reopened_stop} AS reopened) history) delivery \
          LEFT JOIN thread_closeouts c ON c.thread_id=t.id \
+           AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
-         AND k.state IS DISTINCT FROM 'closed' AND w.state IS DISTINCT FROM 'stopped' \
+         AND ({closed_as}) IS NULL AND delivery.state IS DISTINCT FROM 'stopped' \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
+        closed_as = super::lifecycle::closed_as_sql(),
+        reopened_stop = super::lifecycle::REOPENED_STOP_SQL,
     ))
     .bind(org)
     .bind(project)
