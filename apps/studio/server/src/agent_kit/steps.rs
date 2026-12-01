@@ -75,7 +75,7 @@ fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'st
         "antigravity" => (
             "antigravity",
             "Antigravity",
-            "antigravity --version",
+            "agy --version",
             "antigravity",
         ),
         _ => ("claude", "Claude Code", "claude --version", "claudeCode"),
@@ -110,7 +110,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             "{HOME}, ~/.cursor/skills/hamster-oss and the three Hamster OSS hooks in ~/.cursor/hooks.json"
         ),
         "antigravity" => format!(
-            "{HOME}, ~/.gemini/antigravity/skills/hamster-oss and the Hamster OSS hooks in ~/.gemini/config/hooks.json"
+            "{HOME}, ~/.gemini/config/skills/hamster-oss and the four Hamster OSS hooks in ~/.gemini/config/hooks.json"
         ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
@@ -128,7 +128,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         )
     } else if flag == "antigravity" {
         format!(
-            "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/antigravity/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"serverUrl\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity."
+            "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/config/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity."
         )
     } else {
         format!(
@@ -174,7 +174,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
             )),
             step("Install it", Some(&install), &format!(
-                "Points {HOME}/current at this version, installs the skill and the two session hooks for {label}, and points Git's credential helper for {origin}/git at the kit. The result is JSON; it must have no failed step, and its git.ok must be true."
+                "Points {HOME}/current at this version, installs the skill and the session hooks for {label}, and points Git's credential helper for {origin}/git at the kit. The result is JSON; it must have no failed step, and its git.ok must be true."
             )),
             step("Connect this instance", None, &mcp),
             step("Save the repository list", Some(&format!("{hooks} repos --url {mcp_url}")), &format!(
