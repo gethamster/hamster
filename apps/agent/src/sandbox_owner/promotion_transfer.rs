@@ -1,7 +1,5 @@
 //! Provider work for one durable promotion, independent of the owner loop.
-use super::promotion::{
-    HELPER, creation_operation, definition_command, definitions_snapshot, transfer_recovery_error,
-};
+use super::promotion::{HELPER, definition_command, definitions_snapshot, transfer_recovery_error};
 use super::{Record, placement::Authority, state::Promotion};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
@@ -193,7 +191,7 @@ impl Transfer {
             .context("source identity missing")?;
         let target_authority = &self.target_authority;
         let image_update = intent.workspace_image_revision.is_some();
-        let operation = creation_operation(source_id, &intent.target_name);
+        let operation = intent.operation(source_id);
         let target_id = intent
             .target_id
             .as_deref()
