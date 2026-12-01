@@ -111,6 +111,8 @@ impl ThreadCardState {
             Self::Done
         } else if has_waiting || change == Some("question") {
             Self::Paused
+        } else if change == Some("joined") {
+            Self::Working
         } else if change == Some("blocked") || state == Some("blocked") {
             Self::Blocked
         } else if change == Some("failed") || state == Some("failed") {
@@ -839,6 +841,39 @@ mod tests {
         assert_ne!(
             working.render_hash(),
             thread_list::body_hash(&working.slack_fallback_text())
+        );
+    }
+
+    #[test]
+    fn joined_change_reopens_done_card_without_overriding_closed_or_paused() {
+        let done_rejoined = thread_list::ParentMeta {
+            state: Some("completed".into()),
+            change: Some("joined".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("discovery", &done_rejoined),
+            ThreadCardState::Working
+        );
+
+        let closed = thread_list::ParentMeta {
+            closed: true,
+            change: Some("joined".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("closed", &closed),
+            ThreadCardState::Closed
+        );
+
+        let paused = thread_list::ParentMeta {
+            waiting_on: Some("Edwin Chow".into()),
+            change: Some("joined".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ThreadCardState::resolve("discovery", &paused),
+            ThreadCardState::Paused
         );
     }
 

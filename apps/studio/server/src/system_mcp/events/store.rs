@@ -446,14 +446,15 @@ pub async fn previous(
         .await?)
 }
 
-/// The key and revision a subscription last recorded for one resource, without mutating it.
+/// The key, revision, and observation time a subscription last recorded for one resource,
+/// without mutating it.
 pub async fn peek(
     pool: &PgPool,
     subscription: &str,
     resource: Uuid,
-) -> AppResult<Option<(String, i64)>> {
+) -> AppResult<Option<(String, i64, DateTime<Utc>)>> {
     Ok(sqlx::query_as(
-        "SELECT state_key,revision FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+        "SELECT state_key,revision,observed_at FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
     )
     .bind(subscription)
     .bind(resource)
@@ -585,6 +586,75 @@ pub async fn changed_thread_titles(
     .bind(subscription)
     .fetch_all(pool)
     .await?)
+}
+
+/// Threads with a local-session `joined` activity since `since` whose latest join ID differs
+/// from what this list-mirror subscription last recorded. `joined` stays quiet on
+/// `thread.activity` (no Slack thread reply), so only the list mirror asks here to open a
+/// missing parent card or refresh a reopened thread's card.
+pub async fn changed_thread_joins(
+    pool: &PgPool,
+    grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    subscription: &str,
+) -> AppResult<Vec<Changed>> {
+    Ok(sqlx::query_as(
+        "SELECT latest.project_id, latest.thread_id, latest.created_at \
+         FROM ( \
+             SELECT DISTINCT ON (e.thread_id) e.project_id, e.thread_id, e.id, e.created_at \
+             FROM thread_activity e \
+             WHERE e.org_id=$1 AND e.project_id=ANY($2) AND e.project_id IS NOT NULL \
+               AND e.kind='joined' AND e.thread_id IS NOT NULL \
+               AND ($3::uuid IS NULL OR e.thread_id=$3) \
+               AND e.created_at > $4 \
+             ORDER BY e.thread_id, e.created_at DESC, e.id DESC \
+         ) latest \
+         LEFT JOIN mcp_event_observations o ON o.subscription_id=$6 AND o.resource_id=latest.thread_id \
+         WHERE (CASE WHEN o.state_key IS NULL THEN NULL ELSE o.state_key::jsonb ->> 'joined' END) \
+               IS DISTINCT FROM latest.id::text \
+         ORDER BY latest.created_at LIMIT $5",
+    )
+    .bind(grant.org_id)
+    .bind(projects)
+    .bind(only)
+    .bind(since)
+    .bind(CHANGED_LIMIT as i64)
+    .bind(subscription)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The most recent local-session `joined` activity on one thread, if any.
+pub async fn latest_thread_join(
+    pool: &PgPool,
+    org: Uuid,
+    thread_id: Uuid,
+) -> AppResult<Option<(Uuid, DateTime<Utc>)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, created_at FROM thread_activity \
+         WHERE org_id=$1 AND thread_id=$2 AND kind='joined' \
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(org)
+    .bind(thread_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Immutable creation time of one resource, used to distinguish brand-new threads from
+/// pre-enable threads whose `resources.updated_at` was bumped by a quiet metadata command.
+pub async fn resource_created_at(
+    pool: &PgPool,
+    resource: Uuid,
+) -> AppResult<Option<DateTime<Utc>>> {
+    Ok(
+        sqlx::query_scalar("SELECT created_at FROM resources WHERE id=$1")
+            .bind(resource)
+            .fetch_optional(pool)
+            .await?,
+    )
 }
 
 /// Each of `projects` whose knowledge moved after `since`, with when it last did: a
