@@ -117,6 +117,9 @@ fn explain_studio_exit(layout: &Layout, error: anyhow::Error) -> anyhow::Error {
 
 fn openshell_env(command: &mut Command, layout: &Layout) {
     command.env_remove("OPENSHELL_LOCAL_TLS_DIR");
+    // Hamster OSS turns OpenShell's upstream telemetry off.
+    let (name, value) = gateway::OPENSHELL_TELEMETRY;
+    command.env(name, value);
     command.envs(layout.openshell_env());
     command.env("OPENSHELL_WORKSPACE", slot().gateway());
 }

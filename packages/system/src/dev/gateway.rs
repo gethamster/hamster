@@ -12,6 +12,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// Hamster OSS turns OpenShell's upstream telemetry off on every gateway it starts.
+pub const OPENSHELL_TELEMETRY: (&str, &str) = ("OPENSHELL_TELEMETRY_ENABLED", "false");
+
 // The sandbox images OpenShell 0.1.6 was qualified with locally.
 pub(super) const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
 const RUNTIME_IMAGE: &str = "ghcr.io/nvidia/openshell/sandbox@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63";

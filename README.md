@@ -1,6 +1,6 @@
 # System
 
-System brings a team's workspace, agents, delivery, releases, and operational findings into one installation. [Studio](apps/studio/README.md) is the browser application and owning API for shared threads, documents, identity, permissions, and review decisions. The [System agent](apps/agent/README.md) runs discovery and thread delivery in OpenShell sandboxes using the pinned Adam SDK. Releases owns artifact promotion and Signals owns findings.
+System brings a team's workspace, agents, delivery, releases, and operational findings into one installation. [Studio](apps/studio/README.md) is the browser application and owning API for shared threads, documents, identity, permissions, and review decisions. The [System agent](apps/agent/README.md) runs discovery and thread delivery in OpenShell sandboxes using the pinned Adam SDK. Releases owns artifact promotion and Signals owns findings. Hamster OSS turns OpenShell's upstream telemetry off.
 
 This repository owns those applications, the `system` CLI, integration contracts, distribution assembly, and installation tooling. Older delivery integrations remain in their explicitly scoped modules for historical reads and exact recorded-request reconciliation. New work uses native team delegation; fresh legacy Build requests are rejected.
 
