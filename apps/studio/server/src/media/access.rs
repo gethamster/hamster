@@ -561,6 +561,9 @@ pub(crate) async fn detach(state: &AppState, actor: Uuid, attachment: Uuid) -> A
     if deleted {
         tracing::info!(%media, "A media item lost its last attachment and was deleted");
     }
+    if let TargetRef::Thread(thread_id) = target {
+        crate::chat::thread_list::spawn_media_cleanup(state, thread_id, media);
+    }
     Ok(Detached {
         attachment_id: attachment,
         media_id: media,

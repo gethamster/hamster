@@ -53,6 +53,8 @@ pub(crate) struct Section {
 /// One image to show inline: a member-scoped link, and its caption as alt text.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Image {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_id: Option<Uuid>,
     pub(crate) url: String,
     pub(crate) caption: String,
 }
@@ -144,6 +146,7 @@ pub(crate) async fn section(
             .flat_map(|s| s.items.iter())
             .filter_map(|item| {
                 Some(Image {
+                    media_id: Some(item.id),
                     url: item.inline.clone()?,
                     caption: item.caption.clone(),
                 })

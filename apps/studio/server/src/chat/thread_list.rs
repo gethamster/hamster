@@ -188,6 +188,616 @@ pub(crate) async fn clear_last_media_group(
     Ok(())
 }
 
+/// Records a natively uploaded Slack video file (`files.completeUploadExternal`) so detaching
+/// or deleting the media item in Hamster can call `files.delete`.
+pub(crate) async fn record_mirrored_video(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    media_id: Uuid,
+    channel_id: &str,
+    slack_file_id: &str,
+) -> AppResult<()> {
+    let channel_id: String = channel_id.chars().take(256).collect();
+    let slack_file_id: String = slack_file_id.chars().take(64).collect();
+    if channel_id.is_empty() || slack_file_id.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO slack_thread_list_media(\
+             install_id, resource_id, media_id, channel_id, slack_file_id, media_only\
+         ) VALUES($1, $2, $3, $4, $5, true) \
+         ON CONFLICT (install_id, resource_id, media_id, slack_file_id) \
+         WHERE slack_file_id IS NOT NULL \
+         DO UPDATE SET channel_id=EXCLUDED.channel_id, updated_at=now()",
+    )
+    .bind(install)
+    .bind(resource)
+    .bind(media_id)
+    .bind(channel_id)
+    .bind(slack_file_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Records a standalone fallback Slack message for a video that could not be uploaded natively.
+pub(crate) async fn record_mirrored_fallback_video(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    media_id: Uuid,
+    channel_id: &str,
+    message_ts: &str,
+    media_only: bool,
+) -> AppResult<()> {
+    let channel_id: String = channel_id.chars().take(256).collect();
+    let message_ts: String = message_ts.chars().take(64).collect();
+    if channel_id.is_empty() || message_ts.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO slack_thread_list_media(\
+             install_id, resource_id, media_id, channel_id, message_ts, media_only\
+         ) VALUES($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (install_id, resource_id, media_id, channel_id, message_ts) \
+         WHERE message_ts IS NOT NULL AND slack_file_id IS NULL \
+         DO UPDATE SET media_only=EXCLUDED.media_only, updated_at=now()",
+    )
+    .bind(install)
+    .bind(resource)
+    .bind(media_id)
+    .bind(channel_id)
+    .bind(message_ts)
+    .bind(media_only)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Records every mirrored image in a Slack thread reply (either a grouped image-only reply or
+/// a comment/activity reply with attached image blocks) so detaching an image in Hamster can
+/// `chat.delete` a now-empty media-only reply or `chat.update` the message to strip the image.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_mirrored_images(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    channel_id: &str,
+    message_ts: &str,
+    media_only: bool,
+    message_text: Option<&str>,
+    actor_name: Option<&str>,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    let channel_id: String = channel_id.chars().take(256).collect();
+    let message_ts: String = message_ts.chars().take(64).collect();
+    if channel_id.is_empty() || message_ts.is_empty() || images.is_empty() {
+        return Ok(());
+    }
+    let actor_name: Option<String> = actor_name
+        .map(|name| name.chars().take(256).collect::<String>())
+        .filter(|name| !name.is_empty());
+    let images_json = serde_json::to_value(images).unwrap_or_else(|_| json!([]));
+    let mut media_ids: Vec<Uuid> = Vec::new();
+    for image in images {
+        if let Some(id) = image.media_id
+            && !media_ids.contains(&id)
+        {
+            media_ids.push(id);
+        }
+    }
+    for media_id in media_ids {
+        sqlx::query(
+            "INSERT INTO slack_thread_list_media(\
+                 install_id, resource_id, media_id, channel_id, message_ts, \
+                 media_only, message_text, actor_name, images\
+             ) VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             ON CONFLICT (install_id, resource_id, media_id, channel_id, message_ts) \
+             WHERE message_ts IS NOT NULL AND slack_file_id IS NULL \
+             DO UPDATE SET \
+                 media_only=EXCLUDED.media_only, \
+                 message_text=EXCLUDED.message_text, \
+                 actor_name=EXCLUDED.actor_name, \
+                 images=EXCLUDED.images, \
+                 updated_at=now()",
+        )
+        .bind(install)
+        .bind(resource)
+        .bind(media_id)
+        .bind(&channel_id)
+        .bind(&message_ts)
+        .bind(media_only)
+        .bind(message_text)
+        .bind(actor_name.as_deref())
+        .bind(&images_json)
+        .execute(pool)
+        .await?;
+    }
+    // Keep sibling rows sharing the same grouped message in sync with the latest image list.
+    sqlx::query(
+        "UPDATE slack_thread_list_media \
+         SET images=$4, actor_name=COALESCE($5, actor_name), updated_at=now() \
+         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL",
+    )
+    .bind(install)
+    .bind(&channel_id)
+    .bind(&message_ts)
+    .bind(&images_json)
+    .bind(actor_name.as_deref())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Spawns a non-blocking, best-effort background task to remove or update any Slack 2-way sync
+/// copies of `media_id` mirrored under `thread_id`. Never fails or blocks the caller.
+pub(crate) fn spawn_media_cleanup(state: &AppState, thread_id: Uuid, media_id: Uuid) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        cleanup_mirrored_media(&state, thread_id, media_id).await;
+    });
+}
+
+type MessageLockKey = (Uuid, String, String);
+
+/// Per-`(install_id, channel_id, message_ts)` async lock to serialize concurrent sibling-image
+/// cleanups against the same Slack message so two detaches never clobber each other's `chat.update`
+/// or miss the final `chat.delete`.
+fn message_cleanup_locks()
+-> &'static std::sync::Mutex<std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>>
+{
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
+        >,
+    > = std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn acquire_message_lock(key: &MessageLockKey) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut map = message_cleanup_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry(key.clone())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn release_message_lock(key: &MessageLockKey, lock: std::sync::Arc<tokio::sync::Mutex<()>>) {
+    let mut map = message_cleanup_locks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Strong count 2 means only the map entry and our local `lock` hold references.
+    if std::sync::Arc::strong_count(&lock) == 2 {
+        map.remove(key);
+    }
+}
+
+struct MirroredMediaRow {
+    id: Uuid,
+    install_id: Uuid,
+    channel_id: String,
+    message_ts: Option<String>,
+    slack_file_id: Option<String>,
+    media_only: bool,
+    message_text: Option<String>,
+    actor_name: Option<String>,
+    images: Option<Value>,
+}
+
+/// Cleans up all Slack 2-way sync copies of `media_id` mirrored under `thread_id`.
+/// Fail-safe and best-effort: logs cleanly on Slack/DB failures without propagating errors.
+pub(crate) async fn cleanup_mirrored_media(state: &AppState, thread_id: Uuid, media_id: Uuid) {
+    let rows = match sqlx::query(
+        "SELECT id, install_id, channel_id, message_ts, slack_file_id, \
+                media_only, message_text, actor_name, images \
+         FROM slack_thread_list_media \
+         WHERE media_id=$1 AND resource_id=$2 \
+         ORDER BY created_at ASC",
+    )
+    .bind(media_id)
+    .bind(thread_id)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, %thread_id, %media_id, "failed to load mirrored Slack media for cleanup");
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+
+    let entries: Vec<MirroredMediaRow> = rows
+        .into_iter()
+        .map(|r| MirroredMediaRow {
+            id: r.get("id"),
+            install_id: r.get("install_id"),
+            channel_id: r.get("channel_id"),
+            message_ts: r.get("message_ts"),
+            slack_file_id: r.get("slack_file_id"),
+            media_only: r.get("media_only"),
+            message_text: r.get("message_text"),
+            actor_name: r.get("actor_name"),
+            images: r.get("images"),
+        })
+        .collect();
+
+    let public_origin = super::public_origin(state);
+    for entry in entries {
+        let install = match super::install(state, entry.install_id).await {
+            Ok(Some(install)) => install,
+            Ok(None) => {
+                let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %entry.install_id,
+                    %thread_id,
+                    %media_id,
+                    "failed to load Slack install for mirrored media cleanup"
+                );
+                continue;
+            }
+        };
+
+        // 1. Uploaded Slack file (video): call `files.delete`.
+        if let Some(file_id) = entry.slack_file_id.as_deref() {
+            match super::slack::api::delete_file(&install.token, file_id).await {
+                Ok(outcome) => {
+                    tracing::debug!(
+                        ?outcome,
+                        file_id,
+                        %thread_id,
+                        %media_id,
+                        "cleaned up mirrored Slack file"
+                    );
+                    if let Some(ts) = entry.message_ts.as_deref()
+                        && entry.media_only
+                        && let Err(error) =
+                            super::slack::api::delete_message(&install.token, &entry.channel_id, ts)
+                                .await
+                    {
+                        tracing::warn!(
+                            %error,
+                            ts,
+                            %thread_id,
+                            %media_id,
+                            "failed to delete mirrored Slack file message"
+                        );
+                    }
+                    let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        file_id,
+                        %thread_id,
+                        %media_id,
+                        "failed to delete mirrored Slack file; continuing best-effort"
+                    );
+                }
+            }
+            continue;
+        }
+
+        // 2. Slack message with mirrored media (grouped image-only reply, fallback link-only
+        //    reply, or comment with attached image blocks). Serialize per message so concurrent
+        //    sibling detaches never race on `images` or miss the final `chat.delete`.
+        let Some(ts) = entry.message_ts.as_deref() else {
+            let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+            continue;
+        };
+        let lock_key = (install.id, entry.channel_id.clone(), ts.to_owned());
+        let msg_lock = acquire_message_lock(&lock_key);
+        {
+            let _guard = msg_lock.lock().await;
+            cleanup_mirrored_message_entry(
+                state,
+                &install,
+                &public_origin,
+                thread_id,
+                media_id,
+                &entry,
+                ts,
+            )
+            .await;
+        }
+        release_message_lock(&lock_key, msg_lock);
+    }
+}
+
+async fn cleanup_mirrored_message_entry(
+    state: &AppState,
+    install: &super::Install,
+    public_origin: &str,
+    thread_id: Uuid,
+    media_id: Uuid,
+    entry: &MirroredMediaRow,
+    ts: &str,
+) {
+    // Re-read the latest `images` list under the per-message lock in case a sibling image in
+    // the same message was already removed.
+    let latest_images: Option<Value> =
+        match sqlx::query_scalar("SELECT images FROM slack_thread_list_media WHERE id=$1")
+            .bind(entry.id)
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return,
+            Err(_) => entry.images.clone(),
+        };
+    let current_images: Vec<super::media::Image> = latest_images
+        .and_then(|raw| serde_json::from_value(raw).ok())
+        .unwrap_or_default();
+    let remaining_images: Vec<super::media::Image> = current_images
+        .into_iter()
+        .filter(|img| img.media_id != Some(media_id))
+        .collect();
+
+    if remaining_images.is_empty() && entry.media_only {
+        // For multi-video fallback messages (`images IS NULL`), keep the Slack message until
+        // the last tracked media item referencing `(install_id, channel_id, ts)` is removed.
+        let sibling_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM slack_thread_list_media \
+             WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 \
+               AND slack_file_id IS NULL AND id<>$4",
+        )
+        .bind(install.id)
+        .bind(&entry.channel_id)
+        .bind(ts)
+        .bind(entry.id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+        if sibling_count > 0 {
+            let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+            return;
+        }
+
+        match super::slack::api::delete_message(&install.token, &entry.channel_id, ts).await {
+            Ok(outcome) => {
+                tracing::debug!(
+                    ?outcome,
+                    ts,
+                    %thread_id,
+                    %media_id,
+                    "deleted empty media-only Slack message"
+                );
+                let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+                let _ =
+                    clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    ts,
+                    %thread_id,
+                    %media_id,
+                    "failed to delete media-only Slack message; continuing best-effort"
+                );
+            }
+        }
+    } else if entry.media_only {
+        let actor = entry.actor_name.as_deref().unwrap_or("Someone");
+        let header = grouped_image_header(actor, remaining_images.len());
+        let fallback = fallback_reply_text(public_origin, &header, &remaining_images, "");
+        let update_result = match super::slack::grouped_image_blocks(&header, &remaining_images) {
+            Some(blocks) => {
+                match super::slack::api::update_blocks(
+                    &install.token,
+                    &entry.channel_id,
+                    ts,
+                    &header,
+                    blocks,
+                )
+                .await
+                {
+                    Err(error) if super::slack::refused_blocks(&error) => {
+                        super::slack::api::update_blocks(
+                            &install.token,
+                            &entry.channel_id,
+                            ts,
+                            &fallback,
+                            super::slack::transcript_text_only_blocks(&fallback),
+                        )
+                        .await
+                    }
+                    other => other,
+                }
+            }
+            None => {
+                super::slack::api::update_blocks(
+                    &install.token,
+                    &entry.channel_id,
+                    ts,
+                    &fallback,
+                    super::slack::transcript_text_only_blocks(&fallback),
+                )
+                .await
+            }
+        };
+        match update_result {
+            Ok(updated) => {
+                let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+                let _ = update_mirrored_message_images(
+                    &state.pool,
+                    install.id,
+                    &entry.channel_id,
+                    ts,
+                    &remaining_images,
+                )
+                .await;
+                if updated {
+                    let _ = update_last_media_group_if_ts(
+                        &state.pool,
+                        install.id,
+                        thread_id,
+                        ts,
+                        &remaining_images,
+                    )
+                    .await;
+                } else {
+                    let _ =
+                        clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    ts,
+                    %thread_id,
+                    %media_id,
+                    "failed to update grouped Slack media message; continuing best-effort"
+                );
+            }
+        }
+    } else {
+        let text = entry.message_text.as_deref().unwrap_or("");
+        let update_result = if remaining_images.is_empty() {
+            let blocks = super::slack::transcript_text_only_blocks(text);
+            super::slack::api::update_blocks(&install.token, &entry.channel_id, ts, text, blocks)
+                .await
+        } else {
+            let fallback = fallback_reply_text(public_origin, text, &remaining_images, "");
+            match super::slack::transcript_image_blocks(text, &remaining_images) {
+                Some(blocks) => {
+                    match super::slack::api::update_blocks(
+                        &install.token,
+                        &entry.channel_id,
+                        ts,
+                        text,
+                        blocks,
+                    )
+                    .await
+                    {
+                        Err(error) if super::slack::refused_blocks(&error) => {
+                            super::slack::api::update_blocks(
+                                &install.token,
+                                &entry.channel_id,
+                                ts,
+                                &fallback,
+                                super::slack::transcript_text_only_blocks(&fallback),
+                            )
+                            .await
+                        }
+                        other => other,
+                    }
+                }
+                None => {
+                    super::slack::api::update_blocks(
+                        &install.token,
+                        &entry.channel_id,
+                        ts,
+                        &fallback,
+                        super::slack::transcript_text_only_blocks(&fallback),
+                    )
+                    .await
+                }
+            }
+        };
+        match update_result {
+            Ok(_) => {
+                let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
+                let _ = update_mirrored_message_images(
+                    &state.pool,
+                    install.id,
+                    &entry.channel_id,
+                    ts,
+                    &remaining_images,
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    ts,
+                    %thread_id,
+                    %media_id,
+                    "failed to update Slack comment message to strip deleted media; continuing best-effort"
+                );
+            }
+        }
+    }
+}
+
+async fn delete_mirrored_media_row(pool: &PgPool, id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM slack_thread_list_media WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn update_mirrored_message_images(
+    pool: &PgPool,
+    install: Uuid,
+    channel_id: &str,
+    message_ts: &str,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    let images_json = serde_json::to_value(images).unwrap_or_else(|_| json!([]));
+    sqlx::query(
+        "UPDATE slack_thread_list_media \
+         SET images=$4, updated_at=now() \
+         WHERE install_id=$1 AND channel_id=$2 AND message_ts=$3 AND slack_file_id IS NULL",
+    )
+    .bind(install)
+    .bind(channel_id)
+    .bind(message_ts)
+    .bind(images_json)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn clear_last_media_group_if_ts(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    ts: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE slack_thread_list_rows \
+         SET last_media_ts=NULL, last_media_actor=NULL, last_media_images=NULL, updated_at=now() \
+         WHERE install_id=$1 AND resource_id=$2 AND last_media_ts=$3",
+    )
+    .bind(install)
+    .bind(resource)
+    .bind(ts)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn update_last_media_group_if_ts(
+    pool: &PgPool,
+    install: Uuid,
+    resource: Uuid,
+    ts: &str,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    let images_json = serde_json::to_value(images).unwrap_or_else(|_| json!([]));
+    sqlx::query(
+        "UPDATE slack_thread_list_rows \
+         SET last_media_images=$4, updated_at=now() \
+         WHERE install_id=$1 AND resource_id=$2 AND last_media_ts=$3",
+    )
+    .bind(install)
+    .bind(resource)
+    .bind(ts)
+    .bind(images_json)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// `true` the first time this activity is copied. A replay returns `false`.
 pub(crate) async fn remember_event(
     pool: &PgPool,
@@ -1865,7 +2475,7 @@ async fn show_in_list(
             ReplyKind::RawMrkdwn | ReplyKind::Standard => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
                 if !(reply.video_only && !reply.videos.is_empty()) {
-                    let send = if raw_mrkdwn {
+                    let send: AppResult<Option<String>> = if raw_mrkdwn {
                         super::slack::api::post_in_thread_raw_mrkdwn(
                             &install.token,
                             list_channel,
@@ -1873,6 +2483,7 @@ async fn show_in_list(
                             &reply.text,
                         )
                         .await
+                        .map(|()| None)
                     } else {
                         post_reply(
                             install,
@@ -1883,38 +2494,67 @@ async fn show_in_list(
                             &reply.images,
                         )
                         .await
+                        .map(Some)
                     };
-                    if let Err(error) = send {
-                        if super::slack::api::lost_thread(&error) {
-                            // The parent is gone. One new parent, then the reply under it. Not again.
-                            parent_ts =
-                                fresh_parent(state, install, list_channel, thread_id, card, &hash)
-                                    .await?;
-                            if raw_mrkdwn {
-                                super::slack::api::post_in_thread_raw_mrkdwn(
-                                    &install.token,
-                                    list_channel,
-                                    &parent_ts,
-                                    &reply.text,
-                                )
-                                .await?;
-                            } else {
-                                post_reply(
+                    let posted_ts = match send {
+                        Ok(ts) => ts,
+                        Err(error) => {
+                            if super::slack::api::lost_thread(&error) {
+                                // The parent is gone. One new parent, then the reply under it. Not again.
+                                parent_ts = fresh_parent(
+                                    state,
                                     install,
                                     list_channel,
-                                    &parent_ts,
-                                    &reply.text,
-                                    &reply.fallback_text,
-                                    &reply.images,
+                                    thread_id,
+                                    card,
+                                    &hash,
                                 )
                                 .await?;
+                                if raw_mrkdwn {
+                                    super::slack::api::post_in_thread_raw_mrkdwn(
+                                        &install.token,
+                                        list_channel,
+                                        &parent_ts,
+                                        &reply.text,
+                                    )
+                                    .await?;
+                                    None
+                                } else {
+                                    Some(
+                                        post_reply(
+                                            install,
+                                            list_channel,
+                                            &parent_ts,
+                                            &reply.text,
+                                            &reply.fallback_text,
+                                            &reply.images,
+                                        )
+                                        .await?,
+                                    )
+                                }
+                            } else if posting_problem(&error.to_string()).is_some() {
+                                tracing::warn!(%error, "thread list stopped posting");
+                                return Ok(());
+                            } else {
+                                return Err(error);
                             }
-                        } else if posting_problem(&error.to_string()).is_some() {
-                            tracing::warn!(%error, "thread list stopped posting");
-                            return Ok(());
-                        } else {
-                            return Err(error);
                         }
+                    };
+                    if let Some(ts) = posted_ts
+                        && !reply.images.is_empty()
+                    {
+                        record_mirrored_images(
+                            &state.pool,
+                            install.id,
+                            thread_id,
+                            list_channel,
+                            &ts,
+                            false,
+                            Some(&reply.text),
+                            None,
+                            &reply.images,
+                        )
+                        .await?;
                     }
                 }
                 if !reply.videos.is_empty() {
@@ -1931,7 +2571,17 @@ async fn show_in_list(
                         )
                         .await
                         {
-                            Ok(()) => {}
+                            Ok(slack_file_id) => {
+                                record_mirrored_video(
+                                    &state.pool,
+                                    install.id,
+                                    thread_id,
+                                    video.id,
+                                    list_channel,
+                                    &slack_file_id,
+                                )
+                                .await?;
+                            }
                             Err(error) if posting_problem(&error.to_string()).is_some() => {
                                 tracing::warn!(%error, "thread list stopped posting");
                                 return Ok(());
@@ -1973,32 +2623,47 @@ async fn show_in_list(
                             &[],
                         )
                         .await;
-                        if let Err(error) = send_fallback {
-                            if super::slack::api::lost_thread(&error) {
-                                parent_ts = fresh_parent(
-                                    state,
-                                    install,
-                                    list_channel,
-                                    thread_id,
-                                    card,
-                                    &hash,
-                                )
-                                .await?;
-                                post_reply(
-                                    install,
-                                    list_channel,
-                                    &parent_ts,
-                                    &fallback,
-                                    &fallback,
-                                    &[],
-                                )
-                                .await?;
-                            } else if posting_problem(&error.to_string()).is_some() {
-                                tracing::warn!(%error, "thread list stopped posting");
-                                return Ok(());
-                            } else {
-                                return Err(error);
+                        let fallback_ts = match send_fallback {
+                            Ok(ts) => ts,
+                            Err(error) => {
+                                if super::slack::api::lost_thread(&error) {
+                                    parent_ts = fresh_parent(
+                                        state,
+                                        install,
+                                        list_channel,
+                                        thread_id,
+                                        card,
+                                        &hash,
+                                    )
+                                    .await?;
+                                    post_reply(
+                                        install,
+                                        list_channel,
+                                        &parent_ts,
+                                        &fallback,
+                                        &fallback,
+                                        &[],
+                                    )
+                                    .await?
+                                } else if posting_problem(&error.to_string()).is_some() {
+                                    tracing::warn!(%error, "thread list stopped posting");
+                                    return Ok(());
+                                } else {
+                                    return Err(error);
+                                }
                             }
+                        };
+                        for failed_video in &failed_videos {
+                            record_mirrored_fallback_video(
+                                &state.pool,
+                                install.id,
+                                thread_id,
+                                failed_video.id,
+                                list_channel,
+                                &fallback_ts,
+                                true,
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -2140,6 +2805,7 @@ fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
 
 /// Streams a ready thread video from object storage directly into the Slack thread via
 /// `files.getUploadURLExternal` + external upload POST + `files.completeUploadExternal`.
+/// Returns Slack's `file_id`.
 async fn upload_video_to_thread(
     state: &AppState,
     install: &super::Install,
@@ -2148,7 +2814,7 @@ async fn upload_video_to_thread(
     public_origin: &str,
     actor_name: &str,
     video: &VideoRef,
-) -> AppResult<()> {
+) -> AppResult<String> {
     let item = crate::media::item(state, video.id).await?;
     if item.state != crate::media::State::Ready || item.kind != crate::media::Kind::Video {
         return Err(AppError::NotFound);
@@ -2174,8 +2840,7 @@ async fn upload_video_to_thread(
         length: streamed.size,
         initial_comment: &initial_comment,
     };
-    super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await?;
-    Ok(())
+    super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await
 }
 
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
@@ -2303,6 +2968,18 @@ async fn send_grouped_images(
             .await
             {
                 Ok(true) => {
+                    record_mirrored_images(
+                        &state.pool,
+                        install.id,
+                        thread_id,
+                        list_channel,
+                        &ts,
+                        true,
+                        None,
+                        Some(actor_name),
+                        &images,
+                    )
+                    .await?;
                     set_last_media_group(
                         &state.pool,
                         install.id,
@@ -2380,7 +3057,20 @@ async fn send_grouped_images(
             Err(error) => return Err(error),
         };
 
-        if let Some(posted_ts) = posted {
+        let (posted_ts, used_blocks) = posted;
+        record_mirrored_images(
+            &state.pool,
+            install.id,
+            thread_id,
+            list_channel,
+            &posted_ts,
+            true,
+            None,
+            Some(actor_name),
+            chunk,
+        )
+        .await?;
+        if used_blocks {
             set_last_media_group(
                 &state.pool,
                 install.id,
@@ -2404,8 +3094,8 @@ async fn send_grouped_images(
 }
 
 /// Posts a grouped image-only reply using [`super::slack::grouped_image_blocks`]. Returns
-/// `Ok(Some(ts))` when posted with image blocks, or `Ok(None)` when Slack refused the blocks
-/// and the reply fell back to plain permanent links.
+/// `Ok((ts, true))` when posted with image blocks, or `Ok((ts, false))` when Slack refused the
+/// blocks and the reply fell back to plain permanent links.
 async fn post_grouped_image_reply(
     install: &super::Install,
     channel: &str,
@@ -2413,7 +3103,7 @@ async fn post_grouped_image_reply(
     header: &str,
     fallback_text: &str,
     images: &[super::media::Image],
-) -> AppResult<Option<String>> {
+) -> AppResult<(String, bool)> {
     if let Some(blocks) = super::slack::grouped_image_blocks(header, images) {
         match super::slack::api::post_in_thread_mrkdwn(
             &install.token,
@@ -2424,14 +3114,14 @@ async fn post_grouped_image_reply(
         )
         .await
         {
-            Ok(ts) => return Ok(Some(ts)),
+            Ok(ts) => return Ok((ts, true)),
             Err(error) if super::slack::refused_blocks(&error) => {
                 tracing::warn!(%error, "thread list grouped image posted as a link");
             }
             Err(error) => return Err(error),
         }
     }
-    super::slack::api::post_in_thread_mrkdwn(
+    let ts = super::slack::api::post_in_thread_mrkdwn(
         &install.token,
         channel,
         parent_ts,
@@ -2439,7 +3129,7 @@ async fn post_grouped_image_reply(
         Vec::new(),
     )
     .await?;
-    Ok(None)
+    Ok((ts, false))
 }
 
 async fn post_reply(
@@ -2449,7 +3139,7 @@ async fn post_reply(
     text: &str,
     fallback_text: &str,
     images: &[super::media::Image],
-) -> AppResult<()> {
+) -> AppResult<String> {
     if let Some(blocks) = super::slack::transcript_image_blocks(text, images) {
         match super::slack::api::post_in_thread_mrkdwn(
             &install.token,
@@ -2460,7 +3150,7 @@ async fn post_reply(
         )
         .await
         {
-            Ok(_) => return Ok(()),
+            Ok(ts) => return Ok(ts),
             Err(error) if super::slack::refused_blocks(&error) => {
                 tracing::warn!(%error, "thread list image posted as a link");
             }
@@ -2474,8 +3164,7 @@ async fn post_reply(
         fallback_text,
         Vec::new(),
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Structured reason a saved thread-list channel stopped accepting updates.
@@ -2641,13 +3330,11 @@ async fn release_stop_notice(
 }
 
 async fn clear_stop_notices(pool: &PgPool, install_id: Uuid, channel_id: &str) -> AppResult<()> {
-    sqlx::query(
-        "DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1 AND channel_id=$2",
-    )
-    .bind(install_id)
-    .bind(channel_id)
-    .execute(pool)
-    .await?;
+    sqlx::query("DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1 AND channel_id=$2")
+        .bind(install_id)
+        .bind(channel_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -2659,10 +3346,7 @@ async fn clear_all_stop_notices(pool: &PgPool, install_id: Uuid) -> AppResult<()
     Ok(())
 }
 
-async fn linked_org_admin_slack_ids(
-    state: &AppState,
-    install_id: Uuid,
-) -> AppResult<Vec<String>> {
+async fn linked_org_admin_slack_ids(state: &AppState, install_id: Uuid) -> AppResult<Vec<String>> {
     let rows = sqlx::query(
         "SELECT i.org_id, l.actor_id, l.external_user_id \
          FROM chat_installs i \
@@ -2928,7 +3612,11 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let page = item["kind"] == "html";
         let inline = if page { preview } else { preview.or(url) };
         if !video && let Some(shown) = inline {
+            let media_id = item["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok());
             images.push(super::media::Image {
+                media_id,
                 url: shown.to_owned(),
                 caption: caption.to_owned(),
             });
@@ -3083,6 +3771,7 @@ async fn activity_images(
         if page && let Some(url) = link.preview_url.clone() {
             // An HTML page's picture inline, and its link so the page opens in full.
             images.push(super::media::Image {
+                media_id: Some(id),
                 url,
                 caption: caption.to_owned(),
             });
@@ -3096,6 +3785,7 @@ async fn activity_images(
             })
         {
             images.push(super::media::Image {
+                media_id: Some(id),
                 url,
                 caption: caption.to_owned(),
             });
@@ -3933,6 +4623,7 @@ pub(super) mod tests {
         assert!(timeline_media(&comment).0.is_empty());
         assert_eq!(unexpanded_media_ids(&comment), vec![media_id.to_owned()]);
         let image = super::super::media::Image {
+            media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: String::new(),
         };
@@ -4871,10 +5562,12 @@ pub(super) mod tests {
         // 4. Multi-image burst: no hyperlinks in inline text, distinct titles on each block.
         let multi_images = vec![
             super::super::media::Image {
+                media_id: None,
                 url: public_preview_url.clone(),
                 caption: "Before".into(),
             },
             super::super::media::Image {
+                media_id: None,
                 url: format!("{origin}/m/{image2_id}/preview/999/sig"),
                 caption: "After".into(),
             },
@@ -4923,6 +5616,7 @@ pub(super) mod tests {
 
         // 6. Empty caption: alt_text falls back to "Image", title omitted.
         let empty_img = vec![super::super::media::Image {
+            media_id: None,
             url: public_preview_url,
             caption: "  ".into(),
         }];
@@ -4988,6 +5682,7 @@ pub(super) mod tests {
 
         // 8. Legacy/fallback image without a UUID still falls back to linking image.url in fallback text.
         let legacy_img = super::super::media::Image {
+            media_id: None,
             url: format!("{origin}/images/legacy.png"),
             caption: "Legacy shot".into(),
         };
@@ -5870,6 +6565,7 @@ pub(super) mod tests {
     #[test]
     fn consecutive_image_grouping_rules_and_limits() {
         let img = |id: &str, caption: &str| super::super::media::Image {
+            media_id: Uuid::parse_str(id).ok(),
             url: format!("https://foundry.tryhamster.dev/m/{id}/preview/999/sig"),
             caption: caption.to_owned(),
         };
@@ -6512,7 +7208,10 @@ pub(super) mod tests {
                     if method == "conversations.info" {
                         return axum::Json(state_ref.lock().unwrap().clone());
                     }
-                    calls_ref.lock().unwrap().push((method.clone(), parsed.clone()));
+                    calls_ref
+                        .lock()
+                        .unwrap()
+                        .push((method.clone(), parsed.clone()));
                     if method == "chat.postMessage" {
                         let target = parsed["channel"].as_str().unwrap_or("");
                         if fail_ref.lock().unwrap().as_deref() == Some(target) {
@@ -7715,6 +8414,460 @@ pub(super) mod tests {
             match prev_secret {
                 Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
                 None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_cleanup_mirrored_media_on_detach() -> anyhow::Result<()> {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let form: HashMap<String, String> =
+                    url::form_urlencoded::parse(&body).into_owned().collect();
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), form.clone()));
+                match method.as_str() {
+                    "files.delete" => match form.get("file").map(String::as_str) {
+                        Some("FVID_OK") => Json(json!({"ok": true})),
+                        Some("FVID_GONE") => Json(json!({"ok": false, "error": "file_not_found"})),
+                        Some("FVID_FAIL") => {
+                            Json(json!({"ok": false, "error": "cant_delete_file"}))
+                        }
+                        _ => Json(json!({"ok": true})),
+                    },
+                    "chat.delete" => match form.get("ts").map(String::as_str) {
+                        Some("1700.gone") => {
+                            Json(json!({"ok": false, "error": "message_not_found"}))
+                        }
+                        _ => Json(json!({"ok": true})),
+                    },
+                    "chat.update" => Json(json!({"ok": true})),
+                    other => panic!("unexpected Slack method: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        // SAFETY: ignored database test runs isolated; env vars restored before return.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("slack_media_cleanup", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Edwin Chow',$2)")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                    .bind(thread_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Media Cleanup','Clean up mirrored Slack media','building')")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'CCLN')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                upsert_row(&pool, install_id, thread_id, "CCLN", "1700.0", "hash0").await?;
+
+                // 1. Uploaded video -> files.delete + row removed.
+                let vid_ok = Uuid::new_v4();
+                record_mirrored_video(&pool, install_id, thread_id, vid_ok, "CCLN", "FVID_OK")
+                    .await?;
+                cleanup_mirrored_media(&state, thread_id, vid_ok).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert_eq!(log[0].0, "files.delete");
+                    assert_eq!(log[0].1.get("file").map(String::as_str), Some("FVID_OK"));
+                }
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(vid_ok)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(remaining, 0, "cleaned video mapping row must be deleted");
+
+                // 2. Idempotent file_not_found -> treated as already cleaned up.
+                calls.lock().unwrap().clear();
+                let vid_gone = Uuid::new_v4();
+                record_mirrored_video(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    vid_gone,
+                    "CCLN",
+                    "FVID_GONE",
+                )
+                .await?;
+                cleanup_mirrored_media(&state, thread_id, vid_gone).await;
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(vid_gone)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(remaining, 0, "file_not_found must clear mapping row");
+
+                // 3. Grouped image-only reply with 2 images: first detach -> chat.update (1 image),
+                //    second detach -> chat.delete + clear last_media_group.
+                calls.lock().unwrap().clear();
+                let img_a = Uuid::new_v4();
+                let img_b = Uuid::new_v4();
+                let group_imgs = vec![
+                    super::super::media::Image {
+                        media_id: Some(img_a),
+                        url: format!("https://foundry.example/m/{img_a}/preview/1/sig"),
+                        caption: "First shot".into(),
+                    },
+                    super::super::media::Image {
+                        media_id: Some(img_b),
+                        url: format!("https://foundry.example/m/{img_b}/preview/1/sig"),
+                        caption: "Second shot".into(),
+                    },
+                ];
+                record_mirrored_images(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "CCLN",
+                    "1700.grp",
+                    true,
+                    None,
+                    Some("Edwin Chow"),
+                    &group_imgs,
+                )
+                .await?;
+                set_last_media_group(&pool, install_id, thread_id, "1700.grp", "u1", &group_imgs)
+                    .await?;
+
+                cleanup_mirrored_media(&state, thread_id, img_a).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert_eq!(log[0].0, "chat.update");
+                    assert_eq!(log[0].1.get("ts").map(String::as_str), Some("1700.grp"));
+                    let blocks = log[0].1.get("blocks").cloned().unwrap_or_default();
+                    assert!(!blocks.contains("First shot"), "deleted image must be removed: {blocks}");
+                    assert!(blocks.contains("Second shot"), "remaining image must stay: {blocks}");
+                    assert!(blocks.contains("Edwin Chow shared an image"), "header must update to singular: {blocks}");
+                }
+                let stored_group = row(&pool, install_id, thread_id)
+                    .await?
+                    .expect("row")
+                    .last_media_group
+                    .expect("group still active");
+                assert_eq!(stored_group.images.len(), 1);
+                assert_eq!(stored_group.images[0].media_id, Some(img_b));
+
+                calls.lock().unwrap().clear();
+                cleanup_mirrored_media(&state, thread_id, img_b).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert_eq!(log[0].0, "chat.delete");
+                    assert_eq!(log[0].1.get("channel").map(String::as_str), Some("CCLN"));
+                    assert_eq!(log[0].1.get("ts").map(String::as_str), Some("1700.grp"));
+                }
+                assert!(
+                    row(&pool, install_id, thread_id)
+                        .await?
+                        .expect("row")
+                        .last_media_group
+                        .is_none(),
+                    "deleting last image in group must clear last_media_group"
+                );
+
+                // 4. Media-only message_not_found -> idempotent cleanup.
+                calls.lock().unwrap().clear();
+                let img_gone = Uuid::new_v4();
+                record_mirrored_images(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "CCLN",
+                    "1700.gone",
+                    true,
+                    None,
+                    Some("Edwin Chow"),
+                    &[super::super::media::Image {
+                        media_id: Some(img_gone),
+                        url: format!("https://foundry.example/m/{img_gone}/preview/1/sig"),
+                        caption: "Already deleted".into(),
+                    }],
+                )
+                .await?;
+                cleanup_mirrored_media(&state, thread_id, img_gone).await;
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(img_gone)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(remaining, 0, "message_not_found must clear mapping row");
+
+                // 5. Comment message with attached image -> chat.update removes image block and
+                //    preserves comment text (never calls chat.delete).
+                calls.lock().unwrap().clear();
+                let img_comment = Uuid::new_v4();
+                record_mirrored_images(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "CCLN",
+                    "1700.cmt",
+                    false,
+                    Some("Edwin Chow commented:\n> Look at this trace"),
+                    None,
+                    &[super::super::media::Image {
+                        media_id: Some(img_comment),
+                        url: format!("https://foundry.example/m/{img_comment}/preview/1/sig"),
+                        caption: "Trace screenshot".into(),
+                    }],
+                )
+                .await?;
+                cleanup_mirrored_media(&state, thread_id, img_comment).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert_eq!(log[0].0, "chat.update");
+                    assert_eq!(log[0].1.get("ts").map(String::as_str), Some("1700.cmt"));
+                    let blocks: Value = serde_json::from_str(
+                        log[0].1.get("blocks").map(String::as_str).unwrap_or("[]"),
+                    )
+                    .unwrap();
+                    let arr = blocks.as_array().expect("blocks array");
+                    assert_eq!(arr.len(), 1, "only text section block should remain: {blocks}");
+                    assert_eq!(arr[0]["type"], "section");
+                    assert!(
+                        arr[0]["text"]["text"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("Look at this trace")
+                    );
+                }
+
+                // 6. Slack error (cant_delete_file) must NEVER fail or roll back media::detach.
+                calls.lock().unwrap().clear();
+                let vid_fail = Uuid::new_v4();
+                let vid_sha = "c".repeat(64);
+                let vid_obj = json!({
+                    "store": "test",
+                    "key": format!("media/{vid_fail}"),
+                    "version": "v1",
+                    "sha256": &vid_sha,
+                });
+                sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'video','video/mp4',256,$5,'Broken delete',$6,'ready',now())")
+                    .bind(vid_fail)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(&vid_sha)
+                    .bind(&vid_obj)
+                    .execute(&pool)
+                    .await?;
+                let att_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) VALUES($1,$2,'thread',$3,'upload',$4)")
+                    .bind(att_id)
+                    .bind(vid_fail)
+                    .bind(thread_id.to_string())
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                record_mirrored_video(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    vid_fail,
+                    "CCLN",
+                    "FVID_FAIL",
+                )
+                .await?;
+                let detached = crate::media::detach(&state, owner, att_id).await?;
+                assert!(
+                    detached.media_deleted,
+                    "media::detach must succeed even when Slack files.delete fails"
+                );
+                // Give the spawned background cleanup a brief moment to hit mock Slack.
+                for _ in 0..40 {
+                    if !calls.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "background cleanup should attempt files.delete");
+                    assert_eq!(log[0].0, "files.delete");
+                    assert_eq!(log[0].1.get("file").map(String::as_str), Some("FVID_FAIL"));
+                }
+
+                // 7. Concurrent detach of 2 sibling images in the same grouped message must
+                //    serialize cleanly: one chat.update followed by one chat.delete.
+                calls.lock().unwrap().clear();
+                let img_c1 = Uuid::new_v4();
+                let img_c2 = Uuid::new_v4();
+                let conc_imgs = vec![
+                    super::super::media::Image {
+                        media_id: Some(img_c1),
+                        url: format!("https://foundry.example/m/{img_c1}/preview/1/sig"),
+                        caption: "Concurrent 1".into(),
+                    },
+                    super::super::media::Image {
+                        media_id: Some(img_c2),
+                        url: format!("https://foundry.example/m/{img_c2}/preview/1/sig"),
+                        caption: "Concurrent 2".into(),
+                    },
+                ];
+                record_mirrored_images(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "CCLN",
+                    "1700.conc",
+                    true,
+                    None,
+                    Some("Edwin Chow"),
+                    &conc_imgs,
+                )
+                .await?;
+                set_last_media_group(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    "1700.conc",
+                    "u1",
+                    &conc_imgs,
+                )
+                .await?;
+                tokio::join!(
+                    cleanup_mirrored_media(&state, thread_id, img_c1),
+                    cleanup_mirrored_media(&state, thread_id, img_c2),
+                );
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 2, "expected chat.update then chat.delete: {log:?}");
+                    assert_eq!(log[0].0, "chat.update");
+                    assert_eq!(log[1].0, "chat.delete");
+                    assert_eq!(log[1].1.get("ts").map(String::as_str), Some("1700.conc"));
+                }
+                assert!(
+                    row(&pool, install_id, thread_id)
+                        .await?
+                        .expect("row")
+                        .last_media_group
+                        .is_none(),
+                    "concurrent full group deletion must clear last_media_group"
+                );
+
+                // 8. Multi-video fallback message keeps Slack message until last video is removed.
+                calls.lock().unwrap().clear();
+                let fb1 = Uuid::new_v4();
+                let fb2 = Uuid::new_v4();
+                record_mirrored_fallback_video(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    fb1,
+                    "CCLN",
+                    "1700.fb",
+                    true,
+                )
+                .await?;
+                record_mirrored_fallback_video(
+                    &pool,
+                    install_id,
+                    thread_id,
+                    fb2,
+                    "CCLN",
+                    "1700.fb",
+                    true,
+                )
+                .await?;
+                cleanup_mirrored_media(&state, thread_id, fb1).await;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "removing first of two fallback videos must not delete shared message"
+                );
+                cleanup_mirrored_media(&state, thread_id, fb2).await;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert_eq!(log[0].0, "chat.delete");
+                    assert_eq!(log[0].1.get("ts").map(String::as_str), Some("1700.fb"));
+                }
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
             }
         }
         result

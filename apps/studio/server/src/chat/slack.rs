@@ -477,6 +477,16 @@ pub(crate) fn transcript_image_blocks(
     Some(blocks)
 }
 
+/// Replaces a transcript message's blocks with its text section alone (used when the last
+/// attached image is removed so Slack drops the old image blocks while preserving comment text).
+pub(crate) fn transcript_text_only_blocks(text: &str) -> Vec<Value> {
+    let body = api::bounded_section(text);
+    vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": body},
+    })]
+}
+
 /// Maximum `image` blocks in one grouped image-only Slack message (1 header section + 49 images
 /// fits within Slack's 50-block limit).
 pub(crate) const MAX_GROUPED_IMAGES: usize = 49;
@@ -1410,6 +1420,7 @@ mod tests {
     #[test]
     fn an_image_without_a_caption_still_has_alt_text() {
         let images = [super::super::media::Image {
+            media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "  ".into(),
         }];
@@ -1417,6 +1428,7 @@ mod tests {
         assert_eq!(blocks[1]["alt_text"], "Image");
         assert!(blocks[1].get("title").is_none());
         let captioned = [super::super::media::Image {
+            media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "The minutes field".into(),
         }];
@@ -1428,6 +1440,7 @@ mod tests {
     #[test]
     fn transcript_image_blocks_sets_title_and_truncates_long_captions() {
         let images = [super::super::media::Image {
+            media_id: None,
             url: "https://studio.example/m/preview".into(),
             caption: "A & B < C".into(),
         }];
@@ -1453,6 +1466,7 @@ mod tests {
         // Captions longer than Slack's 2000-character limit truncate cleanly with an ellipsis.
         let long_caption = "x".repeat(2500);
         let long_images = [super::super::media::Image {
+            media_id: None,
             url: "https://studio.example/m/long".into(),
             caption: long_caption,
         }];
@@ -1789,6 +1803,7 @@ mod tests {
     #[test]
     fn grouped_image_blocks_set_title_and_alt_text_and_enforce_limit() {
         let single = vec![super::super::media::Image {
+            media_id: None,
             url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
             caption: "Before: two separate Slack replies".into(),
         }];
@@ -1808,10 +1823,12 @@ mod tests {
         let multi = vec![
             single[0].clone(),
             super::super::media::Image {
+                media_id: None,
                 url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
                 caption: "   ".into(),
             },
             super::super::media::Image {
+                media_id: None,
                 url: "https://foundry.tryhamster.dev/m/33333333-3333-3333-3333-333333333333/preview/999/sig".into(),
                 caption: "z".repeat(2500),
             },
@@ -1841,6 +1858,7 @@ mod tests {
 
         let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
             .map(|i| super::super::media::Image {
+                media_id: None,
                 url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
                 caption: format!("Shot {i}"),
             })
@@ -1858,6 +1876,7 @@ mod tests {
 
         let mut too_many = max_images;
         too_many.push(super::super::media::Image {
+            media_id: None,
             url: "https://foundry.tryhamster.dev/m/50/preview".into(),
             caption: "Shot 50".into(),
         });

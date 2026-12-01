@@ -3389,6 +3389,32 @@ CREATE TABLE public.slack_thread_list_events (
 );
 
 --
+-- Name: slack_thread_list_media; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_thread_list_media (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    install_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    media_id uuid NOT NULL,
+    channel_id text NOT NULL,
+    message_ts text,
+    slack_file_id text,
+    media_only boolean DEFAULT false NOT NULL,
+    message_text text,
+    actor_name text,
+    images jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_thread_list_media_actor_name_check CHECK (((actor_name IS NULL) OR ((char_length(actor_name) >= 1) AND (char_length(actor_name) <= 256)))),
+    CONSTRAINT slack_thread_list_media_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT slack_thread_list_media_check CHECK (((message_ts IS NOT NULL) OR (slack_file_id IS NOT NULL))),
+    CONSTRAINT slack_thread_list_media_images_check CHECK (((images IS NULL) OR (jsonb_typeof(images) = 'array'::text))),
+    CONSTRAINT slack_thread_list_media_message_ts_check CHECK (((message_ts IS NULL) OR ((char_length(message_ts) >= 1) AND (char_length(message_ts) <= 64)))),
+    CONSTRAINT slack_thread_list_media_slack_file_id_check CHECK (((slack_file_id IS NULL) OR ((char_length(slack_file_id) >= 1) AND (char_length(slack_file_id) <= 64))))
+);
+
+--
 -- Name: slack_thread_list_rows; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6382,6 +6408,13 @@ ALTER TABLE ONLY public.slack_thread_list_events
     ADD CONSTRAINT slack_thread_list_events_pkey PRIMARY KEY (install_id, resource_id, event_key);
 
 --
+-- Name: slack_thread_list_media slack_thread_list_media_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_media
+    ADD CONSTRAINT slack_thread_list_media_pkey PRIMARY KEY (id);
+
+--
 -- Name: slack_thread_list_rows slack_thread_list_rows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7584,6 +7617,30 @@ CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs
 --
 
 CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: slack_thread_list_media_file_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_thread_list_media_file_uniq ON public.slack_thread_list_media USING btree (install_id, resource_id, media_id, slack_file_id) WHERE (slack_file_id IS NOT NULL);
+
+--
+-- Name: slack_thread_list_media_lookup_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_thread_list_media_lookup_idx ON public.slack_thread_list_media USING btree (media_id, resource_id);
+
+--
+-- Name: slack_thread_list_media_message_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_thread_list_media_message_idx ON public.slack_thread_list_media USING btree (install_id, channel_id, message_ts) WHERE (message_ts IS NOT NULL);
+
+--
+-- Name: slack_thread_list_media_msg_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX slack_thread_list_media_msg_uniq ON public.slack_thread_list_media USING btree (install_id, resource_id, media_id, channel_id, message_ts) WHERE ((message_ts IS NOT NULL) AND (slack_file_id IS NULL));
 
 --
 -- Name: source_change_landings_updated_idx; Type: INDEX; Schema: public; Owner: -
@@ -10112,6 +10169,13 @@ ALTER TABLE ONLY public.signals_discovery_settings
 
 ALTER TABLE ONLY public.slack_thread_list_events
     ADD CONSTRAINT slack_thread_list_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_thread_list_media slack_thread_list_media_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_media
+    ADD CONSTRAINT slack_thread_list_media_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: slack_thread_list_rows slack_thread_list_rows_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
