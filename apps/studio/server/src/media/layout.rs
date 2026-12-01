@@ -28,7 +28,7 @@ mod render;
 
 pub(crate) use render::{Entry, ItemFile, Layout, Part, Shown, TextFile, metadata, plan};
 
-use super::{Access, Attachment, Rendition, State, TargetRef, access, read};
+use super::{Attachment, Rendition, State, TargetRef, access, read};
 use crate::{
     AppState, agent_access,
     error::{AppError, AppResult},
@@ -55,6 +55,93 @@ pub(crate) enum Scope {
     Project,
     /// Items attached to any of these targets (a thread and its change, for a delivery).
     Targets(Vec<TargetRef>),
+    /// One specific media item and all of its visible attachments.
+    Media(Uuid),
+}
+
+/// Resolves which of `targets` every viewer in `viewers` may read in `(org, project)`,
+/// batching thread, change and release checks instead of running N+1 per-target queries.
+async fn visible_targets(
+    state: &AppState,
+    viewers: &[Uuid],
+    org: Uuid,
+    project: Uuid,
+    targets: &BTreeMap<String, TargetRef>,
+) -> AppResult<BTreeSet<String>> {
+    let mut allowed = BTreeSet::new();
+    if targets.is_empty() || viewers.is_empty() {
+        return Ok(allowed);
+    }
+    let mut thread_ids = Vec::new();
+    let mut change_ids = Vec::new();
+    let mut release_keys = Vec::new();
+    for (key, target) in targets {
+        match target {
+            TargetRef::Thread(id) => thread_ids.push(*id),
+            TargetRef::Change(id) => change_ids.push(id.clone()),
+            TargetRef::Release(_) => release_keys.push(key.clone()),
+        }
+    }
+    if !thread_ids.is_empty() {
+        let mut candidates: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM resources WHERE id=ANY($1) AND kind='thread' AND org_id=$2 AND project_id=$3",
+        )
+        .bind(&thread_ids)
+        .bind(org)
+        .bind(project)
+        .fetch_all(&state.pool)
+        .await?;
+        for viewer in viewers {
+            if candidates.is_empty() {
+                break;
+            }
+            let mut next = Vec::with_capacity(candidates.len());
+            for chunk in candidates.chunks(500) {
+                let mut visible = state
+                    .authz
+                    .filter_visible(*viewer, org, chunk.to_vec(), "read")
+                    .await?;
+                next.append(&mut visible);
+            }
+            candidates = next;
+        }
+        for id in candidates {
+            allowed.insert(format!("thread:{id}"));
+        }
+    }
+    if !change_ids.is_empty() {
+        let mut remaining = change_ids;
+        for viewer in viewers {
+            if remaining.is_empty() {
+                break;
+            }
+            let visible =
+                crate::source::changes::readable_batch(state, *viewer, org, project, &remaining)
+                    .await?;
+            remaining.retain(|id| visible.contains(id));
+        }
+        for id in remaining {
+            allowed.insert(format!("change:{id}"));
+        }
+    }
+    if !release_keys.is_empty() {
+        let mut all_manage = true;
+        for viewer in viewers {
+            if !state
+                .authz
+                .permissions(*viewer, org, org, &["manage_org"])
+                .await?
+                .allows("manage_org")
+            {
+                all_manage = false;
+                break;
+            }
+        }
+        if all_manage {
+            allowed.extend(release_keys);
+        }
+    }
+    Ok(allowed)
 }
 
 /// The items every one of `viewers` can see in `project`, newest first, each with the
@@ -69,52 +156,66 @@ pub(crate) async fn entries(
     // A placement for some targets reads only the items attached to one of them, each
     // with all its attachments: checking access on every target in the project took a
     // delivery sandbox's boot several seconds even when its thread had no media.
-    let (kinds, ids): (Vec<String>, Vec<String>) = match scope {
-        Scope::Project => (Vec::new(), Vec::new()),
-        Scope::Targets(targets) => targets
-            .iter()
-            .map(|target| (target.kind().to_owned(), target.id()))
-            .unzip(),
+    let rows = match scope {
+        Scope::Media(media_id) => {
+            sqlx::query(
+                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND a.media_id=$3 ORDER BY a.attached_at,a.id",
+            )
+            .bind(org)
+            .bind(project)
+            .bind(media_id)
+            .fetch_all(&state.pool)
+            .await?
+        }
+        Scope::Project | Scope::Targets(_) => {
+            let (kinds, ids): (Vec<String>, Vec<String>) = match scope {
+                Scope::Targets(targets) => targets
+                    .iter()
+                    .map(|target| (target.kind().to_owned(), target.id()))
+                    .unzip(),
+                Scope::Project | Scope::Media(_) => (Vec::new(), Vec::new()),
+            };
+            sqlx::query(
+                "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND (NOT $3 OR a.media_id IN (SELECT t.media_id FROM media_attachments t JOIN unnest($4::text[],$5::text[]) AS s(kind,id) ON t.target_kind=s.kind AND t.target_id=s.id WHERE t.removed_at IS NULL)) ORDER BY a.attached_at,a.id",
+            )
+            .bind(org)
+            .bind(project)
+            .bind(matches!(scope, Scope::Targets(_)))
+            .bind(&kinds)
+            .bind(&ids)
+            .fetch_all(&state.pool)
+            .await?
+        }
     };
-    let rows = sqlx::query(
-        "SELECT a.id,a.media_id,a.target_kind,a.target_id,a.side,a.pair,a.source,a.head_sha,a.attached_by,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE m.org_id=$1 AND m.project_id=$2 AND m.state='ready' AND a.removed_at IS NULL AND (NOT $3 OR a.media_id IN (SELECT t.media_id FROM media_attachments t JOIN unnest($4::text[],$5::text[]) AS s(kind,id) ON t.target_kind=s.kind AND t.target_id=s.id WHERE t.removed_at IS NULL)) ORDER BY a.attached_at,a.id",
-    )
-    .bind(org)
-    .bind(project)
-    .bind(matches!(scope, Scope::Targets(_)))
-    .bind(&kinds)
-    .bind(&ids)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut allowed: BTreeMap<String, bool> = BTreeMap::new();
+    let mut parsed_targets: BTreeMap<String, TargetRef> = BTreeMap::new();
+    for row in &rows {
+        let kind: String = row.get("target_kind");
+        let id: String = row.get("target_id");
+        let target = format!("{kind}:{id}");
+        if !parsed_targets.contains_key(&target)
+            && let Ok(parsed) = TargetRef::parse(&target)
+        {
+            parsed_targets.insert(target, parsed);
+        }
+    }
+    let allowed = visible_targets(state, viewers, org, project, &parsed_targets).await?;
     let mut by_item: BTreeMap<Uuid, Vec<Attachment>> = BTreeMap::new();
     let mut in_scope: BTreeSet<Uuid> = BTreeSet::new();
     for row in &rows {
         let kind: String = row.get("target_kind");
         let id: String = row.get("target_id");
         let target = format!("{kind}:{id}");
-        let Ok(parsed) = TargetRef::parse(&target) else {
-            continue;
-        };
-        let visible = match allowed.get(&target) {
-            Some(visible) => *visible,
-            None => {
-                let mut visible = true;
-                for viewer in viewers {
-                    visible &=
-                        access::allows(state, *viewer, org, project, &parsed, Access::Read).await?;
-                }
-                allowed.insert(target.clone(), visible);
-                visible
-            }
-        };
-        if !visible {
+        if !allowed.contains(&target) {
             continue;
         }
+        let Some(parsed) = parsed_targets.get(&target) else {
+            continue;
+        };
         let media: Uuid = row.get("media_id");
         if match scope {
             Scope::Project => true,
-            Scope::Targets(targets) => targets.contains(&parsed),
+            Scope::Targets(targets) => targets.contains(parsed),
+            Scope::Media(id) => media == *id,
         } {
             in_scope.insert(media);
         }
@@ -177,51 +278,55 @@ async fn titles(
     }
     let mut out = BTreeMap::new();
     let threads: Vec<Uuid> = threads.into_iter().collect();
-    for (id, title) in sqlx::query_as::<_, (Uuid, Option<String>)>(
-        "SELECT r.id,COALESCE(w.title,r.data->>'title') FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=ANY($1) AND r.kind='thread'",
-    )
-    .bind(&threads)
-    .fetch_all(&state.pool)
-    .await?
-    {
-        if let Some(title) = title {
-            out.insert(format!("thread:{id}"), title);
+    if !threads.is_empty() {
+        for (id, title) in sqlx::query_as::<_, (Uuid, Option<String>)>(
+            "SELECT r.id,COALESCE(w.title,r.data->>'title') FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=ANY($1) AND r.kind='thread'",
+        )
+        .bind(&threads)
+        .fetch_all(&state.pool)
+        .await?
+        {
+            if let Some(title) = title {
+                out.insert(format!("thread:{id}"), title);
+            }
         }
     }
     let submissions: Vec<Uuid> = submissions.into_iter().collect();
-    type Row = (
-        Uuid,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-    let query = format!(
-        "SELECT s.id,COALESCE(w.title,r.data->>'title'),s.source_branch,{} FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
-        crate::source::change_title::PARTS
-    );
-    for (id, title, branch, subject, from, delivered) in sqlx::query_as::<_, Row>(&query)
-        .bind(&submissions)
-        .fetch_all(&state.pool)
-        .await?
-    {
-        let own = crate::source::change_title::own_title(
-            subject.as_deref(),
-            from.as_deref(),
-            delivered.as_deref(),
+    if !submissions.is_empty() {
+        type Row = (
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
         );
-        if let Some(own) = own {
-            out.insert(format!("change:submission:{id}"), own);
-            continue;
+        let query = format!(
+            "SELECT s.id,COALESCE(w.title,r.data->>'title'),s.source_branch,{} FROM source_submissions s JOIN resources r ON r.id=s.thread_id LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=ANY($1)",
+            crate::source::change_title::PARTS
+        );
+        for (id, title, branch, subject, from, delivered) in sqlx::query_as::<_, Row>(&query)
+            .bind(&submissions)
+            .fetch_all(&state.pool)
+            .await?
+        {
+            let own = crate::source::change_title::own_title(
+                subject.as_deref(),
+                from.as_deref(),
+                delivered.as_deref(),
+            );
+            if let Some(own) = own {
+                out.insert(format!("change:submission:{id}"), own);
+                continue;
+            }
+            let title = match (title, branch) {
+                (Some(title), Some(branch)) => format!("{title} ({branch})"),
+                (Some(title), None) => title,
+                (None, Some(branch)) => branch,
+                (None, None) => continue,
+            };
+            out.insert(format!("change:submission:{id}"), title);
         }
-        let title = match (title, branch) {
-            (Some(title), Some(branch)) => format!("{title} ({branch})"),
-            (Some(title), None) => title,
-            (None, Some(branch)) => branch,
-            (None, None) => continue,
-        };
-        out.insert(format!("change:submission:{id}"), title);
     }
     Ok(out)
 }
@@ -230,6 +335,9 @@ async fn uploader_names(
     state: &AppState,
     items: &[super::Item],
 ) -> AppResult<BTreeMap<Uuid, String>> {
+    if items.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let ids: Vec<Uuid> = items.iter().map(|item| item.uploader).collect();
     Ok(
         sqlx::query_as::<_, (Uuid, String)>("SELECT id,name FROM users WHERE id=ANY($1)")
@@ -431,7 +539,7 @@ pub(crate) async fn execute_native(
         } => part(state, &viewers, media_id, rendition, offset).await,
         Request::Item { media_id } => {
             visible(state, &viewers, media_id).await?;
-            let (entries, _) = entries(state, &viewers, org, project, &Scope::Project).await?;
+            let (entries, _) = entries(state, &viewers, org, project, &Scope::Media(media_id)).await?;
             let entry = entries
                 .iter()
                 .find(|entry| entry.item.id == media_id)

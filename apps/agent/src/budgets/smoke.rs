@@ -88,6 +88,10 @@ impl Drop for Env {
         }
     }
 }
+/// Serializes all tests that mutate process-wide Studio env vars through `StudioEnvironment`.
+static STUDIO_ENV_LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> =
+    std::sync::OnceLock::new();
+
 /// The signing and service identity an agent test calls the Studio at `origin` with, restored
 /// when dropped. The signing keys are derived from the service identity, so it is set first.
 pub(crate) struct StudioEnvironment {
@@ -96,9 +100,16 @@ pub(crate) struct StudioEnvironment {
     _signing: Env,
     _service: Env,
     _identity: crate::openshell::identity_fixture::IdentityFixture,
+    /// Held last so Drop restores `_signing` and `_service` env vars before releasing the lock.
+    _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 impl StudioEnvironment {
     pub(crate) async fn start(origin: &str) -> Self {
+        let lock = STUDIO_ENV_LOCK
+            .get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+            .lock_owned()
+            .await;
         let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
         let service = Env::set(&[(
             "SYSTEM_SERVICE_IDENTITY_FILE",
@@ -121,6 +132,7 @@ impl StudioEnvironment {
             _signing: Env::set(&environment),
             _service: service,
             _identity: identity,
+            _lock: lock,
         }
     }
 }
