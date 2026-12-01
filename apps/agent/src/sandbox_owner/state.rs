@@ -163,6 +163,18 @@ pub struct Promotion {
     /// (`Placement::docker_trigger`). Studio shows it with the move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// The target that waits for a node and since when, in Unix seconds
+    /// (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_wait: Option<CapacityWait>,
+}
+
+/// A move target that waits for a node, by identity, and since when in Unix seconds.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CapacityWait {
+    pub target_id: String,
+    pub since: u64,
 }
 
 impl Promotion {
