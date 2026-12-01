@@ -1735,6 +1735,30 @@
       "falsifier": "A UI change is raised with no evidence and nothing reminds the agent, the reminder repeats in the same session, the evidence is uploaded twice, or the change review does not show it"
     },
     {
+      "id": "a-change-without-evidence-is-flagged",
+      "label": "No evidence",
+      "title": "A change raised without the evidence its files need is flagged to the raiser and to reviewers; a screen change with nothing attached or explained is refused",
+      "who": "Priya",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "Releases",
+            "by": "change review",
+            "title": "Add a badge route",
+            "elements": [
+              "No evidence. This change crosses a runtime boundary (…), so it needs real observed output from a live check; it has none.",
+              "View evidence",
+              "Approve and merge"
+            ]
+          }
+        }
+      ],
+      "given": "Priya's branch changes what people see or crosses a runtime boundary, and she raises it",
+      "when": "her agent raises it with no media, with a 'Not checked here:' reason, or with a before and after in the raise",
+      "then": "a screen change with nothing attached and no reason is refused with how to add a before and after; any other gap is raised with evidenceCheck saying what is missing and how to add it, and the review shows \"No evidence\" above Approve and merge; a stated reason reads \"Evidence blocked\" with the reason; a before and after reads \"Evidence attached\"; read changes gives the same check",
+      "falsifier": "A screen change with nothing attached or explained is raised, or a change short of evidence reads like any other to its reviewer"
+    },
+    {
       "id": "share-an-html-page",
       "label": "Share a chart",
       "title": "The coding agent shares a chart, with its picture, on the idea's thread",
@@ -2989,6 +3013,37 @@
         "ranBy": "The seeded founder account standing in for the person, through a scripted MCP client (the repository's live-eval harness), curl and a headless Chrome on a local cargo dev stack (slot 6, no sandboxes)",
         "setup": "The thread was seeded in the slot's database, not opened by Chief (Discovery needs a sandbox).",
         "departs": "The post was rendered from live data, not sent to a Slack workspace: no workspace is connected to the local stack."
+      },
+      {
+        "step": "a-change-without-evidence-is-flagged",
+        "title": "Five raises over MCP: refused, warned, read, blocked with a reason, attached; the review shows No evidence",
+        "who": "Priya",
+        "given": "A local stack, an Our Git repository with two pushed branches (one adds a .tsx screen file, one a route handler) and a thread",
+        "when": "the harness raises the screen branch with no media, the route branch with no media, reads the route change, raises the screen branch with a 'Not checked here:' line, then with a before and after passed as &media=",
+        "then": "409 conflict \"This change touches what people see (web/src/Badge.tsx) and has no evidence, so it was not raised.\" with the recovery; pending with evidenceCheck missing, label No evidence; read changes gave the same; Evidence blocked with the reason; Evidence attached, 2 of 2. Releases showed the No evidence notice above Approve and merge in light, dark and phone width. Screens: thread media 49d0b38b-c9e5-8df7-9e88-c7f1e30afa68 (after), 167284ae-20e7-891b-b209-e4a458006415 (before), 888be59e-8db7-8229-a406-47eb2cc9122f (table)",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP",
+              "by": "live-eval harness",
+              "title": "create threads/<threadId>/changes · read changes/<changeId>",
+              "elements": [
+                "conflict: no evidence, so it was not raised",
+                "evidenceCheck: { state: missing, label: No evidence, missing, howToAdd }",
+                "evidenceCheck: { state: blocked, reason }",
+                "evidenceCheck: { state: attached, attached: 2, required: 2 }"
+              ]
+            }
+          }
+        ],
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 7e4cf928"
+        },
+        "ranBy": "The seeded founder account standing in for the person, through a scripted MCP client (the repository's live-eval harness) and agent-browser on a local cargo dev stack (slot 6, no sandboxes)",
+        "setup": "The thread was seeded in the slot's database; the Our Git repository was marked active, selected and pointed at Studio's local Git route (enrollment needs sandbox access). The before shot is the same review with evidenceCheck removed from the response, which is how main renders it.",
+        "departs": null
       }
     ]
   }

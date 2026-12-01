@@ -1302,6 +1302,7 @@ pub(crate) async fn submit_as_member(
 /// A member's raise of a branch they pushed to Our Git as a change on `thread`, from their
 /// agent host, on their own policy, at its exact head (`raise.rs`). `operation` names the
 /// raise. The receipt also names the branch the change came from.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn raise_as_member(
     state: &AppState,
     grant: &Grant,
