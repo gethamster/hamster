@@ -10,10 +10,11 @@ ontology is the whole contract: every path that exists, what each verb does on i
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
 are its own.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
-problem with `create feedback/hamster?about=tool` (see `feedback`).
+problem with `create feedback/hamster?kind=<kind>&about=tool`. Use `&tool=<tool and path>` when you know it.
 A refusal whose `recovery` you can follow, or `not_configured`, is not such a problem. Use `create feedback` when the
-person asks to share feedback with this project, and `create feedback/hamster` for their
-words about {productName} itself.
+person asks to share feedback with this project, and `create feedback/hamster?kind=<kind>&about=product`
+for their words about {productName} itself. For the two `feedback/hamster` reports, use `broken`, `confusing`,
+`missing` or `idea` for `kind` and put the report text in the body (see `feedback`).
 
 - `create` makes something new; each tool's description lists what.
 - `read` reads one thing or lists a collection; `search` finds by words or by a request. Neither changes anything.
