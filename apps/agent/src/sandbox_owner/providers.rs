@@ -212,9 +212,10 @@ impl Owner {
         Ok(false)
     }
 
-    /// Drop managed providers a stopped thread no longer wants, including a
-    /// sandbox retained from the previous runtime. A stopped supervisor is not
-    /// running, so this only detaches.
+    /// Drop managed providers a stopped thread or team workspace no longer wants,
+    /// including a sandbox retained from the previous runtime. A stopped supervisor
+    /// is not running, so this only detaches. A provider still attached to a stopped
+    /// sandbox blocks its deletion, so a revoke in Studio would never finish.
     pub(super) async fn release_stopped_providers(
         &mut self,
         work: &Value,
@@ -240,7 +241,8 @@ impl Owner {
         let Some(authority) = record.authority.clone() else {
             return Ok(());
         };
-        let keep = self.environment_providers(work, false, &authority);
+        let workspace = work["kind"] == "workspace";
+        let keep = self.environment_providers(work, workspace, &authority);
         if let Some(id) = record.sandbox_id.clone() {
             self.placement
                 .release_absent_providers(
@@ -376,7 +378,7 @@ impl Refresh {
     }
 }
 
-async fn release_replaced(
+pub(super) async fn release_replaced(
     placement: &dyn Placement,
     record: &Record,
     keep: &[String],
