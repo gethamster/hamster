@@ -70,6 +70,11 @@ pub struct Record {
     /// workspace image revision, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_behind_since: Option<u64>,
+    /// An image update of this workspace whose copy kept failing was given up: the
+    /// workspace keeps serving on its current image while this hold lasts
+    /// (`Owner::give_up_image_update`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_update_held: Option<ImageHold>,
     /// Digest of the delivered agent the current generation booted with; none for an
     /// image that carries its own agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +181,15 @@ impl Promotion {
             ..source.clone()
         }
     }
+}
+
+/// The installed workspace image revision an update failed to reach, and when the
+/// owner gave it up, in Unix seconds.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageHold {
+    pub revision: String,
+    pub since: u64,
 }
 
 /// Original create inputs for one uncommitted physical target, without credentials.

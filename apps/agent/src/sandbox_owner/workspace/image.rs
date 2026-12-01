@@ -31,9 +31,17 @@
 //! - a workspace that starts a generation for another reason (it was lost) is replaced
 //!   at that start; a stopped workspace wakes in place and is replaced when next quiet.
 //!
+//! - an update whose copy fails into `MOVE_COPY_FAILURES` sandboxes is given up: the
+//!   planned target is deleted and the current sandbox restarts on its own image
+//!   (Foundry, 1 Dec 2026: Chief's workspace parked for an hour on a copy over the
+//!   helper's limits). The update is retried after [`HOLD`], or at once for another
+//!   installed revision.
+//!
 //! A record from an owner that tracked image digests, or none, is taken to be at the
 //! installed revision: the first owner with this rule replaces nothing.
-use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent};
+use crate::sandbox_owner::delivery::docker_move::MOVE_COPY_FAILURES;
+use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent, cleanup, state};
+use anyhow::Result;
 use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -58,6 +66,10 @@ const PINNED: [&str; 2] = [
 const QUIET: Duration = super::AGENT_UPGRADE_QUIET;
 /// The longest a serving workspace stays behind when it is never quiet.
 const LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a workspace keeps its image after an update of it was given up. The
+/// harness state the copy failed on shrinks with idle retention, so a later copy can
+/// pass; each attempt ends the workspace only when it is quiet.
+const HOLD: Duration = LIMIT;
 /// How long an ended workspace may take to record its replacement before the owner
 /// stops holding the others back for it.
 const BEGIN: Duration = Duration::from_secs(300);
@@ -71,6 +83,13 @@ pub fn installed(agent: Option<&SandboxAgent>) -> String {
 /// A record written before revisions were declared: an image digest, or nothing.
 fn undeclared(revision: Option<&str>) -> bool {
     revision.is_none_or(|revision| revision.starts_with("sha256:"))
+}
+
+/// Whether a given-up update to `installed` still holds the workspace on its image.
+fn held(hold: Option<&state::ImageHold>, installed: &str, now: u64) -> bool {
+    hold.is_some_and(|hold| {
+        hold.revision == installed && now.saturating_sub(hold.since) < HOLD.as_secs()
+    })
 }
 
 /// Whether a workspace that is behind is replaced now.
@@ -100,7 +119,8 @@ impl Owner {
         }
         let recorded = record.workspace_image_revision.clone();
         if !undeclared(recorded.as_deref()) {
-            return recorded.as_ref() != Some(&installed);
+            return recorded.as_ref() != Some(&installed)
+                && !held(record.image_update_held.as_ref(), &installed, now());
         }
         let adopted = self.store.update(key, |record| Record {
             workspace_image_revision: Some(installed.clone()),
@@ -184,6 +204,79 @@ impl Owner {
         true
     }
 
+    /// Why a workspace's image update must stop copying, if it must: copies into
+    /// `MOVE_COPY_FAILURES` targets failed (a workspace over the copy tool's limits
+    /// fails every time), or the next target would have no valid name.
+    pub(in crate::sandbox_owner) fn image_update_exhausted(
+        &self,
+        record: &Record,
+    ) -> Option<String> {
+        let intent = record.promotion.as_ref()?;
+        intent.workspace_image_revision.as_ref()?;
+        if intent.refused_targets.len() >= MOVE_COPY_FAILURES {
+            return Some(format!(
+                "the workspace copy failed into {} sandboxes",
+                intent.refused_targets.len()
+            ));
+        }
+        if intent.target_id.is_some()
+            && cleanup::next_name(&intent.target_name, intent.generation).is_err()
+        {
+            return Some("the image update ran out of sandbox names".into());
+        }
+        None
+    }
+
+    /// Ends an image update without its copy: deletes the planned target, if one was
+    /// placed, and holds the workspace on its current image (see [`HOLD`]). Recovery
+    /// then restarts the current sandbox in place, so the workspace keeps serving on
+    /// its old image instead of parking.
+    pub(in crate::sandbox_owner) async fn give_up_image_update(
+        &mut self,
+        key: &str,
+        record: &Record,
+        cause: &str,
+    ) -> Result<()> {
+        self.discard_move_target(key, record).await?;
+        let revision = record
+            .promotion
+            .as_ref()
+            .and_then(|intent| intent.workspace_image_revision.clone())
+            .or_else(|| self.config.workspace_image_revision.clone())
+            .unwrap_or_default();
+        let since = now();
+        self.store.update(key, |record| Record {
+            promotion: None,
+            image_behind_since: None,
+            image_update_held: Some(state::ImageHold {
+                revision: revision.clone(),
+                since,
+            }),
+            ..record
+        })?;
+        if self
+            .image_replacement
+            .as_ref()
+            .is_some_and(|(replacing, _)| replacing == key)
+        {
+            self.image_replacement = None;
+        }
+        let cause = cause.chars().take(200).collect::<String>();
+        tracing::error!(
+            subject = key,
+            from = record.workspace_image_revision.as_deref().unwrap_or("none"),
+            to = revision,
+            cause,
+            retry_after_seconds = HOLD.as_secs(),
+            "workspace image update given up; the workspace restarts on its current image"
+        );
+        self.store
+            .record(json!({"event": "workspace_image_update_given_up",
+            "subject": key, "from": record.workspace_image_revision, "to": revision,
+            "cause": cause, "retryAfterSeconds": HOLD.as_secs()}));
+        Ok(())
+    }
+
     /// Whether another workspace is being replaced for its image: its copy is
     /// recorded, or the owner ended it within [`BEGIN`] and its copy is not recorded yet.
     fn replacing_another(&self, key: &str) -> bool {
@@ -230,6 +323,22 @@ mod tests {
         assert!(undeclared(None));
         assert!(undeclared(Some(&format!("sha256:{}", "a".repeat(64)))));
         assert!(!undeclared(Some(&installed(None))));
+    }
+
+    #[test]
+    fn a_given_up_update_holds_only_its_own_revision_until_the_hold_ends() {
+        let hold = state::ImageHold {
+            revision: "image-2".into(),
+            since: 1_000,
+        };
+        assert!(!held(None, "image-2", 1_000));
+        assert!(held(Some(&hold), "image-2", 1_000));
+        assert!(held(Some(&hold), "image-2", 1_000 + HOLD.as_secs() - 1));
+        assert!(!held(Some(&hold), "image-2", 1_000 + HOLD.as_secs()));
+        assert!(
+            !held(Some(&hold), "image-3", 1_000),
+            "a new revision tries at once"
+        );
     }
 
     #[test]
