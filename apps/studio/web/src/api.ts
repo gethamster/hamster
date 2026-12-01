@@ -14,6 +14,11 @@ export type ThreadCommand = (action: string, payload?: Record<string, unknown>) 
 let session: Session | null = null;
 export function setApiSession(value: Session | null) { session = value; }
 export function apiSession() { return session; }
+/** Whether the session can open a project's Source settings: an organization manager, or a member who manages the project's repositories. Settings shows the page by this rule. */
+export function canOpenProjectSource(session: Session | null, projectId: string) {
+  const project = session?.projects.find(item => item.id === projectId);
+  return !!project && (!!project.canManageSource || !!session?.organizations.find(org => org.id === project.orgId)?.canManageOrganization);
+}
 export class ApiError extends Error {
   /** `stored`: a thread message command failed after the message was stored in the thread. */
   constructor(message: string, public status: number, public code?: string, public stored = false) { super(message); }

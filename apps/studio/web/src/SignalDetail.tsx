@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, MessagesSquare, SearchCheck } from "lucide-react";
-import { post } from "./api";
+import { apiSession, canOpenProjectSource, post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
@@ -102,7 +102,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       {item.trace_id && <Button className="self-start" size="sm" variant="outline" onClick={() => onInference(signalKey(item), item)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
     </> : <>
       {summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>}
-      {incident && <IncidentMilestones item={item} status={status} work={work} />}
+      {incident && <IncidentMilestones item={item} status={status} work={work} project={project} />}
       {item.evidence && ("product" in item.evidence
         ? <ProductIncident evidence={item.evidence} onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
         : <IncidentMetric evidence={item.evidence} project={project} />)}
@@ -156,7 +156,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   </section>;
 }
 
-function IncidentMilestones({ item, status, work }: { item: SignalRecord; status?: string; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
+function IncidentMilestones({ item, status, work, project }: { item: SignalRecord; status?: string; work: ReturnType<typeof useSignalRead<IncidentWork>>; project: string }) {
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
   const route = item.kind === "service.http_5xx" && item.evidence && "product" in item.evidence && item.evidence.product.route?.trim();
@@ -165,6 +165,13 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
       <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <time dateTime={item.opened_at}>{formatHistoryDate(item.opened_at)}</time>}><strong className="font-medium">Opened</strong></TimelineRow>
       {data && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong></TimelineRow>}
+      {data?.no_start_reason && <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />}>
+        <strong className="font-medium">Work did not start</strong>
+        <p className="m-0">{data.no_start_reason === "no_repository"
+          ? <>No repository was selected in {canOpenProjectSource(apiSession(), project)
+            ? <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(project)}/source`}>Source</a> : "Source"}.</>
+          : noStartNextStep(data.no_start_reason)}</p>
+      </TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
         <strong className="font-medium">Recorded merge</strong>
         {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}
@@ -199,6 +206,17 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
       <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
     </div>}
   </section>;
+}
+
+function noStartNextStep(reason: Exclude<IncidentWork["no_start_reason"], "no_repository" | null | undefined>) {
+  switch (reason) {
+    case "capacity":
+      return "Start work keeps at most 3 incidents’ work open at once. Work can be started from this incident’s thread.";
+    case "permission":
+      return "The member who turned on Start work lacks the edit or approve permission it needs. A project admin can grant it.";
+    case "timed_out":
+      return "Work kept failing to start, so Start work stopped trying. It can be started from this incident’s thread.";
+  }
 }
 
 function analysisLabel(outcome: IncidentWork["analysis_outcome"]) {
