@@ -1,3 +1,4 @@
+import type { LessonMeasure } from "./lesson-measure.mjs";
 import type { PendingChanges } from "./knowledge.mjs";
 import type { Standing } from "./knowledge.mjs";
 
@@ -51,6 +52,8 @@ export type DocumentView = {
   threads?: DocumentThread[];
   /** The thread this document belongs to, when attached to one the viewer can read. */
   thread?: { id: string; title: string } | null;
+  /** A lesson's counts: threads served, opened and cited, how that work ended, and why it is worth a look. */
+  measure?: LessonMeasure;
 };
 export type DocumentThread = { threadId: string; title: string; studioUrl?: string; role: "proposed" | "revised" | "brought" };
 export type SharedWith = { memberId: string; name: string | null; review: boolean; at: string };

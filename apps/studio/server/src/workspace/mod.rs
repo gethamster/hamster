@@ -5,7 +5,7 @@ mod attachments_smoke;
 pub(crate) mod commands;
 pub(crate) mod join;
 #[cfg(test)]
-mod join_smoke;
+pub(crate) mod join_smoke;
 pub(crate) mod lifecycle;
 #[cfg(test)]
 mod lifecycle_smoke;
