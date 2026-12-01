@@ -1,4 +1,5 @@
 import { request } from './api';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 export type GitHubNextStep = { action: string; codeExpiresAt?: string };
 export type GitHubWaitingAuthorization = { organizationId: string; githubNextStep: GitHubNextStep; githubNextStepAdvice: string };
@@ -100,4 +101,4 @@ export const gitHubAppErrorMessage = (code: string) => ({
   expired: 'That app setup expired. To start again, select Create your own app.',
   refused: 'GitHub did not accept the new app. The app in use did not change. To start again, select Create your own app.',
   connected: 'GitHub was connected while you created the app, so the app in use did not change. Disconnect GitHub for everyone, then select Create your own app again.',
-}[code] ?? 'Studio could not confirm the app setup. Reload this page to see which app is in use.');
+}[code] ?? `${PRODUCT_NAME} could not confirm the app setup. Reload this page to see which app is in use.`);
