@@ -679,6 +679,7 @@ async fn record_incident(
                 &format!("signals-incident:{}", job.id),
                 &job.title,
                 &work_scope(job, incident.as_ref().and_then(|read| read.as_ref().ok())),
+                job.incident_id,
             )
             .await
             .map(Ok),
