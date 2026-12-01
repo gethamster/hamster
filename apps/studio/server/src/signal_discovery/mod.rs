@@ -962,18 +962,36 @@ mod no_start_reason_tests {
 
     #[test]
     fn a_reader_who_is_not_the_recipient_or_an_admin_never_sees_permission() {
-        assert_eq!(reader_no_start_reason(Some("permission"), false, false), Some("blocked"));
-        assert_eq!(reader_no_start_reason(Some("permission"), false, true), Some("permission"));
-        assert_eq!(reader_no_start_reason(Some("permission"), true, false), Some("permission"));
+        assert_eq!(
+            reader_no_start_reason(Some("permission"), false, false),
+            Some("blocked")
+        );
+        assert_eq!(
+            reader_no_start_reason(Some("permission"), false, true),
+            Some("permission")
+        );
+        assert_eq!(
+            reader_no_start_reason(Some("permission"), true, false),
+            Some("permission")
+        );
     }
 
     #[test]
     fn other_reasons_reach_only_the_recipient() {
         for reason in ["capacity", "timed_out"] {
-            assert_eq!(reader_no_start_reason(Some(reason), false, true), Some("blocked"));
-            assert_eq!(reader_no_start_reason(Some(reason), true, false), Some(reason));
+            assert_eq!(
+                reader_no_start_reason(Some(reason), false, true),
+                Some("blocked")
+            );
+            assert_eq!(
+                reader_no_start_reason(Some(reason), true, false),
+                Some(reason)
+            );
         }
-        assert_eq!(reader_no_start_reason(Some("no_repository"), false, false), Some("no_repository"));
+        assert_eq!(
+            reader_no_start_reason(Some("no_repository"), false, false),
+            Some("no_repository")
+        );
         assert_eq!(reader_no_start_reason(None, true, true), None);
     }
 }
