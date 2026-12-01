@@ -33,8 +33,9 @@ export function SignalMore({ hasMore, loadingMore, moreError, next }: {
   </div>;
 }
 
-export function SignalRowTitle({ title, detail, selected, onOpen, mobile }: {
+export function SignalRowTitle({ title, displayTitle = title, detail, selected, onOpen, mobile }: {
   title: string;
+  displayTitle?: string;
   detail?: string;
   selected: boolean;
   onOpen: () => void;
@@ -42,6 +43,10 @@ export function SignalRowTitle({ title, detail, selected, onOpen, mobile }: {
 }) {
   return <TableTitle className="signal-row-title h-auto whitespace-normal" onClick={onOpen} title={title}
     aria-label={`Open ${title}`} aria-current={selected ? "true" : undefined}>
-    <span><strong><TableTitleText className="wrap-anywhere">{title}</TableTitleText></strong>{detail && <span>{detail}</span>}{mobile && <span className="signal-mobile-time">{mobile}</span>}</span>
+    <span>
+      <strong><TableTitleText className="wrap-anywhere">{displayTitle}</TableTitleText></strong>
+      {detail && <span>{detail}</span>}
+      {mobile && <span className="signal-mobile-time">{mobile}</span>}
+    </span>
   </TableTitle>;
 }
