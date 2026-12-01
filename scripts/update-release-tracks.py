@@ -208,7 +208,8 @@ def verify_targets(manifest, event, contracts, releases, key, directory, *, meta
             raise ValueError('target metadata exceeds verification limit')
         verify_target(path.read_bytes(), manifest, target, contracts, releases, key)
         if (metadata_store is not None
-                and artifact['uri'].startswith('https://github.com/gethamster/oss-system/releases/download/')
+                and artifact['uri'].startswith(('https://github.com/gethamster/oss-system/releases/download/',
+                                                'https://github.com/gethamster/hamster/releases/download/'))
                 and artifact['uri'].endswith('.json')):
             metadata_store.immutable(path, 'gs://' + bucket + '/releases/metadata/' + artifact['sha256'] + '.json')
 

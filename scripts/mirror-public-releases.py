@@ -20,10 +20,12 @@ import publication_config
 
 
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
-RELEASE_ASSET_REPOSITORY = "gethamster/oss-system"
-RETIRED_RELEASE_REPOSITORY = "gethamster/system"
-# The CLI accepts assets of both repositories (`github_asset` in host_update/model.rs).
-APPROVED_RELEASE_REPOSITORIES = {RELEASE_ASSET_REPOSITORY, RETIRED_RELEASE_REPOSITORY}
+RELEASE_ASSET_REPOSITORY = "gethamster/hamster"
+# Earlier names of the release repository. GitHub redirects them, and signed
+# catalogs still name them.
+RETIRED_RELEASE_REPOSITORIES = ("gethamster/oss-system", "gethamster/system")
+# The CLI accepts assets of all these repositories (`github_asset` in host_update/model.rs).
+APPROVED_RELEASE_REPOSITORIES = {RELEASE_ASSET_REPOSITORY, *RETIRED_RELEASE_REPOSITORIES}
 # Targets the portable Mac CLI installs from a signed update manifest.
 PORTABLE_TARGET = re.compile(r"(local|standalone)-darwin-arm64\Z")
 SHORT_CACHE = "public, max-age=60"
@@ -257,9 +259,10 @@ def credentials():
 
 def release_asset_url(uri):
     """Fetch retired repository URLs from the repository that now holds the assets."""
-    prefix = f"https://github.com/{RETIRED_RELEASE_REPOSITORY}/"
-    if uri.startswith(prefix):
-        return f"https://github.com/{RELEASE_ASSET_REPOSITORY}/" + uri[len(prefix):]
+    for retired in RETIRED_RELEASE_REPOSITORIES:
+        prefix = f"https://github.com/{retired}/"
+        if uri.startswith(prefix):
+            return f"https://github.com/{RELEASE_ASSET_REPOSITORY}/" + uri[len(prefix):]
     return uri
 
 
