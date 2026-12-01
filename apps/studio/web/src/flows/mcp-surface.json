@@ -11442,6 +11442,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D110": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A local session reads its thread's guidance; decisions bind only through topics the thread names itself, not through notes its words happened to match.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-thread-follows-only-its-own-topics"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D56": {
         "moves": [
           {

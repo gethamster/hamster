@@ -134,7 +134,12 @@ pub(crate) async fn served_quietly(
 /// The delivery sandbox used files of its knowledge copy: each lesson the thread was served
 /// counts as opened when the session opened its file (`paths`, relative to the copy) or ran a
 /// command that names it (`commands`, such as `cat /sandbox/knowledge/<path>`).
-pub(crate) async fn opened_in_copy(state: &AppState, thread: Uuid, paths: &[&str], commands: &[&str]) {
+pub(crate) async fn opened_in_copy(
+    state: &AppState,
+    thread: Uuid,
+    paths: &[&str],
+    commands: &[&str],
+) {
     if paths.is_empty() && commands.is_empty() {
         return;
     }

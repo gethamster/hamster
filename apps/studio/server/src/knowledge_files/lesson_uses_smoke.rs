@@ -98,7 +98,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // Thread 0's sandbox opens the hosts lesson in its copy (and an index and a decision, which
     // are not lessons served to it); thread 1 fetches it on demand; thread 2's session reads it
     // with a shell command, after listing the lessons folder, which opens none.
-    lesson_uses::opened_in_copy(&state, threads[0], &[HOSTS, "INDEX.md", "decisions/a.md"], &[]).await;
+    lesson_uses::opened_in_copy(
+        &state,
+        threads[0],
+        &[HOSTS, "INDEX.md", "decisions/a.md"],
+        &[],
+    )
+    .await;
     let read_by_command = format!("/bin/bash -lc 'cat /sandbox/knowledge/{HOSTS}'");
     lesson_uses::opened_in_copy(
         &state,
@@ -260,7 +266,10 @@ async fn before_measurement(
         .bind(thread).bind(org).bind(project).bind(Uuid::new_v4()).bind(max).bind(&binding)
         .execute(&mut *tx).await?;
     for (kind, target) in [
-        ("searched", "/bin/bash -lc 'cat /sandbox/knowledge/lessons/old-delivery.md'"),
+        (
+            "searched",
+            "/bin/bash -lc 'cat /sandbox/knowledge/lessons/old-delivery.md'",
+        ),
         ("opened", "INDEX.md"),
     ] {
         sqlx::query("INSERT INTO thread_knowledge_fetches(thread_id,generation,kind,target) VALUES($1,1,$2,$3)")
