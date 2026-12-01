@@ -1,0 +1,37 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice } from './first-model.mjs'
+
+const connection = (overrides = {}) => ({ id: 'c1', state: 'active', selected: true, usable: true, scope: 'instance', ...overrides })
+const settings = (overrides = {}) => ({ canManageInstance: true, connections: [], defaults: [], ...overrides })
+
+test('an administrator without a usable model is asked to choose one', () => {
+  assert.equal(needsModelChoice(settings()), true)
+  assert.equal(needsModelChoice(settings({ connections: [connection({ usable: false })] })), true)
+  assert.equal(needsModelChoice(settings({ connections: [connection({ capability: 'build' })] })), true)
+  assert.equal(needsModelChoice(settings({ connections: [connection()] })), false)
+})
+
+test('members and missing settings are never asked', () => {
+  assert.equal(needsModelChoice(settings({ canManageInstance: false })), false)
+  assert.equal(needsModelChoice(undefined), false)
+})
+
+test('Chief has a model once the instance names one on a usable connection', () => {
+  assert.equal(chiefModelChosen(settings({ connections: [connection()] })), false)
+  assert.equal(chiefModelChosen(settings({ connections: [connection()], defaults: [{ scope: 'instance', role: 'system', connectionId: 'c1', modelId: 'm' }] })), true)
+  assert.equal(chiefModelChosen(settings({ connections: [connection({ usable: false })], defaults: [{ scope: 'instance', role: 'discovery', connectionId: 'c1', modelId: 'm' }] })), false)
+  assert.equal(chiefModelChosen(settings({ connections: [connection()], defaults: [{ scope: 'personal', role: 'system', connectionId: 'c1', modelId: 'm' }] })), false)
+})
+
+test('skipping is remembered per member and survives missing storage', () => {
+  const values = new Map()
+  const scope = { localStorage: { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) } }
+  assert.equal(skippedModelChoice('u1', scope), false)
+  skipModelChoice('u1', scope)
+  assert.equal(skippedModelChoice('u1', scope), true)
+  assert.equal(skippedModelChoice('u2', scope), false)
+  const broken = { get localStorage() { throw new Error('blocked') } }
+  skipModelChoice('u1', broken)
+  assert.equal(skippedModelChoice('u1', broken), false)
+})

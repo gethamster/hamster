@@ -1,7 +1,7 @@
 # Hamster OSS
 
 [![Licence: Apache-2.0 with Commons Clause](https://img.shields.io/badge/licence-Apache--2.0%20%2B%20Commons%20Clause-blue)](LICENSE)
-[![Platforms: macOS arm64 · Linux x86_64 · Linux arm64](https://img.shields.io/badge/platforms-macOS%20arm64%20%C2%B7%20Linux%20x86__64%20%C2%B7%20Linux%20arm64-lightgrey)](#quickstart)
+[![Platforms: macOS arm64 · Linux x86_64](https://img.shields.io/badge/platforms-macOS%20arm64%20%C2%B7%20Linux%20x86__64-lightgrey)](#quickstart)
 
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
@@ -76,21 +76,47 @@ turn on:
 
 ## Quickstart
 
-You need macOS on Apple Silicon, or Linux on x86_64 or arm64, with Docker running
-and about 1 GB of free disk space.
+### What you need
+
+- **macOS on Apple silicon**, or **Linux on x86_64** with kernel 6.2 or later and
+  Landlock enabled (Ubuntu 24.04, Debian 13, Fedora 39 or later). The sandboxes
+  need Landlock, so the installer stops on an older kernel, in WSL and in most
+  container-based virtual machines. Linux on arm64 is not built yet.
+- **Docker.** On a Mac, Docker Desktop or OrbStack, running. On Linux, Docker
+  Engine, with your user in the `docker` group:
+  ```sh
+  sudo usermod -aG docker "$USER"   # then sign out and in again
+  ```
+- **curl, openssl, python3 and tar.** On Ubuntu or Debian:
+  `sudo apt-get install -y curl openssl python3 tar ca-certificates`.
+- **Space and memory:** about 3.2 GB to download, 25 GB of free disk (System
+  itself and its sandbox images in Docker) and 16 GB of memory.
+
+Run the installer as your normal user, not as root or with `sudo`: it refuses
+root, because its database does.
+
+### Install
 
 ```sh
 curl -fsSL https://dl.tryhamster.dev/install.sh | sh
 ```
 
 The script downloads the signed `system` command-line tool and checks its
-signature, checks that Docker is running, then installs and starts Hamster OSS and
-opens Studio in your browser. Then:
+signature, checks that Docker is usable, then installs and starts Hamster OSS,
+with Chief's and the delivery sandboxes on your Docker. On a Mac it opens Studio
+in your browser; on Linux it prints Studio's address. Then:
 
 1. Create the first account. It becomes the administrator of your installation.
-2. Connect a model in **Settings → Providers**: a Claude, Codex or Cursor
-   subscription, or an API key.
-3. Connect a repository, and ask Chief for a change.
+2. Choose Chief's model. Studio asks once: an OpenRouter key, an Anthropic or
+   OpenAI key, a Claude or ChatGPT subscription, or a local model through an
+   OpenAI-compatible endpoint. It checks a key with its provider before saving
+   it. You can skip this step and add a model later in **Settings → Providers**,
+   then choose Chief's model in **Settings → Models**.
+3. Ask Chief something, then connect a repository and ask Chief for a change.
+
+On a server without a browser, forward Studio's port from your own computer
+first, for example `ssh -L 17410:127.0.0.1:17410 you@server`, then open
+`http://127.0.0.1:17410`.
 
 Useful options: `--track <name>` selects a release track, `--prefix <dir>`
 changes where the tool is installed (default `~/.local`),

@@ -1343,8 +1343,7 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     let direct = kind == "message" && e["channel_type"] == "im";
     let mention = kind == "app_mention" || (direct && mentions_bot);
     let thread_ts = e["thread_ts"].as_str();
-    let threaded_reply =
-        kind == "message" && !direct && thread_ts.is_some() && !mentions_bot;
+    let threaded_reply = kind == "message" && !direct && thread_ts.is_some() && !mentions_bot;
     if !(direct || mention || threaded_reply) {
         return None;
     }
@@ -1534,9 +1533,18 @@ mod tests {
         let dm = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.1","text":"hi"})).unwrap();
         assert!(dm.direct && !dm.mention && dm.thread == "1.1" && !dm.in_thread && dm.text == "hi");
         let dm_mention = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.2","thread_ts":"1.1","text":"<@UBOT> check this"})).unwrap();
-        assert!(dm_mention.direct && dm_mention.mention && dm_mention.in_thread && dm_mention.text == "check this");
+        assert!(
+            dm_mention.direct
+                && dm_mention.mention
+                && dm_mention.in_thread
+                && dm_mention.text == "check this"
+        );
         let dm_labeled_mention = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.3","thread_ts":"1.1","text":"<@UBOT|hamster> check this too"})).unwrap();
-        assert!(dm_labeled_mention.direct && dm_labeled_mention.mention && dm_labeled_mention.text == "check this too");
+        assert!(
+            dm_labeled_mention.direct
+                && dm_labeled_mention.mention
+                && dm_labeled_mention.text == "check this too"
+        );
         let mention = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.2","text":"<@UBOT> what is X?"})).unwrap();
         assert!(mention.mention && mention.text == "what is X?");
         let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
