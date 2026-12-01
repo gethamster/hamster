@@ -71,7 +71,7 @@ fn pairs<'a>(query: &'a Search, extra: &[&str]) -> AppResult<Vec<(&'a str, &'a s
         .collect()
 }
 
-fn check_trace_id(trace: &str) -> AppResult<()> {
+pub(super) fn check_trace_id(trace: &str) -> AppResult<()> {
     if trace.len() != 32
         || !trace.bytes().all(|b| b.is_ascii_hexdigit())
         || trace.bytes().all(|b| b == b'0')
@@ -420,7 +420,7 @@ async fn investigate(
                 .ok_or_else(|| AppError::Invalid("Choose a trace to investigate.".into()))?;
             check_trace_id(&trace)?;
             let params = pairs(&query, &[])?;
-            let mut data = read(
+            let data = read(
                 &state,
                 user.user_id,
                 org,
@@ -429,14 +429,6 @@ async fn investigate(
                 &params,
             )
             .await?;
-            if let Some(spans) = data["spans"].as_array_mut()
-                && spans.len() > 24
-            {
-                spans.truncate(24);
-                data["sample_truncated"] = json!(true);
-            }
-            data.as_object_mut()
-                .map(|object| object.remove("next_cursor"));
             query.insert("traceId".into(), trace);
             (
                 serde_json::to_value(&query).map_err(anyhow::Error::from)?,
