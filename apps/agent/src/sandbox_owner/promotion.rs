@@ -687,6 +687,12 @@ impl Owner {
                 false,
             ),
         };
+        let target_usable = target_usable
+            && pending
+                .source
+                .promotion
+                .as_ref()
+                .is_none_or(|intent| self.bound_capacity_wait(key, intent, &result));
         if !target_usable
             && let Some(intent) = &pending.source.promotion
             && let Some(target_id) = &intent.target_id
@@ -707,6 +713,82 @@ impl Owner {
             self.commit_promotion(work, key, pending.source).await?;
         }
         Ok(true)
+    }
+
+    /// Whether an attempt whose target waits for a node still leaves the target usable:
+    /// for [`CAPACITY_WINDOW`] from the first such attempt, while the cluster adds a
+    /// node. Hosted p55f, 1 Dec 2026: three targets in a row waited for a node the
+    /// autoscaler was still adding, each counted as a failed copy, and the update gave
+    /// up. Past the window the wait counts as a failed copy into that target. Any other
+    /// outcome ends the wait. The start of the wait is saved in the move, so an owner
+    /// restart (one that runs out of memory restarts every minute) cannot extend it.
+    fn bound_capacity_wait(&mut self, key: &str, intent: &Promotion, result: &Result<()>) -> bool {
+        let Some(target) = intent.target_id.clone() else {
+            return true;
+        };
+        let waiting = result
+            .as_ref()
+            .err()
+            .is_some_and(super::backoff::awaiting_capacity);
+        let saved = self
+            .store
+            .records
+            .get(key)
+            .and_then(|record| record.promotion.as_ref())
+            .filter(|planned| planned.target_id.as_deref() == Some(target.as_str()))
+            .and_then(|planned| planned.capacity_wait.clone())
+            .filter(|wait| wait.target_id == target);
+        let now = super::workspace::image::now();
+        let since = match (&saved, waiting) {
+            (_, false) => None,
+            (Some(wait), true) => Some(wait.since),
+            (None, true) => Some(now),
+        };
+        if saved.as_ref().map(|wait| wait.since) != since {
+            self.save_capacity_wait(key, &target, since);
+        }
+        let Some(since) = since else {
+            return true;
+        };
+        let waited = now.saturating_sub(since);
+        let within = waited < super::CAPACITY_WINDOW.as_secs();
+        self.store
+            .record(json!({"event": "promotion_target_waiting_for_capacity",
+            "subject": key, "sandboxName": intent.target_name, "sandboxId": target,
+            "waitedSeconds": waited, "withinWindow": within}));
+        if !within {
+            self.save_capacity_wait(key, &target, None);
+        }
+        within
+    }
+
+    /// Saves, or with `None` clears, the wait for a node of the move's planned target.
+    /// Does nothing when the record plans another target by now.
+    fn save_capacity_wait(&mut self, key: &str, target: &str, since: Option<u64>) {
+        let planned = self.store.records.get(key).is_some_and(|record| {
+            record
+                .promotion
+                .as_ref()
+                .is_some_and(|intent| intent.target_id.as_deref() == Some(target))
+        });
+        if !planned {
+            return;
+        }
+        let saved = self.store.update(key, |record| Record {
+            promotion: record.promotion.map(|intent| Promotion {
+                capacity_wait: since.map(|since| super::state::CapacityWait {
+                    target_id: target.to_owned(),
+                    since,
+                }),
+                ..intent
+            }),
+            ..record
+        });
+        if let Err(error) = saved {
+            self.store
+                .record(json!({"event": "promotion_capacity_wait_unsaved",
+                "subject": key, "error": format!("{error:#}")}));
+        }
     }
 
     /// Records a failed copy that its transfer task noted and this loop did not settle.
