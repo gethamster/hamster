@@ -264,18 +264,19 @@ impl Owner {
         )
     }
 
-    /// Checks, without stopping the workspace, that its files fit one copy
-    /// (`kata-workspace export`, the same limits as the move). A failure holds the
-    /// update and alerts: [`HOLD`] when the helper refused the export (it refuses
-    /// again until the files change), [`RETRY`] for any other failure. The workspace
-    /// keeps serving on its current image, and the export is not run again at every
-    /// check.
+    /// Checks, without stopping the workspace, that its files fit one copy by the
+    /// pinned helper's rules and limits (`measure_workspace`). The source's own helper
+    /// is not asked: an older one counts the agent harness's state, so a growing
+    /// session store would hold every update. A failure holds the update and alerts:
+    /// [`HOLD`] when the files are over a limit (the same answer until they change),
+    /// [`RETRY`] for any other failure. The workspace keeps serving on its current
+    /// image, and the check does not run again at every serving check.
     pub(in crate::sandbox_owner) async fn image_copy_fits(
         &mut self,
         key: &str,
         record: &Record,
     ) -> bool {
-        let Err(error) = self.preflight_workspace(record).await else {
+        let Err(error) = self.measure_workspace(record).await else {
             return true;
         };
         let refused = error.downcast_ref::<HelperRefused>().is_some();
