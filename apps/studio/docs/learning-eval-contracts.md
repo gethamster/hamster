@@ -13,6 +13,7 @@ Live results belong in the [learning ledger](../evals/learning/results.md).
 | Learn and correct project vocabulary | LEARN-06–07 | `c2d2c0e7`, `97b2b7d2` |
 | Manage Knowledge documents | LEARN-08 | `a3d41ae7` |
 | Capture and apply lessons | LEARN-02, LEARN-09 | Existing LEARN-02 lifecycle check |
+| Measure how each lesson is used | LEARN-10 | `lesson_uses_smoke` |
 
 Connected clients can read and change their member’s private memory using the
 memory paths. Private memory follows that person within an organization, and
@@ -138,3 +139,15 @@ Implementation and checks: [Knowledge authoring and browsing contract](https://g
 **Evidence:** Keep the old accepted, proposed replacement, accepted replacement and historical revisions, reviewed acceptance or retirement receipts, and matching bindings at each transition. Include a rejected replacement and unrelated scope control.
 
 Implementation and checks: [Lesson corrections and retirement](https://github.com/gethamster/hamster/blob/ad14cd2d/apps/agent/agent/skills/knowledge-authoring/SKILL.md), [Lesson replacement and retirement regression](https://github.com/gethamster/hamster/blob/ad14cd2d/apps/studio/server/src/knowledge_files/lifecycle_smoke.rs#L1547).
+
+### LEARN-10 — See how a lesson is used and which ones are worth a look
+
+**Given** Lessons were served to several threads, by delivery bindings and by local sessions reading a thread's guidance, and those threads ended in merged, rejected, reworked or failed work.
+
+**When** A member reads a lesson from a connected client or opens its page in Studio.
+
+**Then** It shows how many threads were served the lesson, opened it and cited it, and how that work ended. A lesson served often and never used, or one whose threads mostly failed, is marked worth a look with the reason. Nothing retires or reorders the lesson on its own.
+
+**Evidence:** Keep the guidance reads and lesson reads that recorded the uses, the comment that cited a lesson, the measure from the client read and the Studio page in light, dark and phone width, and a lesson with no uses as a control.
+
+Implementation and checks: [Lesson measurement](https://github.com/gethamster/hamster/blob/main/apps/studio/server/src/knowledge_files/lesson_uses.rs), [Lesson measurement regression](https://github.com/gethamster/hamster/blob/main/apps/studio/server/src/knowledge_files/lesson_uses_smoke.rs).

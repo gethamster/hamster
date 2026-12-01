@@ -11,6 +11,9 @@ mod drafts;
 pub(crate) mod graph;
 pub(crate) mod grep;
 pub(crate) mod guidance;
+pub(crate) mod lesson_uses;
+#[cfg(test)]
+mod lesson_uses_smoke;
 mod lessons;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]

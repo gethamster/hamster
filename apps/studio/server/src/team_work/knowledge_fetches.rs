@@ -104,6 +104,15 @@ pub(crate) async fn log(
             generation = binding.generation, kind = fetch.kind, target = %target,
             document = ?fetch.document, results = ?fetch.results, "delivery knowledge fetch");
     }
+    // Files the session opened in its copy: each lesson the thread was served counts as opened
+    // (`knowledge_files::lesson_uses`), kept past this log's retention.
+    let opened: Vec<&str> = fetches
+        .iter()
+        .zip(&targets)
+        .filter(|(fetch, _)| fetch.kind == "opened")
+        .map(|(_, target)| target.as_str())
+        .collect();
+    crate::knowledge_files::lesson_uses::opened_in_copy(state, binding.thread, &opened).await;
     Ok(())
 }
 
@@ -267,6 +276,19 @@ pub(crate) async fn read(
     let path = document["path"].as_str().unwrap_or(&what);
     // One read is one row, however many pages it takes.
     if offset == 0 {
+        let lesson = document["type"].as_str().is_some_and(|kind| {
+            kind.eq_ignore_ascii_case(crate::knowledge_files::lesson_uses::LESSON)
+        });
+        if let (true, Some(id)) = (lesson, id) {
+            crate::knowledge_files::lesson_uses::opened(
+                state,
+                binding.thread,
+                id,
+                path,
+                document["title"].as_str().unwrap_or_default(),
+            )
+            .await;
+        }
         log(
             state,
             binding,

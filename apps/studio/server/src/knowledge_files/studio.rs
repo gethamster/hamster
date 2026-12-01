@@ -331,7 +331,7 @@ async fn document(
     Query(query): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let revision = query.get("revision").and_then(|r| r.parse::<Uuid>().ok());
-    let mut found = run(
+    let found = run(
         &state,
         &user,
         project,
@@ -339,6 +339,8 @@ async fn document(
         json!({"id":id,"revision":revision}),
     )
     .await?;
+    // A lesson shows how it did on the threads it reached (`lesson_uses`).
+    let mut found = super::lesson_uses::with_measure(&state, project, found).await;
     // A pending version of this document (`supabuild.revises`): it shows here, with its diff,
     // and is accepted or rejected from here.
     let pending = found["links"]["backlinks"].as_array().and_then(|links| {
