@@ -2,7 +2,7 @@
 import json
 import dagger
 from dagger import dag
-from .services import BUILD
+from .services import BUILD, BUILD_TOOLCHAIN, guarded
 
 RUNTIME = 'debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251'
 
@@ -20,7 +20,7 @@ def output(source, source_inputs, source_identity, platform, variables, artifact
                  # CARGO_HOME, so the whole home is the shared volume, not only registry/ and git/.
                  .with_mounted_cache('/cargo-home', dag.cache_volume('system-agent-cargo-home'))
                  .with_env_variable('CARGO_HOME', '/cargo-home')
-                 .with_mounted_cache('/target', dag.cache_volume('system-agent-' + platform.replace('/', '-')))
+                 .with_mounted_cache('/target', dag.cache_volume(f"system-agent-{platform.replace('/', '-')}-{BUILD_TOOLCHAIN}-release"))
                  .with_directory('/recipe', source, exclude=['.git', 'target', 'dist-native'])
                  .with_directory('/inputs', source_inputs).with_workdir('/recipe'))
     command = ['python3', 'scripts/managed-agent.py', '--inputs', '/inputs',
@@ -36,7 +36,11 @@ def output(source, source_inputs, source_identity, platform, variables, artifact
         container = container.with_exec(['ln', '-s', '/usr/bin/clang', '/usr/local/bin/cc'])
     for name, value in values.items():
         container = container.with_env_variable(name, value)
-    return container.with_exec(command)
+    # managed-agent.py builds from a fresh clone of the admitted commit, so its source is
+    # always newer than the cached output and its retained packages are keyed by commit.
+    # The guard still serialises the shared volumes and bounds them: they persist across
+    # commits, and each commit retains its package in the cache.
+    return container.with_exec(guarded('/cargo-home', '/target', command))
 
 
 def release(source, source_inputs, source_identity, platform, variables, artifact_inputs=None):
