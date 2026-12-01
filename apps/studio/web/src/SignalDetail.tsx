@@ -253,7 +253,7 @@ function noStartNextStep(reason: NonNullable<IncidentWork["no_start_reason"]>) {
     case "no_repository":
       return "No repository was selected in Source.";
     case "blocked":
-      return null;
+      return "Start work could not run for this incident. A project admin can look at why.";
   }
 }
 

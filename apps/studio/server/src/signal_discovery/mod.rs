@@ -266,6 +266,26 @@ pub(crate) struct IncidentLink {
     pub no_start_reason: Option<&'static str>,
 }
 
+/// What a reader may learn of a saved `no_start_reason`: the specific reason goes to the
+/// hand-off recipient (and `permission` also to a project admin); everyone else gets `blocked`.
+fn reader_no_start_reason(
+    stored: Option<&str>,
+    recipient: bool,
+    manages_access: bool,
+) -> Option<&'static str> {
+    match stored? {
+        "capacity" => Some(if recipient { "capacity" } else { "blocked" }),
+        "timed_out" => Some(if recipient { "timed_out" } else { "blocked" }),
+        "no_repository" => Some("no_repository"),
+        "permission" => Some(if recipient || manages_access {
+            "permission"
+        } else {
+            "blocked"
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) async fn incident_link(
     state: &AppState,
     actor: Uuid,
@@ -306,32 +326,23 @@ pub(crate) async fn incident_link(
         _ => "unknown",
     };
     let thread_id = visible_thread(state, actor, org, thread).await?;
-    let no_start_reason = match no_start.as_deref().filter(|_| work_state.is_none()) {
-        Some("capacity") => Some(if handoff_actor == Some(actor) {
-            "capacity"
-        } else {
-            "blocked"
-        }),
-        Some("timed_out") => Some(if handoff_actor == Some(actor) {
-            "timed_out"
-        } else {
-            "blocked"
-        }),
-        Some("no_repository") => Some("no_repository"),
-        Some("permission") if handoff_actor == Some(actor) => Some("permission"),
-        Some("permission") => {
-            match state
-                .authz
-                .check(actor, org, project, "manage_access")
-                .await
-            {
-                Ok(()) => Some("permission"),
-                Err(AppError::Forbidden | AppError::NotFound) => Some("blocked"),
-                Err(error) => return Err(error),
-            }
+    let stored_reason = no_start.as_deref().filter(|_| work_state.is_none());
+    let recipient = handoff_actor == Some(actor);
+    // Only a permission reason read by someone who is not the recipient needs the admin check.
+    let manages_access = if stored_reason == Some("permission") && !recipient {
+        match state
+            .authz
+            .check(actor, org, project, "manage_access")
+            .await
+        {
+            Ok(()) => true,
+            Err(AppError::Forbidden | AppError::NotFound) => false,
+            Err(error) => return Err(error),
         }
-        _ => None,
+    } else {
+        false
     };
+    let no_start_reason = reader_no_start_reason(stored_reason, recipient, manages_access);
     Ok(IncidentLink {
         thread_id,
         work_state: thread_id.and(work_state),
@@ -943,4 +954,26 @@ pub(crate) async fn confine(
         return Err(AppError::Forbidden);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod no_start_reason_tests {
+    use super::reader_no_start_reason;
+
+    #[test]
+    fn a_reader_who_is_not_the_recipient_or_an_admin_never_sees_permission() {
+        assert_eq!(reader_no_start_reason(Some("permission"), false, false), Some("blocked"));
+        assert_eq!(reader_no_start_reason(Some("permission"), false, true), Some("permission"));
+        assert_eq!(reader_no_start_reason(Some("permission"), true, false), Some("permission"));
+    }
+
+    #[test]
+    fn other_reasons_reach_only_the_recipient() {
+        for reason in ["capacity", "timed_out"] {
+            assert_eq!(reader_no_start_reason(Some(reason), false, true), Some("blocked"));
+            assert_eq!(reader_no_start_reason(Some(reason), true, false), Some(reason));
+        }
+        assert_eq!(reader_no_start_reason(Some("no_repository"), false, false), Some("no_repository"));
+        assert_eq!(reader_no_start_reason(None, true, true), None);
+    }
 }
