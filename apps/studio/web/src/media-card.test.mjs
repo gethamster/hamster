@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mediaCards, messageMediaCard, referencedMedia, screenshotsOutsideMedia, walkthroughCard } from './media-card.mjs';
+import { mediaCards, messageMediaCard, referencedMedia, screenshotsOutsideMedia, videoPreviewSrc, walkthroughCard } from './media-card.mjs';
 
 const at = (m, s = 0) => `2026-01-01T00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}Z`;
 const max = 'u-max';
@@ -119,4 +119,15 @@ test('an HTML page opens Studio\'s shell from its id, with its picture only when
     [{ key: 'h', kind: 'html', name: 'Shot h', src: '/api/v1/media/h', poster: '/api/v1/media/h/preview' }],
     [{ key: 'g', kind: 'html', name: 'Shot g', src: '/api/v1/media/g' }],
   ]);
+});
+
+test('videoPreviewSrc appends #t=0.001 only when no poster or fragment is present', () => {
+  assert.equal(videoPreviewSrc('/api/v1/media/v1', undefined), '/api/v1/media/v1#t=0.001');
+  assert.equal(videoPreviewSrc('/api/v1/media/v1', null), '/api/v1/media/v1#t=0.001');
+  assert.equal(videoPreviewSrc('/api/v1/media/v1', ''), '/api/v1/media/v1#t=0.001');
+  assert.equal(videoPreviewSrc('https://foundry.tryhamster.dev/m/v1/original/1/sig', ''), 'https://foundry.tryhamster.dev/m/v1/original/1/sig#t=0.001');
+  assert.equal(videoPreviewSrc('/api/v1/media/v1', '/api/v1/media/v1/preview'), '/api/v1/media/v1');
+  assert.equal(videoPreviewSrc('/api/v1/media/v1#t=5', undefined), '/api/v1/media/v1#t=5');
+  assert.equal(videoPreviewSrc('data:video/mp4;base64,AAAA', undefined), 'data:video/mp4;base64,AAAA');
+  assert.equal(videoPreviewSrc('', undefined), '');
 });
