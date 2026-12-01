@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Camera, Images, Play } from "lucide-react";
+import { Camera, Images } from "lucide-react";
 import { ImageLightbox } from "./components/ImageLightbox";
-import type { MediaCardModel, MediaTileImage } from "./media-card.mjs";
+import { videoPreviewSrc, type MediaCardModel, type MediaTileImage } from "./media-card.mjs";
 import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
 import { HtmlFrame } from "./components/HtmlFrame";
@@ -22,17 +22,10 @@ function countLabel(rows: MediaTileImage[][]) {
 /** An item on a line of its own: a video plays in place, a chart, table or prototype runs in place. */
 const ownLine = (tile: MediaTileImage) => tile.kind === "video" || tile.kind === "html";
 
-/** A video in place: with a poster it shows the still and its controls; without one a play tile stands in until it
- * is started, so no browser shows an empty frame. */
+/** A video in place: shows its uploaded poster, or seeks to the first frame (`#t=0.001`) with `preload="metadata"`
+ * so browsers display a preview before playback. */
 function VideoTile({ tile }: { tile: MediaTileImage }) {
-  const [started, setStarted] = useState(false);
-  if (!tile.poster && !started) {
-    return <button type="button" className={cn(FRAME, "grid aspect-video cursor-pointer place-items-center text-secondary-foreground hover:text-foreground")}
-      aria-label={`Play ${tile.name}`} onClick={() => setStarted(true)}>
-      <Play className="size-7" aria-hidden="true" />
-    </button>;
-  }
-  return <video className={cn(FRAME, "h-auto max-h-100")} src={tile.src} poster={tile.poster} controls preload="metadata" autoPlay={started} playsInline
+  return <video className={cn(FRAME, "h-auto max-h-100")} src={videoPreviewSrc(tile.src, tile.poster)} poster={tile.poster} controls preload="metadata" playsInline
     aria-label={tile.name} />;
 }
 

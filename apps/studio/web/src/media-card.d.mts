@@ -22,6 +22,7 @@ export type ThreadMedia = {
 export type MediaTileImage = { key: string; kind: "image" | "video" | "html"; name: string; src: string; poster?: string };
 export type MediaCardModel = { key: string; label: string | null; by: string | null; count: number; rows: MediaTileImage[][] };
 export const GROUP_WINDOW_MS: number;
+export function videoPreviewSrc(src: string, poster?: string | null): string;
 export function mediaTile(item: unknown): { side?: "Before" | "After"; pair?: string; image: MediaTileImage } | null;
 export function mediaRows(tiles: { side?: "Before" | "After"; pair?: string; image: MediaTileImage }[]): MediaTileImage[][];
 export function mediaCards(messages: { at?: string }[], media: ThreadMedia[] | null | undefined, shownWith?: ReadonlySet<string>, breaks?: readonly (string | null | undefined)[]): { index: number; at: string; card: MediaCardModel }[];

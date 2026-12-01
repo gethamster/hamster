@@ -1,4 +1,5 @@
 import { repositoryLabel } from '../../repository-label.mjs';
+import { videoPreviewSrc } from '../../media-card.mjs';
 import { useEffect, useRef, useState } from "react";
 import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
@@ -135,7 +136,7 @@ function Strip({ card }: { card: ThreadCard }) {
 function Figure({ image, note }: { image: MediaImage; note?: string }) {
   return <figure>
     {image.video
-      ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={image.video} aria-label={image.name} />
+      ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={videoPreviewSrc(image.video, image.src)} aria-label={image.name} />
       : <img src={image.src} alt="" />}
     <figcaption dir="auto">{image.name}{note && <span className="mcp-apps-muted"> · {note}</span>}</figcaption>
   </figure>;
