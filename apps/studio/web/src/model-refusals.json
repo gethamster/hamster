@@ -1,12 +1,12 @@
 {
   "sentences": {
-    "hosted_model_not_enrolled": "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+    "hosted_model_not_enrolled": "The hosted model isn’t enrolled on this installation. Ask the people who run this Hamster installation to enroll it.",
     "provider_not_supported_on_hosted_transport": "This installation's hosted model transport does not support the selected provider yet.",
-    "hosted_provider_transport_not_configured": "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
-    "hosted_model_not_turned_on": "This organization has no AI model selected. Ask the people who run this Studio installation.",
-    "platform_connection_not_added": "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+    "hosted_provider_transport_not_configured": "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Hamster installation to set that up.",
+    "hosted_model_not_turned_on": "This organization has no AI model selected. Ask the people who run this Hamster installation.",
+    "platform_connection_not_added": "Hamster can’t use this organization’s AI model connection. Ask the people who run this Hamster installation.",
     "conversation_model_budget_used": "This conversation has used its model allowance for now. Try again later.",
-    "instance_model_budget_used": "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+    "instance_model_budget_used": "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
     "model_request_too_large": "This message and the conversation before it are too large for one model call."
   },
   "earlierSentences": [
@@ -14,7 +14,12 @@
     "The model call or byte budget is exhausted.",
     "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
-    "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+    "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+    "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+    "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
+    "This organization has no AI model selected. Ask the people who run this Studio installation.",
+    "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+    "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it."
   ],
   "retryable": {
     "hosted_model_not_enrolled": false,

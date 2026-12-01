@@ -62,7 +62,7 @@ try {
     await page.mouse.move(0, 0);
     await page.getByRole('button', { name: 'Show error with retry', exact: true }).click();
     await page.mouse.move(0, 0);
-    const retryToast = toastWith(page, 'Studio is temporarily unavailable (503).');
+    const retryToast = toastWith(page, 'Hamster is temporarily unavailable (503).');
     await retryToast.waitFor();
     await page.waitForTimeout(6000);
     assert.equal(await retryToast.count(), 1, 'A toast with an infinite duration stays until dismissed.');

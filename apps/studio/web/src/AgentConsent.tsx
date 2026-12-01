@@ -35,7 +35,7 @@ export type GitConsent = {
   instance: string;
   days: number;
 };
-const loadFailure = 'Studio couldn’t load this connection request. Reload the page.';
+const loadFailure = `${PRODUCT_NAME} couldn’t load this connection request. Reload the page.`;
 const signInAttemptKey = 'studio.agentConsent.signInRequest';
 const signInLoopWindowMs = 10_000;
 
@@ -170,7 +170,7 @@ export function AgentConsent() {
       if (!response.ok) throw new Error(result.error);
       window.location.assign(result.redirectUrl);
     } catch (failure) {
-      const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
+      const message = userMessage(failure, `${PRODUCT_NAME} couldn’t connect the agent. Try again.`);
       if (approve) setError(message); else toast.error(message, { id: 'agent-consent:cancel' }); setBusy(false);
     }
   }
@@ -193,7 +193,7 @@ export function AgentConsent() {
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
-      setError(userMessage(failure, 'Studio couldn’t create the project. Try again.'));
+      setError(userMessage(failure, `${PRODUCT_NAME} couldn’t create the project. Try again.`));
       return '';
     } finally { setBusy(false); }
   }

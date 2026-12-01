@@ -460,7 +460,7 @@ async fn callback(
         .name
         .as_deref()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or("Studio member");
+        .unwrap_or(concat!(studio_core::product_name!(), " member"));
     let email = claims
         .email
         .as_deref()

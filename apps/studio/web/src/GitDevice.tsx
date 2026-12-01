@@ -8,6 +8,7 @@ import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from './api-errors.mjs';
 import type { GitConsent } from './AgentConsent';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 /** An open Git sign-in from a machine with no browser, as the approval page shows it. */
 export type GitDeviceView = {
@@ -22,8 +23,8 @@ export type GitDeviceView = {
 };
 type Outcome = { status: 'approved'; label: string } | { status: 'denied' };
 
-const loadFailure = 'Studio couldn’t load this Git sign-in. Reload the page.';
-const decideFailure = 'Studio couldn’t record your answer. Try again.';
+const loadFailure = `${PRODUCT_NAME} couldn’t load this Git sign-in. Reload the page.`;
+const decideFailure = `${PRODUCT_NAME} couldn’t record your answer. Try again.`;
 
 function codeFromAddress(): string {
   return new URLSearchParams(window.location.hash.slice(1)).get('user_code') ?? '';

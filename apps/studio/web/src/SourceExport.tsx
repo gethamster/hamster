@@ -65,7 +65,7 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
  </>;
  const actions=!current?<PanelAddAction label="Connect remote" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('')}}/>:!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Disconnect</Button></>;
  return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not connected'} actions={actions}
-  panel={removing&&<ConfirmInline label="Disconnect remote" message={`Studio stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Disconnect remote" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>}>
+  panel={removing&&<ConfirmInline label="Disconnect remote" message={`${PRODUCT_NAME} stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Disconnect remote" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>}>
   {error&&!showForm&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {showForm&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void connect()}}>
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" disabled={busy} value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
