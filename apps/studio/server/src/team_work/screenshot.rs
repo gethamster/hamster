@@ -387,6 +387,7 @@ pub(crate) async fn to_change(
     actor: Option<Uuid>,
     thread: Uuid,
     change: media::TargetRef,
+    head_sha: Option<&str>,
 ) {
     let placed = match items::placed_media(state, thread).await {
         Ok(placed) => placed,
@@ -400,7 +401,8 @@ pub(crate) async fn to_change(
             .side
             .as_deref()
             .and_then(|side| media::Side::parse(side).ok());
-        let target = placed_target(change.clone(), &item, side);
+        let mut target = placed_target(change.clone(), &item, side);
+        target.head_sha = head_sha.map(str::to_owned);
         let actor = actor.unwrap_or(item.uploader);
         if let Err(error) = media::attach(state, actor, item.media, target).await {
             tracing::warn!(%thread, %change, media = %item.media, %error, "A walkthrough item could not be attached to the thread's change");
@@ -442,6 +444,7 @@ pub(crate) async fn to_submission(state: &AppState, actor: Uuid, submission: Uui
             Some(actor),
             thread,
             media::TargetRef::Change(format!("submission:{submission}")),
+            None,
         )
         .await;
     }

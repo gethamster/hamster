@@ -15,6 +15,7 @@ mod tests;
 pub struct PullRequest {
     pub head_ref: String,
     pub head_repository: u64,
+    pub head_sha: String,
     pub body: String,
 }
 
@@ -137,6 +138,7 @@ impl GitHubApp {
                 .ok_or_else(unavailable)?
                 .to_owned(),
             head_repository: value["head"]["repo"]["id"].as_u64().unwrap_or(0),
+            head_sha: value["head"]["sha"].as_str().unwrap_or_default().to_owned(),
             body: value["body"].as_str().unwrap_or_default().to_owned(),
         })
     }

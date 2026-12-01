@@ -4,6 +4,168 @@
 use super::*;
 use crate::media::tests::{Session, grant, png, session, state, thread};
 use axum::http::StatusCode;
+use std::sync::{Arc, Mutex};
+use tracing::instrument::WithSubscriber;
+
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL"]
+async fn postgres_delivery_completion_attaches_github_walkthrough_as_its_member()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_walkthrough", |pool| async move {
+        let owner = Uuid::new_v4();
+        let contributor = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        let app = state(&pool, crate::authz::Authorization::new(pool.clone()).await?);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner'),($2,'Contributor')")
+            .bind(owner).bind(contributor).execute(&mut *tx).await?;
+        let org = app.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(contributor).execute(&mut *tx).await?;
+        tx.commit().await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Walkthrough','walkthrough')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        grant(&pool, org, project, contributor, &["git_read", "comment"]).await;
+
+        let caption = "The gateway returns a timeout";
+        let picture = png(120, 80);
+        let picture_base64 = base64::engine::general_purpose::STANDARD.encode(&picture);
+        let token = Uuid::new_v4().to_string();
+        for (index, (case, uploader, own_branch, revoked, count)) in [
+            ("organization admin", owner, true, false, 1),
+            ("project contributor", contributor, true, false, 0),
+            ("another branch", owner, false, false, 0),
+            ("revoked membership", owner, true, true, 0),
+        ].into_iter().enumerate() {
+            let connection = Uuid::new_v4();
+            let media_id = Uuid::new_v4();
+            let thread_id = thread(&pool, org, project, uploader).await;
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'incident-handoff','Incident hand-off',now()+interval '1 hour')")
+                .bind(connection).bind(uploader).bind(org).bind(project).execute(&pool).await?;
+            let digest = crate::knowledge_files::digest(&picture);
+            let object = json!({"store":"fixture","key":"walkthrough.png","version":"1","sha256":digest});
+            sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'image','image/png',$5,$6,$7,$8,'ready',now())")
+                .bind(media_id).bind(org).bind(project).bind(uploader).bind(picture.len() as i64)
+                .bind(&digest).bind(caption).bind(object).execute(&pool).await?;
+            sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,generation,walkthrough_index,attached_by) VALUES($1,$2,'thread',$3,'walkthrough',1,0,$4)")
+                .bind(Uuid::new_v4()).bind(media_id).bind(thread_id.to_string()).bind(uploader).execute(&pool).await?;
+            let delivery = AppState {
+                authz: Arc::new(app.authz.within_project(org, project, connection)),
+                ..app.clone()
+            };
+            let items = list(&delivery, org, thread_id).await?;
+            assert_eq!(items[0]["id"], json!(media_id));
+            assert!(app.authz.permissions(uploader, org, project, &["comment"]).await?.allows("comment"));
+            assert_eq!(app.authz.permissions(uploader, org, org, &["manage_org"]).await?.allows("manage_org"), uploader == owner);
+            if revoked {
+                sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+                    .bind(org).bind(uploader).execute(&pool).await?;
+            }
+            let branch = if own_branch {
+                format!("system/{}-return-gateway-timeout", &thread_id.to_string()[..8])
+            } else {
+                "another-delivery".into()
+            };
+            let (github, body, server) = walkthrough_pull(branch).await?;
+            let number = index as u64 + 1;
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt().with_ansi(false)
+                .with_writer(move || LogWriter(writer.clone())).finish();
+            pull_request::publish_walkthrough(
+                &delivery, &github, thread_id, ("owner/repo", 42, number), &token,
+                vec![(items[0].clone(), picture.clone())],
+            ).with_subscriber(subscriber).await?;
+            server.abort();
+
+            {
+                let body = body.lock().unwrap();
+                assert_eq!(body.contains("## Walkthrough"), own_branch, "{case}: pull request body");
+                assert_eq!(body.contains(caption), own_branch, "{case}: walkthrough picture");
+            }
+            let log = String::from_utf8(log.lock().unwrap().clone())?;
+            assert!(!log.contains(&picture_base64) && !log.contains(caption) && !log.contains(&token));
+            if uploader == contributor || revoked {
+                assert!(log.contains("A walkthrough item could not be attached"), "{case}: refusal logged");
+            }
+            let target = media::TargetRef::parse(&format!("change:github:42:{number}"))?;
+            let evidence = media::target_media(&app, &target).await?;
+            eprintln!("{case}: {} evidence item(s), pull request body written: {own_branch}", evidence.len());
+            assert_eq!(evidence.len(), count, "{case}: evidence on the GitHub change");
+            if let Some(evidence) = evidence.first() {
+                assert_eq!(evidence["id"], json!(media_id));
+                assert_eq!(evidence["byId"], json!(uploader));
+                assert_eq!(evidence["headSha"], json!("b".repeat(40)));
+                eprintln!("organization admin: recorded evidence headSha {}", evidence["headSha"]);
+            }
+        }
+        Ok(())
+    }).await
+}
+
+async fn walkthrough_pull(
+    branch: String,
+) -> anyhow::Result<(
+    crate::github::app::GitHubApp,
+    Arc<Mutex<String>>,
+    tokio::task::JoinHandle<()>,
+)> {
+    use axum::{
+        Json, Router, body::Bytes, extract::Path, http::Method, response::IntoResponse,
+        routing::any,
+    };
+
+    let body = Arc::new(Mutex::new(String::new()));
+    let written = body.clone();
+    let router = Router::new().route(
+        "/{*path}",
+        any(
+            move |method: Method, Path(path): Path<String>, bytes: Bytes| {
+                let branch = branch.clone();
+                let written = written.clone();
+                async move {
+                    match method {
+                        Method::GET if path.contains("/pulls/") => Json(json!({
+                            "head":{"ref":branch,"repo":{"id":42},"sha":"b".repeat(40)}, "body":"What changed"
+                        }))
+                        .into_response(),
+                        Method::PATCH if path.contains("/pulls/") => {
+                            let value: Value = serde_json::from_slice(&bytes).unwrap();
+                            *written.lock().unwrap() = value["body"].as_str().unwrap().to_owned();
+                            Json(json!({})).into_response()
+                        }
+                        Method::POST if path.contains("/git/") => (
+                            StatusCode::CREATED,
+                            Json(json!({"ref":"fixture","sha":"a".repeat(40)})),
+                        )
+                            .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let github =
+        crate::github::app::GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Ok((github, body, server))
+}
 
 /// Stores `bytes` and records them as a pre-media walkthrough item, as Studio did before.
 async fn recorded_before_media(
