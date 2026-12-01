@@ -562,6 +562,93 @@ pub(crate) async fn readable(
     }
 }
 
+/// Which of `change_ids` `actor` may read in `project`, checking project permissions once
+/// and resolving submission repositories in a single query instead of per-change N+1 checks.
+pub(crate) async fn readable_batch(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    change_ids: &[String],
+) -> AppResult<std::collections::BTreeSet<String>> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut allowed = BTreeSet::new();
+    if change_ids.is_empty() {
+        return Ok(allowed);
+    }
+    let permissions = match authorize(state, actor, org, project).await {
+        Ok(permissions) => permissions,
+        Err(AppError::Forbidden | AppError::NotFound) => return Ok(allowed),
+        Err(error) => return Err(error),
+    };
+    let mut submissions: Vec<(Uuid, &str)> = Vec::new();
+    let mut fallback: Vec<&str> = Vec::new();
+    for raw in change_ids {
+        let Ok(parsed) = ChangeId::parse(raw) else {
+            continue;
+        };
+        match parsed {
+            ChangeId::Github(..) => {
+                if permissions.allows("github") {
+                    allowed.insert(raw.clone());
+                }
+            }
+            ChangeId::Submission(id) => {
+                if permissions.allows("our_git") {
+                    submissions.push((id, raw.as_str()));
+                }
+            }
+            ChangeId::Thread(..) | ChangeId::Revision(..) => {
+                fallback.push(raw.as_str());
+            }
+        }
+    }
+    if !submissions.is_empty() {
+        let ids: Vec<Uuid> = submissions.iter().map(|(id, _)| *id).collect();
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT id,repository_id FROM source_submissions WHERE id=ANY($1) AND project_id=$2",
+        )
+        .bind(&ids)
+        .bind(project)
+        .fetch_all(&state.pool)
+        .await?;
+        let repo_by_sub: BTreeMap<Uuid, Uuid> = rows.into_iter().collect();
+        let mut repo_allowed: BTreeMap<Uuid, bool> = BTreeMap::new();
+        for (sub_id, raw) in submissions {
+            let Some(&repo_id) = repo_by_sub.get(&sub_id) else {
+                continue;
+            };
+            let ok = if permissions.archived {
+                true
+            } else if let Some(&cached) = repo_allowed.get(&repo_id) {
+                cached
+            } else {
+                let ok = match super::require_our_git_access(
+                    state, actor, org, project, repo_id, "git_read",
+                )
+                .await
+                {
+                    Ok(()) => true,
+                    Err(AppError::Forbidden | AppError::NotFound) => false,
+                    Err(error) => return Err(error),
+                };
+                repo_allowed.insert(repo_id, ok);
+                ok
+            };
+            if ok {
+                allowed.insert(raw.to_owned());
+            }
+        }
+    }
+    for raw in fallback {
+        if readable(state, actor, org, project, raw).await? {
+            allowed.insert(raw.to_owned());
+        }
+    }
+    Ok(allowed)
+}
+
 async fn require_change(
     state: &AppState,
     actor: Uuid,
