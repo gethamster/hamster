@@ -65,6 +65,9 @@ pub enum AppError {
     },
     #[error("The requested item was not found.")]
     NotFound,
+    /// Not found here, with the step that finds it: the same transport status as `NotFound`.
+    #[error("{message}")]
+    NotFoundWithRecovery { message: String, recovery: String },
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
@@ -300,6 +303,7 @@ impl AppError {
             }
             Self::ForbiddenBecause(message) => (StatusCode::FORBIDDEN, message.clone()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
+            Self::NotFoundWithRecovery { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
             Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)
             | Self::PasswordPolicy(message)
@@ -342,7 +346,9 @@ impl AppError {
             body["code"] = json!(refusal.code());
             body["retryable"] = json!(refusal.retryable());
         }
-        if let Self::ConflictWithRecovery { recovery, .. } = self {
+        if let Self::ConflictWithRecovery { recovery, .. }
+        | Self::NotFoundWithRecovery { recovery, .. } = self
+        {
             body["recovery"] = json!(recovery);
         }
         if matches!(self, Self::PasswordPolicy(_)) {
