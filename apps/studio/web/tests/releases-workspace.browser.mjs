@@ -208,8 +208,9 @@ try {
  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0);
  await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.evaluate(()=>{window.location.hash='#releases?project=project-1&change=github%3A42%3Amissing'});
- await page.getByRole('alert').filter({hasText:'Change not found.'}).waitFor();
- await page.getByText('Review unavailable.',{exact:true}).waitFor();
+ await page.getByRole('status').filter({hasText:'This change wasn’t found in this project.'}).waitFor();
+ await page.getByText('Change not found.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Try again',exact:true}).count(),0,'A change that is not there offers no retry');
  await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.getByRole('button',{name:/Bring release review/}).click();
  await page.getByRole('region',{name:'Change review',exact:true}).waitFor();
