@@ -173,9 +173,19 @@ try {
   await page.locator(ownActivity).getByText('Working on it…', { exact: true }).waitFor();
   emit({ type: 'message.appended', meta: { id: 'e9', at: now }, data: { sequence: 1, stepIndex: 1, turnId: 'turn_1', messageDelta: 'Checking ' } });
   await page.getByText('Checking', { exact: false }).waitFor();
-  emit({ type: 'message.completed', meta: { id: 'e10', at: now }, data: { sequence: 1, stepIndex: 1, turnId: 'turn_1', message: 'Checking today’s threads now.' } });
+  await waitFor(async () => (await page.locator(ownMark).count()) === 0);
+  assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator hides once response text starts streaming');
+  assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).isDisabled(), true, 'Send stays disabled while response text is streaming');
+  emit({ type: 'action.started', meta: { id: 'e9b', at: now }, data: { sequence: 1, stepIndex: 1, turnId: 'turn_1' } });
+  await page.locator(ownActivity).getByText('Working on it…', { exact: true }).waitFor();
+  assert.equal(await page.locator(ownMark).count(), 1, 'Working indicator resumes if Chief runs a tool call after streaming text');
+  emit({ type: 'message.appended', meta: { id: 'e9c', at: now }, data: { sequence: 1, stepIndex: 2, turnId: 'turn_1', messageDelta: 'All clear.' } });
+  await page.getByText('All clear.', { exact: false }).waitFor();
+  await waitFor(async () => (await page.locator(ownMark).count()) === 0);
+  assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator hides again when next step streams text');
+  emit({ type: 'message.completed', meta: { id: 'e10', at: now }, data: { sequence: 1, stepIndex: 2, turnId: 'turn_1', message: 'All clear.' } });
   emit({ type: 'turn.completed', meta: { id: 'e11', at: now }, data: { sequence: 1, turnId: 'turn_1' } });
-  await page.getByText('Checking today’s threads now.', { exact: true }).waitFor();
+  await page.getByText('All clear.', { exact: true }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator clears after turn.completed');
 
