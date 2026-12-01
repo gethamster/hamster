@@ -6,11 +6,23 @@
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
 
-You describe the work in plain words. Chief, the team's agent, researches it with
-your team's knowledge and opens a thread for it. Each thread gets its own
-delivery sandbox, where a coding agent changes the code, runs the checks and
-gives you a preview. You review the change and decide whether it merges. Everything
-runs on your own machine or server, with the models you choose.
+Work happens in **threads**. A thread is the record of one idea from start to
+end: its brief, discussion, decisions, evidence and changes. Anyone can join a
+thread from wherever they work:
+
+- **people**, in the Studio web app, Slack or Microsoft Teams;
+- **local agent sessions** on your own computer: Claude Code, Codex, Cursor or
+  Antigravity, or Grok Bot as a coordinator that starts and follows them;
+- **team agents**, such as Chief, the Slack and Teams bots, Dots (from ChatGPT)
+  or Duet (from Claude);
+- **delivery sandboxes**, where a coding agent changes the code, runs the checks
+  and gives you a preview;
+- **any other agent or process that speaks MCP**.
+
+They all read and add to the same thread, so the work keeps one history whoever
+does it. The [agent kit](#join-a-thread-from-your-own-agent) teaches your own
+agents to work this way. You review each change and decide whether it merges. Everything runs on
+your own machine or server, with the models you choose.
 
 <!-- TODO(Max): add a screenshot of a thread in Studio here (Chief on the left, delivery progress and preview on the right). -->
 
@@ -18,9 +30,10 @@ runs on your own machine or server, with the models you choose.
 
 - **Chief, the team's agent.** It answers from your team's knowledge, does
   research, and starts work when you ask for it.
-- **Threads.** Each piece of work has one thread with its brief, discussion,
-  decisions and changes, shared by the people and agents on it.
-- **Delivery sandboxes.** Each thread's coding agent works in its own
+- **Threads.** Each idea has one thread with its brief, discussion, decisions,
+  evidence and changes. People and agents join it from anywhere and work on it
+  together.
+- **Delivery sandboxes.** When a thread needs code, its coding agent works in its own
   policy-enforced sandbox. It commits to a branch, runs checks and gives you a
   preview to inspect before you accept the change.
 - **Team knowledge and vocabulary.** Decisions, lessons and your team's own
@@ -57,21 +70,26 @@ installation afterwards.
 ## How it works
 
 ```mermaid
-flowchart LR
-    people["People<br/>browser, Slack"] --> studio
-    clients["Coding agents<br/>Claude Code, Codex, Cursor (MCP)"] --> studio
-    studio["Studio<br/>web app and API, PostgreSQL"] --> chief["Chief<br/>team workspace sandbox"]
-    studio --> delivery["Delivery sandbox<br/>one per thread"]
-    chief --> access
-    delivery --> access
-    access["Sandbox access<br/>authorizes every sandbox operation"] --> openshell["OpenShell<br/>sandbox runtime"]
-    chief -. model calls .-> broker["Model broker<br/>holds model credentials"]
-    delivery -. model calls .-> broker
-    studio --> preview["Sandbox preview<br/>authorized app previews"]
-    studio --> releases["Releases<br/>promotes verified artifacts"]
-    studio --> signals["Signals<br/>telemetry and incidents"]
+flowchart TD
+    people["People<br/>browser, Slack, Teams"] --> thread
+    locals["Local agent sessions<br/>Claude Code, Codex, Cursor, Antigravity,<br/>Grok Bot as coordinator"] -- MCP --> thread
+    team["Team agents<br/>Slack and Teams bots, Dots, Duet"] --> thread
+    others["Any MCP agent<br/>or process"] -- MCP --> thread
+    chief["Chief<br/>team workspace sandbox"] -- joins --> thread
+    delivery["Delivery sandbox<br/>when a thread needs code"] -- joins --> thread
+    thread(["Thread<br/>one idea: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
+    studio --> access["Sandbox access<br/>authorizes every sandbox operation"]
+    access --> openshell["OpenShell<br/>sandbox runtime"]
+    openshell -. runs .-> chief
+    openshell -. runs .-> delivery
+    studio --> broker["Model broker<br/>holds model credentials"]
+    studio --> services["Sandbox preview, Releases, Signals"]
 ```
 
+- A **thread** is where everyone working on one idea meets. Studio keeps it, and
+  each participant reads and adds to it through Studio's MCP server or web app,
+  with the permissions of the person it works for. A delivery sandbox is one kind
+  of participant, not the only one.
 - **Studio** is the web app and the API that owns accounts, permissions, threads,
   knowledge and review decisions. It stores them in PostgreSQL.
 - **Chief** and each **delivery sandbox** are agent applications built on
@@ -91,7 +109,7 @@ flowchart LR
 | --- | --- |
 | `apps/studio` | Studio: the React web app (`web`) and the Rust API server (`server`) |
 | `apps/agent` | Chief and the delivery agent, built on Adam |
-| `apps/studio/agent-kit` | The kit that connects Claude Code, Codex, Cursor and Antigravity to an instance |
+| `apps/studio/agent-kit` | The kit that connects Claude Code, Codex, Cursor, Antigravity and Grok Bot to an instance, with the `hamster-oss` skill |
 | `apps/cli`, `packages/system` | The `system` command-line tool: install, update, local development |
 | `packages/sandbox-access` | Authorizes and carries sandbox operations to OpenShell |
 | `packages/model-broker` | Makes model calls with credentials the sandboxes never see |
@@ -106,16 +124,15 @@ Hamster OSS is built from four repositories:
 
 | Repository | What it is |
 | --- | --- |
-| [Hamster OSS][repo] (this one) | Studio, Chief, threads and the installer |
+| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents meet on one idea |
 | [Adam][adam] | The Rust agent framework Chief and delivery sandboxes are built on |
 | [OpenShell (Hamster fork)][openshell] | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
 | [OpenShell microVM driver][microvm] | Runs a sandbox as its own microVM, so agents can use Docker inside it |
 
-## Use it from your coding agent
+## Join a thread from your own agent
 
-Connect Claude Code, Codex or another MCP client to your instance. Your agent can
-then find the team's threads and decisions, join a thread, share progress and
-raise a change. Replace the address with your own instance's:
+Connect Claude Code, Codex or another MCP client to your instance. Replace the
+address with your own instance's:
 
 ```sh
 # Claude Code: then run /mcp, pick the server and choose Authenticate
@@ -123,6 +140,21 @@ claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
 # Codex: the login opens the browser sign-in
 codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
 ```
+
+Studio also offers an **agent kit** for Claude Code, Codex, Cursor and
+Antigravity, and for Grok Bot as a coordinator. It installs the connection and
+**`hamster-oss`**, a skill that teaches your agent to work with the team:
+
+- **Find the right thread.** Before writing code, it checks whether someone is
+  already on the idea and joins that thread, or asks Chief to open one.
+- **Follow the team's guidance.** It reads the decisions, lessons and terms that
+  apply to the work, so it builds the way the team agreed.
+- **Bring others in.** It can ask Chief for research or new work, and message
+  teammates about the work on the thread, where everyone on it sees the exchange.
+- **Show its work.** It posts progress, screenshots, lessons and design choices
+  to the thread as it goes, and raises the finished branch as a change for review.
+
+Your agent asks you before it writes anything to the team's workspace.
 
 ## Development
 
