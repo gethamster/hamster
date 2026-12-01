@@ -82,8 +82,10 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
         let rules = crate::system_mcp::tools::index(managed);
         for call in [
             "`create feedback/hamster?kind=<kind>&about=tool`",
+            "`&tool=<tool and path>`",
             "Use `create feedback` when the",
             "`create feedback/hamster?kind=<kind>&about=product`",
+            "For the two `feedback/hamster` reports",
             "put the report text in the body",
         ] {
             assert!(rules.contains(call), "{call}");
