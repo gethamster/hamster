@@ -168,9 +168,8 @@ Third-party and upstream material keeps its own licence and copyright notice; se
 - **What can't I do?** Sell it. That includes selling hosting, support or
   consulting whose value comes entirely or mainly from this software, without a
   commercial licence from Hamster.
-- **I want to offer it commercially.** Contact us at support@tryhamster.com about
+- **I want to offer it commercially.** Contact us at max@tryhamster.com about
   a commercial licence.
-  <!-- TODO(Max): confirm the commercial licence contact. -->
 
 <!-- Repository addresses. When a repository is renamed, change it here. -->
 [repo]: https://github.com/gethamster/oss-system
