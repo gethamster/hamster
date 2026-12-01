@@ -179,8 +179,10 @@ Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from t
 `thread-minion` and `team-workspace` templates access enrolled; both images are built
 by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
-assertion valid for the current generation. The owner deletes replaced workspace
-environments and retires finished threads: completed ones once their previews go
+assertion valid for the current generation. The owner deletes a replaced workspace
+environment once its successor serves only when the successor holds a verified copy
+of its files; any other replaced workspace keeps its disk, stopped, for 7 days. It
+retires finished threads: completed ones once their previews go
 idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
 bounds thread sandboxes, Studio hands the owner no start beyond that budget
 (`team_work::capacity`): the thread stays queued until a slot frees, and a new one
