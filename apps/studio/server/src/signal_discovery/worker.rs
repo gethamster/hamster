@@ -545,7 +545,7 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
     }
     Ok(sqlx::query_as(
         "WITH admitted AS (
-           SELECT active.id,active.next_attempt_at,
+           SELECT active.id,active.next_attempt_at,active.created_at,active.dispatched_at,
              active.kind='incident' AND active.dispatched_at IS NULL AND COALESCE((
                SELECT bool_and(op.request->>'sourceKind' IS NOT DISTINCT FROM 'system' AND (op.state='pending' OR (
                  op.state='rejected' AND c.harness_session_id IS NULL
@@ -573,6 +573,8 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
            AND state IN ('pending','thread_pending') AND next_attempt_at<=now()
            AND ((grant_id=$3 AND (state='thread_pending' OR created_at<=$4 OR NOT EXISTS (
                SELECT 1 FROM admitted WHERE id<>candidate.id AND NOT safe_to_pass
+               AND NOT (candidate.dispatched_at IS NOT NULL AND candidate.conversation_id IS NOT NULL
+                 AND admitted.created_at<=$4 AND admitted.dispatched_at IS NULL)
            ))) OR (grant_id IS NULL AND (
                SELECT count(*)=0 OR (count(*)=1 AND candidate.kind='incident'
                  AND bool_and(safe_to_pass AND next_attempt_at>now()))
@@ -2162,6 +2164,8 @@ mod tests {
             let recurrence = insert_job(&mut tx, &event_job(org, project, event(Uuid::new_v4())).unwrap()).await?;
             assert_eq!(first.id, replay.id);
             assert_ne!(first.id, recurrence.id);
+            sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now()-interval '1 second' WHERE id=$1")
+                .bind(first.id).execute(&mut *tx).await?;
             tx.commit().await?;
 
             let grant = agent_access::Grant {
@@ -2175,8 +2179,50 @@ mod tests {
             tx.commit().await?;
             let mut tx = pool.begin().await?;
             assert!(claim(&mut tx, &grant).await?.is_none());
+            let conversation = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Discovery test')")
+                .bind(actor).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,project_id,kind,creator_id)
+                 VALUES($1,$2,$3,'conversation',$4)",
+            )
+            .bind(conversation).bind(org).bind(project).bind(actor)
+            .execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated)
+                 VALUES($1,$2,$3,$4,$5,true)",
+            )
+            .bind(conversation).bind(org).bind(project).bind(actor)
+            .bind(format!("{CONVERSATION_PREFIX}{}", recurrence.id))
+            .execute(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE signals_discovery_jobs SET grant_id=$2, conversation_id=$3, dispatched_at=now(),
+                 next_attempt_at=now()+interval '1 second' WHERE id=$1",
+            )
+            .bind(recurrence.id)
+            .bind(grant.id)
+            .bind(conversation)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE signals_discovery_jobs SET created_at=now()-interval '121 minutes',
+                 next_attempt_at=now() WHERE id=$1",
+            )
+            .bind(claimed.id)
+            .execute(&mut *tx)
+            .await?;
+            let expired = claim(&mut tx, &grant).await?.expect("claim the expired incident");
+            assert_eq!(expired.id, claimed.id);
+            tx.commit().await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now() WHERE id=$1")
+                .bind(recurrence.id).execute(&mut *tx).await?;
+            let poll = claim(&mut tx, &grant).await?.expect("poll while expiry is still pending");
+            assert_eq!(poll.id, recurrence.id);
             sqlx::query("UPDATE signals_discovery_jobs SET state='started' WHERE id=$1")
                 .bind(claimed.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now() WHERE id=$1")
+                .bind(recurrence.id).execute(&mut *tx).await?;
             let next = claim(&mut tx, &grant).await?.unwrap();
             assert_ne!(claimed.id, next.id);
             tx.commit().await?;
