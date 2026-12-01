@@ -191,9 +191,9 @@ struct Owner {
     promotions: HashMap<String, promotion_transfer::Pending>,
     /// Targets a copy failed in, noted by the transfer tasks themselves.
     failed_copies: promotion_transfer::FailedCopies,
-    /// Since when each move target, by identity, has waited for a node
-    /// (`Owner::bound_capacity_wait`).
-    capacity_waits: HashMap<String, Instant>,
+    /// The generation this owner last adopted per environment (`adopt_served_boot`),
+    /// so a generation is adopted once: if that wait fails, it is reported lost.
+    adopted_boots: HashMap<String, i64>,
     replaced_stops: HashMap<String, cleanup::RetainedStops>,
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
@@ -493,7 +493,7 @@ impl Owner {
             )?),
             store,
             failed_copies,
-            capacity_waits: HashMap::new(),
+            adopted_boots: HashMap::new(),
             placement,
             http: reqwest::Client::builder()
                 .no_proxy()
@@ -1184,6 +1184,7 @@ impl Owner {
                 let generation = env["generation"].as_i64().context("generation")?;
                 match self.resume_refused_boot(&key, generation).await {
                     Some(resumed) => resumed,
+                    None if self.adopt_served_boot(&key, generation).await => Ok(()),
                     None => self.report_unbooted(&key, generation).await,
                 }
             }
@@ -2239,6 +2240,72 @@ impl Owner {
         self.store.record(json!({"event": outcome, "subject": key,
             "sandboxId": record.sandbox_id, "generation": generation, "reason": reason,
             "counted": loss == Loss::Counted}));
+    }
+
+    /// A starting generation with no boot in progress whose agent already serves it:
+    /// its boot finished, but the owner restarted before it reported ready, as an
+    /// owner that runs out of memory does (hosted, 1 Dec 2026: each restart rebooted
+    /// every workspace). The sandbox serves this generation's recorded binding, so the
+    /// owner waits for its agent and publishes it ready instead of rebooting it. Any
+    /// doubt (no recorded boot, another binding, an unreadable answer) leaves it to
+    /// `report_unbooted`. True when the wait started.
+    async fn adopt_served_boot(&mut self, key: &str, generation: i64) -> bool {
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return false;
+        };
+        let (Some(sandbox), Some(binding), Some(authority)) = (
+            record.sandbox_id.clone(),
+            record.binding_id.clone(),
+            record.authority.clone(),
+        ) else {
+            return false;
+        };
+        if record.generation != Some(generation) || self.adopted_boots.get(key) == Some(&generation)
+        {
+            return false;
+        }
+        let served = self
+            .placement
+            .capture(
+                &authority,
+                &record.name,
+                &sandbox,
+                vec!["/bin/cat".into(), SERVED_BINDING.into()],
+            )
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<crate::minion::Binding>(&bytes).ok());
+        let serves = served.is_some_and(|served| {
+            served.binding_id.to_string() == binding
+                && u64::try_from(generation).ok() == Some(served.generation)
+                && served.sandbox_id == sandbox
+                && served.sandbox_name == record.name
+        });
+        // A restarted owner has no tunnels yet: open them before waiting on the agent.
+        if !serves || (!self.tunnels.contains_key(key) && self.forward(key).await.is_err()) {
+            return false;
+        }
+        let ready = match key.strip_prefix("workspace:") {
+            Some(project) => Ready::Workspace {
+                project: project.to_owned(),
+                sandbox,
+                generation,
+                binding,
+                started: Instant::now(),
+            },
+            None => Ready::Thread {
+                thread: key.to_owned(),
+                sandbox,
+                generation,
+                binding,
+                started: Instant::now(),
+            },
+        };
+        self.adopted_boots.insert(key.to_owned(), generation);
+        self.store
+            .record(json!({"event": "boot_adopted", "subject": key, "generation": generation}));
+        self.await_ready_after(key, record.port, ready, Duration::ZERO, None);
+        true
     }
 
     /// A starting generation with no boot in progress is never reported ready: its
