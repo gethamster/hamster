@@ -1240,7 +1240,15 @@ impl Owner {
                 self.served.remove(&key);
                 Ok(())
             }
-            (Want::Stop, true, _) | (Want::Retire, true, _) => {
+            // A stopped team workspace too: a provider Studio revoked stays attached
+            // otherwise, and its deletion waits on this sandbox for ever.
+            (Want::Stop, true, _) => {
+                self.release_stopped_providers(env, &key).await?;
+                self.next_check.remove(&key);
+                self.served.remove(&key);
+                Ok(())
+            }
+            (Want::Retire, true, _) => {
                 self.next_check.remove(&key);
                 self.served.remove(&key);
                 Ok(())
