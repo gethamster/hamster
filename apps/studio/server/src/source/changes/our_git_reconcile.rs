@@ -632,6 +632,7 @@ struct Latest {
     id: Uuid,
     state: String,
     head: String,
+    base: String,
     approved: bool,
 }
 
@@ -643,12 +644,13 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
-        Ok(row.map(|(id, state, head, approved)| Self {
+        Ok(row.map(|(id, state, head, base, approved)| Self {
             id,
             state,
             head,
+            base,
             approved,
         }))
     }
@@ -674,26 +676,74 @@ impl Latest {
         }
     }
 
+    /// Whether the new `base` already holds this change's work: its tree is the new `tree`,
+    /// and every path the change touched, between its previous base and head, has the content
+    /// on `base` that it had at its previous head. Equal trees alone are not enough: a thread
+    /// that deletes its own work, or takes the base's side of a conflict, ends with the base's
+    /// tree although its work never landed. A path that can't be read keeps the change open.
+    async fn landed(&self, checkout: &Checkout, base: &str, tree: &str) -> bool {
+        if tree_of(checkout, base).await.as_deref() != Some(tree) {
+            return false;
+        }
+        let Ok(changed) = checkout
+            .run(
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    &self.base,
+                    &self.head,
+                ],
+                None,
+                None,
+            )
+            .await
+        else {
+            return false;
+        };
+        let paths: Vec<&str> = changed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+        if paths.is_empty() || paths.len() > 2000 {
+            return false;
+        }
+        for path in paths {
+            let (Ok(kept), Ok(now)) = (
+                blob_at(checkout, &self.head, path).await,
+                blob_at(checkout, base, path).await,
+            ) else {
+                return false;
+            };
+            if kept != now {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Freeze this submission again at a new base, head and tree. An approval stays only
     /// when the thread's own head is the one that was approved.
     ///
-    /// When the new tree is the base's own, nothing is left to merge: the change is recorded
-    /// merged instead, and the result is true.
+    /// When `landed` says nothing is left to merge (see [`Latest::landed`]), the change is
+    /// recorded merged instead, and the result is true.
     async fn freeze(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         thread_head: &str,
-        (base, base_tree): (&str, Option<&str>),
+        base: &str,
         head: &str,
         tree: &str,
+        landed: bool,
     ) -> AppResult<bool> {
         let approved = self.state == "held" && self.approved && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
         sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
             .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
             .execute(&mut **tx).await?;
-        if base_tree == Some(tree) {
-            super::our_git_landed::record_emptied(tx, self.id).await?;
+        if landed {
+            super::landed::record_emptied(tx, self.id).await?;
             return Ok(true);
         }
         Ok(false)
@@ -942,9 +992,9 @@ pub(super) async fn record_pushed(
             Ok(Pushed::Decided)
         }
         Some(now) if now.follows(checkout, head).await => {
-            let base_tree = tree_of(checkout, base).await;
+            let landed = now.landed(checkout, base, tree).await;
             let emptied = now
-                .freeze(&mut tx, head, (base, base_tree.as_deref()), commit, tree)
+                .freeze(&mut tx, head, base, commit, tree, landed)
                 .await?;
             tx.commit().await?;
             if emptied {
@@ -979,6 +1029,28 @@ async fn tree_of(checkout: &Checkout, commit: &str) -> Option<String> {
         .run(&["rev-parse", &format!("{commit}^{{tree}}")], None, None)
         .await
         .ok()
+}
+
+/// The blob id of `path` at `commit`: none when the commit has no such file, an error when
+/// the checkout can't tell.
+async fn blob_at(checkout: &Checkout, commit: &str, path: &str) -> AppResult<Option<String>> {
+    match checkout
+        .exit(
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{commit}:{path}"),
+            ],
+            None,
+            None,
+        )
+        .await?
+    {
+        (0, id) => Ok(Some(id.trim().to_owned())),
+        (1, _) => Ok(None),
+        _ => Err(AppError::Conflict("A file could not be read.".into())),
+    }
 }
 
 /// Keep the review of a thread just brought to `head` on `base`, from the checkout that holds
@@ -1033,9 +1105,9 @@ async fn resolved(
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
-    let base_tree = tree_of(checkout, base).await;
+    let landed = latest.landed(checkout, base, &tree).await;
     let emptied = latest
-        .freeze(&mut tx, head, (base, base_tree.as_deref()), head, &tree)
+        .freeze(&mut tx, head, base, head, &tree, landed)
         .await?;
     tx.commit().await?;
     if emptied {

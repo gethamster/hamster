@@ -21,33 +21,14 @@ pub(in crate::source) async fn record(
     record_with(tx, id, serde_json::Value::Null).await
 }
 
-/// The change that already carried the content of the open submission `id`, when one merged
-/// before it: the latest other merged change of its repository.
-pub(super) async fn carrier(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    id: Uuid,
-) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar("SELECT c.id FROM source_submissions s JOIN source_submissions c ON c.repository_id=s.repository_id AND c.id<>s.id AND c.state='merged' WHERE s.id=$1 ORDER BY c.updated_at DESC LIMIT 1")
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?)
-}
-
 /// Record the open submission `id` merged with nothing left to merge: bringing it up to date
 /// left an empty diff against its base, so its content reached the base through another
-/// change. The entry on its thread carries a note that names that change.
+/// change. The entry on its thread carries a note that says so.
 pub(super) async fn record_emptied(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
 ) -> AppResult<bool> {
-    let note = match carrier(tx, id).await? {
-        Some(other) => format!(
-            "Nothing left to merge: the base branch already holds this change's content, carried by submission:{other}."
-        ),
-        None => {
-            "Nothing left to merge: the base branch already holds this change's content.".into()
-        }
-    };
+    let note = "Nothing left to merge: the base branch already has this change's content.";
     record_with(tx, id, serde_json::json!({"note": note})).await
 }
 

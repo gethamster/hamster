@@ -345,28 +345,16 @@ async fn postgres_a_change_emptied_by_its_bring_up_closes_itself() -> anyhow::Re
     studio_db::test_util::isolated("our_git_emptied", emptied_by_bring_up).await
 }
 
-/// A thread's change whose content reached main through another change: bringing it up to
-/// date leaves an empty diff, so it is recorded merged, with a note naming the change that
-/// carried it, instead of coming back for approval.
-async fn emptied_by_bring_up(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let fixture = Fixture::new(pool.clone()).await?;
-    let (thread, head) = fixture.thread("same.md").await?;
-    let submitted = fixture.submit(thread, &head, "pending").await?;
-    // The same content lands on main through another change.
-    let (other, other_head) = fixture.thread("same.md").await?;
-    let carrier = fixture.submit(other, &other_head, "merged").await?;
-    git(
-        &fixture.repo,
-        &["merge", "--quiet", "--ff-only", &other_head],
-    )?;
-    let base = git(&fixture.repo, &["rev-parse", "main"])?;
-    let branch = format!("threads/{thread}");
-    git(&fixture.repo, &["checkout", "-q", &branch])?;
-    let subject = format!("Merge main into threads/{thread}");
-    git(&fixture.repo, &["merge", "--quiet", "-m", &subject, "main"])?;
-    git(&fixture.repo, &["checkout", "-q", "main"])?;
+/// Run `record_pushed` for `thread`, whose branch was moved from `head` to its latest commit
+/// after `base` was merged into it.
+async fn record_bring_up(
+    fixture: &Fixture,
+    thread: Uuid,
+    (base, head): (&str, &str),
+) -> anyhow::Result<Pushed> {
     let merged = fixture.head(thread)?;
     let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+    let branch = format!("threads/{thread}");
     let checkout = Checkout::fetch(&fixture.remote, "main", &branch)
         .await
         .map_err(|e| anyhow::anyhow!("fetch: {e}"))?;
@@ -378,26 +366,107 @@ async fn emptied_by_bring_up(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Some(fixture.repository),
     )
     .await?;
-    let pushed = reconcile::record_pushed(
+    reconcile::record_pushed(
         &fixture.state,
         (fixture.project, thread, fixture.repository),
         &checkout,
         &binding,
-        (&base, &head),
+        (base, head),
         (&merged, &tree),
     )
     .await
-    .map_err(|e| anyhow::anyhow!("record: {e}"))?;
+    .map_err(|e| anyhow::anyhow!("record: {e}"))
+}
+
+/// The note on the thread's "merged" entry for a change, when one was recorded.
+async fn merged_entry(
+    pool: &sqlx::PgPool,
+    submission: Uuid,
+) -> anyhow::Result<Option<Option<String>>> {
+    Ok(sqlx::query_scalar("SELECT data->>'note' FROM thread_activity WHERE subject_kind='change' AND subject_id=$1 AND data->>'state'='merged'")
+        .bind(format!("submission:{submission}"))
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// A thread's change whose content reached main through another change: bringing it up to
+/// date leaves an empty diff, so it is recorded merged, with a note that names no change,
+/// instead of coming back for approval.
+async fn emptied_by_bring_up(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("same.md").await?;
+    let submitted = fixture.submit(thread, &head, "pending").await?;
+    // The same content lands on main through another change.
+    let (other, other_head) = fixture.thread("same.md").await?;
+    fixture.submit(other, &other_head, "merged").await?;
+    git(
+        &fixture.repo,
+        &["merge", "--quiet", "--ff-only", &other_head],
+    )?;
+    let base = git(&fixture.repo, &["rev-parse", "main"])?;
+    let branch = format!("threads/{thread}");
+    git(&fixture.repo, &["checkout", "-q", &branch])?;
+    let subject = format!("Merge main into threads/{thread}");
+    git(&fixture.repo, &["merge", "--quiet", "-m", &subject, "main"])?;
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    let pushed = record_bring_up(&fixture, thread, (&base, &head)).await?;
     assert_eq!(pushed, Pushed::Emptied(head.clone()));
     assert_eq!(fixture.row(submitted).await?.0, "merged");
-    let note: Option<String> = sqlx::query_scalar("SELECT data->>'note' FROM thread_activity WHERE subject_kind='change' AND subject_id=$1 AND data->>'state'='merged'")
-        .bind(format!("submission:{submitted}"))
-        .fetch_optional(&pool)
-        .await?;
-    assert!(
-        note.is_some_and(|note| note.contains(&format!("submission:{carrier}"))),
-        "the note names the change that carried it"
+    let note = merged_entry(&pool, submitted).await?.flatten();
+    assert_eq!(
+        note.as_deref(),
+        Some("Nothing left to merge: the base branch already has this change's content.")
     );
+    assert!(
+        !note.is_some_and(|note| note.contains("submission:")),
+        "the note names no change"
+    );
+    fixture.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_thread_that_deletes_its_own_work_is_not_recorded_merged() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("our_git_deleted_own_work", deleted_own_work).await
+}
+
+/// A thread adds a file, an unrelated change merges, and the thread merges main and deletes
+/// its own file: its tree equals main's although its work never landed, so the change stays
+/// pending and no merged entry is recorded.
+async fn deleted_own_work(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("mine.md").await?;
+    let submitted = fixture.submit(thread, &head, "pending").await?;
+    let (other, other_head) = fixture.thread("other.md").await?;
+    fixture.submit(other, &other_head, "merged").await?;
+    git(
+        &fixture.repo,
+        &["merge", "--quiet", "--ff-only", &other_head],
+    )?;
+    let base = git(&fixture.repo, &["rev-parse", "main"])?;
+    let branch = format!("threads/{thread}");
+    git(&fixture.repo, &["checkout", "-q", &branch])?;
+    let subject = format!("Merge main into threads/{thread}");
+    git(&fixture.repo, &["merge", "--quiet", "-m", &subject, "main"])?;
+    git(&fixture.repo, &["rm", "--quiet", "mine.md"])?;
+    git(
+        &fixture.repo,
+        &["commit", "--quiet", "-m", "Remove mine.md"],
+    )?;
+    git(&fixture.repo, &["checkout", "-q", "main"])?;
+    let merged = fixture.head(thread)?;
+    let tree = git(&fixture.repo, &["rev-parse", &format!("{merged}^{{tree}}")])?;
+    assert_eq!(
+        tree,
+        git(&fixture.repo, &["rev-parse", "main^{tree}"])?,
+        "the thread's tree equals main's"
+    );
+    let pushed = record_bring_up(&fixture, thread, (&base, &head)).await?;
+    assert_eq!(pushed, Pushed::Frozen(head.clone()));
+    assert_ne!(fixture.row(submitted).await?.0, "merged");
+    assert_eq!(merged_entry(&pool, submitted).await?, None);
     fixture.server.abort();
     Ok(())
 }
