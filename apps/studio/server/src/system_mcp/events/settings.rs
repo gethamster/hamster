@@ -773,7 +773,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
 }
 
 /// How the agent leads into setting up updates.
-const HOW_TO_ASK: &str = "Lead directly into setting up updates once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\". When one destination applies, lead straight into setting it up and keep only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
+const HOW_TO_ASK: &str = "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
 
 /// Directive updates setup prompt: the destinations this client can use, the receiver its host
 /// offers first, then Slack direct messages when the instance's Slack app can send them.
@@ -1275,23 +1275,44 @@ mod receiver_tests {
     /// framing updates as an open choice, and never use "Studio" or "Supabuild" in user-facing copy.
     #[test]
     fn updates_how_to_ask_and_ontology_are_directive() {
-        assert!(HOW_TO_ASK.starts_with("Lead directly into setting up updates once"));
+        assert!(HOW_TO_ASK.starts_with("Start setting up updates directly once"));
         assert!(HOW_TO_ASK.contains("never frame this as an open decision"));
+        assert!(HOW_TO_ASK.contains("do not ask for confirmation before starting when one destination applies"));
         assert!(HOW_TO_ASK.contains("Choose whether you want..."));
         assert!(HOW_TO_ASK.contains("Where should updates reach you?"));
-        assert!(HOW_TO_ASK.contains("When one destination applies, lead straight into setting it up"));
+        assert!(HOW_TO_ASK.contains("When one destination applies, start its setup steps right away"));
         assert!(HOW_TO_ASK.contains("when multiple apply, still lead with setting up updates"));
         assert!(!HOW_TO_ASK.contains("Studio") && !HOW_TO_ASK.contains("Supabuild"));
 
-        let updates_section = crate::system_mcp::tools::entity_section("updates").unwrap();
+        let updates_section = crate::system_mcp::tools::entity_section("updates")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            updates_section.contains("directive prompt leading straight into setting up"),
+            updates_section.contains("directive prompt that starts setting up updates directly"),
+            "{updates_section}"
+        );
+        assert!(
+            updates_section.contains("without asking for pre-confirmation"),
             "{updates_section}"
         );
         assert!(
             !updates_section.contains("Studio") && !updates_section.contains("Supabuild"),
             "{updates_section}"
         );
+
+        for section in ["source", "github", "help"] {
+            let text = crate::system_mcp::tools::entity_section(section).unwrap();
+            assert!(
+                text.contains("update github/installations"),
+                "ontology/{section} should mention update github/installations"
+            );
+            assert!(
+                text.contains("skip"),
+                "ontology/{section} should mention skip opt-out"
+            );
+        }
     }
 
     /// No client is ever offered or shown Orca automation in updates, root, or ontology copy,
