@@ -60,6 +60,58 @@ try {
   assert.equal(await unconfigured.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, 'Without Signals there is nothing to add');
   await unconfigured.page.close();
   console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');
+
+  const { page, telemetry, errors } = await open(true, [credential]);
+  await telemetry.getByText('web', { exact: true }).waitFor();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { promise: reloadHold, resolve: releaseReload } = Promise.withResolvers();
+  let created;
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', async route => {
+    if (route.request().method() === 'POST') {
+      const { name, environment } = route.request().postDataJSON();
+      created = { id: `credential-${name}`, name, environment, scope: 'product' };
+      return reply(route, { id: created.id, token: `fixture-token-${name}` });
+    }
+    if (created.name === 'worker') return reply(route, { error: 'You no longer have access to this project.' }, 403);
+    await reloadHold;
+    const reported = { ...created, last_received_at: '2026-12-01T00:00:00Z' };
+    return reply(route, { items: [credential, reported], ...endpoints });
+  });
+  const addApplication = async name => {
+    await telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
+    await telemetry.getByLabel('Application name', { exact: true }).fill(name);
+    await telemetry.getByRole('button', { name: 'Create credential', exact: true }).click();
+  };
+  const reloadRequested = page.waitForRequest(request => request.url().endsWith('/telemetry?view=credentials'));
+  const checkout = telemetry.getByText('checkout', { exact: true });
+  const copy = telemetry.getByRole('button', { name: 'Copy configuration', exact: true });
+  const copied = telemetry.getByRole('button', { name: 'Configuration copied', exact: true });
+  const dismiss = telemetry.getByRole('button', { name: 'Dismiss token', exact: true });
+  try {
+    await addApplication('checkout');
+    await reloadRequested;
+    await copy.waitFor();
+    assert.ok(await checkout.isVisible(), 'the confirmed application is listed before the reload responds');
+    await copy.click();
+    await copied.waitFor();
+    assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Bearer%20fixture-token-checkout/);
+  } finally {
+    releaseReload();
+  }
+  await telemetry.getByText(/^development · Last received/).waitFor();
+  assert.equal(await checkout.count(), 1, 'the reloaded application replaces the confirmed row');
+  await dismiss.click();
+  assert.ok(await checkout.isVisible(), 'dismissing the token keeps the application listed');
+  assert.equal(await dismiss.count(), 0);
+
+  await addApplication('worker');
+  await telemetry.getByRole('alert').filter({ hasText: 'You no longer have access to this project.' }).waitFor();
+  assert.equal(await telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 0);
+  await copy.click();
+  await copied.waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Bearer%20fixture-token-worker/);
+  assert.deepEqual(errors, []);
+  console.log('PASS Telemetry shows the added application before reload, reconciles it once, and clears rows while keeping the token on refusal.');
 } finally {
   await browser.close();
   await server.close();
