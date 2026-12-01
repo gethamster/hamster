@@ -48,8 +48,9 @@ In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
 standard `OTEL_EXPORTER_OTLP_*` variables.
-A received batch updates the credential's last-received time. Revocation rejects
-subsequent exports; it does not delete historical telemetry.
+**Last received** shows when the collector accepted a batch, with updates at
+most once a minute. It does not confirm that Signals opened an incident.
+Revocation rejects later exports and leaves historical telemetry in place.
 
 Signals needs its private `CLICKSTACK_PROVISIONING_JSON` configuration and
 ClickHouse administration connection. Studio creates an idempotent project
@@ -57,18 +58,38 @@ Thread for investigations, then provisions the restricted reader and ClickStack
 sources before it issues a credential. An unavailable dependency leaves the
 credential unissued and reports an error. Existing producers remain usable.
 
+### What your app needs to send
+
+By default, Signals opens an HTTP incident for a service and route when three
+qualifying one-minute buckets end within five minutes of one another.
+A bucket qualifies when, of its server spans with an HTTP status code, at
+least 5% and at least two report 5xx, or all of them do. Signals waits at least
+five minutes after each minute ends to give slow requests time to finish and export.
+An app that catches an error and returns HTTP 200 does not count as an HTTP
+failure. Signals reads qualifying error logs separately; a trace exporter
+alone does not send those logs.
+
+Set `http.route` to a stable route template, such as `/orders/{id}`, so requests
+to different orders count toward the same route. To give the error a name,
+record an exception event on the server span with `exception.type`. On the
+OpenTelemetry resource, set `service.version` to label the release and
+`source.revision` to the full commit hash so Studio can match the revision to a
+recorded merge. If `source.revision` is missing or invalid, Signals uses a full
+lowercase commit hash from `service.version`.
+
 Signals has Traces, Metrics, and Incidents tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
 Incidents links to evidence and the later Discovery thread for that issue.
-When an approved Our Git merge matches a source revision on the incident,
-Incidents can show the thread recorded on the merge and that thread's brief.
-The match does not prove who authored the change, why it shipped, or what
-caused the incident. Without a verified match, no merge thread is shown. A nearby
-change or the Discovery thread is not a substitute. A verified publication or
-deployment stays on the thread it belongs to. Projects whose repository is on
-GitHub show no verified merge.
-Operator closure records a reason independently of measured recovery.
+
+Incidents shows the merge that shipped the failing revision only when Studio
+can verify an exact, authorized Our Git match. It can show the merge thread and
+its brief. The match does not establish who authored the change, why it shipped,
+or what caused the failure. Separately,
+linked work can show its own recorded Our Git or GitHub merge. A merge does not
+prove deployment; verified publication and deployment stay with the work they
+belong to. Signals records recovery from later healthy observations. An operator
+can close the incident with a reason without marking it recovered.
 
 A member who manages a project's access, and may create its Threads and run its
 agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**.
@@ -125,21 +146,25 @@ other. Who approves and merges the change does not change.
 
 With Start work on, later incidents of an issue join its newest thread until that
 thread's own change is merged; then the next incident opens the issue's next
-thread, since a thread holds one piece of work. When every
-failing source revision on that incident is an Our Git merge Studio recorded
-before the fix, on the fix's repository and branch, the fix has not reached the
-failing instances yet, and the incident joins the merged thread instead. That
-hold lasts 24 hours from the merge; after it, the incident opens the next thread
-and the hand-off member is told. Without Start work, every incident of an issue
-joins its newest thread, merged or not. The member is also told when a start is refused
+thread, since a thread holds one piece of work. If Studio finds source revisions
+in the sample that opened the incident, and they all match merge commits recorded
+before the fix on the same repository and branch, the incident joins the merged
+thread instead. Later failures on the same incident do not update that evidence.
+The hold lasts at most 24 hours from the merge. After 24 hours, if a new incident
+still matches those revisions, Studio opens the next thread and tells the
+hand-off member. Without Start work, every incident of an issue joins its newest
+thread, merged or not.
+
+The member is also told when a start is refused
 because they lack edit or approve, because the project already has three incidents' work
 open, or when it cannot start within 2 hours of the incident arriving; the incident keeps its
 thread without work. Studio tells them through their agent connections' webhooks in the
 project's organization (`setup.updated`, step `signalsHandoff`). A new start also needs a
-repository selected in Source; without one nothing starts and nobody is told. The incident's
-Activity shows the reason for any of these once, with its next step, to everyone who can read
-the incident. Removing the repository later does not turn Start work off or touch a thread
-that already has work.
+repository selected in Source; without one nothing starts and nobody is told.
+When a next action is available, the incident shows it below the failure.
+If Start work records that it could not start, the incident shows **Work did not
+start**; details and links depend on the reader's access. Removing the repository
+later does not turn Start work off or touch a thread that already has work.
 
 The hand-off also queues suggestions for project feedback, opt-in metric
 rules, and trace or metric selections sent
