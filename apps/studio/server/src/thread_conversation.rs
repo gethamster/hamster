@@ -100,7 +100,21 @@ pub async fn record(conn: &mut PgConnection, entry: Entry<'_>) -> AppResult<Uuid
         .bind(&addressed).bind(entry.body.map(str::trim)).bind(&entry.data).bind(&entry.operation)
         .fetch_optional(&mut *conn).await?;
     match inserted {
-        Some(id) => Ok(id),
+        Some(id) => {
+            // A lesson the thread was served that this entry names counts as cited
+            // (`knowledge_files::lesson_uses`).
+            if let Some(thread) = entry.thread
+                && matches!(entry.kind, "comment" | "message" | "change")
+            {
+                let text = format!(
+                    "{}\n{}",
+                    entry.body.unwrap_or_default(),
+                    entry.data["description"].as_str().unwrap_or_default()
+                );
+                crate::knowledge_files::lesson_uses::cite(conn, thread, &text).await?;
+            }
+            Ok(id)
+        }
         None => Ok(sqlx::query_scalar(
             "SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2",
         )

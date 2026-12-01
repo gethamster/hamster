@@ -17,6 +17,7 @@ live run in this family is LEARN-06's, below.
 | LEARN-07 | NOT RUN | Keep the prior and corrected or undone feed entries, term revisions and attribution. Run learning again with conflicting evidence and prove it cannot rewrite the human correction or reintroduce the suppressed term. |
 | LEARN-08 | NOT RUN | Retain imported and stored bytes, document ID and before/after revisions, the stale-save refusal, historical read, and a search hit beyond the first unfiltered page. Include an unreadable-record control. |
 | LEARN-09 | NOT RUN | Keep the old accepted, proposed replacement, accepted replacement and historical revisions, reviewed acceptance or retirement receipts, and matching bindings at each transition. Include a rejected replacement and unrelated scope control. |
+| LEARN-10 | NOT RUN | Keep the guidance and lesson reads that recorded uses, the citing comment, the client measure and the Studio page, and an unused lesson as a control. |
 
 ## LEARN-06 first live run
 

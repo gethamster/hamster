@@ -764,6 +764,92 @@
         "LEARN-09"
       ],
       "cast": "claude"
+    },
+    {
+      "id": "see-how-a-lesson-is-used",
+      "title": "See how a lesson is used",
+      "who": "Ben",
+      "given": "The export lesson was served to six threads by deliveries and a local session, and none of them opened or cited it",
+      "when": "Ben reads the lesson from his client and opens its page in Studio",
+      "then": "Both show the threads it was served to, opened and cited, how that work ended, and that it is worth a look because it was never used",
+      "falsifier": "The counts are missing, count a thread twice, or the lesson is retired or reordered without a person deciding",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Is the export lesson pulling its weight?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It was served to **6 threads** (5 deliveries, 1 local session), but none opened or cited it. Two of those threads merged, one was rejected and one was reworked. Hamster marks it **worth a look**: you decide whether to rewrite, narrow or retire it.",
+                    "mcp": [
+                      "read knowledge/<lessonId>"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-accepted",
+            "head": "fixture-accepted",
+            "canDecide": true,
+            "canEdit": false,
+            "document": {
+              "id": "spreadsheet-export",
+              "type": "lesson",
+              "title": "Open spreadsheet exports to check accented names",
+              "standing": "accepted",
+              "revision": "fixture-accepted",
+              "path": "lessons/spreadsheet-export.md",
+              "content": "---\ntype: lesson\ntitle: Open spreadsheet exports to check accented names\n---\nStart spreadsheet exports with a UTF-8 byte order mark so accented customer names open correctly. Verify by opening the file in a spreadsheet."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [],
+            "measure": {
+              "threads": {
+                "served": 6,
+                "servedToDeliveries": 5,
+                "servedToLocalSessions": 1,
+                "opened": 0,
+                "cited": 0
+              },
+              "ended": {
+                "merged": 2,
+                "rejected": 1,
+                "reworked": 1,
+                "deliveryFailed": 0,
+                "retried": 0
+              },
+              "worthALook": [
+                {
+                  "reason": "never_used",
+                  "text": "Served to 6 threads, and none of them opened or cited it."
+                }
+              ],
+              "note": "Counts of threads. They are a prompt for a person, not a verdict: nothing retires or changes a lesson on its own."
+            }
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-10"
+      ],
+      "cast": "claude"
     }
   ]
 }

@@ -2527,7 +2527,7 @@ async fn delegate_thread(
         }
     }
     let mut tx = state.pool.begin().await?;
-    sqlx::query(
+    let bound = sqlx::query(
         "UPDATE team_work SET scope_binding=$2,coding_agent=$3 WHERE thread_id=$1 AND scope_binding IS NULL",
     )
     .bind(thread)
@@ -2535,6 +2535,17 @@ async fn delegate_thread(
     .bind(&coding_agent)
     .execute(&mut *tx)
     .await?;
+    if bound.rows_affected() == 1 {
+        // The delivery is served the lessons it is bound to (`knowledge_files::lesson_uses`).
+        crate::knowledge_files::lesson_uses::served(
+            &mut tx,
+            thread,
+            crate::knowledge_files::lesson_uses::Served::Binding,
+            None,
+            &binding,
+        )
+        .await?;
+    }
     // The primary key (conversation_id, operation_id) is the last guard: the call that inserts it
     // started the thread, any other call is a replay.
     let recorded = sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
@@ -2823,6 +2834,15 @@ pub(crate) async fn start_in_thread(
         .bind(&binding)
         .execute(&mut *lock)
         .await?;
+    // The delivery is served the lessons it is bound to (`knowledge_files::lesson_uses`).
+    crate::knowledge_files::lesson_uses::served(
+        &mut lock,
+        thread,
+        crate::knowledge_files::lesson_uses::Served::Binding,
+        None,
+        &binding,
+    )
+    .await?;
     lock.commit().await?;
     Ok(ThreadStart::Started)
 }

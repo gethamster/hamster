@@ -80,6 +80,7 @@ test("Knowledge illustrations use exact authored operation families rather than 
     "review-lesson-replacement": ["read knowledge/<documentId>", "update knowledge/<documentId>/decision"],
     "read-effective-guidance": ["search knowledge/context", "read knowledge/<documentId>"],
     "read-retired-lesson": ["update knowledge/<documentId>/decision", "read knowledge/<documentId>"],
+    "see-how-a-lesson-is-used": ["read knowledge/<documentId>"],
   };
   for (const step of flow.steps) {
     const calls = index.byStep[`${flow.id}#${step.id}`];
