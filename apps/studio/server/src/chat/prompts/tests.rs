@@ -634,24 +634,6 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             correlate(Some(&read().await?), "UCAROL"),
             Correlated::NotYours
         );
-        // Typed words that are not "seen" are never sent word for word: the answer step asks for
-        // Chief (`reply` lets the turn go on), and the message stays open.
-        let passed = answer(
-            &state,
-            &bob,
-            &read().await?,
-            Given::Text("send her an update saying hi".into()),
-            "chat:e2",
-        )
-        .await?;
-        assert_eq!(passed, "Reply in this thread and I will pass it to Chief.");
-        assert_eq!(read().await?.state, "open");
-        let sent_back: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
-                .bind(message)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(sent_back, 0);
         // Chief gets the message, its sender and recipients as context, read as the replier.
         let reply_by = |user: &str| Message {
             conversation: "D1".into(),
@@ -1458,7 +1440,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let card = message_card(&json!({"from": "Andrew"}), &read);
     assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
     assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
-    assert_eq!(card["hint"], "Reply to answer");
+    assert_eq!(card["hint"], "Reply to answer · Mention me to ask Chief");
     // A message with a real thread deep link keeps its Open in Hamster button.
     let deep_link = message_link("https://foundry.tryhamster.dev", &read);
     assert_eq!(
@@ -4212,6 +4194,288 @@ async fn postgres_cold_start_click_preserves_pending_prompt_and_suppresses_same_
             "separate click must still receive 'This was already answered.': {posts_after_other:?}"
         );
 
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> anyhow::Result<()> {
+    let (slack_url, slack_calls, _slack_server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+    }
+    studio_db::test_util::isolated("chat_message_reply_routing", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (ana, bob) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let send_card = |op: &str, body: &str, ts: &str| {
+            let state = state.clone();
+            let pool = pool.clone();
+            let ana = ana.clone();
+            let bob = bob.clone();
+            let op = op.to_owned();
+            let body = body.to_owned();
+            let ts = ts.to_owned();
+            async move {
+                let sent = worker::run(
+                    &state,
+                    &ana,
+                    "messages.send",
+                    json!({
+                        "operationId": op,
+                        "recipientIds": [bob.actor_id],
+                        "body": body,
+                    }),
+                )
+                .await?;
+                let message_id = Uuid::parse_str(sent["messageId"].as_str().unwrap())?;
+                record(
+                    &state,
+                    &chat_subscription(&bob),
+                    &json!({
+                        "name": "message.updated",
+                        "data": {
+                            "change": "received",
+                            "messageId": message_id,
+                            "from": {"memberId": ana.actor_id, "name": "Ana"},
+                            "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                            "answerWith": {"tool": "update"}
+                        }
+                    })
+                    .to_string(),
+                )
+                .await?;
+                sqlx::query(
+                    "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts=$2 WHERE target_id=$1",
+                )
+                .bind(message_id)
+                .bind(&ts)
+                .execute(&pool)
+                .await?;
+                anyhow::Ok(message_id)
+            }
+        };
+        let dm_event = |ts: &str, raw_text: &str| {
+            super::super::slack::message(
+                &json!({
+                    "event": {
+                        "type": "message",
+                        "channel_type": "im",
+                        "channel": "DUBOB",
+                        "user": "UBOB",
+                        "ts": format!("{ts}1"),
+                        "thread_ts": ts,
+                        "text": raw_text,
+                    }
+                }),
+                "UAPP",
+            )
+            .expect("DM reply parses")
+        };
+
+        // 1. "seen" / ack phrase marks the message acknowledged and updates the Slack card.
+        let m_seen = send_card("op-seen", "Heads up on deploy.", "10.000100").await?;
+        let out = reply(&state, &install, &dm_event("10.000100", "thanks"), &bob, "ev-seen")
+            .await?;
+        assert_eq!(out.as_deref(), Some("Marked as seen."));
+        let recipient_state: String = sqlx::query_scalar(
+            "SELECT state FROM team_message_recipients WHERE message_id=$1 AND recipient_id=$2",
+        )
+        .bind(m_seen)
+        .bind(bob.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(recipient_state, "acknowledged");
+
+        // 2. Normal reply (default): records exact reply on the teammate message as Bob, settles
+        //    and updates the Slack card via chat.update, returns confirmation, no Chief turn.
+        let m_reply = send_card("op-reply", "Why did we pick those prices?", "20.000100").await?;
+        let reply_text =
+            "i didn't make the decision for those prices — all i'm doing is surfacing them";
+        let out = reply(
+            &state,
+            &install,
+            &dm_event("20.000100", reply_text),
+            &bob,
+            "ev-reply",
+        )
+        .await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        let fetched =
+            worker::run(&state, &ana, "messages.get", json!({"messageId": m_reply})).await?;
+        let replies = fetched["replies"].as_array().expect("replies array");
+        assert_eq!(replies.len(), 1, "{fetched}");
+        assert_eq!(replies[0]["from"]["memberId"], bob.actor_id.to_string());
+        assert_eq!(replies[0]["body"], reply_text);
+        let updates: Vec<String> = slack_calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            updates.iter().any(|b| b.contains("20.000100") && b.contains("Replied")),
+            "expected Slack card chat.update with Replied: {updates:?}"
+        );
+        // Retry with the same event_id returns confirmation without "This was already answered."
+        let retry_out = reply(
+            &state,
+            &install,
+            &dm_event("20.000100", reply_text),
+            &bob,
+            "ev-reply",
+        )
+        .await?;
+        assert_eq!(retry_out.as_deref(), Some("Sent your reply to Ana."));
+
+        // 3. Explicit @mention of the bot in the DM: sets mention=true, strips <@UAPP>,
+        //    reply() returns None (hands off to Chief), and message_context() supplies context.
+        let m_chief = send_card("op-chief", "Where did those prices come from?", "30.000100").await?;
+        let chief_msg = dm_event("30.000100", "<@UAPP> check where these came from");
+        assert!(chief_msg.mention);
+        assert_eq!(chief_msg.text, "check where these came from");
+        let out = reply(&state, &install, &chief_msg, &bob, "ev-chief").await?;
+        assert!(out.is_none(), "@mention reply must hand off to Chief");
+        let ctx = message_context(&state, &install, &chief_msg, &bob)
+            .await?
+            .expect("Chief receives message context");
+        assert!(ctx.contains(&m_chief.to_string()), "{ctx}");
+        let chief_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_chief)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(chief_replies, 0, "@mention route must not auto-send direct reply");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Result<()> {
+    let (slack_url, _slack_calls, _slack_server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+    }
+    studio_db::test_util::isolated("chat_message_reply_burst_retry", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (ana, bob) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let mut ids = Vec::new();
+        for (op, body) in [
+            ("op-burst-1", "First burst note."),
+            ("op-burst-2", "Second burst question?"),
+        ] {
+            let sent = worker::run(
+                &state,
+                &ana,
+                "messages.send",
+                json!({
+                    "operationId": op,
+                    "recipientIds": [bob.actor_id],
+                    "body": body,
+                }),
+            )
+            .await?;
+            let message_id = Uuid::parse_str(sent["messageId"].as_str().unwrap())?;
+            record(
+                &state,
+                &chat_subscription(&bob),
+                &json!({
+                    "name": "message.updated",
+                    "data": {
+                        "change": "received",
+                        "messageId": message_id,
+                        "from": {"memberId": ana.actor_id, "name": "Ana"},
+                        "studioUrl": "https://foundry.tryhamster.dev/#msg",
+                        "answerWith": {"tool": "update"}
+                    }
+                })
+                .to_string(),
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='60.000100' WHERE target_id=$1",
+            )
+            .bind(message_id)
+            .execute(&pool)
+            .await?;
+            ids.push(message_id);
+        }
+        let (m_burst_old, m_burst_new) = (ids[0], ids[1]);
+        sqlx::query("UPDATE team_messages SET created_at=now()-interval '30 seconds' WHERE id=$1")
+            .bind(m_burst_old)
+            .execute(&pool)
+            .await?;
+        let slack_reply = Message {
+            conversation: "DUBOB".into(),
+            thread: "60.000100".into(),
+            user: "UBOB".into(),
+            text: "On it now.".into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+        let out = reply(&state, &install, &slack_reply, &bob, "ev-burst").await?;
+        assert_eq!(out.as_deref(), Some("Sent your reply to Ana."));
+        let new_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_burst_new)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(new_replies, 1);
+        // Simulate older row having stayed open on a transient error before worker retry.
+        sqlx::query("UPDATE chat_prompts SET state='open' WHERE target_id=$1")
+            .bind(m_burst_old)
+            .execute(&pool)
+            .await?;
+        let retry_burst = reply(&state, &install, &slack_reply, &bob, "ev-burst").await?;
+        assert_eq!(retry_burst.as_deref(), Some("Sent your reply to Ana."));
+        let old_replies: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(m_burst_old)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            old_replies, 0,
+            "retry must not send a duplicate reply to older burst message"
+        );
+        let old_state: String =
+            sqlx::query_scalar("SELECT state FROM chat_prompts WHERE target_id=$1")
+                .bind(m_burst_old)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            old_state, "answered",
+            "retry must finish settling the older open burst row as seen"
+        );
         Ok(())
     })
     .await
