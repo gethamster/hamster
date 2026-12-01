@@ -64,6 +64,8 @@ struct Scripted {
     docker_trigger: Mutex<Option<String>>,
     /// Each docker gate written, as `<name> <gate>`.
     docker_gates: Mutex<Vec<String>>,
+    /// Each provider reference publish, as `<name>`, after the calls logged before it.
+    published_references: Mutex<Vec<(String, usize)>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
     create_requests: Mutex<Vec<Option<String>>>,
@@ -678,6 +680,15 @@ impl Placement for Scripted {
             !command.get(1).is_some_and(|value| value == "quiesce"),
             "quiescence and export must share one admitted execution"
         );
+        if command.get(1).map(String::as_str) == Some("provider-environment")
+            && command.get(2).map(String::as_str) != Some("--hosted-coding")
+        {
+            let logged = self.calls.lock().unwrap().len();
+            self.published_references
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), logged));
+        }
         if command.get(2).map(String::as_str) == Some("--hosted-coding") {
             self.log(format!("hosted coding {name} {}", command[3]));
             ensure!(
@@ -4407,6 +4418,66 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
         activate[0]["startImage"],
         json!({"report": served, "promoted": true})
     );
+}
+
+/// A move copies the source's published provider references, which resolve only in
+/// the source sandbox. The target's own are published before it becomes the thread's
+/// sandbox (Foundry, 1 Dec 2026: Claude and Codex calls refused after a Docker move).
+#[tokio::test]
+async fn a_docker_promotion_publishes_the_targets_provider_references_before_activation() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
+                refused_targets: Vec::new(),
+                identity: None,
+                refused_creates: 0,
+                unready_sources: 0,
+                trigger: None,
+                capacity_wait: None,
+            });
+            record
+        })
+        .unwrap();
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = converge_complete(&mut h, &work).await;
+    let calls = h.placement.calls();
+    let transfer = calls
+        .iter()
+        .position(|call| call.starts_with("transfer ") && call.ends_with(" tm-thread1-4"))
+        .expect("the move copies into its target");
+    let published = h.placement.published_references.lock().unwrap().clone();
+    let (_, after) = published
+        .iter()
+        .find(|(name, _)| name == "tm-thread1-4")
+        .expect("the target's own references are published");
+    assert!(transfer < *after, "{calls:?} {published:?}");
+    assert_eq!(h.sent("activate").await[0]["sandboxId"], "tm-thread1-4-id");
 }
 
 fn promotion_target(h: &mut Harness) -> (String, String) {

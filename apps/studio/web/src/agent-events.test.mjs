@@ -319,7 +319,9 @@ test("malformed Chief session and turn identities never manufacture work",()=>{
 });
 
 const apiSource=await readFile(new URL("./api.ts",import.meta.url),"utf8");
-const apiJavascript=stripTypeScriptTypes(apiSource.replaceAll('"./api-errors.mjs"',JSON.stringify(new URL("./api-errors.mjs",import.meta.url).href)),{mode:"transform"});
+const apiJavascript=stripTypeScriptTypes(apiSource
+  .replaceAll('"./api-errors.mjs"',JSON.stringify(new URL("./api-errors.mjs",import.meta.url).href))
+  .replaceAll('"./product-name.mjs"',JSON.stringify(new URL("./product-name.mjs",import.meta.url).href)),{mode:"transform"});
 const {consumeNdjson}=await import(`data:text/javascript;base64,${Buffer.from(apiJavascript).toString("base64")}`);
 
 test("NDJSON transport contact precedes blank, control, and duplicate event handling",async t=>{
@@ -404,4 +406,66 @@ test("Chief shows working immediately while awaiting message delivery, unless de
     {working:true,reconnecting:false,label:"Thinking…"});
   assert.deepEqual(chiefResponsePresentation(active,{down:true,receivedAt:1_000,accessStatus:null},20_000,{awaitingDelivery:true}),
     {working:false,reconnecting:true,label:"Thinking…"});
+});
+
+test("real Adam session.started and turn.started without data.sessionId preserve the active session",()=>{
+  // Streamed incrementally after stream contact establishes sessionId.
+  let obs=observeChiefResponse([],undefined,"wrun_1");
+  obs=observeChiefResponse([{type:"session.started",data:{runtime:{name:"system-agent"}}}],obs,"wrun_1");
+  assert.equal(obs.sessionId,"wrun_1");
+  obs=observeChiefResponse([{type:"turn.started",data:{sequence:1,turnId:"turn_1"}}],obs,"wrun_1");
+  assert.deepEqual(chiefResponsePresentation(obs,chiefContact,1_000),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  obs=observeChiefResponse([{type:"message.received",data:{sequence:1,turnId:"turn_1",message:"test"}}],obs,"wrun_1");
+  assert.deepEqual(chiefResponsePresentation(obs,chiefContact,1_000),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  obs=observeChiefResponse([{type:"reasoning.appended",data:{sequence:1,stepIndex:0,turnId:"turn_1"}}],obs,"wrun_1");
+  assert.deepEqual(chiefResponsePresentation(obs,chiefContact,1_000),{working:true,reconnecting:false,label:"Thinking…"});
+
+  // Multi-generation snapshot with unnamed session.started boundaries: prior generation's
+  // session.completed must not terminate the current sessionId.
+  const multiGen=observeChiefResponse([
+    {type:"session.started",data:{}},
+    {type:"turn.started",data:{turnId:"turn_0"}},
+    {type:"session.completed",data:{}},
+    {type:"session.started",data:{}},
+    {type:"turn.started",data:{turnId:"turn_1"}},
+  ],undefined,"wrun_2");
+  assert.equal(chiefResponsePresentation(multiGen,chiefContact,1_000).working,true);
+  assert.equal(multiGen.sessions.get("wrun_2").terminal,false);
+
+  // Mixed unnamed + named multi-generation snapshot: earlier unnamed session.completed must
+  // not terminate the later named session.
+  const mixedGen=observeChiefResponse([
+    {type:"session.started",data:{}},
+    {type:"session.completed",data:{}},
+    {type:"session.started",data:{sessionId:"wrun_3"}},
+    {type:"turn.started",data:{turnId:"turn_1"}},
+  ],undefined,"wrun_3");
+  assert.equal(chiefResponsePresentation(mixedGen,chiefContact,1_000).working,true);
+  assert.equal(mixedGen.sessions.get("wrun_3").terminal,false);
+
+  // Explicit null sessionId (no-session snapshot) must not fall back to previous.sessionId.
+  const cleared=observeChiefResponse([
+    {type:"session.started",data:{}},
+    {type:"turn.started",data:{turnId:"turn_2"}},
+  ],obs,null);
+  assert.equal(cleared.sessionId,undefined);
+  assert.equal(chiefResponsePresentation(cleared,chiefContact,1_000).working,false);
+});
+
+test("input.requested and session.waiting pause Chief working until input.resolved",()=>{
+  let obs=observeChiefResponse([
+    {type:"session.started",data:{}},
+    {type:"turn.started",data:{turnId:"turn_1"}},
+  ],undefined,"wrun_1");
+  assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,true);
+  obs=observeChiefResponse([{type:"input.requested",data:{requests:[{requestId:"q1"}]}}],obs,"wrun_1");
+  assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,false);
+  obs=observeChiefResponse([{type:"session.waiting",data:{}}],obs,"wrun_1");
+  assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,false);
+  obs=observeChiefResponse([{type:"input.resolved",data:{resolutions:[{requestId:"q1"}]}}],obs,"wrun_1");
+  assert.deepEqual(chiefResponsePresentation(obs,chiefContact,1_000),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  // Explicit waitingForInput option also suppresses working even before stream catches up.
+  assert.equal(chiefResponsePresentation(obs,chiefContact,1_000,{waitingForInput:true}).working,false);
+  obs=observeChiefResponse([{type:"turn.completed",data:{turnId:"turn_1"}}],obs,"wrun_1");
+  assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,false);
 });

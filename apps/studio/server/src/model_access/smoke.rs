@@ -283,7 +283,11 @@ async fn model_refusals_answer_their_code_and_sentence() {
             HostedModelNotEnrolled,
             "hosted_model_not_enrolled",
             false,
-            "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+            concat!(
+                "The hosted model isn’t enrolled on this installation. Ask the people who run this ",
+                studio_core::product_name!(),
+                " installation to enroll it.",
+            ),
         ),
         (
             ProviderNotSupportedOnHostedTransport,
@@ -295,19 +299,32 @@ async fn model_refusals_answer_their_code_and_sentence() {
             HostedProviderTransportNotConfigured,
             "hosted_provider_transport_not_configured",
             false,
-            "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
+            concat!(
+                "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this ",
+                studio_core::product_name!(),
+                " installation to set that up.",
+            ),
         ),
         (
             HostedModelNotTurnedOn,
             "hosted_model_not_turned_on",
             false,
-            "This organization has no AI model selected. Ask the people who run this Studio installation.",
+            concat!(
+                "This organization has no AI model selected. Ask the people who run this ",
+                studio_core::product_name!(),
+                " installation.",
+            ),
         ),
         (
             PlatformConnectionNotAdded,
             "platform_connection_not_added",
             false,
-            "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+            concat!(
+                studio_core::product_name!(),
+                " can’t use this organization’s AI model connection. Ask the people who run this ",
+                studio_core::product_name!(),
+                " installation.",
+            ),
         ),
         (
             ConversationModelBudgetUsed,
@@ -319,7 +336,11 @@ async fn model_refusals_answer_their_code_and_sentence() {
             InstanceModelBudgetUsed,
             "instance_model_budget_used",
             true,
-            "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+            concat!(
+                "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this ",
+                studio_core::product_name!(),
+                " installation to raise it.",
+            ),
         ),
         (
             ModelRequestTooLarge,

@@ -152,7 +152,7 @@ impl From<ModelRefusal> for AppError {
 /// missing from the list: each row is the variant, its code, whether the same call can
 /// succeed later without anyone changing anything (`retryable`), and its sentence.
 macro_rules! model_refusals {
-    ($($(#[doc = $doc:literal])* $variant:ident: $code:literal, $retryable:literal, $sentence:literal;)+) => {
+    ($($(#[doc = $doc:literal])* $variant:ident: $code:literal, $retryable:literal, $sentence:expr;)+) => {
         /// A model refusal a person can act on. The agent passes exactly these codes on as a
         /// failed turn's `personFacingReason`, and the web app shows each one's sentence
         /// (`apps/studio/web/src/model-refusals.json`, checked against this table).
@@ -183,18 +183,18 @@ macro_rules! model_refusals {
 // An organization administrator is not named: no screen lets them act on these.
 model_refusals! {
     HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
-        "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";
+        concat!("The hosted model isn’t enrolled on this installation. Ask the people who run this ", crate::product_name!(), " installation to enroll it.");
     ProviderNotSupportedOnHostedTransport: "provider_not_supported_on_hosted_transport", false,
         "This installation's hosted model transport does not support the selected provider yet.";
     HostedProviderTransportNotConfigured: "hosted_provider_transport_not_configured", false,
-        "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.";
+        concat!("Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this ", crate::product_name!(), " installation to set that up.");
     HostedModelNotTurnedOn: "hosted_model_not_turned_on", false,
-        "This organization has no AI model selected. Ask the people who run this Studio installation.";
+        concat!("This organization has no AI model selected. Ask the people who run this ", crate::product_name!(), " installation.");
     /// Also answers a derived connection that is active beside another selected Vertex
     /// connection: Studio serves only the derived one, and only the operator's replacement
     /// procedure changes which connections exist.
     PlatformConnectionNotAdded: "platform_connection_not_added", false,
-        "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.";
+        concat!(crate::product_name!(), " can’t use this organization’s AI model connection. Ask the people who run this ", crate::product_name!(), " installation.");
     /// The conversation's own window. It ends `duration_seconds` after its first call, and
     /// the next call opens a new one for the same conversation, so a later try works.
     ConversationModelBudgetUsed: "conversation_model_budget_used", true,
@@ -202,7 +202,7 @@ model_refusals! {
     /// The instance's aggregate window, shared by every conversation. Its length is
     /// configurable, so the sentence names none; the operator sets its size.
     InstanceModelBudgetUsed: "instance_model_budget_used", true,
-        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.";
+        concat!("This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this ", crate::product_name!(), " installation to raise it.");
     /// A request no call, window or policy can admit. Its input holds the conversation's
     /// history, the tool results of the turn and any files sent with the message. No step
     /// helps on every surface (only a message to Chief inside a thread carries files), so
@@ -230,6 +230,11 @@ impl ModelRefusal {
         "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
         "This installation used its model budget. Ask an administrator to raise the budget.",
         "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+        "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+        "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
+        "This organization has no AI model selected. Ask the people who run this Studio installation.",
+        "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
     ];
 
     /// A model call refused inside the agent's environment because the model credential it

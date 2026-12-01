@@ -259,6 +259,7 @@ pub(crate) async fn investigate(
 
 pub(crate) struct IncidentLink {
     pub thread_id: Option<Uuid>,
+    pub work_state: Option<String>,
     /// Saved `analysis_outcome`, or `unknown` when this incident has none.
     pub analysis_outcome: &'static str,
     /// Saved `no_start_reason`: why Start work started nothing, when it would have.
@@ -274,23 +275,29 @@ pub(crate) async fn incident_link(
 ) -> AppResult<IncidentLink> {
     state.authz.check(actor, org, project, "read").await?;
     let row = sqlx::query(
-        "SELECT thread_id, analysis_outcome, no_start_reason
-         FROM signals_discovery_jobs
-         WHERE org_id=$1 AND project_id=$2 AND incident_id=$3
-           AND kind='incident'",
+        "SELECT j.thread_id, j.analysis_outcome, j.no_start_reason,
+                c.actor_id AS handoff_actor, w.state AS work_state
+         FROM signals_discovery_jobs j
+         LEFT JOIN agent_connections c ON c.id=j.grant_id AND c.org_id=j.org_id
+         LEFT JOIN team_work w
+           ON w.thread_id=j.thread_id AND w.project_id=j.project_id AND w.org_id=j.org_id
+         WHERE j.org_id=$1 AND j.project_id=$2 AND j.incident_id=$3
+           AND j.kind='incident'",
     )
     .bind(org)
     .bind(project)
     .bind(incident)
     .fetch_optional(&state.pool)
     .await?;
-    let (thread, stored, no_start) = match row {
+    let (thread, stored, no_start, handoff_actor, work_state) = match row {
         Some(row) => (
             row.get::<Option<Uuid>, _>("thread_id"),
             row.get::<Option<String>, _>("analysis_outcome"),
             row.get::<Option<String>, _>("no_start_reason"),
+            row.get::<Option<Uuid>, _>("handoff_actor"),
+            row.get::<Option<String>, _>("work_state"),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None, None),
     };
     let analysis_outcome = match stored.as_deref() {
         Some("suggested") => "suggested",
@@ -298,15 +305,36 @@ pub(crate) async fn incident_link(
         Some("failed") => "failed",
         _ => "unknown",
     };
-    let no_start_reason = match no_start.as_deref() {
-        Some("capacity") => Some("capacity"),
-        Some("permission") => Some("permission"),
-        Some("timed_out") => Some("timed_out"),
+    let thread_id = visible_thread(state, actor, org, thread).await?;
+    let no_start_reason = match no_start.as_deref().filter(|_| work_state.is_none()) {
+        Some("capacity") => Some(if handoff_actor == Some(actor) {
+            "capacity"
+        } else {
+            "blocked"
+        }),
+        Some("timed_out") => Some(if handoff_actor == Some(actor) {
+            "timed_out"
+        } else {
+            "blocked"
+        }),
         Some("no_repository") => Some("no_repository"),
+        Some("permission") if handoff_actor == Some(actor) => Some("permission"),
+        Some("permission") => {
+            match state
+                .authz
+                .check(actor, org, project, "manage_access")
+                .await
+            {
+                Ok(()) => Some("permission"),
+                Err(AppError::Forbidden | AppError::NotFound) => Some("blocked"),
+                Err(error) => return Err(error),
+            }
+        }
         _ => None,
     };
     Ok(IncidentLink {
-        thread_id: visible_thread(state, actor, org, thread).await?,
+        thread_id,
+        work_state: thread_id.and(work_state),
         analysis_outcome,
         no_start_reason,
     })

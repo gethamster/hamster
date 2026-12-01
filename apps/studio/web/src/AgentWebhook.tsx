@@ -9,6 +9,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 import { runAction } from './run-action';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Threads: questions, progress, results' },
@@ -59,7 +60,7 @@ export function AgentWebhook({ connectionId, initial, onClose, onChanged }: { co
       {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
       <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
     </SettingsActions>
-    {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
+    {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? ${PRODUCT_NAME} stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
       onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); onChanged?.(); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
   </form>;
 }

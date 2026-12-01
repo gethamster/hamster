@@ -18,6 +18,7 @@ pub mod watch;
 #[derive(sqlx::FromRow)]
 struct SourceRevision {
     repository_id: String,
+    our_git_repository: Option<Uuid>,
     branch_ref: String,
     commit_sha: String,
     tree_sha: String,
@@ -124,6 +125,12 @@ pub(super) struct ReleaseEvidence {
     stage: &'static str,
 }
 
+pub(super) struct ThreadEvidence {
+    pub fix_merge_commit: Option<String>,
+    pub fix_merge_unavailable: bool,
+    pub releases: AppResult<Vec<ReleaseEvidence>>,
+}
+
 /// Project-scoped, read-only projection. The browser gets identities, never release configuration.
 pub(super) async fn for_thread(
     state: &AppState,
@@ -132,7 +139,7 @@ pub(super) async fn for_thread(
     project: Uuid,
     thread: Uuid,
     environment: &str,
-) -> AppResult<Vec<ReleaseEvidence>> {
+) -> AppResult<ThreadEvidence> {
     state.authz.check(actor, org, project, "read").await?;
     state.authz.check(actor, org, thread, "read").await?;
     let binding: Option<(Option<String>, Option<String>)> = sqlx::query_as(
@@ -148,24 +155,79 @@ pub(super) async fn for_thread(
     let Some((tenant, backend)) = binding else {
         return Err(AppError::NotFound);
     };
-    let Some(client) = (match (tenant, backend) {
-        (Some(tenant), Some(backend)) => Client::configured(org, &tenant, &backend)?,
-        (None, None) => Client::configured(org, &org.to_string(), &project.to_string())?,
-        _ => None,
-    }) else {
-        return Ok(Vec::new());
+
+    let client = match (tenant, backend) {
+        (Some(tenant), Some(backend)) => Client::configured(org, &tenant, &backend),
+        (None, None) => Client::configured(org, &org.to_string(), &project.to_string()),
+        _ => Ok(None),
     };
+
+    let revisions = thread_revisions(state, org, project, thread).await;
+    let mut fix_merge_unavailable = revisions.is_err();
+    let fix_merge_commit = match revisions.as_deref() {
+        Ok([revision]) => match readable_fix_merge(state, actor, org, project, revision).await {
+            Ok(commit) => commit,
+            Err(error) => {
+                tracing::warn!(%error, %thread, "Incident fix merge access unavailable");
+                fix_merge_unavailable = true;
+                None
+            }
+        },
+        _ => None,
+    };
+    let releases = match (client, revisions) {
+        (Ok(None), revisions) => {
+            if let Err(error) = revisions {
+                tracing::warn!(%error, %thread, "Incident fix merge verification unavailable");
+            }
+            Ok(Vec::new())
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(Some(client)), Ok(revisions)) => stream::iter(revisions)
+            .map(|revision| {
+                let client = &client;
+                async move { for_revision(client, &revision, environment).await }
+            })
+            .buffered(4)
+            .try_collect::<Vec<Vec<ReleaseEvidence>>>()
+            .await
+            .map(|batches| batches.into_iter().flatten().collect()),
+    };
+    Ok(ThreadEvidence {
+        fix_merge_commit,
+        fix_merge_unavailable,
+        releases,
+    })
+}
+
+async fn readable_fix_merge(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    revision: &SourceRevision,
+) -> AppResult<Option<String>> {
+    if let Some(repository) = revision.our_git_repository {
+        match require_our_git_access(state, actor, org, project, repository, "git_read").await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(revision.commit_sha.clone()))
+}
+
+async fn thread_revisions(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<SourceRevision>> {
     let mut revisions = approved_our_git(state, project, thread).await?;
     if let Some(revision) = approved_github(state, org, project, thread).await? {
         revisions.push(revision);
     }
-    let client = &client;
-    let batches: Vec<Vec<ReleaseEvidence>> = stream::iter(revisions)
-        .map(|revision| async move { for_revision(client, &revision, environment).await })
-        .buffered(4)
-        .try_collect()
-        .await?;
-    Ok(batches.into_iter().flatten().collect())
+    Ok(revisions)
 }
 
 /// The change that shipped `revisions`, or `status: unknown`.
@@ -311,7 +373,8 @@ async fn approved_our_git(
     thread: Uuid,
 ) -> AppResult<Vec<SourceRevision>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT r.repository_id,r.branch_ref,r.commit_sha,r.tree_sha FROM {APPROVED_OUR_GIT}
+        "SELECT r.repository_id,s.repository_id AS our_git_repository,r.branch_ref,r.commit_sha,r.tree_sha
+         FROM {APPROVED_OUR_GIT}
          WHERE {APPROVED_OUR_GIT_IN_PROJECT} AND s.thread_id=$2
          ORDER BY r.merged_at DESC,r.id LIMIT 20"
     ))
@@ -361,7 +424,8 @@ async fn approved_github(
         return Ok(None);
     };
     Ok(sqlx::query_as(
-        "SELECT repository_id,branch_ref,commit_sha,tree_sha FROM source_merged_revisions
+        "SELECT repository_id,NULL::uuid AS our_git_repository,branch_ref,commit_sha,tree_sha
+         FROM source_merged_revisions
          WHERE project_id=$1 AND provider='github' AND repository_id=$2 AND branch_ref=$3
          AND approval_reference=$4 AND commit_sha=$5",
     )

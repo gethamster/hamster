@@ -6,6 +6,10 @@
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
 
+> [!TIP]
+> **Hosted:** if you would rather not run it yourself, use
+> [Hamster at tryhamster.dev](https://tryhamster.dev). We run it for you.
+
 Work happens in **threads**. A thread follows one piece of work from start to
 end, with its brief, discussion, decisions, evidence and changes. People and
 agents work on the same thread from wherever they are:
@@ -25,6 +29,14 @@ machine or server, with the models you choose.
 
 ## What you get
 
+- **The coding agent you already use, on the team.** A native plugin, delivered
+  over MCP, connects Claude Code, Codex, Cursor or Antigravity. Install it once,
+  and your agent works on the same threads, with the same knowledge, as your
+  teammates, Chief and the delivery agents.
+- **Hamster OSS in Slack.** Mention Chief in a channel or a direct message to
+  ask a question or start work. Questions, decisions and teammates' messages
+  reach you in Slack, and thread cards show progress where your team already
+  talks.
 - **Chief, the team's agent.** It answers from your team's knowledge, does
   research, and starts work when you ask for it.
 - **Delivery sandboxes.** When a thread needs code, a coding agent works in its
@@ -49,6 +61,18 @@ machine or server, with the models you choose.
   keeps that in a private memory. It also picks up facts from your own private
   conversations in the background, and forgets any fact you ask it to. No
   teammate or other agent can see your memory.
+
+## Optional: go all in
+
+You do not need any of this. Hamster OSS works with your GitHub repositories as
+they are. Teams that want Hamster OSS to run more of their delivery can also
+turn on:
+
+- **Build and release.** A pipeline made for the speed agents work at. It builds
+  each change, runs the required checks and promotes verified builds to your
+  environments.
+- **Managed Git (Our Git).** Hamster OSS hosts your repositories itself, so
+  people and agents push, review and merge in the same place they plan.
 
 ## Quickstart
 
@@ -107,6 +131,30 @@ flowchart TD
   **Sandbox preview** serves a thread's running app only to people allowed to see it.
 - **Releases** promotes verified artifacts, and **Signals** turns telemetry into
   findings and incidents.
+
+## Built on great open-source software
+
+Hamster OSS stands on the work of these projects, and we are grateful to the
+people who build them. The one-command install sets up and connects each of
+them for you, so there is nothing to put together yourself.
+
+- [PostgreSQL](https://www.postgresql.org) stores accounts, threads, knowledge
+  and decisions.
+- [RustFS](https://rustfs.com) is the S3-compatible storage for files, media
+  and knowledge.
+- [Zitadel](https://zitadel.com) handles sign-in for people and services.
+- [WALGIT](https://github.com/tobi/walgit) is the Git server behind Our Git.
+- [OpenShell](https://github.com/ai-openshell/openshell) runs the sandboxes
+  that Chief and delivery agents work in.
+- [Kata Containers](https://katacontainers.io) runs a sandbox as its own small
+  virtual machine on Linux, so agents can use Docker inside it.
+- [OpenTelemetry](https://opentelemetry.io) carries traces and logs from Hamster
+  OSS's services.
+- [ClickHouse](https://clickhouse.com) and
+  [ClickStack](https://clickhouse.com/docs/clickstack/overview) store and
+  search that telemetry for Signals.
+- [Dagger](https://dagger.io) builds Hamster OSS's own releases, and your
+  changes when you turn on build and release.
 
 ## Repository layout
 
@@ -192,6 +240,12 @@ npm --prefix apps/studio/web run build
 > The complete local stack (`cargo dev`) still needs a Google Cloud project for
 > models and an identity image we do not publish yet. Building and testing each
 > component does not. CONTRIBUTING.md says exactly what works today.
+
+### Where this repository lives
+
+The team develops Hamster OSS in its own Git and mirrors it to this GitHub
+repository. Pull requests we accept on GitHub are synced both ways, so they
+reach the team's Git too.
 
 ## Community and support
 

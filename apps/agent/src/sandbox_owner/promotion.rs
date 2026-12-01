@@ -984,6 +984,20 @@ impl Owner {
         target
             .retained
             .insert("workspaceTransferred".into(), json!(true));
+        // The copy carried the source's published provider references, which resolve
+        // only in the source sandbox: Foundry, 1 Dec 2026, a thread moved to Docker sent
+        // them for two minutes and its Claude and Codex calls were refused. The target's
+        // own references are published before it can become active, so a failure leaves
+        // the move to retry.
+        super::providers::publish_references(
+            self.placement.as_ref(),
+            &target_authority,
+            &intent.target_name,
+            target_id,
+            work,
+        )
+        .await
+        .context("publish the moved sandbox's provider references")?;
         // Only a fully copied, checked destination can become the durable active record.
         self.store.put(key, target)?;
         let event = if image_update {

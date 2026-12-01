@@ -9,6 +9,7 @@ import { LoadingPulse } from '../components/LoadingPulse'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
+import { PRODUCT_NAME } from '../product-name.mjs'
 export type { Session } from '../api'
 
 const REFRESH_INTERVAL = 5 * 60_000
@@ -106,7 +107,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       } catch (failure) {
         if (requestGeneration !== generation.current) return
         if (isTransientError(failure)) {
-          setError('Reconnecting to Studio…')
+          setError(`Reconnecting to ${PRODUCT_NAME}…`)
           schedule(retryDelay.current)
           retryDelay.current = Math.min(retryDelay.current * 2, MAX_RETRY_DELAY)
         } else {

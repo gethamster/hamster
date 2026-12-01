@@ -256,7 +256,11 @@ mod tests {
             .connect_lazy("postgres://localhost/unused")
             .unwrap();
         let state = AppState {
-            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await.unwrap()),
+            authz: Arc::new(
+                crate::authz::Authorization::new(pool.clone())
+                    .await
+                    .unwrap(),
+            ),
             pool,
             config: Arc::new(crate::config::Config {
                 local_auth: Default::default(),
@@ -276,7 +280,9 @@ mod tests {
             }),
         };
         router()
-            .layer(axum::middleware::from_fn(studio_core::onboarding::middleware))
+            .layer(axum::middleware::from_fn(
+                studio_core::onboarding::middleware,
+            ))
             .with_state(state)
     }
 
@@ -289,9 +295,7 @@ mod tests {
             .oneshot(
                 Request::post("/api/v1/onboarding/events")
                     .header("content-type", "text/plain;charset=UTF-8")
-                    .body(Body::from(
-                        r#"{"event":"login_viewed","route":"/login"}"#,
-                    ))
+                    .body(Body::from(r#"{"event":"login_viewed","route":"/login"}"#))
                     .unwrap(),
             )
             .await

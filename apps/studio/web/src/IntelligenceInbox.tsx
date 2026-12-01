@@ -1,4 +1,4 @@
-import { useEffect,useState } from "react";
+import { useEffect,useState,useSyncExternalStore } from "react";
 import { CheckCheck,ExternalLink,MessageCircleQuestion } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { DetailRow } from "./components/DetailRow";
@@ -11,33 +11,79 @@ import { durableAction,pendingOperation,type NativeInput } from "./agent-intelli
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from "./run-action";
 
+// Synchronizes in-flight submission and pendingOperation changes across sibling controls
+// (e.g. option pills in IntelligenceInbox and the unified bottom ChiefAnswerComposer).
+const inFlightInputs=new Set<string>();
+const inputListeners=new Set<()=>void>();
+let inputRevision=0;
+function notifyInputChange(){inputRevision++;for(const listener of inputListeners)listener();}
+function subscribeInputs(listener:()=>void){inputListeners.add(listener);return ()=>{inputListeners.delete(listener);};}
+function useInputSync(identity:string){
+  useSyncExternalStore(subscribeInputs,()=>inputRevision);
+  return {
+    busy:inFlightInputs.has(identity),
+    cached:pendingOperation<{inputRequestId:string;value:{optionId?:string;text?:string}}>(identity),
+  };
+}
+
 type InboxItems={inputs?:NativeInput[]};
 /** The items still waiting on a reply: the ones the inbox shows. */
 export function pendingInbox({inputs=[]}:InboxItems) {
   return {inputs:inputs.filter(item=>["pending","submitting"].includes(item.state))};
 }
-export function IntelligenceInbox({conversationId,onReplied,...items}:InboxItems&{conversationId?:string;onReplied:()=>void}) {
+export function isFreeformInput(input:NativeInput):boolean {
+  return input.canReply&&(Boolean(input.allowFreeform)||((input.options?.length??0)===0&&input.display==="text"));
+}
+export function IntelligenceInbox({conversationId,onReplied,inlineFreeform=true,...items}:InboxItems&{conversationId?:string;onReplied:()=>void;inlineFreeform?:boolean}) {
   const {inputs:pendingInputs}=pendingInbox(items);
   if(!conversationId||!pendingInputs.length)return null;
   return <DividedList aria-label="Needs you">
-    {pendingInputs.map(item=><Input key={item.id||item.inputRequestId} conversationId={conversationId} input={item} onReplied={onReplied}/>)}
+    {pendingInputs.map(item=><Input key={item.id||item.inputRequestId} conversationId={conversationId} input={item} inlineFreeform={inlineFreeform} onReplied={onReplied}/>)}
   </DividedList>;
 }
-function Input({conversationId,input:i,onReplied}:{conversationId:string;input:NativeInput;onReplied:()=>void}) {
+export function ChiefAnswerComposer({conversationId,input:i,liftToasts,onReplied}:{conversationId:string;input:NativeInput;liftToasts?:boolean;onReplied:()=>void}) {
   const [answer,setAnswer,clearAnswer]=useLocalDraft([conversationId,"native-input",i.inputRequestId,"answer"]);
-  const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [answerError,setAnswerError]=useState("");
+  const [answerError,setAnswerError]=useState("");
   const identity=`native-input:${conversationId}:${i.inputRequestId}`;
-  const cached=pendingOperation<{inputRequestId:string;value:{optionId?:string;text?:string}}>(identity);
+  const {busy,cached}=useInputSync(identity);
   useEffect(()=>{if(cached?.value.value.text)setAnswer(cached.value.value.text);},[i.inputRequestId]);
+  const optionRetryPending=!!cached&&cached.value.value.text===undefined;
+  async function submit(){
+    if(!i.canReply||busy||optionRetryPending||!answer.trim())return;
+    inFlightInputs.add(identity);notifyInputChange();setAnswerError("");
+    const sent=await runAction(()=>durableAction(identity,{inputRequestId:i.inputRequestId,value:{text:answer}},pending=>post(`/api/v1/conversations/${encodeURIComponent(conversationId)}/inputs`,{...pending.value,operationId:pending.operationId})),{onFormError:setAnswerError});
+    inFlightInputs.delete(identity);notifyInputChange();
+    if(sent==="ok"){clearAnswer();onReplied();}
+  }
+  return <ChatComposer
+    value={answer}
+    label="Answer Chief"
+    liftToasts={liftToasts}
+    submitLabel={cached&&!optionRetryPending?"Retry answer":"Answer"}
+    disabled={busy||optionRetryPending}
+    error={answerError}
+    textareaProps={{id:"system-message",placeholder:"Answer Chief…",readOnly:!!cached,onChange:event=>setAnswer(event.target.value)}}
+    onSubmit={()=>void submit()}
+  />;
+}
+function Input({conversationId,input:i,inlineFreeform,onReplied}:{conversationId:string;input:NativeInput;inlineFreeform:boolean;onReplied:()=>void}) {
+  const [answer,setAnswer,clearAnswer]=useLocalDraft([conversationId,"native-input",i.inputRequestId,"answer"]);
+  const [error,setError]=useState("");const [answerError,setAnswerError]=useState("");
+  const identity=`native-input:${conversationId}:${i.inputRequestId}`;
+  const {busy,cached}=useInputSync(identity);
+  useEffect(()=>{if(cached?.value.value.text)setAnswer(cached.value.value.text);},[i.inputRequestId]);
+  const optionRetryPending=!!cached&&cached.value.value.text===undefined;
   const action=i.action||i.nativeRequest?.action;
   async function reply(value:{optionId?:string;text?:string}){
-    if(!i.canReply||busy)return;setBusy(true);setError("");setAnswerError("");
+    if(!i.canReply||busy)return;
+    if(value.text!==undefined&&(optionRetryPending||!value.text.trim()))return;
+    inFlightInputs.add(identity);notifyInputChange();setError("");setAnswerError("");
     const sent=await runAction(()=>durableAction(identity,{inputRequestId:i.inputRequestId,value},pending=>post(`/api/v1/conversations/${encodeURIComponent(conversationId)}/inputs`,{...pending.value,operationId:pending.operationId})),value.text===undefined
       // An option is a button: a refusal toasts. A kept operation (outcome unknown) stays at the row's end, where the option retries it.
       ? {toastId:"intelligence:answer",describe:failure=>{if(!pendingOperation(identity))return userMessage(failure);setError(userMessage(failure));return null;}}
       // A free-text answer is a form: any failure stays in the composer's slot.
       : {onFormError:setAnswerError});
-    setBusy(false);
+    inFlightInputs.delete(identity);notifyInputChange();
     if(sent==="ok"){clearAnswer();onReplied();}
   }
   const options=i.options||[];
@@ -47,7 +93,7 @@ function Input({conversationId,input:i,onReplied}:{conversationId:string;input:N
     {question&&!!i.links?.length&&<div className="flex min-w-0 flex-wrap gap-2">{i.links.map(link=><Button key={link.url} nativeButton={false} size="xs" variant="ghost" className="h-auto min-h-(--height-control-xs) max-w-full py-0.5 text-left whitespace-normal wrap-anywhere" render={<a href={link.url} target="_blank" rel="noopener noreferrer"/>}><ExternalLink/>{link.label}</Button>)}</div>}
     {!question&&action&&<EvidenceDisclosure label="Requested action"><p>{action.toolName||action.kind}</p>{action.input!==undefined&&<pre className="whitespace-pre-wrap break-all text-sm">{JSON.stringify(action.input,null,2)}</pre>}</EvidenceDisclosure>}
     {i.canReply&&options.length>0&&<div className="flex min-w-0 flex-wrap gap-2">{options.map(option=><Button key={option.id} size="sm" variant="outline" className="h-auto min-h-(--height-control) max-w-full py-1.5 text-left whitespace-normal wrap-anywhere" disabled={busy||!!cached&&cached.value.value.optionId!==option.id} onClick={()=>void reply({optionId:option.id})}>{option.label}</Button>)}</div>}
-    {i.canReply&&(i.allowFreeform||options.length===0&&i.display==="text")&&<ChatComposer value={answer} label="Answer Chief" submitLabel={cached?"Retry answer":"Answer"} disabled={busy} error={answerError} textareaProps={{placeholder:"Your answer…",readOnly:!!pendingOperation(identity),onChange:event=>setAnswer(event.target.value)}} onSubmit={()=>void reply({text:answer})}/>}
+    {inlineFreeform&&isFreeformInput(i)&&<ChatComposer value={answer} label="Answer Chief" submitLabel={cached&&!optionRetryPending?"Retry answer":"Answer"} disabled={busy||optionRetryPending} error={answerError} textareaProps={{placeholder:"Your answer…",readOnly:!!cached,onChange:event=>setAnswer(event.target.value)}} onSubmit={()=>void reply({text:answer})}/>}
     {i.unavailableReason&&<p role="status">{i.unavailableReason}</p>}{error&&<p role="alert">{error}</p>}
   </DetailRow>;
 }

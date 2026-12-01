@@ -1674,11 +1674,15 @@ mod tests {
         let logs = Log::default();
         let writer = logs.clone();
         tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish()
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
         )?;
-        let records = Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::<String, Value>::new(),
-        ));
+        let records = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            Value,
+        >::new()));
         let trace_reads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (served, seen) = (records.clone(), trace_reads.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1691,7 +1695,8 @@ mod tests {
                 if uri.path().starts_with("/v1/telemetry/traces/") {
                     let query: std::collections::HashMap<_, _> =
                         url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
-                            .into_owned().collect();
+                            .into_owned()
+                            .collect();
                     seen.lock().unwrap().push((id.clone(), query));
                 }
                 let Some(record) = served.lock().unwrap().get(&id).cloned() else {

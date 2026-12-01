@@ -18,7 +18,7 @@ import { singleFlight } from "./single-flight.mjs";
 import { PageHeader } from "./components/PageHeader";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
-import { IntelligenceInbox } from "./IntelligenceInbox";
+import { ChiefAnswerComposer, IntelligenceInbox, isFreeformInput, pendingInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
@@ -28,6 +28,7 @@ import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 import { useScrollbarSize } from "./components/useScrollbarSize";
+import { PRODUCT_NAME } from "./product-name.mjs";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
@@ -116,17 +117,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
   const resumeReads=useRef(()=>{});
+  const pendingInputs=pendingInbox({inputs:intelligence.inputs}).inputs;
+  const freeformInputs=pendingInputs.filter(isFreeformInput);
+  const unifiedAnswerInput=conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
   const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
-  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery});
+  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
   function ownResponseWaiting():boolean {
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
     if(waitingForDelivery)return true;
     if(ownContact.current.accessStatus!==null)return false;
     const lifecycle=ownResponse.current.sessionId?ownResponse.current.sessions.get(ownResponse.current.sessionId):undefined;
-    const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&lifecycle.active.size>0;
+    const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&!lifecycle.waiting&&lifecycle.active.size>0;
     return hasActiveTurn;
   }
-  function publish(next:any[],runtimeEvent?:Parameters<typeof observeChiefResponse>[0][number]){
+  function publish(next:any[],runtimeEvent?:Parameters<typeof observeChiefResponse>[0][number],sessionId?:string){
     const changed=next!==events.current;events.current=next;
     if(changed){
       const projected=projectAgentConversation(next);
@@ -135,7 +139,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     }else if(!next.length)onThreadReferencesChange(false);
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
-    if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current);
+    if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current,sessionId);
     if(runtimeEvent?.type==="turn.started")setTurnError("");
     refreshOwnPresentation();
     const waiting=ownResponseWaiting();
@@ -235,7 +239,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             const next=appendAgentEvent(events.current,event);
             if(next===events.current)return;
             if(retries)retries=0;
-            publish(next,event);
+            publish(next,event,sessionId);
             if(event.type==="input.requested"||event.type==="input.resolved")intelligence.refresh();
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
@@ -444,17 +448,20 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
-          {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">Studio stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
+          {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
-          {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
-          <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
+          {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
+          <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} inlineFreeform={!unifiedAnswerInput} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
           {intelligence.error&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
-        {!start&&<PageContent width="conversation" className="conversation-composer shrink-0"><ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>}
+        {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
+          ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>
+          : <ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+        }</PageContent>}
       </section>
     </Panel>
   </ReorderablePanels>;

@@ -39,6 +39,7 @@ import { useThreadViewState } from "./components/useThreadViewState";
 import { useFollowLatest } from "./components/useFollowLatest";
 import { JumpToLatest } from "./components/JumpToLatest";
 import { useScrollbarSize } from "./components/useScrollbarSize";
+import { PRODUCT_NAME } from "./product-name.mjs";
 import {
   Link,
   UserPlus,
@@ -52,6 +53,7 @@ import { ComposerAttachments, useComposerAttachments } from "./components/Compos
 import { MessageAttachments, type MessageAttachment } from "./components/MessageAttachments";
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { sameMessageAuthor } from "./message-author.mjs";
 import { timestampBefore } from "./chat-timestamp.mjs";
 import { CHAT_TIMESTAMP, ChatTimestamp } from "./components/ChatTimestamp";
@@ -510,6 +512,24 @@ export function Detail({
     (part: { text: string; mention: boolean }, partIndex: number) =>
       part.mention ? <span className="member-mention" key={partIndex}>{part.text}</span> : part.text,
   );
+  function renderMessageText(message: (typeof displayedConversation.messages)[number]) {
+    const { text, assistant, exchange } = message;
+    const analysis = ownConversation && message.id === thread.messages[0]?.id
+      ? signalsOpeningSummary(message)
+      : null;
+    if (analysis) {
+      return <div className="grid gap-1">
+        <div>{mentionText(analysis)}</div>
+        <EvidenceDisclosure label="Details">
+          <div>{mentionText(text)}</div>
+        </EvidenceDisclosure>
+      </div>;
+    }
+    if (!assistant && !exchange) return mentionText(text);
+
+    const body = <MarkdownView compact frontmatter={false} content={text} />;
+    return assistant ? body : <ClampedText>{body}</ClampedText>;
+  }
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -804,11 +824,7 @@ export function Detail({
                         }
                       </button>
                     )}
-                    {m.assistant ? (
-                      <MarkdownView compact frontmatter={false} content={m.text} />
-                    ) : (
-                      m.exchange ? <ClampedText><MarkdownView compact frontmatter={false} content={m.text} /></ClampedText> : mentionText(m.text)
-                    )}
+                    {renderMessageText(m)}
                     <ArtifactMessageLinks
                       files={m.files || []}
                       onOpen={openDocument}
@@ -836,7 +852,7 @@ export function Detail({
                     {message.text ? mentionText(message.text) : undefined}
                   </MessageBubble>
                   {message.state === "unconfirmed" && (
-                    <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
+                    <RetryRow sentence={`${PRODUCT_NAME} has not confirmed this message.`} disabled={outbox.sending} onRetry={resend} />
                   )}
                   {/* Stored but not delivered: the answer's sentence until the read's own Retry row takes over. */}
                   {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
@@ -1005,6 +1021,18 @@ const START_DELIVERY = "Start delivery for this idea.";
 
 /** A sent message with what the person typed since, as one draft. */
 const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
+
+function signalsOpeningSummary({ operationId, text }: { operationId?: string; text: string }) {
+  if (!operationId?.startsWith("signals-thread:")) return null;
+
+  const headlineEnd = text.indexOf("\n\n");
+  if (headlineEnd <= 0) return null;
+
+  const analysis = text.slice(headlineEnd + "\n\n".length);
+  const sectionStart = analysis.search(/\n\n(?:Observations|Hypotheses)\n\n- /);
+  if (sectionStart < 0) return null;
+  return analysis.slice(0, sectionStart).trim() || null;
+}
 
 /** A message's delivery notice, under its bubble at the bubble's side. */
 const UNDELIVERED = "message-undelivered mb-3 flex flex-wrap items-center justify-end gap-2 text-xs text-destructive";
