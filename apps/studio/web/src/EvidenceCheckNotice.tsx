@@ -7,7 +7,7 @@ import type { EvidenceCheck } from './release-changes';
 export function evidenceSentence(check: EvidenceCheck): string | null {
   if (check.state === 'missing') {
     if (check.needs.length === 1 && check.needs[0] === 'runtime') {
-      return 'Attach output from a live check, such as a log, API response, or screenshot.';
+      return "Attach a screenshot or recording of a live check's output, such as a log line or API response.";
     }
     return check.missing ?? 'This change has less evidence than its files need.';
   }
