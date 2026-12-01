@@ -706,19 +706,21 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
             evidence = json!({"measurement":evidence,"related_traces":traces});
         }
         // The original dispatch may have succeeded after a lost response. Freeze
-        // its full evidence before reserving the stable native operation.
+        // its full evidence before reserving the stable native operation, and send
+        // the stored copy: a retry reads that copy, whose keys PostgreSQL reorders,
+        // and must send the same request.
         let title = (job.kind == "incident")
             .then(|| analysed_incident_title(&evidence))
             .flatten();
-        sqlx::query(
-            "UPDATE signals_discovery_jobs SET analysis_input=$2,title=COALESCE($3,title) WHERE id=$1",
+        sqlx::query_scalar(
+            "UPDATE signals_discovery_jobs SET analysis_input=$2,title=COALESCE($3,title) WHERE id=$1
+             RETURNING analysis_input",
         )
         .bind(job.id)
         .bind(&evidence)
         .bind(title)
-            .execute(&state.pool)
-            .await?;
-        evidence
+        .fetch_one(&state.pool)
+        .await?
     };
     let conversation = conversations::ensure_isolated(
         state,
@@ -1791,6 +1793,35 @@ mod tests {
                     .bind(thread).fetch_one(&state.pool).await?;
                 Ok((scope, opening))
             };
+
+            // An analysis whose first send meets a workspace that is not up yet sends the same
+            // request on its next attempt, so the operation it reserved goes through.
+            let waking = {
+                let id = Uuid::new_v4();
+                let mut record = open.clone();
+                record["id"] = json!(id.to_string());
+                record["project_id"] = json!(project.to_string());
+                record["tenant_id"] = json!("workspace");
+                record["scope"] = json!("product");
+                records.lock().unwrap().insert(id.to_string(), record);
+                let event = SignalEvent {
+                    event_id: Uuid::new_v4(),
+                    tenant_id: "workspace".into(),
+                    project_id: project.to_string(),
+                    event_type: "signal.incident.opened.v1".into(),
+                    occurred_at: Utc::now(),
+                    payload: json!({"incident_id":id,"finding_id":"waking"}),
+                };
+                let mut tx = state.pool.begin().await?;
+                let job = insert_job(&mut tx, &event_job(org, project, event).unwrap()).await?;
+                tx.commit().await?;
+                job.id
+            };
+            let first = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking).await?).await;
+            assert!(first.is_err(), "no workspace answers here: {first:?}");
+            let retry = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking).await?).await;
+            assert!(!matches!(retry, Err(AppError::Conflict(_))), "{retry:?}");
+            assert_eq!(format!("{first:?}"), format!("{retry:?}"));
 
             // Start work changes code: with no repository selected in Source nothing starts, and
             // the incident records why without telling the member's agents.
