@@ -805,6 +805,14 @@ pub(super) async fn observe<K: Observed>(
         let mut deferred_to_waited = false;
         let mut events = Vec::new();
         for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
+            if offer.name == THREAD_UPDATED
+                && change == "started"
+                && !list_mirror
+                && only.is_none()
+                && crate::signal_discovery::is_initial_auto_start(&pool, resource).await?
+            {
+                continue;
+            }
             let id = if of.is_empty() {
                 event_id(&subscription.id, resource, revision, change)
             } else {
