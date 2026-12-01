@@ -574,8 +574,8 @@ async fn record_incident(
         _ => None,
     };
     let merged = match newest {
-        Some(thread) => crate::team_work::change_merged(&state.pool, thread).await?,
-        None => false,
+        Some((thread, false)) => crate::team_work::change_merged(&state.pool, thread).await?,
+        _ => false,
     };
     let incident = match (wants_work || merged).then_some(()) {
         Some(()) => match worker::incident_record(state, job).await {
@@ -587,7 +587,7 @@ async fn record_incident(
         None => None,
     };
     let fix_merged_at = match (newest.filter(|_| merged), &incident) {
-        (Some(thread), Some(Ok(record))) => {
+        (Some((thread, false)), Some(Ok(record))) => {
             crate::telemetry::fix_not_deployed(state, job.project_id, thread, record).await?
         }
         _ => None,
@@ -620,11 +620,12 @@ async fn record_incident(
             None => None,
         };
         let join = match current {
-            Some(thread) if current == newest => (!merged || held).then_some(thread),
-            Some(thread) if start_work => {
+            Some((_, true)) => None,
+            Some((thread, false)) if current == newest => (!merged || held).then_some(thread),
+            Some((thread, false)) if start_work => {
                 (!crate::team_work::change_merged(&mut *tx, thread).await?).then_some(thread)
             }
-            Some(thread) => Some(thread),
+            Some((thread, false)) => Some(thread),
             None => None,
         };
         match join {
@@ -651,12 +652,33 @@ async fn record_incident(
                     Some(&job.title),
                 )
                 .await?;
+                if let Some((predecessor, _)) = current {
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, job.org_id, predecessor, "read")
+                        .await
+                    {
+                        Ok(()) => {
+                            workspace::lifecycle::follow_in_tx(
+                                state,
+                                &mut tx,
+                                job.org_id,
+                                grant.actor_id,
+                                thread,
+                                &json!({"threadId":predecessor}),
+                            )
+                            .await?
+                        }
+                        Err(AppError::Forbidden | AppError::NotFound) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
                 if fix_merged_at.is_some() && current == newest {
                     notice = Some(format!(
                         "The fix merged on the Signals issue's thread {} still had not reached \
                          the failing instances {} hours after it merged, so incident {} opened \
                          the issue's next thread {thread}.",
-                        newest.unwrap_or(thread),
+                        newest.map_or(thread, |(predecessor, _)| predecessor),
                         FIX_HOLD.num_hours(),
                         job.incident_id.unwrap_or(job.id),
                     ));
@@ -824,9 +846,11 @@ async fn newest_issue_thread(
     conn: impl sqlx::PgExecutor<'_>,
     job: &Job,
     issue: &str,
-) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT j.thread_id FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
+) -> AppResult<Option<(Uuid, bool)>> {
+    Ok(sqlx::query_as(
+        "SELECT j.thread_id, EXISTS(
+             SELECT 1 FROM thread_closures c WHERE c.thread_id=r.id AND c.state='closed'
+         ) FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
          WHERE j.org_id=$1 AND j.project_id=$2 AND j.kind='incident'
              AND j.reference->>'findingId'=$3
          ORDER BY r.created_at DESC,r.id DESC LIMIT 1",

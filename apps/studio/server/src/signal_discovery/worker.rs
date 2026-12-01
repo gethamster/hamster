@@ -1648,6 +1648,34 @@ mod tests {
                         (SELECT count(*) FROM team_work WHERE project_id=$1)",
             ).bind(project).fetch_one(&state.pool).await?;
             assert_eq!(counts, (2, 0));
+            sqlx::query("UPDATE workspace_threads SET phase='released' WHERE id=$1")
+                .bind(thread)
+                .execute(&state.pool)
+                .await?;
+            let route_again = async || -> anyhow::Result<Uuid> {
+                let mut tx = state.pool.begin().await?;
+                let request = event_job(org, project, event("route", Uuid::new_v4(), Utc::now())).unwrap();
+                let job = insert_job(&mut tx, &request).await?;
+                tx.commit().await?;
+                settle(&state, &job, Err("unparseable_reply")).await?;
+                let job = crate::signal_discovery::load_job(&state, job.id).await?;
+                record_incident(&state, &owner_grant, &job).await?;
+                Ok(read(job.id).await?.0)
+            };
+            assert_eq!(route_again().await?, thread, "Done still reuses the issue thread");
+            let mut tx = state.pool.begin().await?;
+            crate::workspace::lifecycle::close_in_tx(
+                &state, &mut tx, org, actor, thread, "close-incident-thread", &json!({"reason":"finished"}),
+            ).await?;
+            tx.commit().await?;
+            let successor = route_again().await?;
+            assert_ne!(successor, thread, "Closed needs a successor");
+            let predecessor: Option<Uuid> = sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
+                .bind(successor)
+                .fetch_one(&state.pool)
+                .await?;
+            assert_eq!(predecessor, Some(thread));
+            assert_eq!(route_again().await?, successor);
             Ok(())
         }).await
     }
