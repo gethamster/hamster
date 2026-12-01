@@ -18,6 +18,8 @@ use uuid::Uuid;
 const CONFIG: &str = "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON";
 pub(super) const JOB_DEADLINE: TimeDelta = TimeDelta::minutes(5);
 pub(super) const MAX_JOB_AGE: TimeDelta = TimeDelta::hours(2);
+const CLAIM_LEASE: Duration = Duration::from_secs(60);
+const ANALYSIS_OPERATION_PREFIX: &str = "signals-analysis:";
 /// The operations this worker reports its own failures under, in Studio's platform
 /// telemetry under the `discovery` service. `discovery_failure` matches on them.
 pub(super) const ADVANCE_OPERATION: &str = "signals.advance";
@@ -542,23 +544,50 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
         return Ok(None);
     }
     Ok(sqlx::query_as(
-        "UPDATE signals_discovery_jobs j SET next_attempt_at=now()+interval '60 seconds',
+        "WITH admitted AS (
+           SELECT active.id,active.next_attempt_at,
+             active.kind='incident' AND active.dispatched_at IS NULL AND COALESCE((
+               SELECT bool_and(op.request->>'sourceKind' IS NOT DISTINCT FROM 'system' AND (op.state='pending' OR (
+                 op.state='rejected' AND c.harness_session_id IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id)
+               ))) AND bool_or(
+                 (c.id=active.conversation_id OR active.conversation_id IS NULL)
+                 AND op.updated_at >= active.next_attempt_at-make_interval(secs=>$7)
+               )
+               FROM agent_conversations c
+               JOIN backend_operations op ON op.org_id=c.org_id AND op.actor_id=c.creator_id
+                 AND op.resource_id=c.id AND op.operation_id=$5||active.id::text
+                 AND op.action='agent_message'
+               WHERE c.org_id=active.org_id AND c.project_id=active.project_id AND c.isolated
+               AND c.creation_operation=$6||active.id::text
+             ),false) AS safe_to_pass
+           FROM signals_discovery_jobs active
+           WHERE active.org_id=$1 AND active.project_id=$2 AND active.grant_id=$3 AND active.state='pending'
+         )
+         UPDATE signals_discovery_jobs j SET next_attempt_at=statement_timestamp()+make_interval(secs=>$7),
              grant_id=$3
          WHERE j.id=(
-           SELECT id FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2
+           SELECT candidate.id FROM signals_discovery_jobs candidate WHERE org_id=$1 AND project_id=$2
            AND (grant_id IS NULL OR grant_id=$3)
            AND EXISTS (SELECT 1 FROM signals_discovery_cursors e WHERE e.project_id=$2 AND e.grant_id=$3)
            AND state IN ('pending','thread_pending') AND next_attempt_at<=now()
-           AND (grant_id=$3 OR NOT EXISTS (
-               SELECT 1 FROM signals_discovery_jobs active
-               WHERE active.project_id=$2 AND active.grant_id=$3 AND active.state='pending'
-           ))
+           AND ((grant_id=$3 AND (state='thread_pending' OR created_at<=$4 OR NOT EXISTS (
+               SELECT 1 FROM admitted WHERE id<>candidate.id AND NOT safe_to_pass
+           ))) OR (grant_id IS NULL AND (
+               SELECT count(*)=0 OR (count(*)=1 AND candidate.kind='incident'
+                 AND bool_and(safe_to_pass AND next_attempt_at>now()))
+               FROM admitted
+           )))
            ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
          ) RETURNING j.*",
     )
     .bind(grant.org_id)
     .bind(grant.project_id)
     .bind(grant.id)
+    .bind(Utc::now() - MAX_JOB_AGE)
+    .bind(ANALYSIS_OPERATION_PREFIX)
+    .bind(CONVERSATION_PREFIX)
+    .bind(CLAIM_LEASE.as_secs_f64())
     .fetch_optional(conn)
     .await?)
 }
@@ -668,7 +697,7 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     if job.created_at + MAX_JOB_AGE <= Utc::now() {
         return settle(state, job, Err("job_expired")).await;
     }
-    let operation = format!("signals-analysis:{}", job.id);
+    let operation = format!("{ANALYSIS_OPERATION_PREFIX}{}", job.id);
     if let Some(conversation) = job.conversation_id.filter(|_| job.dispatched_at.is_some()) {
         let status =
             external_agents::discovery_invocation(state, grant, conversation, Some(&operation))
@@ -1706,6 +1735,8 @@ mod tests {
                 .bind(grant.id).bind(owner).bind(org).bind(project).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by,start_work) VALUES($1,$2,$3,$4,true)")
                 .bind(project).bind(org).bind(grant.id).bind(owner).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+                .bind(project).bind(grant.id).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state,public_config) VALUES($1,'start-work','our-git','token',$2,'organization',$3,$4,'Our Git','our-git','default','active',$5)")
                 .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
                 .bind(json!({"remote":"https://git.example.test/shop/web.git"})).execute(&mut *tx).await?;
@@ -1802,15 +1833,92 @@ mod tests {
             // An analysis whose first send reserved its operation and found the runtime
             // unreachable: the reservation accepts the replay while the runtime stays unreachable.
             let waking = opened("waking", open.clone()).await?;
-            let first = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            let claim_next = async || -> anyhow::Result<Option<Job>> {
+                let mut tx = state.pool.begin().await?;
+                let job = claim(&mut tx, &grant).await?;
+                tx.commit().await?;
+                Ok(job)
+            };
+            let first_job = claim_next().await?.expect("claim the first incident");
+            assert_eq!(first_job.id, waking.id);
+            let first = analyze(&state, &grant, &first_job).await;
             assert!(matches!(first, Err(AppError::AgentUnreachable)), "{first:?}");
-            let reserved: Option<String> = sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id=$1")
-                .bind(format!("signals-analysis:{}", waking.id))
-                .fetch_optional(&state.pool)
-                .await?;
-            assert_eq!(reserved.as_deref(), Some("rejected"));
-            let retry = analyze(&state, &grant, &crate::signal_discovery::load_job(&state, waking.id).await?).await;
+            let operation = format!("{ANALYSIS_OPERATION_PREFIX}{}", waking.id);
+            let reservation = async || -> anyhow::Result<(String, Value)> {
+                Ok(sqlx::query_as("SELECT state,request FROM backend_operations WHERE operation_id=$1")
+                    .bind(&operation).fetch_one(&state.pool).await?)
+            };
+            let (status, request) = reservation().await?;
+            assert_eq!(status, "rejected");
+            let evidence = crate::signal_discovery::load_job(&state, waking.id).await?.analysis_input;
+
+            let later = opened("later", open.clone()).await?;
+            let send_state = async |status: &str| -> anyhow::Result<()> {
+                sqlx::query("UPDATE backend_operations SET state=$2,updated_at=now() WHERE operation_id=$1")
+                    .bind(&operation).bind(status).execute(&state.pool).await?;
+                Ok(())
+            };
+            for status in ["unknown", "dispatching", "complete"] {
+                send_state(status).await?;
+                assert!(claim_next().await?.is_none(), "a {status} send still blocks the queue");
+            }
+            send_state("rejected").await?;
+            let later_job = claim_next().await?.expect("admit the later incident during a proven refusal");
+            assert_eq!(later_job.id, later.id);
+            let third = opened("third", open.clone()).await?;
+            assert!(claim_next().await?.is_none(), "the second admission fills the queue");
+            let make_due = async |job: Uuid| -> anyhow::Result<()> {
+                sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now() WHERE id=$1")
+                    .bind(job).execute(&state.pool).await?;
+                Ok(())
+            };
+            make_due(waking.id).await?;
+            assert!(claim_next().await?.is_none(), "don't retry while the later send is unresolved");
+
+            let harness = conversations::fake_harness::Harness::default();
+            harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (runtime, _server) = harness.serve().await?;
+            let offline = std::env::var("STUDIO_ORGANIZATION_EXECUTION_JSON")?;
+            let mut execution: Value = serde_json::from_str(&offline)?;
+            execution[org.to_string()]["runtimeUrl"] = json!(runtime);
+            // SAFETY: this database test runs alone in its process.
+            unsafe { std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", execution.to_string()) };
+            analyze(&state, &grant, &later_job).await?;
+            let later_job = crate::signal_discovery::load_job(&state, later.id).await?;
+            assert!(later_job.dispatched_at.is_some());
+            assert!(claim_next().await?.is_none(), "don't retry while the later analysis is live");
+            sqlx::query("UPDATE signals_discovery_jobs SET conversation_id=NULL WHERE id=$1")
+                .bind(waking.id).execute(&state.pool).await?;
+            harness.emit("session-1", json!({"type":"message.completed","data":{"turnId":0,"message":
+                r#"{"outcome":"insufficient_evidence","summary":"No evidence for a fix","observations":[],"hypotheses":[],"evidenceIds":[]}"#
+            }}));
+            harness.emit("session-1", json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+            make_due(later.id).await?;
+            let poll = claim_next().await?.expect("poll the later analysis first");
+            assert_eq!(poll.id, later.id);
+            analyze(&state, &grant, &poll).await?;
+            let later_job = crate::signal_discovery::load_job(&state, later.id).await?;
+            assert_eq!(later_job.analysis_outcome.as_deref(), Some("insufficient_evidence"));
+            record_incident(&state, &grant, &later_job).await?;
+            // SAFETY: this database test runs alone in its process.
+            unsafe { std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", offline) };
+            let retry_job = claim_next().await?.expect("resume the first job after the later analysis");
+            assert_eq!(retry_job.id, waking.id);
+            assert_eq!(retry_job.analysis_input, evidence);
+            let retry = analyze(&state, &grant, &retry_job).await;
             assert!(matches!(retry, Err(AppError::AgentUnreachable)), "{retry:?}");
+            assert_eq!(reservation().await?, ("rejected".into(), request));
+
+            sqlx::query("UPDATE signals_discovery_jobs SET created_at=now()-interval '2 hours' WHERE id=$1")
+                .bind(waking.id).execute(&state.pool).await?;
+            make_due(waking.id).await?;
+            let expired = claim_next().await?.expect("claim the expired job to settle it");
+            assert_eq!(expired.id, waking.id);
+            analyze(&state, &grant, &expired).await?;
+            let expired = crate::signal_discovery::load_job(&state, waking.id).await?;
+            assert_eq!(expired.analysis_outcome.as_deref(), Some("failed"));
+            record_incident(&state, &grant, &expired).await?;
+            assert_eq!(claim_next().await?.expect("claim the third incident").id, third.id);
 
             // Start work changes code: with no repository selected in Source nothing starts, and
             // the incident records why without telling the member's agents.
@@ -1977,6 +2085,54 @@ mod tests {
             let notice = record_incident(&state, &grant, &job).await?;
             assert!(notice.as_deref().is_some_and(|notice| notice.contains("could not start within")), "{notice:?}");
             assert_eq!(reason(job.id).await?.as_deref(), Some("timed_out"));
+
+            let first = crate::signal_discovery::load_job(&state, third.id).await?;
+            let refused = analyze(&state, &grant, &first).await;
+            assert!(matches!(refused, Err(AppError::AgentUnreachable)), "{refused:?}");
+            let operation = format!("{ANALYSIS_OPERATION_PREFIX}{}", first.id);
+            sqlx::query("UPDATE backend_operations SET state='unknown',updated_at=now()-interval '2 minutes'
+                         WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                .bind(org).bind(owner).bind(&operation).execute(&state.pool).await?;
+            sqlx::query("UPDATE authz_roles SET actions=array_append(actions,'manage_access') WHERE id=$1")
+                .bind(no_approve).execute(&state.pool).await?;
+            super::super::handoff::turn_on(
+                axum::extract::State(state.clone()),
+                crate::auth::CurrentUser { user_id: editor, session_id: Uuid::new_v4() },
+                axum::extract::Path((org, project)),
+            ).await?;
+            let carried = crate::signal_discovery::load_job(&state, first.id).await?;
+            let carried_grant = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_jobs WHERE id=$1")
+                .bind(first.id).fetch_one(&state.pool).await?;
+            let next_grant = agent_access::active_grant(&state, carried_grant, project).await?;
+            assert_eq!(next_grant.actor_id, editor);
+            assert!(carried.conversation_id.is_none());
+            make_due(first.id).await?;
+            let mut tx = state.pool.begin().await?;
+            let retry = claim(&mut tx, &next_grant).await?.expect("claim the carried incident");
+            tx.commit().await?;
+            assert_eq!(retry.id, first.id);
+            let refused = analyze(&state, &next_grant, &retry).await;
+            assert!(matches!(refused, Err(AppError::AgentUnreachable)), "{refused:?}");
+            let new_state: String = sqlx::query_scalar(
+                "SELECT op.state FROM backend_operations op JOIN agent_conversations c
+                   ON c.id=op.resource_id WHERE op.org_id=$1 AND op.actor_id=$2 AND op.operation_id=$3
+                   AND c.harness_session_id IS NULL"
+            ).bind(org).bind(editor).bind(&operation).fetch_one(&state.pool).await?;
+            assert_eq!(new_state, "rejected");
+
+            let later = opened("after-takeover", open.clone()).await?;
+            let mut admitted = Vec::new();
+            for status in ["unknown", "dispatching", "complete"] {
+                sqlx::query("UPDATE backend_operations SET state=$4 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                    .bind(org).bind(owner).bind(&operation).bind(status).execute(&state.pool).await?;
+                let mut tx = state.pool.begin().await?;
+                if let Some(job) = claim(&mut tx, &next_grant).await? {
+                    assert_eq!(job.id, later.id);
+                    admitted.push(status);
+                }
+                tx.rollback().await?;
+            }
+            assert!(admitted.is_empty(), "takeover passed an unresolved older send in states: {admitted:?}");
             Ok(())
         })
         .await
