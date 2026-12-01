@@ -158,9 +158,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding, activation; 5 thread media; 6 lost stepUp; 7 sizes and Docker; 8 thread_knowledge for every owner, never the whole tree; 9 lost move=docker (moved_to_docker); 10 lost trigger (docker command); 11 retired; 12 workspace_transcripts_sync before an image replacement (an older Studio answers 400 and the owner holds the update)",
+      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding, activation; 5 thread media; 6 lost stepUp; 7 sizes and Docker; 8 thread_knowledge for every owner, never the whole tree; 9 lost move=docker (moved_to_docker); 10 lost trigger (docker command); 11 retired; 12 workspace_transcripts_sync before an image replacement (an older Studio answers 400 and the owner holds the update); 13 lost on an environment already lost, with a \"restarts stopped after\" reason, records that the owner gave up on it (an older Studio answers 409 and the owner keeps its park)",
       "provider": "studio",
-      "serves": {"min": 1, "max": 12},
+      "serves": {"min": 1, "max": 13},
       "consumers": {
         "agent": {"speaks": 1}
       }

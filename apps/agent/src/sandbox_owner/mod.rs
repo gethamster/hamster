@@ -758,8 +758,9 @@ impl Owner {
                             } else {
                                 (env["phase"].clone(), env["generation"].clone())
                             };
-                            let failure =
-                                self.settled(&subject, &env["want"], &phase, &generation, result);
+                            let failure = self
+                                .settle_converged(&subject, &env, (&phase, &generation), result)
+                                .await;
                             if env["kind"] == "workspace"
                                 && env["want"] == "run"
                                 && matches!(
@@ -789,6 +790,66 @@ impl Owner {
             }
             tokio::time::sleep(Duration::from_millis(self.config.interval_ms)).await;
         }
+    }
+
+    /// [`Self::settled`] for one environment the poll converged. A thread that this outcome
+    /// parks for good is reported lost to Studio in the form it reads as "restarts stopped"
+    /// (`minion::stopped_restarting`), so its thread stops reading as starting, says the
+    /// sandbox is gone, and a person's retry or message (`resumeRequestedAt`) starts it
+    /// again. Without the report Studio kept such a thread "running" forever (Foundry
+    /// thread d69b0358, 1 Dec 2026: a move that refused a non-quiescent export three times).
+    async fn settle_converged(
+        &mut self,
+        subject: &str,
+        env: &Value,
+        (phase, generation): (&Value, &Value),
+        result: Result<()>,
+    ) -> Option<(&'static str, Option<String>)> {
+        let cause = result
+            .as_ref()
+            .err()
+            .map(|error| backoff::journal_outcome(error).1);
+        let tries = self.backoff.attempts(subject) + 1;
+        let failure = self.settled(subject, &env["want"], phase, generation, result);
+        // A failure with no retry time is a park (see `settled`).
+        if env["kind"] == "thread"
+            && env["want"] == "run"
+            && matches!(failure, Some((_, None)))
+            && let Some(cause) = cause
+        {
+            self.report_parked_thread(subject, generation, tries, &cause)
+                .await;
+        }
+        failure
+    }
+
+    /// Tells Studio the owner stopped trying to bring thread `subject` up. Studio records it
+    /// lost (or, already lost, records why it stays lost) and clears any pending retry, so
+    /// the park waits for the next retry or message in the lost state Studio now shows.
+    async fn report_parked_thread(
+        &mut self,
+        subject: &str,
+        generation: &Value,
+        tries: u32,
+        cause: &str,
+    ) {
+        let reason = loss_reason(&format!(
+            "restarts stopped after {tries} failed tries; last cause: {cause}"
+        ));
+        let body = json!({"action": "lost", "threadId": subject,
+            "generation": generation, "reason": reason});
+        let outcome = match self.api(body).await {
+            Ok(_) => {
+                self.backoff
+                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
+                "thread_parked_reported"
+            }
+            Err(error) if format!("{error:#}").contains("409") => "thread_parked_refused",
+            Err(_) => "thread_parked_report_pending",
+        };
+        self.store
+            .record(json!({"event": outcome, "subject": subject,
+            "generation": generation, "reason": reason}));
     }
 
     /// Records one convergence outcome and returns only failures to report to Studio.
