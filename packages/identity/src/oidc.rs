@@ -409,13 +409,25 @@ impl Authority {
             )
             .form(&[("token", token), ("token_type_hint", "access_token")]),
         )
-        .await?;
+        .await
+        // A connection closed or cut off before a reply is no answer either; an
+        // untrusted certificate (`InvalidTrust`) is not.
+        .map_err(|error| match error {
+            Error::Failed => Error::Unavailable,
+            error => error,
+        })?;
         #[derive(Deserialize)]
         struct Status {
             active: bool,
             sub: Option<String>,
         }
-        let status: Status = self.read(response).await?;
+        // A status is an answer (a 4xx refuses, a 500 fails). A success whose reply is
+        // cut off, too large or not the expected JSON says nothing about the token: it
+        // counts as no answer, never as a pass.
+        if !response.status().is_success() {
+            return Err(Error::from_status(response.status()));
+        }
+        let status: Status = self.read(response).await.map_err(|_| Error::Unavailable)?;
         Ok((status.active, status.sub))
     }
 

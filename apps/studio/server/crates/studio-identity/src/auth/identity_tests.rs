@@ -532,17 +532,85 @@ async fn a_session_check_tells_an_unanswered_identity_service_from_an_answer() -
     Ok(())
 }
 
+/// Jeremiah's conditions (decision 37008aac), for browser sessions: with a recent pass
+/// remembered, every answer refuses and only no answer rides through; a negative answer
+/// or a refusal clears the pass at once; the pass is the exact session's and subject's.
 #[test]
-fn a_session_check_stands_in_for_two_minutes_at_most() {
-    assert!(identity::rides_through(Some(31)));
-    assert!(identity::rides_through(Some(120)));
-    assert!(!identity::rides_through(Some(121)));
-    assert!(
-        !identity::rides_through(None),
-        "never checked: nothing stands in"
+fn with_a_recent_pass_only_an_unanswered_check_rides_through() {
+    use identity::{Failed, SessionCheck, settle_session_check};
+    let answered = |error: AppError| Failed {
+        error,
+        unanswered: false,
+    };
+    let unanswered = || Failed {
+        error: AppError::Unavailable("no answer".into()),
+        unanswered: true,
+    };
+    let user = Uuid::new_v4();
+    let pass = |session: Uuid| {
+        assert_eq!(
+            settle_session_check(session, user, "subject", Ok(true)).unwrap(),
+            SessionCheck::Passed
+        );
+    };
+    // Each answer during a remembered pass refuses, and clears the pass: a later outage refuses.
+    for (case, checked) in [
+        (
+            "500",
+            Err(answered(AppError::Unavailable("identity 500".into()))),
+        ),
+        ("refusal", Err(answered(AppError::Unauthorized))),
+        ("missing or ended session", Ok(false)),
+        ("inactive user", Ok(false)),
+    ] {
+        let session = Uuid::new_v4();
+        pass(session);
+        let settled = settle_session_check(session, user, "subject", checked);
+        assert!(
+            !matches!(
+                settled,
+                Ok(SessionCheck::Passed | SessionCheck::RodeThrough)
+            ),
+            "{case} must refuse"
+        );
+        assert!(
+            settle_session_check(session, user, "subject", Err(unanswered())).is_err(),
+            "{case}: then an outage"
+        );
+    }
+    // No answer rides through a recent pass of the same session and subject only.
+    let session = Uuid::new_v4();
+    pass(session);
+    assert_eq!(
+        settle_session_check(session, user, "subject", Err(unanswered())).unwrap(),
+        SessionCheck::RodeThrough
     );
     assert!(
-        !identity::rides_through(Some(-5)),
-        "a check from the future is not trusted"
+        settle_session_check(session, user, "another-subject", Err(unanswered())).is_err(),
+        "wrong subject"
+    );
+    assert!(
+        settle_session_check(Uuid::new_v4(), user, "subject", Err(unanswered())).is_err(),
+        "another session"
+    );
+    // The window runs from the last real pass and ends at 120 seconds.
+    let old = Uuid::new_v4();
+    identity::remember_session_pass_at(
+        old,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(119),
+    );
+    assert_eq!(
+        settle_session_check(old, user, "subject", Err(unanswered())).unwrap(),
+        SessionCheck::RodeThrough
+    );
+    identity::remember_session_pass_at(
+        old,
+        "subject",
+        std::time::Instant::now() - std::time::Duration::from_secs(121),
+    );
+    assert!(
+        settle_session_check(old, user, "subject", Err(unanswered())).is_err(),
+        "past 120 seconds"
     );
 }

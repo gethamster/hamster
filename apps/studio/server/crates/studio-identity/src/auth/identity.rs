@@ -1077,9 +1077,7 @@ impl ZitadelClient {
         let mut bytes = Vec::new();
         while let Some(chunk) = r.chunk().await.map_err(|_| Failed::unanswered())? {
             if bytes.len() + chunk.len() > 524288 {
-                return Err(Failed::answered(AppError::Unavailable(
-                    "Sign-in is unavailable. Try again in a few minutes.".into(),
-                )));
+                return Err(Failed::unanswered());
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -1114,11 +1112,8 @@ impl ZitadelClient {
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
-            serde_json::from_slice(&bytes).map_err(|_| {
-                Failed::answered(AppError::Unavailable(
-                    "Sign-in is unavailable. Try again in a few minutes.".into(),
-                ))
-            })
+            // A reply Studio cannot read says nothing: it counts as no answer.
+            serde_json::from_slice(&bytes).map_err(|_| Failed::unanswered())
         }
     }
     pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
@@ -2254,23 +2249,18 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
         return Ok(false);
     };
     let subject: String = row.get("subject");
-    match provider_session_and_user_active(&z, &provider_session, &subject).await {
-        Ok(true) => {}
-        Ok(false) => return Ok(false),
-        // The identity service gave no answer (it is restarting): a check that passed
-        // within the ride-through stands in, without moving `provider_verified_at`, so
-        // the session is not kept a moment longer than that. The session's own expiry
-        // still applies (the query above).
-        Err(failed) if failed.unanswered && rides_through(verified_seconds_ago) => {
-            tracing::warn!(
-                session_id = %id,
-                user_id = %user,
-                checked_seconds_ago = verified_seconds_ago.unwrap_or_default(),
-                "identity service gave no answer; the session's recent check stands in"
-            );
-            return Ok(true);
+    let checked = provider_session_and_user_active(&z, &provider_session, &subject).await;
+    match settle_session_check(id, user, &subject, checked)? {
+        SessionCheck::Passed => {}
+        SessionCheck::RodeThrough => return Ok(true),
+        SessionCheck::Refused => {
+            // The 30-second shortcut above must not keep a refused session either.
+            sqlx::query("UPDATE browser_sessions SET provider_verified_at=NULL WHERE id=$1")
+                .bind(id)
+                .execute(&s.pool)
+                .await?;
+            return Ok(false);
         }
-        Err(failed) => return Err(failed.error),
     }
     sqlx::query("UPDATE browser_sessions SET provider_verified_at=now() WHERE id=$1")
         .bind(id)
@@ -2279,11 +2269,74 @@ pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
     Ok(true)
 }
 /// How long a passed provider check stands in while the identity service gives no answer:
-/// the same bound as service tokens (`system_identity::oidc::RIDE_THROUGH`).
-const SESSION_RIDE_THROUGH_SECONDS: i64 = 120;
+/// the same bound as service tokens (`system_identity::oidc::RIDE_THROUGH`, decision
+/// 37008aac). It runs from the last real pass; a stand-in never extends it.
+const SESSION_RIDE_THROUGH: std::time::Duration = std::time::Duration::from_secs(120);
 
-pub(super) fn rides_through(checked_seconds_ago: Option<i64>) -> bool {
-    checked_seconds_ago.is_some_and(|age| (0..=SESSION_RIDE_THROUGH_SECONDS).contains(&age))
+/// The last real pass of each browser session's provider check, with the subject it
+/// passed for. Kept only in this process's memory, never stored or shared.
+static SESSION_PASSES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<Uuid, (std::time::Instant, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SessionCheck {
+    Passed,
+    RodeThrough,
+    Refused,
+}
+
+/// What a session check's outcome means. A pass is remembered; any answer that is not a
+/// pass forgets it at once; no answer is ridden out only on a pass of the same session
+/// and subject within [`SESSION_RIDE_THROUGH`], and each such use is logged by id.
+pub(super) fn settle_session_check(
+    session: Uuid,
+    user: Uuid,
+    subject: &str,
+    checked: Result<bool, Failed>,
+) -> AppResult<SessionCheck> {
+    let mut passes = SESSION_PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    match checked {
+        Ok(true) => {
+            passes.retain(|_, (at, _)| at.elapsed() <= SESSION_RIDE_THROUGH);
+            passes.insert(session, (std::time::Instant::now(), subject.to_owned()));
+            Ok(SessionCheck::Passed)
+        }
+        Ok(false) => {
+            passes.remove(&session);
+            Ok(SessionCheck::Refused)
+        }
+        Err(failed) if failed.unanswered => {
+            let recent = passes
+                .get(&session)
+                .filter(|(at, passed_for)| {
+                    at.elapsed() <= SESSION_RIDE_THROUGH && passed_for == subject
+                })
+                .map(|(at, _)| at.elapsed());
+            let Some(age) = recent else {
+                return Err(failed.error);
+            };
+            tracing::warn!(
+                session_id = %session,
+                user_id = %user,
+                passed_seconds_ago = age.as_secs(),
+                "identity service gave no answer; the session's recent check stands in"
+            );
+            Ok(SessionCheck::RodeThrough)
+        }
+        Err(failed) => {
+            passes.remove(&session);
+            Err(failed.error)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn remember_session_pass_at(session: Uuid, subject: &str, at: std::time::Instant) {
+    SESSION_PASSES
+        .lock()
+        .unwrap()
+        .insert(session, (at, subject.to_owned()));
 }
 
 /// Whether the provider session is live for `subject` and the user active, as `active`

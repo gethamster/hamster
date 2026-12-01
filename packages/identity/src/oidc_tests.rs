@@ -645,3 +645,96 @@ fn an_answer_stands_in_for_two_minutes_at_most() {
     );
     assert!(authority.recently_active(&[2; 32], "agent").is_none());
 }
+
+/// Jeremiah's conditions (decision 37008aac): with a recent pass remembered for the
+/// token, each answer refuses and each outage rides through; a negative answer clears
+/// the pass at once, so a later outage refuses too.
+#[tokio::test]
+async fn with_a_recent_pass_only_an_outage_rides_through() {
+    enum After {
+        Refuses { clears: bool },
+        RidesThrough,
+    }
+    let cut_off = ResponseTemplate::new(200)
+        .insert_header("content-length", "100")
+        .set_body_raw("{\"active\":tr", "application/json");
+    let cases = [
+        (
+            "500",
+            ResponseTemplate::new(500),
+            After::Refuses { clears: false },
+        ),
+        (
+            "401 refusal",
+            ResponseTemplate::new(401),
+            After::Refuses { clears: false },
+        ),
+        (
+            "inactive",
+            ResponseTemplate::new(200).set_body_json(json!({"active":false})),
+            After::Refuses { clears: true },
+        ),
+        (
+            "wrong subject",
+            ResponseTemplate::new(200).set_body_json(json!({"active":true,"sub":"another-agent"})),
+            After::Refuses { clears: true },
+        ),
+        (
+            "no subject",
+            ResponseTemplate::new(200).set_body_json(json!({"active":true})),
+            After::Refuses { clears: true },
+        ),
+        ("503", ResponseTemplate::new(503), After::RidesThrough),
+        ("502", ResponseTemplate::new(502), After::RidesThrough),
+        (
+            "not JSON",
+            ResponseTemplate::new(200).set_body_string("<html>restarting</html>"),
+            After::RidesThrough,
+        ),
+        ("cut off", cut_off, After::RidesThrough),
+    ];
+    for (case, reply, after) in cases {
+        let (server, authority, key, claims) = setup().await;
+        let access = token(&key, &claims);
+        let verify = || authority.verify_active(&access, "system", 60, "client", "synthetic");
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"active":true,"sub":"agent-123"})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        verify()
+            .await
+            .unwrap_or_else(|error| panic!("{case}: first pass {error:?}"));
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .respond_with(reply)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let result = verify().await;
+        match after {
+            After::RidesThrough => assert!(
+                result.is_ok(),
+                "{case} must ride through: {:?}",
+                result.err()
+            ),
+            After::Refuses { clears } => {
+                assert!(result.is_err(), "{case} must refuse");
+                // Then an outage: a cleared pass refuses, a kept one rides through.
+                Mock::given(method("POST"))
+                    .and(path("/introspect"))
+                    .respond_with(ResponseTemplate::new(503))
+                    .mount(&server)
+                    .await;
+                assert_eq!(
+                    verify().await.is_err(),
+                    clears,
+                    "{case}: after the answer, an outage"
+                );
+            }
+        }
+    }
+}
