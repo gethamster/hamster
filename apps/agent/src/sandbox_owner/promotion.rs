@@ -229,6 +229,24 @@ impl Owner {
         })
     }
 
+    /// Whether the record's files fit one copy by the pinned helper's rules
+    /// (`Placement::measure_workspace`), without stopping the workspace.
+    pub(super) async fn measure_workspace(&self, record: &Record) -> Result<()> {
+        self.placement
+            .measure_workspace(
+                record
+                    .authority
+                    .as_ref()
+                    .context("placement authority missing")?,
+                &record.name,
+                record
+                    .sandbox_id
+                    .as_deref()
+                    .context("placement identity missing")?,
+            )
+            .await
+    }
+
     pub(super) async fn preflight_workspace(&self, record: &Record) -> Result<()> {
         self.placement
             .preflight_workspace(
