@@ -106,6 +106,7 @@ pub(super) async fn publish_walkthrough(
         None,
         thread,
         crate::media::TargetRef::Change(format!("github:{repository}:{number}")),
+        Some(&pull.head_sha),
     )
     .await;
     let files: Vec<(String, &[u8])> = shots

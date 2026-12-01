@@ -110,6 +110,8 @@ async fn postgres_delivery_completion_attaches_github_walkthrough_as_its_member(
             if let Some(evidence) = evidence.first() {
                 assert_eq!(evidence["id"], json!(media_id));
                 assert_eq!(evidence["byId"], json!(uploader));
+                assert_eq!(evidence["headSha"], json!("b".repeat(40)));
+                eprintln!("organization admin: recorded evidence headSha {}", evidence["headSha"]);
             }
         }
         Ok(())
@@ -139,7 +141,7 @@ async fn walkthrough_pull(
                 async move {
                     match method {
                         Method::GET if path.contains("/pulls/") => Json(json!({
-                            "head":{"ref":branch,"repo":{"id":42}}, "body":"What changed"
+                            "head":{"ref":branch,"repo":{"id":42},"sha":"b".repeat(40)}, "body":"What changed"
                         }))
                         .into_response(),
                         Method::PATCH if path.contains("/pulls/") => {
