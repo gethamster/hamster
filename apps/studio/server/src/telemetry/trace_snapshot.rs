@@ -1,5 +1,5 @@
 use super::{Browse, Search, browse, read_incident};
-use crate::{AppState, agent_access};
+use crate::{AppState, agent_access, error::AppError};
 use chrono::{DateTime, TimeDelta, Utc};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -11,18 +11,68 @@ const MAX_BYTES: usize = 8_192;
 const MAX_EXCEPTION_BYTES: usize = 256;
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     // The password may hold `/`, `?` or `#`: userinfo runs to the last `@` of the token.
-    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^\s"'<>/?#@:]*(?::[^\s"'<>]*)?@"#)
+    // `host:port/path@x` is no userinfo: `userinfo_end` leaves it alone.
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)([^\s"'<>/?#@:]*)(?::([^\s"'<>]*))?@"#)
         .expect("URL userinfo pattern")
 });
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+    // `@` may be written `%40`.
+    Regex::new(r"(?i)[A-Za-z0-9._%+-]+(?:@|%40)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
         .expect("email pattern")
 });
+/// A retina asset name such as `logo@2x.png`, which is no email.
+static ASSET_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\d+x\.(?:png|jpe?g|gif|webp|avif|svg)$").expect("asset suffix pattern")
+});
+
+fn redact_userinfo(text: &str) -> String {
+    URL_USERINFO
+        .replace_all(text, |caps: &regex::Captures| {
+            // With a port, the path starts at the first `/`: no password crosses it. Keep the
+            // text only when the `@` is also a known non-credential shape; otherwise fail closed.
+            let port_then_path = caps.get(3).is_some_and(|password| {
+                password.as_str().split_once('/').is_some_and(|(port, _)| {
+                    !port.is_empty()
+                        && port.len() <= 5
+                        && port.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            });
+            let after = &text[caps.get(0).map_or(0, |whole| whole.end())..];
+            let word = after
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '?' | '#')
+                })
+                .next()
+                .unwrap_or("");
+            let handle_segment = caps[0].trim_end_matches('@').ends_with('/');
+            let port_then_path = port_then_path && (handle_segment || ASSET_SUFFIX.is_match(word));
+            if port_then_path {
+                caps[0].to_owned()
+            } else {
+                format!("{}[redacted]@", &caps[1])
+            }
+        })
+        .into_owned()
+}
+
+fn redact_email(text: &str) -> String {
+    EMAIL
+        .replace_all(text, |caps: &regex::Captures| {
+            if ASSET_SUFFIX.is_match(&caps[1]) {
+                caps[0].to_owned()
+            } else {
+                "[redacted]".to_owned()
+            }
+        })
+        .into_owned()
+}
 
 /// Why no snapshot was linked; logged as a code, never with trace content.
 #[derive(Clone, Copy, Debug)]
 enum Missing {
     AccessRevoked,
+    AccessCheckFailed,
+    TimedOut,
     GrantMismatch,
     IncidentUnreadable,
     NoTraceGroup,
@@ -35,6 +85,8 @@ impl Missing {
     fn code(self) -> &'static str {
         match self {
             Self::AccessRevoked => "access_revoked",
+            Self::AccessCheckFailed => "access_check_error",
+            Self::TimedOut => "snapshot_timeout",
             Self::GrantMismatch => "grant_mismatch",
             Self::IncidentUnreadable => "incident_unreadable",
             Self::NoTraceGroup => "no_trace_group",
@@ -45,12 +97,28 @@ impl Missing {
     }
 }
 
+/// The access refusals that mean the grant is gone; any other error is a failed check.
+fn access_missing(error: &AppError) -> Missing {
+    match error {
+        AppError::Unauthorized
+        | AppError::Forbidden
+        | AppError::ForbiddenBecause(_)
+        | AppError::NotFound => Missing::AccessRevoked,
+        _ => Missing::AccessCheckFailed,
+    }
+}
+
+/// `read_linked` within `limit`; a miss is logged with its reason code.
 pub(crate) async fn linked(
     state: &AppState,
     grant: &agent_access::Grant,
     id: Uuid,
+    limit: std::time::Duration,
 ) -> Option<Value> {
-    match read_linked(state, grant, id).await {
+    let read = tokio::time::timeout(limit, read_linked(state, grant, id))
+        .await
+        .unwrap_or(Err(Missing::TimedOut));
+    match read {
         Ok(snapshot) => Some(snapshot),
         Err(missing) => {
             tracing::info!(incident = %id, reason = missing.code(), "Start work has no linked trace snapshot");
@@ -67,7 +135,7 @@ async fn read_linked(
     let project = grant.project_id;
     let live = agent_access::active_grant(state, grant.id, project)
         .await
-        .map_err(|_| Missing::AccessRevoked)?;
+        .map_err(|error| access_missing(&error))?;
     if live.actor_id != grant.actor_id || live.org_id != grant.org_id {
         return Err(Missing::GrantMismatch);
     }
@@ -180,13 +248,15 @@ pub(crate) fn sanitize(trace: &Value) -> Value {
             let Some(value) = value.as_str() else {
                 continue;
             };
-            let without_userinfo = URL_USERINFO.replace_all(value, "${1}[redacted]@");
-            let without_email = EMAIL.replace_all(&without_userinfo, "[redacted]");
+            let without_userinfo = redact_userinfo(value);
+            let without_email = redact_email(&without_userinfo);
             let masked = crate::log_redact::redact(&without_email);
             let text = masked
                 .split(['?', '#', '\r', '\n', '\0'])
                 .next()
                 .unwrap_or_default();
+            // The cut separator is one byte; anything after it is dropped text.
+            truncated |= masked.len() > text.len() + 1;
             let cut = text.floor_char_boundary(limit);
             truncated |= cut < text.len();
             if cut > 0 {
@@ -296,6 +366,7 @@ mod tests {
             fn $name() {
                 let out = sanitized($message);
                 assert!(!out.contains($secret), "{} leaked in {out}", $secret);
+                assert!(out.contains("[redacted]"), "no mask in {out}");
             }
         };
     }
@@ -360,6 +431,184 @@ mod tests {
         "connect postgres://fixture-user:pa/ss-fixture@db.example.test/orders",
         "ss-fixture"
     );
+
+    // Item 1: a backslash before the key's closing quote.
+    hides!(
+        hides_escaped_json_password,
+        r#"bad body {\"password\":\"esc-fixture-1\",\"user\":\"a\"}"#,
+        "esc-fixture-1"
+    );
+    // Item 2: wider key names.
+    hides!(
+        hides_secret_key,
+        "cfg secret_key=sk2-fixture-1 x",
+        "sk2-fixture-1"
+    );
+    hides!(
+        hides_access_key,
+        "cfg access_key: ak-fixture-1 x",
+        "ak-fixture-1"
+    );
+    hides!(
+        hides_private_key,
+        "cfg private_key=pk-fixture-1 x",
+        "pk-fixture-1"
+    );
+    hides!(
+        hides_passphrase,
+        "cfg passphrase=pp-fixture-1 x",
+        "pp-fixture-1"
+    );
+    hides!(hides_pwd, "cfg pwd=pwd-fixture-1 x", "pwd-fixture-1");
+    hides!(
+        hides_session_id,
+        "cfg session_id=sid-fixture-1 x",
+        "sid-fixture-1"
+    );
+    hides!(hides_sid, "cfg sid=sid-fixture-2 x", "sid-fixture-2");
+    hides!(
+        hides_session,
+        "cfg session=ses-fixture-1 x",
+        "ses-fixture-1"
+    );
+    hides!(hides_auth, "cfg auth=auth-fixture-1 x", "auth-fixture-1");
+    hides!(
+        hides_credential,
+        "cfg credential=cred-fixture-1 x",
+        "cred-fixture-1"
+    );
+    hides!(
+        hides_cookies,
+        "cookies: ck-fixture-1; theme=dark",
+        "ck-fixture-1"
+    );
+    // Item 3: bare token shapes.
+    hides!(
+        hides_sk_dash,
+        "key sk-fixturefixture1 end",
+        "sk-fixturefixture1"
+    );
+    hides!(
+        hides_whsec,
+        "sig whsec_fixturefixture1 end",
+        "whsec_fixturefixture1"
+    );
+    hides!(
+        hides_glpat,
+        "pat glpat-fixturefixture1 end",
+        "glpat-fixturefixture1"
+    );
+    hides!(
+        hides_npm,
+        "pkg npm_fixturefixture1 end",
+        "npm_fixturefixture1"
+    );
+    hides!(
+        hides_aiza,
+        "g AIzafixturefixture1 end",
+        "AIzafixturefixture1"
+    );
+    hides!(hides_xapp, "app xapp-1-fixture-2 end", "xapp-1-fixture-2");
+    hides!(
+        hides_pk_live,
+        "pub pk_live_fixture1234 end",
+        "pk_live_fixture1234"
+    );
+    hides!(
+        hides_pem_block,
+        "key -----BEGIN PRIVATE KEY----- pem-fixture-body -----END PRIVATE KEY----- after",
+        "pem-fixture-body"
+    );
+    hides!(
+        hides_unterminated_pem,
+        "key -----BEGIN RSA PRIVATE KEY----- pem-fixture-tail",
+        "pem-fixture-tail"
+    );
+    // Item 4: values end only at real delimiters.
+    hides!(
+        hides_value_with_semicolon,
+        "password=part1;part2-fixture x",
+        "part2-fixture"
+    );
+    hides!(
+        hides_value_with_comma,
+        "token=a1,b2-fixture x",
+        "b2-fixture"
+    );
+    hides!(
+        hides_value_with_paren,
+        "(secret=a1)b2-fixture x",
+        "b2-fixture"
+    );
+    hides!(
+        hides_value_with_bracket,
+        "[password=a1]b2-fixture x",
+        "b2-fixture"
+    );
+    hides!(
+        hides_bearer_after_key,
+        "token: Bearer word2-fixture x",
+        "word2-fixture"
+    );
+    // Item 5: percent-encoded email.
+    hides!(
+        hides_percent_encoded_email,
+        "user jane.doe%40example.com failed",
+        "jane.doe"
+    );
+
+    // Item 6.
+    #[test]
+    fn keeps_path_of_url_with_port_and_at_sign() {
+        let out = sanitized("GET http://localhost:3000/img/logo@2x.png failed");
+        assert!(
+            out.contains("http://localhost:3000/img/logo@2x.png"),
+            "{out}"
+        );
+    }
+
+    hides!(
+        hides_password_of_a_url_that_starts_with_a_port_like_number,
+        "connect https://admin:2024/Secret1@db:5432/x",
+        "Secret1"
+    );
+    hides!(
+        hides_password_with_digits_and_a_slash,
+        "postgres://app:123/pw2@localhost/db",
+        "pw2"
+    );
+
+    #[test]
+    fn keeps_a_handle_path_segment_after_a_port() {
+        let out = sanitized("GET http://localhost:3000/@fixture-handle failed");
+        assert!(out.contains("localhost:3000/@fixture-handle"), "{out}");
+    }
+
+    // Item 7.
+    #[test]
+    fn marks_truncated_when_text_after_query_or_fragment_is_dropped() {
+        for text in ["GET /a?b=1", "GET /a#frag", "line one\nline two"] {
+            let snapshot = sanitize(&json!({"spans":[{"operation":text}]}));
+            assert_eq!(snapshot["sample_truncated"], true, "{text}");
+        }
+        let whole = sanitize(&json!({"spans":[{"operation":"GET /a"}]}));
+        assert_eq!(whole["sample_truncated"], false);
+    }
+
+    // Item 8.
+    #[test]
+    fn missing_reasons_keep_the_error_kind() {
+        assert_eq!(Missing::TimedOut.code(), "snapshot_timeout");
+        assert_eq!(
+            access_missing(&AppError::Forbidden).code(),
+            "access_revoked"
+        );
+        assert_eq!(access_missing(&AppError::NotFound).code(), "access_revoked");
+        assert_eq!(
+            access_missing(&AppError::Internal(anyhow::anyhow!("db down"))).code(),
+            "access_check_error"
+        );
+    }
 
     #[test]
     fn keeps_plain_text_around_redactions() {
