@@ -28,7 +28,8 @@ static ASSET_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
 fn redact_userinfo(text: &str) -> String {
     URL_USERINFO
         .replace_all(text, |caps: &regex::Captures| {
-            // With a port, the path starts at the first `/`: no password crosses it.
+            // With a port, the path starts at the first `/`: no password crosses it. Keep the
+            // text only when the `@` is also a known non-credential shape; otherwise fail closed.
             let port_then_path = caps.get(3).is_some_and(|password| {
                 password.as_str().split_once('/').is_some_and(|(port, _)| {
                     !port.is_empty()
@@ -36,6 +37,15 @@ fn redact_userinfo(text: &str) -> String {
                         && port.bytes().all(|byte| byte.is_ascii_digit())
                 })
             });
+            let after = &text[caps.get(0).map_or(0, |whole| whole.end())..];
+            let word = after
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '?' | '#')
+                })
+                .next()
+                .unwrap_or("");
+            let handle_segment = caps[0].trim_end_matches('@').ends_with('/');
+            let port_then_path = port_then_path && (handle_segment || ASSET_SUFFIX.is_match(word));
             if port_then_path {
                 caps[0].to_owned()
             } else {
@@ -555,6 +565,23 @@ mod tests {
             out.contains("http://localhost:3000/img/logo@2x.png"),
             "{out}"
         );
+    }
+
+    hides!(
+        hides_password_of_a_url_that_starts_with_a_port_like_number,
+        "connect https://admin:2024/Secret1@db:5432/x",
+        "Secret1"
+    );
+    hides!(
+        hides_password_with_digits_and_a_slash,
+        "postgres://app:123/pw2@localhost/db",
+        "pw2"
+    );
+
+    #[test]
+    fn keeps_a_handle_path_segment_after_a_port() {
+        let out = sanitized("GET http://localhost:3000/@fixture-handle failed");
+        assert!(out.contains("localhost:3000/@fixture-handle"), "{out}");
     }
 
     // Item 7.
