@@ -16,9 +16,9 @@
 //! binds all work; a lesson always carries `applies_to` and binds only matching
 //! work. Proposed, rejected, superseded and retired lessons never bind.
 //!
-//! Lessons apply without an accept: every lesson that matches the work (by `applies_to`
-//! or by its words) and is not rejected, retired or replaced by a newer lesson is a lesson
-//! to know (`Selection::lessons`). Lessons to know never bind and never leave a gap; the
+//! Lessons apply without an accept: every lesson that matches the work (by an `applies_to`
+//! key the work names itself, or by its words) and is not rejected, retired or replaced by a
+//! newer lesson is a lesson to know (`Selection::lessons`), best word match first. Lessons to know never bind and never leave a gap; the
 //! delivery prompt, the coding session and context packages carry them with their text.
 //!
 //! Vocabulary terms are never required guidance themselves. An accepted term the
@@ -136,6 +136,10 @@ pub fn normalize(key: &str) -> String {
 pub struct WorkKeys {
     /// Normalized keys of the work's seed documents.
     pub seed_keys: BTreeSet<String>,
+    /// Normalized keys of the seeds the work names itself (its scope, the knowledge on its
+    /// thread, the terms its request names): not of documents seeded only because the
+    /// request's words matched them. Only these keys choose a lesson.
+    pub named_seed_keys: BTreeSet<String>,
     /// Stemmed tokens of the request text.
     pub request_terms: BTreeSet<String>,
     /// Phrases an accepted term the request names lends to matching: its names and
@@ -147,8 +151,13 @@ pub struct WorkKeys {
 /// the work's seed documents, a key whose every token appears in the request, or a
 /// key that is another name (or a key) of a term the request names.
 fn key_match(keys: &[String], work: &WorkKeys) -> Option<Value> {
+    key_match_with(keys, &work.seed_keys, work)
+}
+
+/// [`key_match`] against `seed_keys` instead of every seed's keys.
+fn key_match_with(keys: &[String], seed_keys: &BTreeSet<String>, work: &WorkKeys) -> Option<Value> {
     keys.iter().find_map(|key| {
-        if work.seed_keys.contains(&normalize(key)) {
+        if seed_keys.contains(&normalize(key)) {
             return Some(json!({"kind":"appliesTo","key":key,"matched":"seed"}));
         }
         let tokens = super::graph::tokens(key);
@@ -379,6 +388,12 @@ pub fn select_for(
         .flat_map(|s| applies_to(graph, s.id))
         .map(|k| normalize(&k))
         .collect();
+    work.named_seed_keys = seeds
+        .iter()
+        .filter(|s| s.why["kind"] != "relevant")
+        .flat_map(|s| applies_to(graph, s.id))
+        .map(|k| normalize(&k))
+        .collect();
     let relevance: BTreeMap<Uuid, f64> = relevant.iter().copied().collect();
     for node in graph.nodes.values() {
         if graph.status(node.id) == Some(Status::Proposed)
@@ -482,9 +497,12 @@ fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
 }
 
 /// Lessons to know for the work: (lesson, why) best first, and how many more matched.
-/// A lesson matches by its `applies_to` keys (as methods do) or by the request's words
-/// (`relevance`). Explicit matches come before word matches; within each, the newest
-/// `recorded` first, then the stronger word match.
+/// A lesson matches by an `applies_to` key the work names itself (a key of its scope, of the
+/// knowledge on its thread or of a term its request names, or a key the request spells out),
+/// or by the request's words (`relevance`). A key of a document seeded only because the words
+/// matched it does not choose a lesson: such notes carry broad keys, and every lesson sharing
+/// one would crowd out the lessons the work's words match. Key matches come before word
+/// matches; within each, the stronger word match first, then the newest `recorded`.
 fn lessons_to_know(
     graph: &Graph,
     work: &WorkKeys,
@@ -499,7 +517,7 @@ fn lessons_to_know(
         .filter(|id| lesson_effective(graph, *id))
         .filter_map(|id| {
             let score = relevance.get(&id).copied();
-            if let Some(reason) = key_match(&applies_to(graph, id), work) {
+            if let Some(reason) = key_match_with(&applies_to(graph, id), &work.named_seed_keys, work) {
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
             let score = score?;
@@ -514,9 +532,9 @@ fn lessons_to_know(
         .collect();
     found.sort_by(|a, b| {
         a.0.cmp(&b.0)
+            .then_with(|| b.2.total_cmp(&a.2))
             .then_with(|| b.1.is_some().cmp(&a.1.is_some()))
             .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| b.2.total_cmp(&a.2))
             .then_with(|| a.3.cmp(&b.3))
     });
     let truncated = found.len().saturating_sub(LESSON_CAP);

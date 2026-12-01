@@ -1397,3 +1397,89 @@ fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
     // Lessons never make the selection incomplete.
     assert!(s.complete());
 }
+
+/// A note seeded only because the request's words matched it lends its keys to nothing a
+/// lesson needs: a lesson sharing its broad key alone is not chosen, the lesson the words match
+/// is, and a key the work names itself still chooses one, best word match first.
+#[test]
+fn lessons_follow_keys_the_work_names_and_its_words_not_keys_of_word_matched_notes() {
+    let (note, cards, index, scope, keyed_quiet, keyed_index) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let files = vec![
+        (
+            note,
+            "results/media-routes.md".into(),
+            concept(
+                "note",
+                "Result: MCP routes for media keep the root index short",
+                "  applies_to: [system-mcp]\n",
+            ),
+        ),
+        (
+            cards,
+            "lessons/grok-cards.md".into(),
+            concept(
+                "lesson",
+                "Grok Bot cannot show cards — check its feature gates",
+                "  applies_to: [system-mcp]\n  recorded: 2026-11-30\n",
+            ),
+        ),
+        (
+            index,
+            "lessons/root-index-cap.md".into(),
+            concept(
+                "lesson",
+                "The MCP root index outgrows its character cap when a section is added",
+                "  applies_to: [mcp-ontology]\n  recorded: 2026-10-01\n",
+            ),
+        ),
+        (
+            scope,
+            "scopes/root-index.md".into(),
+            concept("scope", "Root index size", "  applies_to: [mcp-ontology-size]\n"),
+        ),
+        (
+            keyed_quiet,
+            "lessons/size-quiet.md".into(),
+            concept(
+                "lesson",
+                "Studio restarts drop open streams",
+                "  applies_to: [mcp-ontology-size]\n  recorded: 2026-11-29\n",
+            ),
+        ),
+        (
+            keyed_index,
+            "lessons/size-index.md".into(),
+            concept(
+                "lesson",
+                "MCP root index over its character cap — count it after every change",
+                "  applies_to: [mcp-ontology-size]\n  recorded: 2026-09-01\n",
+            ),
+        ),
+    ];
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let request = "Keep the MCP root index under its character cap";
+    let unscoped = super::context::select_guidance(&graph, &[], request);
+    assert!(
+        unscoped.seeds.iter().any(|s| s.id == note),
+        "the note is seeded by words"
+    );
+    let lessons: Vec<Uuid> = unscoped.selected.lessons.iter().map(|l| l.0).collect();
+    assert!(lessons.contains(&index), "{lessons:?}");
+    assert!(
+        !lessons.contains(&cards),
+        "a key of a word-matched note chooses no lesson: {lessons:?}"
+    );
+    // The thread's own scope names its key: both keyed lessons are chosen, ahead of word
+    // matches, the one the words match first although it is older.
+    let scoped = super::context::select_guidance(&graph, &[scope], request);
+    let lessons: Vec<Uuid> = scoped.selected.lessons.iter().map(|l| l.0).collect();
+    assert_eq!(lessons[..2], [keyed_index, keyed_quiet], "{lessons:?}");
+    assert!(!lessons.contains(&cards), "{lessons:?}");
+}

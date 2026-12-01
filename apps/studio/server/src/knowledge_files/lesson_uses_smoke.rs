@@ -1,6 +1,6 @@
 //! Lesson measurement against real Pg (item L1 of "What Hamster OSS can take from AgentRun").
 //! Two lessons: one bound to five deliveries that never open or cite it, and one served to four
-//! threads, opened in a sandbox, fetched on demand, read by a local session and cited in a
+//! threads, opened in a sandbox, read there with a shell command, fetched on demand, read by a local session and cited in a
 //! comment, on threads whose changes were rejected, reworked, merged, or whose delivery failed
 //! and was retried. Both come back worth a look, each for its own reason.
 use super::lesson_uses::{self, Served};
@@ -47,7 +47,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'gethamster/oss-system','main',true)")
         .bind(repository).bind(project).execute(&mut *tx).await?;
     let mut threads = Vec::new();
-    for n in 0..7 {
+    for n in 0..8 {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(id).bind(org).bind(project).bind(max).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$2)")
@@ -96,8 +96,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     }
     // Thread 0's sandbox opens the hosts lesson in its copy (and an index and a decision, which
-    // are not lessons served to it); thread 1 fetches it on demand.
-    lesson_uses::opened_in_copy(&state, threads[0], &[HOSTS, "INDEX.md", "decisions/a.md"]).await;
+    // are not lessons served to it); thread 1 fetches it on demand; thread 2's session reads it
+    // with a shell command, after listing the lessons folder, which opens none.
+    lesson_uses::opened_in_copy(&state, threads[0], &[HOSTS, "INDEX.md", "decisions/a.md"], &[]).await;
+    let read_by_command = format!("/bin/bash -lc 'cat /sandbox/knowledge/{HOSTS}'");
+    lesson_uses::opened_in_copy(
+        &state,
+        threads[2],
+        &[],
+        &["ls /sandbox/knowledge/notes/lessons", &read_by_command],
+    )
+    .await;
     lesson_uses::opened(&state, threads[1], hosts, HOSTS, HOSTS_TITLE).await;
     // Max's local session on thread 5 reads the lesson over MCP. A read of a lesson that no
     // guidance served to him counts nowhere.
@@ -200,7 +209,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let measured = lesson_uses::measure(&state, project, hosts).await?;
     let expected = json!({
-        "threads": {"served": 4, "servedToDeliveries": 3, "servedToLocalSessions": 1, "opened": 3, "cited": 1},
+        "threads": {"served": 4, "servedToDeliveries": 3, "servedToLocalSessions": 1, "opened": 4, "cited": 1},
         "ended": {"merged": 1, "rejected": 2, "reworked": 2, "deliveryFailed": 1, "retried": 1},
     });
     assert_eq!(measured["threads"], expected["threads"], "{measured}");
@@ -221,5 +230,59 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let quiet = lesson_uses::measure(&state, project, Uuid::new_v4()).await?;
     assert_eq!(quiet["threads"]["served"], 0);
     assert!(quiet["worthALook"].as_array().unwrap().is_empty());
+    before_measurement(&pool, project, org, max, threads[7]).await
+}
+
+/// A delivery bound before measurement started is counted by the backfill: its lesson as
+/// served, and as opened when its sandbox named the file in a command. Running it twice adds
+/// nothing.
+async fn before_measurement(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    org: Uuid,
+    max: Uuid,
+    thread: Uuid,
+) -> anyhow::Result<()> {
+    const BACKFILL: &str = include_str!(
+        "../../crates/studio-db/migrations/20261201034000_lesson_uses_before_measurement.sql"
+    );
+    let (lesson, quiet) = (Uuid::new_v4(), Uuid::new_v4());
+    let binding = json!({"lessons": [
+        {"fileId": lesson, "path": "lessons/old-delivery.md", "title": "An old delivery's lesson"},
+        {"fileId": quiet, "path": "lessons/never-read.md", "title": "A lesson it never read"},
+        {"fileId": "not-an-id", "path": "lessons/x.md"},
+    ]});
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,scope_binding) VALUES($1,$2,$3,$4,$5,$4,'start','x','completed',$6)")
+        .bind(thread).bind(org).bind(project).bind(Uuid::new_v4()).bind(max).bind(&binding)
+        .execute(&mut *tx).await?;
+    for (kind, target) in [
+        ("searched", "/bin/bash -lc 'cat /sandbox/knowledge/lessons/old-delivery.md'"),
+        ("opened", "INDEX.md"),
+    ] {
+        sqlx::query("INSERT INTO thread_knowledge_fetches(thread_id,generation,kind,target) VALUES($1,1,$2,$3)")
+            .bind(thread).bind(kind).bind(target).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    for _ in 0..2 {
+        sqlx::raw_sql(BACKFILL).execute(pool).await?;
+    }
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT document_id,kind,times FROM thread_lesson_uses WHERE thread_id=$1 ORDER BY kind,path",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (lesson, "opened".to_owned(), 1),
+            (quiet, "served".to_owned(), 1),
+            (lesson, "served".to_owned(), 1),
+        ]
+    );
     Ok(())
 }
