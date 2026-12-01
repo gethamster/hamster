@@ -68,14 +68,29 @@ try {
     await page.waitForFunction(() => document.getAnimations().every(animation =>
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
     const geometry = await list.evaluate(list => {
-      const header = list.closest('header'), title = header.querySelector('h1,h2').getBoundingClientRect(), strip = list.getBoundingClientRect();
-      return { headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'), titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
+      const header = list.closest('header');
+      const title = header.querySelector('h1,h2').getBoundingClientRect();
+      const strip = list.getBoundingClientRect();
+      return {
+        headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'),
+        titleRight: title.right, titleMiddle: title.y + title.height / 2,
+        stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2,
+        stripWidth: list.clientWidth, scrollWidth: list.scrollWidth,
+      };
     });
-    if (!geometry.panelHeader || geometry.headerWidth > 512) {
-    assert.ok(geometry.stripLeft - geometry.titleRight >= 24, `${item.title}: title and tabs have the shared doubled gap ${JSON.stringify(geometry)}`);
-    if (geometry.panelHeader) assert.ok(geometry.stripLeft - geometry.titleRight <= 25, `${item.title}: the title does not expand into the tab gap ${JSON.stringify(geometry)}`);
-    assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1, `${item.title}: title and tabs share one row`);
-    } else assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
+    if (geometry.headerWidth > 512) {
+      const gap = geometry.stripLeft - geometry.titleRight;
+      assert.ok(gap >= 24, `${item.title}: title and tabs have the shared doubled gap`);
+      if (geometry.panelHeader) assert.ok(gap <= 25, `${item.title}: the title leaves room for tabs`);
+      assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1,
+        `${item.title}: title and tabs share one row`);
+    } else {
+      assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
+      if (!geometry.panelHeader) {
+        assert.equal(geometry.stripWidth, geometry.headerWidth, `${item.title}: tabs span the header`);
+        assert.equal(geometry.scrollWidth, geometry.stripWidth, `${item.title}: no tabs are clipped`);
+      }
+    }
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
     const last = list.getByRole('tab').last();
@@ -120,7 +135,7 @@ try {
     assert.deepEqual(shape, { tabs: 0, dangling: 0, panels: view ? 0 : 1 }, `Releases with one view shows no tab control${view ? ' and a link to a view it cannot see stays empty' : ''}`);
   }
   assert.deepEqual(errors, []);
-  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, Provider library, People and Security; a page with one view shows no tab control.');
+  console.log('Page tabs: responsive headers, keyboard selection, and panel ownership passed.');
 } catch (error) {
   console.error(current, await page.evaluate(() => {
     const el = document.activeElement, list = el?.closest('[role=tablist]');
