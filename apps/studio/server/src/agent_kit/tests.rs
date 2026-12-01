@@ -166,6 +166,25 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
             "{install}"
         );
         assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
+        let guidance = one["guidance"].as_str().expect("guidance");
+        assert!(
+            guidance.contains("without asking to confirm again")
+                && guidance.contains("Never show internal check names, raw JSON fields, or script flags")
+                && guidance.contains("client_setup.plugin: false")
+                && guidance.contains("translate any remaining action into plain English"),
+            "{guidance}"
+        );
+        assert!(
+            install.contains("do not ask for a second confirmation once they say yes")
+                && install.contains("Never mention doctor, raw JSON fields"),
+            "{install}"
+        );
+        let doctor = one["steps"]["doctor"].to_string();
+        assert!(
+            doctor.contains("Never surface internal check names, raw JSON fields, or script flags")
+                && doctor.contains("translate any remaining setup or Git action into plain English"),
+            "{doctor}"
+        );
     }
     let antigravity = steps::result(&kit, Some("antigravity"));
     assert_eq!(
