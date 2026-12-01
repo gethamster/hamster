@@ -440,7 +440,6 @@ async fn execute_observed(
         | "knowledge.accepted"
         | "knowledge.search"
         | "knowledge.list"
-        | "knowledge.get"
         | "knowledge.neighbors"
         | "knowledge.context"
         | "vocabulary.glossary"
@@ -448,6 +447,28 @@ async fn execute_observed(
         | "vocabulary.term"
         | "vocabulary.status"
         | "vocabulary.changes" => crate::knowledge_files::execute(state, grant, operation, args).await,
+        // A lesson's read carries its measure, and counts as opened on the thread whose
+        // guidance served it to this member (`knowledge_files::lesson_uses`).
+        "knowledge.get" => {
+            let found = crate::knowledge_files::execute(state, grant, operation, args).await?;
+            let found =
+                crate::knowledge_files::lesson_uses::with_measure(state, grant.project_id, found)
+                    .await;
+            if found.get("measure").is_some()
+                && let Some(id) = found["document"]["id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<Uuid>().ok())
+            {
+                crate::knowledge_files::lesson_uses::read_locally(
+                    state,
+                    grant.actor_id,
+                    grant.project_id,
+                    id,
+                )
+                .await;
+            }
+            Ok(found)
+        }
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
@@ -559,6 +580,17 @@ async fn execute_observed(
                 thread,
             )
             .await?;
+            // A local session is served the thread's lessons (`knowledge_files::lesson_uses`).
+            if let Some(guidance) = &guidance {
+                crate::knowledge_files::lesson_uses::served_quietly(
+                    state,
+                    thread,
+                    crate::knowledge_files::lesson_uses::Served::Guidance,
+                    Some(grant.actor_id),
+                    guidance,
+                )
+                .await;
+            }
             Ok(json!({
                 "threadId": thread,
                 "guidance": guidance.unwrap_or_else(|| json!({"basis":"selection","revision":null,"decisions":[],"method":[],"lessons":[],"vocabulary":[],"detail":"This project has no published knowledge yet."})),
@@ -751,10 +783,12 @@ mod chief;
 pub(crate) use chief::observed_threads;
 pub(crate) mod decisions;
 pub(crate) mod features;
+#[cfg(test)]
+pub(crate) use chief::studio_ask;
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
-    studio_ask,
+    sweep_discovery,
 };
 #[cfg(test)]
 mod held_ask_smoke;

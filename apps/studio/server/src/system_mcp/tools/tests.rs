@@ -460,8 +460,7 @@ fn effect(operation: &str) -> Effect {
         | "variables.update"
         | "variables.remove"
         | "secrets.remove"
-        | crate::system_mcp::feedback::TOOLS_OPERATION
-        | crate::system_mcp::feedback::SUPABUILD_OPERATION
+        | crate::system_mcp::feedback::REPORT_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION
         | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
@@ -555,8 +554,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.participants.add",
             "team.retry",
             "chief.start",
-            crate::system_mcp::feedback::TOOLS_OPERATION,
-            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+            crate::system_mcp::feedback::REPORT_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.comment",
@@ -1991,16 +1989,23 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
-            "feedback/tools?kind=broken&tool=read%20threads".into(),
+            "feedback/hamster?kind=broken&tool=read%20threads".into(),
             Some("read threads returned 500."),
-            crate::system_mcp::feedback::TOOLS_OPERATION,
+            crate::system_mcp::feedback::REPORT_OPERATION,
             json!({"kind":"broken","tool":"read threads","body":"read threads returned 500."}),
         ),
         (
             Verb::Create,
-            "feedback/supabuild?kind=confusing".into(),
+            "feedback/hamster?kind=missing&about=tool".into(),
+            Some("No way to list releases."),
+            crate::system_mcp::feedback::REPORT_OPERATION,
+            json!({"kind":"missing","about":"tool","body":"No way to list releases."}),
+        ),
+        (
+            Verb::Create,
+            "feedback/hamster?kind=confusing".into(),
             Some("The account site is clunky."),
-            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+            crate::system_mcp::feedback::REPORT_OPERATION,
             json!({"kind":"confusing","body":"The account site is clunky."}),
         ),
         (
@@ -2497,6 +2502,20 @@ fn calls_that_moved_to_another_verb_name_it() {
             None,
             "update",
             "update with path source/export/removal",
+        ),
+        (
+            Verb::Create,
+            "feedback/tools?kind=broken&tool=read%20threads".to_owned(),
+            Some("read threads returned 500."),
+            "create",
+            "create with path feedback/hamster?kind=<kind>&about=tool&tool=<tool and path> and the same body",
+        ),
+        (
+            Verb::Create,
+            "feedback/supabuild?kind=confusing".to_owned(),
+            Some("The account site is clunky."),
+            "create",
+            "create with path feedback/hamster?kind=<kind>&about=product and the same body",
         ),
     ] {
         let error = refused(verb, &path, body);

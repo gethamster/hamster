@@ -1,4 +1,4 @@
-//! Tool feedback from `create feedback/tools` or its unlisted `submit_feedback` alias, and a person's words about Supabuild itself from `create feedback/supabuild`.
+//! Tool feedback and a person's words about Supabuild itself, both from `create feedback/hamster`, and tool feedback from the unlisted `submit_feedback` call.
 //! Each report is recorded under the sending grant in `mcp_feedback`. An optional screenshot
 //! goes to knowledge object storage. An active maintenance project receives the report locally;
 //! otherwise, a managed installation can queue a bounded copy of its description for its operator.
@@ -32,11 +32,10 @@ pub(super) const LIST_OPERATION: &str = "feedback.project.list";
 pub(super) const GET_OPERATION: &str = "feedback.project.get";
 pub(super) const ENTRY_OPERATION: &str = "feedback.project.entry";
 pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
-/// `create feedback/tools`: the same report as `submit_feedback`, by path. `submit_feedback`
-/// is no longer listed; a client that still calls it is served for now.
-pub(super) const TOOLS_OPERATION: &str = "feedback.tools.submit";
-/// `create feedback/supabuild`: a person's words about Supabuild itself.
-pub(super) const SUPABUILD_OPERATION: &str = "feedback.supabuild.submit";
+/// `create feedback/hamster`: a tool report (as `submit_feedback` makes, by path) or a person's
+/// words about Supabuild itself, as `select` decides. `submit_feedback` is no longer listed; a
+/// client that still calls it is served for now.
+pub(super) const REPORT_OPERATION: &str = "feedback.tools.submit";
 const INTAKE_PRODUCER: &str = "studio:signals.feedback";
 const INTAKE_KIND: &str = "signals.feedback.received";
 
@@ -215,7 +214,7 @@ pub fn request(arguments: &Value) -> Result<Report, Value> {
 /// who run this installation as written, so it takes the hosted receiver's limits up front and is
 /// refused, never cut, when it is longer or holds characters the relay would drop.
 pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
-    const CALL: &str = "create feedback/supabuild";
+    const CALL: &str = "create feedback/hamster";
     static INPUT: LazyLock<Option<jsonschema::Validator>> = LazyLock::new(|| {
         mcp_apps::compile(
             CALL,
@@ -280,6 +279,31 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
     Ok(report)
 }
 
+/// Which report a `create feedback/hamster` call makes, with the arguments that report's checks
+/// take: a tool name or `about=tool` makes a tool report, and anything else a product report.
+pub(super) fn select(arguments: &Value) -> Result<(EntryPoint, Value), Value> {
+    const CALL: &str = "create feedback/hamster";
+    let mut fields = arguments.clone();
+    let about = fields
+        .as_object_mut()
+        .and_then(|fields| fields.remove("about"));
+    let tool = fields["tool"].as_str();
+    if tool.is_some_and(|tool| tool.trim().is_empty()) {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "tool is blank. Name the call the report is about, for example read threads/<threadId>, or leave out tool and pass about=tool.",
+        ));
+    }
+    match (about.as_ref().and_then(Value::as_str), tool) {
+        (Some("product"), Some(_)) => Err(mcp_apps::invalid(
+            CALL,
+            "tool and about=product don't go together. Leave out tool for a person's words about the product, or leave out about=product for your own trouble with that call.",
+        )),
+        (Some("tool"), _) | (None, Some(_)) => Ok((EntryPoint::Tool, fields)),
+        _ => Ok((EntryPoint::Product, fields)),
+    }
+}
+
 fn too_large() -> Value {
     mcp_apps::invalid(
         NAME,
@@ -323,9 +347,9 @@ impl Report {
 }
 
 pub(super) enum EntryPoint {
-    Canonical,
+    Tool,
     Legacy,
-    Supabuild,
+    Product,
 }
 
 /// Record the report as the grant's: the earlier row for an identical report from the same
@@ -813,22 +837,19 @@ pub(super) fn outcome(outcome: AppResult<Value>, entry_point: EntryPoint) -> Val
     let code = tools::code(status);
     let recovery = match code {
         "rate_limited" => match entry_point {
-            EntryPoint::Supabuild => {
+            EntryPoint::Product => {
                 "Tell the person this report was not recorded. They can send it again later."
             }
-            EntryPoint::Canonical | EntryPoint::Legacy => {
+            EntryPoint::Tool | EntryPoint::Legacy => {
                 "Carry on with the task without sending more feedback for now."
             }
         },
         "unavailable" | "internal" => match entry_point {
-            EntryPoint::Canonical => {
-                "The report may not have been recorded. Call create feedback/tools again with the same input: an identical report is recorded once."
+            EntryPoint::Tool | EntryPoint::Product => {
+                "The report may not have been recorded. Call create feedback/hamster again with the same input: an identical report is recorded once."
             }
             EntryPoint::Legacy => {
                 "The report may not have been recorded. Call submit_feedback again with the same input: an identical report is recorded once."
-            }
-            EntryPoint::Supabuild => {
-                "The report may not have been recorded. Call create feedback/supabuild again with the same input: an identical report is recorded once."
             }
         },
         "unauthorized" => "Reconnect the System connector to sign in again.",

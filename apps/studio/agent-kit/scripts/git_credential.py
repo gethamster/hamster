@@ -98,7 +98,7 @@ def _record(value):
 def _line(record):
     line = f"{record['token']}|{int(record['expiresAt'])}|{record['scope']}"
     if not re.fullmatch(r"hog_[A-Za-z0-9_-]+\|\d+\|[a-z:]+", line):
-        raise HelperError("Studio returned a Git token in a form this helper does not know.")
+        raise HelperError("Your Hamster instance returned a Git token in a form this helper does not know.")
     return line
 
 
@@ -262,7 +262,7 @@ def _post_form(url, fields, opener=urllib.request.urlopen):
         except ValueError:
             return error.code, {}
     except (urllib.error.URLError, OSError) as error:
-        raise HelperError(f"Studio at {url} cannot be reached: {error}") from error
+        raise HelperError(f"Your Hamster instance at {url} cannot be reached: {error}") from error
 
 
 def machine_label():
@@ -326,7 +326,7 @@ def _issued(status, body):
     """The token record from Studio's `/oauth/token` answer, or a HelperError."""
     token = body.get("access_token") if status == 200 else None
     if not isinstance(token, str) or not token.startswith("hog_"):
-        raise HelperError(f"Studio did not issue a Git token ({body.get('error', status)}). "
+        raise HelperError(f"Your Hamster instance did not issue a Git token ({body.get('error', status)}). "
                           "Run the Git command again.")
     expires_in = int(body.get("expires_in") or 0)
     return {"token": token, "expiresAt": int(_now().timestamp()) + expires_in,
@@ -395,7 +395,7 @@ def device_approval(origin, opener=urllib.request.urlopen, sleep=time.sleep,
         "label": machine_label()}, opener)
     device_code = body.get("device_code") if status == 200 else None
     if not isinstance(device_code, str) or not body.get("user_code"):
-        raise HelperError(f"Studio did not start a device sign-in ({body.get('error', status)}). "
+        raise HelperError(f"Your Hamster instance did not start a device sign-in ({body.get('error', status)}). "
                           "Run the Git command again.")
     interval = max(int(body.get("interval") or 5), 1)
     deadline = clock() + int(body.get("expires_in") or 600)

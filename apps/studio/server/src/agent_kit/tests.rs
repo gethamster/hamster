@@ -144,7 +144,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     );
     let both = steps::result(&kit, None);
     assert_eq!(both["version"], kit.version.as_str());
-    for client in ["claude-code", "codex"] {
+    for client in ["claude-code", "codex", "cursor", "antigravity"] {
         let one = steps::result(&kit, Some(client));
         assert_eq!(one["steps"], both["steps"][client]);
         for flow in ["install", "update", "uninstall", "doctor"] {
@@ -167,6 +167,32 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         );
         assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
     }
+    let antigravity = steps::result(&kit, Some("antigravity"));
+    assert_eq!(
+        antigravity["steps"]["install"][0]["run"],
+        json!("agy --version")
+    );
+    let agy_install = antigravity["steps"]["install"].to_string();
+    assert!(
+        agy_install.contains("~/.gemini/config/skills/hamster-oss"),
+        "{agy_install}"
+    );
+    assert!(
+        agy_install.contains("~/.gemini/config/hooks.json"),
+        "{agy_install}"
+    );
+    assert!(
+        agy_install.contains("~/.gemini/config/mcp_config.json"),
+        "{agy_install}"
+    );
+    assert!(
+        !agy_install.contains("~/.gemini/antigravity/"),
+        "{agy_install}"
+    );
+    assert!(
+        !agy_install.contains("antigravity --version"),
+        "{agy_install}"
+    );
     let text = both.to_string();
     // Words a person or agent reads say Hamster OSS. The MCP server's name keeps its
     // identifier, which the account MCP's connect steps give.

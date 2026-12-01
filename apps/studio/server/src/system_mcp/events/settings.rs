@@ -772,42 +772,55 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
     })
 }
 
-/// How the agent asks "Where should updates reach you?".
-const HOW_TO_ASK: &str = "Ask once, as one question, offering only the choices in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Say what updates are in one sentence. During initial onboarding, ask only this setup question in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. A choice the person makes is followed by its steps and then afterSetup. A no is followed by onNo, which records it, so no client asks again. Do not repeat the question after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
+/// How the agent leads into setting up updates.
+const HOW_TO_ASK: &str = "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
 
-/// "Where should updates reach you?": the choices this client can use, the receiver its host
+/// Directive updates setup prompt: the destinations this client can use, the receiver its host
 /// offers first, then Slack direct messages when the instance's Slack app can send them.
 fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -> Value {
     let routine = ROUTINE;
     let receiver_offer = suggestion(provider, receiver, agents);
-    let slack_line = if slack {
-        concat!(
-            " Or the ",
-            studio_core::product_name!(),
-            " app can send them to you as Slack direct messages."
-        )
-    } else {
-        ""
-    };
-    let what = concat!(
+    let notify = concat!(
+        "so ",
         studio_core::product_name!(),
-        " can tell you when teammates message you, when Chief or a thread needs your answer, and when work progresses, finishes or fails."
+        " can notify you when teammates message you, when a thread or Chief needs your answer, and when work progresses, finishes, or fails."
     );
-    let (lead, mut choices) = match provider {
+    let skip = "If you'd rather skip this, just say no and I won't ask again.";
+    let (single_ask, multi_ask, mut choices) = match provider {
         "claude" => (
-            format!("I can make a Claude routine named \"{routine}\" for you; each update opens as its own run of that routine, not in this chat, and you copy one token for it."),
+            format!(
+                "Let's set up your Claude routine {notify} I'll create a Claude routine named \"{routine}\" for you; each update opens as its own run of that routine, not in this chat, and you'll just copy one token for it. {skip}"
+            ),
+            format!(
+                "Let's set up your updates {notify} I can create a Claude routine named \"{routine}\" (each update opens as its own run of that routine, not in this chat, and you copy one token), or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
+            ),
             vec![json!({"id": "claude-routine", "label": "A Claude routine", "steps": receiver_offer["onYes"]})],
         ),
         "codex" => (
-            "Codex cannot receive updates by itself. I can connect any automation with a webhook trigger, and you paste its URL here.".to_owned(),
+            format!(
+                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the URL of any automation with a webhook trigger here and I'll connect it. {skip}"
+            ),
+            format!(
+                "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL here. Which one should we set up? {skip}"
+            ),
             vec![json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]})],
         ),
         "grok" => (
-            "This chat cannot receive updates by itself. If you use grok.com Automations, I can make one with a webhook trigger, and you paste its endpoint and signing secret.".to_owned(),
+            format!(
+                "Let's set up your Grok automation {notify} This chat cannot receive updates by itself. If you use grok.com Automations, I'll create one with a webhook trigger and you'll paste its endpoint and signing secret here. {skip}"
+            ),
+            format!(
+                "Let's set up your updates {notify} This chat cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or if you use grok.com Automations, create one with a webhook trigger once you paste its endpoint and signing secret. Which one should we set up? {skip}"
+            ),
             vec![json!({"id": "grok-automation", "label": "A Grok automation", "steps": receiver_offer["onYes"]})],
         ),
         _ => (
-            "I can connect any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, and you paste its URL here.".to_owned(),
+            format!(
+                "Let's set up your webhook {notify} Paste the URL of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, and I'll connect it. {skip}"
+            ),
+            format!(
+                "Let's set up your updates {notify} I can connect any automation with a webhook trigger (such as a Cursor automation or any webhook receiver) once you paste its URL here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
+            ),
             vec![
                 json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
             ],
@@ -827,10 +840,13 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             choices.push(slack_choice);
         }
     }
+    let ask = if choices.len() == 1 {
+        single_ask
+    } else {
+        multi_ask
+    };
     let mut offer = receiver_offer;
-    offer["ask"] = json!(format!(
-        "Where should updates reach you? {what} {lead}{slack_line} If you would rather not, say so, and I will not ask again."
-    ));
+    offer["ask"] = json!(ask);
     offer["onYes"] = choices[0]["steps"].clone();
     offer["choices"] = Value::Array(choices);
     offer
@@ -1159,25 +1175,90 @@ mod receiver_tests {
             .collect()
     }
 
-    /// Each client is offered only what it can do; a host with no receiver offers Slack first.
+    /// Each client is led directly into setting up only what it can do; a host with no receiver
+    /// offers Slack first.
     #[test]
     fn where_updates_go_offers_what_the_client_can_do() {
         let cases = [
-            ("claude", true, vec!["claude-routine", "slack"]),
-            ("claude", false, vec!["claude-routine"]),
-            ("codex", true, vec!["slack", "webhook"]),
-            ("codex", false, vec!["webhook"]),
-            ("grok", true, vec!["slack", "grok-automation"]),
-            ("cursor", true, vec!["webhook", "slack"]),
-            ("other", false, vec!["webhook"]),
+            (
+                "claude",
+                true,
+                vec!["claude-routine", "slack"],
+                "Let's set up your updates so Hamster can notify you",
+            ),
+            (
+                "claude",
+                false,
+                vec!["claude-routine"],
+                "Let's set up your Claude routine so Hamster can notify you",
+            ),
+            (
+                "codex",
+                true,
+                vec!["slack", "webhook"],
+                "Let's set up your updates so Hamster can notify you",
+            ),
+            (
+                "codex",
+                false,
+                vec!["webhook"],
+                "Let's set up your webhook so Hamster can notify you",
+            ),
+            (
+                "grok",
+                true,
+                vec!["slack", "grok-automation"],
+                "Let's set up your updates so Hamster can notify you",
+            ),
+            (
+                "grok",
+                false,
+                vec!["grok-automation"],
+                "Let's set up your Grok automation so Hamster can notify you",
+            ),
+            (
+                "cursor",
+                true,
+                vec!["webhook", "slack"],
+                "Let's set up your updates so Hamster can notify you",
+            ),
+            (
+                "other",
+                false,
+                vec!["webhook"],
+                "Let's set up your webhook so Hamster can notify you",
+            ),
         ];
-        for (provider, slack, expected) in cases {
+        for (provider, slack, expected, expected_prefix) in cases {
             let offer = where_updates_go(provider, receiver(provider), AGENTS, slack);
             assert_eq!(choice_ids(&offer), expected, "{provider} {slack}");
             let ask = offer["ask"].as_str().unwrap();
-            assert!(ask.starts_with("Where should updates reach you?"), "{ask}");
-            assert!(ask.contains("I will not ask again"), "{ask}");
+            assert!(
+                ask.starts_with(expected_prefix),
+                "{provider} slack={slack}: {ask}"
+            );
+            assert!(
+                !ask.contains("Where should updates reach you?"),
+                "{provider} slack={slack}: {ask}"
+            );
+            assert!(
+                !ask.to_ascii_lowercase().contains("choose whether you want"),
+                "{provider} slack={slack}: {ask}"
+            );
+            assert!(
+                !ask.contains("Studio") && !ask.contains("Supabuild"),
+                "{provider} slack={slack}: {ask}"
+            );
+            assert!(
+                ask.contains("If you'd rather skip this, just say no and I won't ask again."),
+                "{provider} slack={slack}: {ask}"
+            );
             assert_eq!(ask.contains("Slack direct messages"), slack, "{ask}");
+            assert_eq!(
+                ask.contains("Which one should we set up?"),
+                expected.len() > 1,
+                "{provider} slack={slack}: {ask}"
+            );
             assert_eq!(offer["onYes"], offer["choices"][0]["steps"], "{provider}");
             for choice in offer["choices"].as_array().unwrap() {
                 let steps = choice["steps"].as_array().unwrap();
@@ -1187,6 +1268,50 @@ mod receiver_tests {
                     "{provider} {choice}"
                 );
             }
+        }
+    }
+
+    /// `HOW_TO_ASK` and `ontology/updates` instruct agents to lead directly into setup instead of
+    /// framing updates as an open choice, and never use "Studio" or "Supabuild" in user-facing copy.
+    #[test]
+    fn updates_how_to_ask_and_ontology_are_directive() {
+        assert!(HOW_TO_ASK.starts_with("Start setting up updates directly once"));
+        assert!(HOW_TO_ASK.contains("never frame this as an open decision"));
+        assert!(HOW_TO_ASK.contains("do not ask for confirmation before starting when one destination applies"));
+        assert!(HOW_TO_ASK.contains("Choose whether you want..."));
+        assert!(HOW_TO_ASK.contains("Where should updates reach you?"));
+        assert!(HOW_TO_ASK.contains("When one destination applies, start its setup steps right away"));
+        assert!(HOW_TO_ASK.contains("when multiple apply, still lead with setting up updates"));
+        assert!(!HOW_TO_ASK.contains("Studio") && !HOW_TO_ASK.contains("Supabuild"));
+
+        let updates_section = crate::system_mcp::tools::entity_section("updates")
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            updates_section.contains("directive prompt that starts setting up updates directly"),
+            "{updates_section}"
+        );
+        assert!(
+            updates_section.contains("without asking for pre-confirmation"),
+            "{updates_section}"
+        );
+        assert!(
+            !updates_section.contains("Studio") && !updates_section.contains("Supabuild"),
+            "{updates_section}"
+        );
+
+        for section in ["source", "github", "help"] {
+            let text = crate::system_mcp::tools::entity_section(section).unwrap();
+            assert!(
+                text.contains("update github/installations"),
+                "ontology/{section} should mention update github/installations"
+            );
+            assert!(
+                text.contains("skip"),
+                "ontology/{section} should mention skip opt-out"
+            );
         }
     }
 
@@ -1220,7 +1345,7 @@ mod receiver_tests {
             );
         }
         assert!(!HOW_TO_ASK.to_ascii_lowercase().contains("orca"));
-        assert!(HOW_TO_ASK.contains("ask only this setup question in your message and wait"));
+        assert!(HOW_TO_ASK.contains("handle only this updates setup step in your message and wait"));
         assert!(!updates::AFTER_SETUP.to_ascii_lowercase().contains("orca"));
         assert!(
             !crate::system_mcp::tools::INDEX

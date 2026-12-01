@@ -302,7 +302,8 @@ copies the exact verified catalog to the operator's public R2 download bucket,
 served at `https://dl.tryhamster.dev`. It first
 copies each track's downloadable target manifests and component artifacts to
 `releases/<release_id>/<original-file-name>`. Every
-asset of a `gethamster/oss-system` or `gethamster/system` GitHub release is
+asset of a `gethamster/hamster` GitHub release, or of its earlier names
+`gethamster/oss-system` and `gethamster/system`, is
 also copied to `releases/<release tag>/<original-file-name>`, the path the CLI
 and `install.sh` read in place of that GitHub URL. For each Mac target, the mirror reads the
 signed update manifest pinned by the track, checks it against that pin, and
@@ -325,8 +326,15 @@ with exactly `account_id`, `access_key_id`, `secret_access_key`, `bucket` and
 endpoint than the settings. The reading identity needs
 `secretmanager.versions.access` on that secret, and the R2 credentials need object
 read and write on the bucket. GitHub release assets, including catalog URLs that
-still name the retired `gethamster/system` repository, are read from
-`gethamster/oss-system`.
+still name the earlier `gethamster/oss-system` or `gethamster/system` repository
+names, are read from `gethamster/hamster`.
+
+The GitHub repository was renamed from `gethamster/oss-system` to
+`gethamster/hamster` on 1 December 2026. GitHub redirects the old name. Signed
+tracks and the Mac release script still write `gethamster/oss-system` asset URLs,
+because installed CLIs before this change accept only that name and
+`gethamster/system`. Switch the release script to `gethamster/hamster` after the
+installed CLIs on every track accept it.
 
 Users can install the exact bootstrap for the selected track with:
 

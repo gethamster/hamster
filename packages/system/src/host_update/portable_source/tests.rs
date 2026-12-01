@@ -29,7 +29,7 @@ fn private_track_discovery_and_download_use_authenticated_github_cli() -> Result
             0 => {
                 assert_eq!(
                     args,
-                    ["api", "repos/gethamster/oss-system/releases?per_page=100"]
+                    ["api", "repos/gethamster/hamster/releases?per_page=100"]
                 );
                 serde_json::to_vec(&serde_json::json!([
                     {"tag_name":"binary","draft":false,"prerelease":false,"published_at":"2026-11-01T02:00:00Z","assets":[]},
