@@ -109,6 +109,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           return { ...previous, confirmed: [...previous.confirmed, row] };
         });
         issued.current = data; setToken(result.token ?? ''); setAdding(false);
+        setFilterEnvironment([]);
         if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
         await reload();
       }); }}>
@@ -118,7 +119,16 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { setAdding(false); setFormError(''); setUncertain(''); }} />
       </form>}
     </>}
-    {token && <div className="grid min-w-0 gap-2"><p className="text-sm">Copy this configuration into your app’s environment. The token is shown once. Look for “Last received” here after your app sends telemetry.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex flex-wrap gap-2"><CopyValue value={snippet} displayValue="Copy configuration" label="Configuration" toastId="telemetry:copy" /><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
+    {token && <div className="grid min-w-0 gap-2">
+      <p className="text-sm">Copy this configuration into your app’s environment. The token is shown once.
+        {visible.length > 0 && ' After your app sends telemetry, reload this page to see “Last received”.'}
+      </p>
+      <pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre>
+      <div className="flex flex-wrap gap-2">
+        <CopyValue value={snippet} displayValue="Copy configuration" label="Configuration" toastId="telemetry:copy" />
+        <Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button>
+      </div>
+    </div>}
     {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !items.length ? <SettingsStatus label="No application credentials" /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}

@@ -66,8 +66,14 @@ try {
   await unconfigured.page.close();
   console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');
 
-  const { page, telemetry, errors } = await open(true, [credential]);
+  const production = { ...credential, environment: 'production' };
+  const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
+  const filter = telemetry.getByRole('combobox', { name: 'Environment', exact: true });
+  await filter.click();
+  await page.getByRole('option', { name: 'production', exact: true }).click();
+  await page.keyboard.press('Escape');
+  assert.equal(await filter.innerText(), 'production');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const { promise: reloadHold, resolve: releaseReload } = Promise.withResolvers();
   let created;
@@ -80,7 +86,7 @@ try {
     if (created.name === 'worker') return reply(route, { error: 'You no longer have access to this project.' }, 403);
     await reloadHold;
     const reported = { ...created, last_received_at: '2026-12-01T00:00:00Z' };
-    return reply(route, { items: [credential, reported], ...endpoints });
+    return reply(route, { items: [production, reported], ...endpoints });
   });
   const addApplication = async name => {
     await telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
@@ -97,13 +103,23 @@ try {
   const copy = telemetry.getByRole('button', { name: 'Copy configuration', exact: true });
   const copied = telemetry.getByRole('button', { name: 'Configuration copied', exact: true });
   const dismiss = telemetry.getByRole('button', { name: 'Dismiss token', exact: true });
+  const receiptInstruction = telemetry.getByText(/Last received.*here|here.*Last received|reload this page to see “Last received”/);
+  const regressions = [];
   try {
     await addApplication('checkout');
     await reloadRequested;
     await copy.waitFor();
-    assert.ok(await checkout.isVisible(), 'the confirmed application is listed before the reload responds');
     await telemetry.getByText(endpoints.grpc_endpoint, { exact: true }).waitFor();
-    await telemetry.getByText(/Copy this configuration into your app’s environment.*The token is shown once.*Last received/).waitFor();
+    if (!(await checkout.isVisible()) || await filter.innerText() !== 'All environments') {
+      regressions.push('Creating in development clears the production filter and shows the new application before reload.');
+      await filter.click();
+      await page.getByRole('option', { name: 'All environments', exact: true }).click();
+      await page.keyboard.press('Escape');
+    }
+    if (!(await receiptInstruction.textContent()).includes('reload this page')) {
+      regressions.push('Receipt instructions tell the reader to reload after sending telemetry.');
+    }
+    await telemetry.getByText(/Copy this configuration into your app’s environment.*The token is shown once/).waitFor();
     await telemetry.getByText('development · Waiting for the first telemetry batch', { exact: true }).last().waitFor();
     await copy.click();
     await copied.waitFor();
@@ -125,10 +141,14 @@ try {
   await addApplication('worker');
   await telemetry.getByRole('alert').filter({ hasText: 'You no longer have access to this project.' }).waitFor();
   assert.equal(await telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 0);
+  if (await receiptInstruction.isVisible()) {
+    regressions.push('Receipt instructions are hidden when the credential list is refused.');
+  }
   await copy.click();
   await copied.waitFor();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Bearer%20fixture-token-worker/);
   assert.deepEqual(errors, []);
+  assert.deepEqual(regressions, []);
   console.log('PASS Telemetry shows the added application before reload, reconciles it once, and clears rows while keeping the token on refusal.');
 } finally {
   await browser.close();
