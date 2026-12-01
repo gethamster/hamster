@@ -81,13 +81,12 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     for managed in [true, false] {
         let rules = crate::system_mcp::tools::index(managed);
         for call in [
-            "`create feedback/hamster?about=tool`",
+            "`create feedback/hamster?kind=<kind>&about=tool`",
+            "`&tool=<tool and path>`",
             "Use `create feedback` when the",
-            concat!(
-                "`create feedback/hamster` for their\nwords about ",
-                studio_core::product_name!(),
-                " itself."
-            ),
+            "`create feedback/hamster?kind=<kind>&about=product`",
+            "For the two `feedback/hamster` reports",
+            "put the report text in the body",
         ] {
             assert!(rules.contains(call), "{call}");
         }
@@ -211,6 +210,9 @@ fn the_feedback_path_selects_a_tool_or_product_report() {
     let nameless = tool(json!({"kind":"missing","about":"tool","body":"No way to list releases."}));
     assert_eq!(nameless.tool, None);
     assert!(matches!(nameless.about, About::Tool));
+    let retried = tool(json!({"kind":"broken","about":"tool","body":"The tool returned 500."}));
+    let old = accepted(json!({"kind":"broken","tool":"  ","body":"The tool returned 500."}));
+    assert_eq!(retried.digest, old.digest);
     for arguments in [
         json!({"kind":"confusing","body":"The account site is clunky."}),
         json!({"kind":"confusing","about":"product","body":"The account site is clunky."}),

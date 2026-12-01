@@ -62,6 +62,7 @@ impl Sandbox {
             operation_id: id.into(),
             command: command.iter().map(|s| (*s).into()).collect(),
             directory: None,
+            frozen_contract_path: None,
         };
         validation::run(&self.root(), &self.workspace(), &self.path(), &[], &input).await
     }

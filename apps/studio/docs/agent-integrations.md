@@ -138,7 +138,7 @@ Tool copy (titles, descriptions, the routing paragraph and the server instructio
 | Have Studio build CSV export | `create discovery` | `create discovery` |
 | Tell the checkout thread to reuse the retry helper | `message threads/<threadId>` | `message threads/<threadId>` |
 | Remember that I prefer short summaries | `create memory` | `create memory` |
-| The thread list keeps failing; tell the Studio team | `create feedback/hamster?kind=broken&tool=read%20threads` | `create feedback/hamster?kind=broken&tool=read%20threads` |
+| The thread list keeps failing; tell the Studio team | `create feedback/hamster?kind=broken&about=product` with the person's words as body | `create feedback/hamster?kind=broken&about=product` with the person's words as body |
 | What's the capital of France? | no Studio tool | no Studio tool |
 
 ## Qualification

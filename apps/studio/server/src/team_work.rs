@@ -327,7 +327,7 @@ pub(crate) async fn status_with(
     // previewHeld: a member's preview use defers the runtime's asked suspension, so a
     // "suspending" observation is not yet pausing.
     let work = sqlx::query(&format!(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding,coding_agent,(SELECT preferred_coding_agent FROM users WHERE id=team_work.actor_id) AS preferred_coding_agent,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_MODE' AND environment='' AND kind='variable') AS verdict_mode,(SELECT value FROM project_variables WHERE project_id=team_work.project_id AND name='VERDICT_FROZEN_CONTRACT' AND environment='' AND kind='variable') AS verdict_frozen_contract FROM team_work WHERE thread_id=$1 AND org_id=$2",
         minion::preview_held()
     ))
     .bind(thread)
@@ -436,6 +436,13 @@ pub(crate) async fn status_with(
     let stopped = work
         .as_ref()
         .is_some_and(|r| r.get::<String, _>("state") == "stopped");
+    let verdict_mode = work
+        .as_ref()
+        .and_then(|r| r.get::<Option<String>, _>("verdict_mode"))
+        .unwrap_or_else(|| "report".into());
+    let frozen_contract = work
+        .as_ref()
+        .and_then(|r| r.get::<Option<String>, _>("verdict_frozen_contract"));
     // Level 5 of studio-agent-api: the project asks the agent to declare a preview.
     let preview_link = preview::offered()
         && sqlx::query_scalar::<_, bool>(
@@ -447,7 +454,7 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("coding_agent")),"preferredCodingAgent":work.as_ref().and_then(|r|r.get::<Option<String>,_>("preferred_coding_agent")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
