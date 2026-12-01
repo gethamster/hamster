@@ -2219,12 +2219,12 @@ mod tests {
                 .bind(recurrence.id).execute(&mut *tx).await?;
             let poll = claim(&mut tx, &grant).await?.expect("poll while expiry is still pending");
             assert_eq!(poll.id, recurrence.id);
-            sqlx::query("UPDATE signals_discovery_jobs SET state='started' WHERE id=$1")
-                .bind(claimed.id).execute(&mut *tx).await?;
-            sqlx::query("UPDATE signals_discovery_jobs SET next_attempt_at=now() WHERE id=$1")
-                .bind(recurrence.id).execute(&mut *tx).await?;
+            let waiting = insert_job(&mut tx, &event_job(org, project, event(Uuid::new_v4())).unwrap()).await?;
+            assert!(claim(&mut tx, &grant).await?.is_none(), "a poll does not admit a new send");
+            sqlx::query("UPDATE signals_discovery_jobs SET state='started' WHERE id=ANY($1)")
+                .bind([claimed.id, poll.id].as_slice()).execute(&mut *tx).await?;
             let next = claim(&mut tx, &grant).await?.unwrap();
-            assert_ne!(claimed.id, next.id);
+            assert_eq!(next.id, waiting.id);
             tx.commit().await?;
             Ok(())
         }).await
