@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTarget, captionFromFile, changeTarget, evidenceRows, mediaLinks, takenAt } from './evidence.mjs';
+import { buildTarget, captionFromFile, changeTarget, evidenceRows, hasAttachedEvidence, mediaLinks, takenAt } from './evidence.mjs';
 
 const submission = '3f2a1c9e-1b2c-4d5e-8f90-0123456789ab';
 const entry = (id, attachment = {}) => ({ media: { id, kind: 'image', caption: id }, attachment: { id: `a-${id}`, side: null, pair: null, headSha: null, ...attachment } });
@@ -46,4 +46,11 @@ test('links name the session routes; a video without a poster has no still', () 
 test('a file name gives a starting caption', () => {
   assert.equal(captionFromFile('plan-picker_after.png'), 'plan picker after');
   assert.equal(captionFromFile('x'.repeat(300) + '.png').length, 200);
+});
+
+test('hasAttachedEvidence is true only when at least one item is attached', () => {
+  assert.equal(hasAttachedEvidence({ attached: 0 }), false);
+  assert.equal(hasAttachedEvidence({ attached: undefined }), false);
+  assert.equal(hasAttachedEvidence(null), false);
+  assert.equal(hasAttachedEvidence({ attached: 1 }), true);
 });

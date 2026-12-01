@@ -1,5 +1,6 @@
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { hasAttachedEvidence } from './evidence.mjs';
 import { ReleaseNotice } from './release-parts';
 import type { EvidenceCheck } from './release-changes';
 
@@ -30,7 +31,7 @@ export function EvidenceCheckNotice({ check, onOpen }: { check?: EvidenceCheck; 
   const sentence = evidenceSentence(check);
   if (!sentence) return null;
   return <ReleaseNotice role="status" tone={check.state === 'missing' ? 'destructive' : 'warning'}
-    action={onOpen && <Button variant="outline" size="sm" onClick={onOpen}>View evidence</Button>}>
+    action={onOpen && hasAttachedEvidence(check) ? <Button variant="outline" size="sm" onClick={onOpen}>View evidence</Button> : undefined}>
     <span className="font-medium">{check.label}.</span> {sentence}
   </ReleaseNotice>;
 }
