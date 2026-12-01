@@ -290,8 +290,16 @@ pub(super) fn start_selected(
                 .spawn()
                 .with_context(|| format!("cannot launch native {name}"))?;
             let pid = child.id();
-            let deadline = Instant::now() + Duration::from_secs(5);
             let service = &catalog.profile.services[name];
+            // Studio starts through a Python launcher that loads its identity and then
+            // execs the verified binary. The launcher's command line already names that
+            // binary, so wait for the exec itself; otherwise the launcher's identity is
+            // recorded and Studio looks exited once the exec replaces it.
+            let execs = service.runtime_executable.is_some()
+                || service
+                    .environment
+                    .contains_key("SYSTEM_IDENTITY_CONFIG_FILE");
+            let deadline = Instant::now() + Duration::from_secs(if execs { 30 } else { 5 });
             let artifact = &catalog.profile.artifacts[&service.artifact];
             let root = paths::under(state, &format!("artifacts/{}", artifact.sha256))?;
             let expected = paths::under(
@@ -308,7 +316,7 @@ pub(super) fn start_selected(
                     child.try_wait()?.is_none(),
                     "native {name} exited during startup; inspect private log"
                 );
-                if (if service.runtime_executable.is_some() {
+                if (if execs {
                     executable(pid).as_deref() == Some(expected.as_path())
                 } else {
                     launched_as(pid, &expected)

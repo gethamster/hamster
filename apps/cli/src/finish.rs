@@ -84,7 +84,37 @@ pub fn installed(report: &Value) {
                 setup_code_file(state).unwrap_or_default().display()
             );
         }
+        if let Some(port) = remote_port(studio) {
+            eprintln!(
+                "On a server without a browser, forward Studio's port from your computer first: ssh -L {port}:127.0.0.1:{port} <you>@<this server>"
+            );
+        }
     }
+    for line in MODEL_STEP {
+        eprintln!("{line}");
+    }
+}
+
+/// How Chief gets a model, said the same way Studio's first-run step says it.
+const MODEL_STEP: [&str; 3] = [
+    "After you sign in, Studio asks for Chief's model: an OpenRouter key, an Anthropic or OpenAI key,",
+    "a Claude or ChatGPT subscription, or a local model through an OpenAI-compatible endpoint.",
+    "To add a model later, open Settings → Providers and connect one, then choose Chief's model in Settings → Models.",
+];
+
+/// Studio's loopback port when this is a Linux machine without a desktop session.
+fn remote_port(studio: &str) -> Option<u16> {
+    let headless = cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    headless.then(|| loopback_port(studio)).flatten()
+}
+
+fn loopback_port(studio: &str) -> Option<u16> {
+    let url = url::Url::parse(studio).ok()?;
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        .then(|| url.port())
+        .flatten()
 }
 
 fn copy_to_clipboard(code: &str) -> bool {
@@ -126,6 +156,13 @@ mod tests {
         assert_eq!(setup_code(dir.path()).as_deref(), Some("good-code_1"));
         std::fs::write(&file, "bad code&x=1").unwrap();
         assert_eq!(setup_code(dir.path()), None);
+    }
+
+    #[test]
+    fn names_the_loopback_port_to_forward() {
+        assert_eq!(loopback_port("http://127.0.0.1:17410"), Some(17410));
+        assert_eq!(loopback_port("http://localhost:17410/"), Some(17410));
+        assert_eq!(loopback_port("https://studio.example.com"), None);
     }
 
     #[test]

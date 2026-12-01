@@ -242,6 +242,20 @@ local tenant with a generated provisioner credential, so no Google identity is
 needed. The candidate is the `--catalog` input to `native-local-darwin.py
 assemble`.
 
+Linux local catalogs carry the same overlay (`--platform linux-x86_64`). The
+`linux` step of `native-local-darwin-release.py` adds it once, from the archives
+named under `linux.sandbox` in `release.json`: `openshell` holds
+`bin/openshell-gateway` and `bin/openshell-driver-docker` from the qualified
+OpenShell release, `local-sandbox-access` holds `bin/system-sandbox-access`, and
+`sandbox-images` comes from `scripts/native-local-sandbox-images.py` (the
+`standard` thread and workspace images of a `delivery-threads` artifact, as
+gzipped `docker save` tars). On Linux, `system sandbox prepare` runs the
+supervisors on the host network, because Docker Engine's bridge cannot reach the
+gateway's loopback listener; on a Mac they use Docker Desktop's bridge and
+`host.docker.internal`. Prepare accepts a loaded image under its image ID or its
+manifest digest, since Docker Engine's containerd image store names images by
+manifest.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,

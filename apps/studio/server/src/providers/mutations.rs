@@ -101,6 +101,9 @@ async fn create_with_source(
         return Err(invalid("Enter a provider name."));
     }
     let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
+    if matches!(source, CredentialSource::Form) {
+        key_check::verify(&args.library_id, &prepared.credentials).await?;
+    }
     let entry = system_provider_library::entry(&args.library_id).ok_or(AppError::NotFound)?;
     let id = args.operation_id;
     let name = system_provider_library::connection_name(&id.simple().to_string());
@@ -393,6 +396,13 @@ async fn replace_with_source(
         &before.get::<String, _>("method"),
         &args.values,
     )?;
+    if matches!(source, CredentialSource::Form) {
+        key_check::verify(
+            &before.get::<String, _>("library_id"),
+            &prepared.credentials,
+        )
+        .await?;
+    }
     let legacy = before.get::<Option<String>, _>("legacy_kind").is_some();
     if !legacy && scope != old_scope {
         return Err(invalid("Create a new provider to change who can use it."));
