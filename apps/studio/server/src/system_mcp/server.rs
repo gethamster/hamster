@@ -1482,6 +1482,7 @@ impl SystemMcp {
                 text("headSha").ok_or(AppError::NotFound)?,
                 text("title"),
                 text("body"),
+                serde_json::from_value(call.arguments["mediaIds"].clone()).unwrap_or_default(),
                 operation,
             )
             .await?;

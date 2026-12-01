@@ -55,6 +55,9 @@ const REPORT_RETRIES: u32 = 1;
 /// Times a session whose raised change conflicts with its base branch is asked to merge
 /// the base, resolve the conflicts, re-validate and push before completing anyway.
 const MERGE_RETRIES: u32 = 2;
+/// Times a session whose raised change lacks the evidence its files need is asked to capture
+/// it, before the delivery completes anyway (decision e2523454).
+const EVIDENCE_RETRIES: u32 = 1;
 /// Times a steer the session took is replayed when what followed it failed.
 const REPLAY_RETRIES: u32 = 2;
 const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
@@ -302,6 +305,9 @@ pub(crate) struct Progress {
     /// Times this round asked the coding session to merge the base branch and resolve
     /// conflicts on a held submission before completing.
     merge_retries: u32,
+    /// Times this round asked the coding session to capture the evidence Studio's check on
+    /// its raised change found missing.
+    evidence_retries: u32,
     /// Harnesses whose session could not run in this round.
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
@@ -1779,6 +1785,9 @@ struct HeldConflict {
 struct RaiseOutcome {
     changes: Result<Vec<Value>, String>,
     conflicts: Vec<HeldConflict>,
+    /// Studio's evidence check of each raised change that has fewer items than its files
+    /// need (`evidenceCheck`; absent from an older Studio, which never asks).
+    short_of_evidence: Vec<Value>,
 }
 
 /// Raises each Our Git repository the session pushed as the thread's change, with the
@@ -1797,6 +1806,7 @@ async fn raise<E: Effects>(
         return RaiseOutcome {
             changes: Ok(Vec::new()),
             conflicts: Vec::new(),
+            short_of_evidence: Vec::new(),
         };
     }
     let offered = match offered {
@@ -1805,12 +1815,14 @@ async fn raise<E: Effects>(
             return RaiseOutcome {
                 changes: Err(error),
                 conflicts: Vec::new(),
+                short_of_evidence: Vec::new(),
             };
         }
     };
     let mut raised = Vec::new();
     let mut problems = Vec::new();
     let mut conflicts = Vec::new();
+    let mut short_of_evidence = Vec::new();
     for delivered in ours {
         let directory = delivered
             .path
@@ -1858,6 +1870,9 @@ async fn raise<E: Effects>(
                         conflicts: paths,
                     });
                 }
+                if short_of(&change["evidenceCheck"]) {
+                    short_of_evidence.push(change["evidenceCheck"].clone());
+                }
                 raised.push(json!({"repository": repository.full_name,
                     "changeId": change["changeId"], "state": change["state"]}));
             }
@@ -1872,7 +1887,51 @@ async fn raise<E: Effects>(
         true => Ok(raised),
         false => Err(problems.join("; ")),
     };
-    RaiseOutcome { changes, conflicts }
+    RaiseOutcome {
+        changes,
+        conflicts,
+        short_of_evidence,
+    }
+}
+
+/// Whether Studio's evidence check names fewer items than the change's files need. A stated
+/// reason ("blocked") counts too: "no live stack" is no reason when the sandbox can start one,
+/// so the session is asked once either way.
+fn short_of(check: &Value) -> bool {
+    match (check["attached"].as_u64(), check["required"].as_u64()) {
+        (Some(attached), Some(required)) => attached < required,
+        _ => false,
+    }
+}
+
+/// The turn that asks the session for the evidence its raised changes lack.
+fn evidence_turn_prompt(checks: &[Value]) -> String {
+    let mut lines =
+        vec!["Your change is raised, but it lacks the evidence its files need:".to_owned()];
+    for check in checks {
+        let what = check["missing"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                check["reason"]
+                    .as_str()
+                    .map(|reason| format!("Its live check was reported as blocked: {reason}"))
+            })
+            .unwrap_or_else(|| "It has fewer screenshots than it needs.".to_owned());
+        lines.push(format!("- {what}"));
+    }
+    lines.push(format!(
+        "Start the app or stack this sandbox can run (the repository's own dev command), and \
+         capture what the change does on it: for a screen, a screenshot before the change (from \
+         the base commit) and one after, saved as PNGs in /sandbox/.coding/{SCREENSHOT_DIR} and \
+         listed in the report's `screenshots` with `side` before and after; for code that \
+         crosses a runtime boundary, run the changed path and save what it did (a log, a \
+         response, a terminal shot) as an image in `screenshots`. \"No live stack\" is not a \
+         reason when this sandbox can start one: only if starting it fails, put the command you \
+         ran and its error in `notChecked`. Then write /sandbox/.coding/{REPORT_FILE} again and \
+         end your turn."
+    ));
+    lines.join("\n")
 }
 
 fn conflict_status_line(conflicts: &[HeldConflict]) -> String {
@@ -2156,6 +2215,14 @@ async fn after<E: Effects>(
         effects.save(progress)?;
         effects.say(&conflict_status_line(&raised.conflicts)).await;
         return Ok(Step::Turn(conflict_turn_prompt(&raised.conflicts)));
+    }
+    if !raised.short_of_evidence.is_empty() && progress.evidence_retries < EVIDENCE_RETRIES {
+        progress.evidence_retries += 1;
+        effects.save(progress)?;
+        effects
+            .say("The change has no screenshots yet. Capturing them on the running app before finishing.")
+            .await;
+        return Ok(Step::Turn(evidence_turn_prompt(&raised.short_of_evidence)));
     }
     let raised = raised.changes;
     let completion = effects.complete(arguments).await;

@@ -2,6 +2,13 @@ import { apiSession, ApiError, request } from './api';
 import type { ChangeState } from './change-labels.mjs';
 import { isTransientError } from './api-errors.mjs';
 
+/** Studio's check of a change's evidence against what its files need (decision e2523454). */
+export type EvidenceCheck = {
+  state: 'attached' | 'missing' | 'blocked' | 'notRequired';
+  label: string; needs: ('screens' | 'runtime')[]; required: number; attached: number;
+  screens?: string; runtime?: string; reason?: string; missing?: string; howToAdd?: string;
+};
+
 export type ReleaseChange = {
   id: string; provider: 'our_git' | 'github';
   /** The change's own title; `threadTitle` names the thread it is on, `description` says what it does. */
@@ -18,6 +25,8 @@ export type ReleaseChange = {
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */
   merge?: { baseSha: string; clean: boolean; conflicts?: string[] };
+  /** Read with the review, for a change that takes evidence. */
+  evidenceCheck?: EvidenceCheck;
 };
 
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
