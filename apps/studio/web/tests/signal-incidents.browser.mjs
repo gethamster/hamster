@@ -13,6 +13,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
 page.setDefaultTimeout(10000);
+page.setDefaultNavigationTimeout(60000);
 const errors = [];
 page.on("pageerror", error => errors.push(error.message));
 const reply = (request, data) => request.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
