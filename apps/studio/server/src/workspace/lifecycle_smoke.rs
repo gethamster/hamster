@@ -412,6 +412,36 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .find(|candidate| candidate.thread == stopped),
         )
     };
+    sqlx::query("UPDATE team_work SET ended_by='change_merged' WHERE thread_id=$1")
+        .bind(stopped)
+        .execute(&pool)
+        .await?;
+    assert!(stopped_candidate().await?.is_none());
+    run(
+        &state,
+        owner,
+        stopped,
+        "close",
+        json!({"reason":"finished"}),
+    )
+    .await?;
+    assert!(stopped_candidate().await?.is_none());
+    run(
+        &state,
+        owner,
+        stopped,
+        "reopen",
+        json!({"reason":"Continuing the merged work"}),
+    )
+    .await?;
+    let reopened_after_merge = stopped_candidate().await?.map(|candidate| candidate.state);
+    sqlx::query(
+        "UPDATE team_work SET ended_by='stopped',updated_at=clock_timestamp() WHERE thread_id=$1",
+    )
+    .bind(stopped)
+    .execute(&pool)
+    .await?;
+
     let read = statuses(&state, other, org, project).await?;
     assert_eq!(read[&stopped.to_string()]["key"], "closed");
     assert_eq!(read[&stopped.to_string()]["closed"]["reason"], "dropped");
@@ -448,6 +478,31 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?
         .expect("a joined reopened thread must remain an overlap candidate");
     assert_eq!(rejoined.state, "in progress in a local session");
+
+    sqlx::query(
+        "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state) \
+         VALUES($1,$2,$3,$4,'a','g','h',$5,'other/follow-up','merged')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(stopped)
+    .bind(repository)
+    .bind(other)
+    .execute(&pool)
+    .await?;
+    let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
+    assert_eq!(
+        (
+            reopened_after_merge.as_deref(),
+            settled_follow_up.state.as_str(),
+            settled_follow_up.finished,
+        ),
+        (
+            Some("open"),
+            "finished: every change on it is settled",
+            true
+        ),
+    );
 
     // Follows from: set by hand, refused for the thread itself.
     assert!(matches!(
