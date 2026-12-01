@@ -344,9 +344,9 @@ type MessageLockKey = (Uuid, String, String);
 /// Per-`(install_id, channel_id, message_ts)` async lock to serialize concurrent sibling-image
 /// cleanups against the same Slack message so two detaches never clobber each other's `chat.update`
 /// or miss the final `chat.delete`.
-fn message_cleanup_locks()
--> &'static std::sync::Mutex<std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>>
-{
+fn message_cleanup_locks() -> &'static std::sync::Mutex<
+    std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
+> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<
             std::collections::HashMap<MessageLockKey, std::sync::Arc<tokio::sync::Mutex<()>>>,
@@ -571,8 +571,7 @@ async fn cleanup_mirrored_message_entry(
                     "deleted empty media-only Slack message"
                 );
                 let _ = delete_mirrored_media_row(&state.pool, entry.id).await;
-                let _ =
-                    clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
+                let _ = clear_last_media_group_if_ts(&state.pool, install.id, thread_id, ts).await;
             }
             Err(error) => {
                 tracing::warn!(
@@ -1282,15 +1281,18 @@ pub(crate) fn without_repeated_title(title: &str, summary: &str) -> String {
 }
 
 /// `thread.updated` changes that must not post a separate Slack thread reply:
-/// - Routine lifecycle transitions (`started`, `progress`, `ready`, `answered`, `approved`,
-///   `available`, `title`) are reflected in place on the root card's live status line.
+/// - Routine lifecycle transitions (`opened`, `joined`, `title`, `started`, `progress`, `ready`,
+///   `answered`, `approved`, `available`) are reflected in place on the root card's live status
+///   line.
 /// - Outcome/change transitions (`submitted`, `merged`, `completed`, `failed`, `stopped`)
 ///   are already mirrored by `thread.activity`.
 /// - `question` is handled by [`format_question_reply`] using structured `data.questions`.
 fn status_covered_by_activity(change: &str) -> bool {
     matches!(
         change,
-        "title"
+        "opened"
+            | "joined"
+            | "title"
             | "started"
             | "progress"
             | "ready"
@@ -2026,18 +2028,26 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     else {
         return Ok(());
     };
-    let Some(record) = sqlx::query(
+    let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
-                COALESCE(k.state = 'closed', false) AS is_closed \
+                COALESCE(k.state = 'closed', false) AS is_closed, \
+                EXISTS( \
+                    SELECT 1 FROM thread_activity j \
+                    WHERE j.thread_id=r.id \
+                      AND j.kind='joined' \
+                      AND {live} \
+                      AND (w.updated_at IS NULL OR j.created_at > w.updated_at) \
+                ) AS rejoined \
          FROM resources r \
          JOIN workspace_threads t ON t.id=r.id \
          LEFT JOIN team_work w ON w.thread_id=r.id \
          LEFT JOIN thread_closures k ON k.thread_id=r.id \
          LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
          WHERE r.id=$1",
-    )
+        live = crate::team_work::attention::LIVE_JOIN,
+    ))
     .bind(thread_id)
     .fetch_optional(&state.pool)
     .await?
@@ -2051,13 +2061,24 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
+    let rejoined: bool = record.get("rejoined");
     let event_change = (name == "thread.updated")
         .then(|| data["change"].as_str().map(str::to_owned))
         .flatten();
-    let event_state = (name == "thread.updated")
+    let raw_event_state = (name == "thread.updated")
         .then(|| data["state"].as_str().map(str::to_owned))
         .flatten()
         .or(work_state.clone());
+    // A live local-session join newer than completed team_work reopens the thread to Working
+    // across subsequent comments, media, and renames until its raised change settles.
+    let event_state = if rejoined
+        && raw_event_state.as_deref() == Some("completed")
+        && !matches!(event_change.as_deref(), Some("completed" | "merged"))
+    {
+        None
+    } else {
+        raw_event_state
+    };
     let waiting_on = load_waiting_on(
         &state.pool,
         thread_id,
@@ -8868,6 +8889,483 @@ pub(super) mod tests {
             match prev_project {
                 Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
                 None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_new_discovery_thread_and_local_session_join_sync()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let calls = calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        match method.as_str() {
+                            "conversations.info" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {"id": "CSYNC", "is_private": true, "is_archived": false, "is_member": true}
+                                })),
+                            ),
+                            "chat.postMessage" => {
+                                let seq = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ts = format!("300.{seq}");
+                                let mut resp =
+                                    json!({"ok": true, "channel": "CSYNC", "ts": ts});
+                                if let Some(thread_ts) = fields.get("thread_ts") {
+                                    resp["message"] = json!({"thread_ts": thread_ts});
+                                }
+                                (StatusCode::OK, Json(resp))
+                            }
+                            "chat.update" => (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": "CSYNC",
+                                    "ts": fields.get("ts").cloned().unwrap_or_default()
+                                })),
+                            ),
+                            _ => (StatusCode::OK, Json(json!({"ok": true}))),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        // SAFETY: ignored database test runs isolated; env vars restored before return.
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &url);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "test-media-link-secret-for-isolated-smoke-0123456789",
+            );
+        }
+
+        let result = studio_db::test_util::isolated("slack_sync_gaps_1_2", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Edwin Chow',$2)")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+
+                // Pre-enable thread created 2 minutes before sync is enabled (must not backfill).
+                let old_thread = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id,created_at,updated_at) VALUES($1,$2,$3,$3,'thread','{}',$4,now()-interval '2 minutes',now()-interval '2 minutes')")
+                    .bind(old_thread)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Pre-enable thread','Created before sync','discovery')")
+                    .bind(old_thread)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+                    .bind(old_thread)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+
+                // Pre-enable thread created only 5 seconds before sync is enabled (inside 30s overlap; still must not backfill).
+                let recent_pre_enable = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id,created_at,updated_at) VALUES($1,$2,$3,$3,'thread','{}',$4,now()-interval '5 seconds',now()-interval '5 seconds')")
+                    .bind(recent_pre_enable)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Recent pre-enable thread','Inside overlap window','discovery')")
+                    .bind(recent_pre_enable)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')")
+                    .bind(recent_pre_enable)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'CSYNC')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+
+                ensure_list_feed(&state, install_id, owner, Some(project)).await?;
+                let sender = crate::webhooks::Sender::loopback();
+
+                // Sweep right after enable: neither pre-enable thread should be backfilled.
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "pre-enable threads must not backfill: {:?}",
+                    calls.lock().unwrap()
+                );
+                assert!(row(&pool, install_id, old_thread).await?.is_none());
+                assert!(row(&pool, install_id, recent_pre_enable).await?.is_none());
+
+                // Quiet metadata bump (e.g. unfollow / remove_participant) on a pre-enable thread must NOT backfill it.
+                sqlx::query("UPDATE resources SET version=version+1, updated_at=now() WHERE id=$1")
+                    .bind(recent_pre_enable)
+                    .execute(&pool)
+                    .await?;
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "quiet metadata update on pre-enable thread must not backfill: {:?}",
+                    calls.lock().unwrap()
+                );
+                assert!(row(&pool, install_id, recent_pre_enable).await?.is_none());
+
+                // Gap 1a: Create a brand-new Discovery / local-session thread (no team_work, no source_submissions, no thread_activity).
+                let mut tx = pool.begin().await?;
+                let new_thread = crate::workspace::create_thread_in_tx(
+                    &state,
+                    &mut tx,
+                    owner,
+                    crate::workspace::CreateThread {
+                        org_id: org,
+                        project_id: Some(project),
+                        idea: "New discovery thread without delivery".into(),
+                        operation_id: format!("create-new-{}", Uuid::new_v4()),
+                        attachment_ids: Vec::new(),
+                    },
+                    None,
+                    Some("New discovery thread"),
+                )
+                .await?;
+                tx.commit().await?;
+
+                // Gap 1b: Create another new thread that is already closed before first sweep (must NOT open a parent).
+                let mut tx = pool.begin().await?;
+                let closed_thread = crate::workspace::create_thread_in_tx(
+                    &state,
+                    &mut tx,
+                    owner,
+                    crate::workspace::CreateThread {
+                        org_id: org,
+                        project_id: Some(project),
+                        idea: "Closed before first sweep".into(),
+                        operation_id: format!("create-closed-{}", Uuid::new_v4()),
+                        attachment_ids: Vec::new(),
+                    },
+                    None,
+                    Some("Already closed thread"),
+                )
+                .await?;
+                sqlx::query("INSERT INTO thread_closures(thread_id,state,reason,replaced_by,note,set_by) VALUES($1,'closed','finished',NULL,NULL,$2)")
+                    .bind(closed_thread)
+                    .bind(owner)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+
+                // Sweep: only `new_thread` opens a parent card, with zero thread replies.
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "expected exactly 1 parent post: {log:?}");
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(
+                        !log[0].1.contains_key("thread_ts"),
+                        "new thread must post a parent card, not a reply"
+                    );
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|text| text.contains("New discovery thread")),
+                        "unexpected parent text: {:?}",
+                        log[0].1.get("text")
+                    );
+                }
+                assert!(row(&pool, install_id, new_thread).await?.is_some());
+                assert!(row(&pool, install_id, closed_thread).await?.is_none());
+
+                // Second sweep must be a complete no-op (no duplicate parent card).
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "second sweep must not repost parent: {:?}",
+                    calls.lock().unwrap()
+                );
+
+                // Gap 2a: Local-session join on the already-synced open thread must not duplicate the parent or post a noisy reply.
+                let mut tx = pool.begin().await?;
+                crate::workspace::join::join_in_tx(
+                    &mut tx,
+                    org,
+                    owner,
+                    new_thread,
+                    &format!("join-new-{}", Uuid::new_v4()),
+                    &json!({"repository": "gethamster/oss-system", "branch": "chowed/fix-slack-thread-list"}),
+                )
+                .await?;
+                sqlx::query("UPDATE resources SET version=version+1, updated_at=now() WHERE id=$1")
+                    .bind(new_thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "joining an already-Working thread must not duplicate parent or post a quiet reply: {:?}",
+                    calls.lock().unwrap()
+                );
+
+                // Gap 2b: Local-session join on the pre-enable open thread (no parent card yet) opens its parent card without a reply.
+                let mut tx = pool.begin().await?;
+                crate::workspace::join::join_in_tx(
+                    &mut tx,
+                    org,
+                    owner,
+                    old_thread,
+                    &format!("join-old-{}", Uuid::new_v4()),
+                    &json!({"repository": "gethamster/oss-system", "branch": "chowed/rejoin-old"}),
+                )
+                .await?;
+                sqlx::query("UPDATE resources SET version=version+1, updated_at=now() WHERE id=$1")
+                    .bind(old_thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "join on missing-parent thread should open 1 parent: {log:?}");
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(!log[0].1.contains_key("thread_ts"));
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|text| text.contains("Pre-enable thread")),
+                        "unexpected parent text: {:?}",
+                        log[0].1.get("text")
+                    );
+                }
+                assert!(row(&pool, install_id, old_thread).await?.is_some());
+
+                // Gap 2c: Rejoining a Done (completed) thread updates its existing parent card in place to Working.
+                let work_conv = Uuid::new_v4();
+                let list_conn = list_connection(&pool, install_id)
+                    .await?
+                    .expect("thread_list_connection");
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                    .bind(work_conv)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$6,'system-agent')")
+                    .bind(work_conv)
+                    .bind(org)
+                    .bind(old_thread)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(format!("conv-{work_conv}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,updated_at) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed',now())")
+                    .bind(old_thread)
+                    .bind(org)
+                    .bind(project)
+                    .bind(work_conv)
+                    .bind(owner)
+                    .bind(list_conn)
+                    .execute(&pool)
+                    .await?;
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "completed transition should update parent card to Done: {log:?}");
+                    assert_eq!(log[0].0, "chat.update");
+                    assert!(
+                        log[0]
+                            .1
+                            .get("blocks")
+                            .is_some_and(|blocks| blocks.contains("Done")),
+                        "expected Done badge in parent blocks: {:?}",
+                        log[0].1.get("blocks")
+                    );
+                }
+
+                let mut tx = pool.begin().await?;
+                crate::workspace::join::join_in_tx(
+                    &mut tx,
+                    org,
+                    owner,
+                    old_thread,
+                    &format!("rejoin-done-{}", Uuid::new_v4()),
+                    &json!({"repository": "gethamster/oss-system", "branch": "chowed/rejoin-done"}),
+                )
+                .await?;
+                sqlx::query("UPDATE resources SET version=version+1, updated_at=now() WHERE id=$1")
+                    .bind(old_thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "rejoining a Done thread should update parent card in place: {log:?}");
+                    assert_eq!(log[0].0, "chat.update");
+                    assert!(
+                        log[0]
+                            .1
+                            .get("blocks")
+                            .is_some_and(|blocks| blocks.contains("Working")),
+                        "expected Working badge in parent blocks after rejoin: {:?}",
+                        log[0].1.get("blocks")
+                    );
+                }
+
+                // Follow-up comment on the rejoined Done thread must keep the parent card Working (not revert to Done).
+                let mut conn = pool.acquire().await?;
+                crate::thread_conversation::record(
+                    &mut conn,
+                    crate::thread_conversation::Entry {
+                        org,
+                        project: Some(project),
+                        thread: Some(old_thread),
+                        actor: Some(owner),
+                        kind: "comment",
+                        subject: None,
+                        addressed: Vec::new(),
+                        body: Some("Continuing follow-up work"),
+                        data: json!({}),
+                        operation: format!("comment-rejoined-{}", Uuid::new_v4()),
+                    },
+                )
+                .await?;
+                drop(conn);
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "comment on rejoined thread should only post reply, not revert parent to Done: {log:?}");
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(log[0].1.contains_key("thread_ts"));
+                }
+
+                // Regression check: renaming an already-synced thread still edits its parent card in place.
+                sqlx::query("UPDATE workspace_threads SET title='Renamed discovery thread' WHERE id=$1")
+                    .bind(new_thread)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("UPDATE resources SET version=version+1, updated_at=now() WHERE id=$1")
+                    .bind(new_thread)
+                    .execute(&pool)
+                    .await?;
+                calls.lock().unwrap().clear();
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "rename should edit parent card in place: {log:?}");
+                    assert_eq!(log[0].0, "chat.update");
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|text| text.contains("Renamed discovery thread")),
+                        "unexpected renamed parent text: {:?}",
+                        log[0].1.get("text")
+                    );
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
             }
         }
         result
