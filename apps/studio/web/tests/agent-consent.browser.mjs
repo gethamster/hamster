@@ -38,7 +38,7 @@ await page.route('**/oauth/authorize?**', async route => {
   if (held) await held;
   if (sessionEnded) return signedOut(route);
   const body = mode === 'signed-out' ? { error: 'Sign in to continue.' }
-    : mode === 'unavailable' ? { error: 'Studio couldn’t load this connection request. Reload the page.' }
+    : mode === 'unavailable' ? { error: 'Hamster couldn’t load this connection request. Reload the page.' }
     : mode === 'no-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
         userName: 'Fixture admin', projects: [], createProjectIn: [{ id: 'org-a', name: 'Acme' }, { id: 'org-b', name: 'Beta' }], request, csrfToken: 'fixture-csrf' }
     : mode === 'one-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
@@ -189,7 +189,7 @@ try {
   }
   signInNavigations.length = 0;
 
-  const loadFailure = 'Studio couldn’t load this connection request. Reload the page.';
+  const loadFailure = 'Hamster couldn’t load this connection request. Reload the page.';
   mode = 'unavailable';
   await page.goto(url);
   await page.getByRole('alert').filter({ hasText: loadFailure }).waitFor();

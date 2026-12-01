@@ -1,4 +1,5 @@
 // @ts-check
+import { PRODUCT_NAME } from "./product-name.mjs";
 /** Studio-wide search (Cmd+K): what each kind of result matches on and how results group. */
 
 /** Words the text must all contain, case-insensitive.
@@ -25,7 +26,7 @@ export function relativeTime(at, now = Date.now()) {
 /** Who started a conversation, in plain words.
  * @param {string} startedBy @param {string | null | undefined} client */
 export function starterLabel(startedBy, client) {
-  if (startedBy === "studio") return "You, in Studio";
+  if (startedBy === "studio") return `You, in ${PRODUCT_NAME}`;
   if (startedBy === "own_agent") return client ? `Your agent (${client})` : "Your agent";
   if (startedBy === "teammate_agent") return client ? `A teammate's agent (${client})` : "A teammate's agent";
   return "An automation";

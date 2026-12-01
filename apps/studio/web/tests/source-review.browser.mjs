@@ -115,7 +115,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
   const confirmation=page.getByRole('region',{name:'Reject Clarify the README',exact:true});
-  await confirmation.getByText('Reject Clarify the README? Studio records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
+  await confirmation.getByText('Reject Clarify the README? Hamster records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Cancel','Cancel takes focus');
   await page.keyboard.press('Escape');
   assert.equal(await confirmation.count(),0);
@@ -137,7 +137,7 @@ try {
   assert.equal(rejections.length,2);
   assert.deepEqual(rejections[0],rejections[1],'an uncertain rejection retries the same operation');
   assert.equal(rejections[0].headSha,'f'.repeat(40));
-  await page.getByText('Rejected. Studio retired threads/thread-2.',{exact:true}).waitFor();
+  await page.getByText('Rejected. Hamster retired threads/thread-2.',{exact:true}).waitFor();
   await page.screenshot({path:'/tmp/source-review-rejected.png',fullPage:true,animations:'disabled'});
   await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();

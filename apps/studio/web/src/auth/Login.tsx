@@ -8,6 +8,7 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 import { sendOnboardingEvent } from '../onboarding-beacon';
+import { PRODUCT_NAME } from '../product-name.mjs';
 
 /** The server's sentences for a join link it will not take, for the redirected sign-ins. */
 const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
@@ -337,7 +338,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   }
   // A refused invitation or reset code leaves its password entry; the person returns to sign-in.
   const backToSignIn = flow || screen === 'recover' || Boolean(recovery && error);
-  const instanceName = config?.instance?.name || 'Studio';
+  const instanceName = config?.instance?.name || PRODUCT_NAME;
   const recoveryTitle = invitation ? `You’re invited to ${instanceName}` : 'Reset password';
   const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : joining ? `Join ${instanceName}` : `Sign in to ${instanceName}`;
   const recoverySubtitle = invitation ? 'Choose a password to finish signing in.' : 'Choose a new password to finish signing in.';
