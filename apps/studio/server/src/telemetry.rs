@@ -23,6 +23,7 @@ mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 mod signal_releases;
+pub(crate) mod trace_snapshot;
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
