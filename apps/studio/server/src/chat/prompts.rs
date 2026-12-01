@@ -170,10 +170,21 @@ fn on_thread(title: &Value) -> String {
     }
 }
 
-/// Whether a balanced profile would keep this event. True only for the pairs [`items`] turns
-/// into a question, direct message, decision, proposal, or review. [`items`] still applies its
-/// own `answerWith`, `decideWith`, and `reviewWith` checks. A nudge or idle notice counts when
-/// it is addressed to `viewer`: a nudge is a direct message to the person nudged.
+/// Whether an event's `to` list explicitly targets `viewer`.
+fn addressed_to(data: &Value, viewer: Option<&str>) -> bool {
+    viewer.is_some()
+        && data["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| member["memberId"].as_str() == viewer)
+}
+
+/// Whether a balanced profile would keep this event. True only for the pairs [`items_for`] turns
+/// into a question, direct message, decision, proposal, review, or targeted thread comment.
+/// [`items_for`] still applies its own `answerWith`, `decideWith`, and `reviewWith` checks. A
+/// nudge, idle notice, or thread comment counts only when it is explicitly addressed to `viewer`
+/// (and never to its own author).
 pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
@@ -184,11 +195,12 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
         | ("decision.requested", "requested")
         | ("thread.activity", "review_requested") => true,
         ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
-        ("thread.activity", "nudge" | "idle") => data["to"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|member| viewer.is_some() && member["memberId"].as_str() == viewer),
+        ("thread.activity", "nudge" | "idle") => addressed_to(data, viewer),
+        ("thread.activity", "comment") => {
+            data["about"].is_null()
+                && addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer
+        }
         _ => false,
     }
 }
@@ -197,6 +209,13 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
 /// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
 /// member was named to review it). Who can merge does not send a card.
 pub(crate) fn items(event: &Value) -> Vec<Item> {
+    items_for(event, None)
+}
+
+/// Like [`items`], with the viewing member's ID so explicitly targeted `thread.activity` comments
+/// become a Slack DM card for the mentioned recipient only (never for non-mentioned followers and
+/// never as a self-DM).
+pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
     let summary = data["summary"].as_str().unwrap_or_default();
@@ -395,6 +414,65 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                 }
                 None => Vec::new(),
             }
+        }
+        // A thread comment that explicitly targets this member (via @mention or `to`).
+        // Non-mentioned thread followers never receive a Slack DM (decision 95772e78),
+        // and the comment author never receives a self-DM.
+        ("thread.activity", "comment")
+            if data["about"].is_null()
+                && addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer =>
+        {
+            let Some(thread) = uuid(&data["threadId"]) else {
+                return Vec::new();
+            };
+            let entry_id = data["entryId"].as_str().unwrap_or_default();
+            if entry_id.is_empty() {
+                return Vec::new();
+            }
+            let by = data["by"]["name"]
+                .as_str()
+                .map(flat)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "A teammate".to_owned());
+            let quote = data["body"]
+                .as_str()
+                .map(preview)
+                .filter(|body| !body.is_empty());
+            let text = match &quote {
+                Some(body) => format!("{by} mentioned you on a thread:\n{body}"),
+                None => format!("{by} mentioned you on a thread."),
+            };
+            let mut card = json!({
+                "kind": "comment_mention",
+                "context": format!("{by} mentioned you"),
+                "at": at(&data["at"]).or_else(|| at(&event["timestamp"])),
+                "quote": quote,
+                "hint": "Reply to comment on the thread",
+            });
+            if let Some(thread_title) = data["threadTitle"]
+                .as_str()
+                .map(flat)
+                .filter(|t| !t.is_empty())
+            {
+                card["thread"] = if link.is_empty() {
+                    json!({"title": thread_title})
+                } else {
+                    json!({"title": thread_title, "url": link})
+                };
+            }
+            vec![Item {
+                kind: "comment_mention",
+                target: thread,
+                request: entry_id.chars().take(512).collect(),
+                detail: json!({
+                    "text": text,
+                    "link": link,
+                    "options": [],
+                    "freeform": true,
+                    "card": card,
+                }),
+            }]
         }
         _ => Vec::new(),
     }
@@ -722,12 +800,34 @@ pub(crate) async fn record(
             .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
             .execute(&state.pool).await?;
     }
-    let mut items = items(&event);
+    let mut items = items_for(&event, viewer.as_deref());
     if items.is_empty()
         && all_updates
         && let Some(notice) = notice(&event)
     {
         items.push(notice);
+    }
+    // Enrich comment-mention cards with the thread's title so Slack shows "on <url|title>".
+    for item in &mut items {
+        if item.kind == "comment_mention" && item.detail["card"].get("thread").is_none() {
+            if let Ok(Some(title)) = sqlx::query_scalar::<_, String>(
+                "SELECT title FROM workspace_threads WHERE id=$1",
+            )
+            .bind(item.target)
+            .fetch_optional(&state.pool)
+            .await
+            {
+                let title = flat(&title);
+                if !title.is_empty() {
+                    let link = item.detail["link"].as_str().unwrap_or_default();
+                    item.detail["card"]["thread"] = if link.is_empty() {
+                        json!({"title": title})
+                    } else {
+                        json!({"title": title, "url": link})
+                    };
+                }
+            }
+        }
     }
     // The member who raised a change never gets its card, even when they are named on it.
     let own_change = event["data"]["sourceChange"]["requestedById"]
@@ -1900,18 +2000,19 @@ pub(crate) async fn waiting(
     .await?;
     let messages = read["messages"].as_array().cloned().unwrap_or_default();
     let more = !read["nextOffset"].is_null();
-    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','review','approval') ORDER BY created_at DESC")
+    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','review','approval','comment_mention') ORDER BY created_at DESC")
         .bind(install).bind(user).fetch_all(&state.pool).await?;
     let of = |kinds: &[&str]| {
         rows.iter()
             .filter(|(kind, _)| kinds.contains(&kind.as_str()))
             .count()
     };
-    let (questions, decisions, reviews, approvals) = (
+    let (questions, decisions, reviews, approvals, mentions) = (
         of(&["thread_question", "discovery_input"]),
         of(&["proposal"]),
         of(&["review"]),
         of(&["approval"]),
+        of(&["comment_mention"]),
     );
     let total = messages.len() + rows.len();
     if total == 0 {
@@ -1927,6 +2028,7 @@ pub(crate) async fn waiting(
         counted(decisions, false, "decision", "decisions"),
         counted(reviews, false, "review", "reviews"),
         counted(approvals, false, "change to approve", "changes to approve"),
+        counted(mentions, false, "mention", "mentions"),
     ]
     .into_iter()
     .flatten()
@@ -1978,6 +2080,7 @@ pub(crate) async fn waiting(
             "proposal" => "Decision",
             "review" => "Review",
             "approval" => "Change to approve",
+            "comment_mention" => "Mention",
             _ => "Question",
         };
         let quote = summary_quote(&lead(detail));
@@ -2406,6 +2509,20 @@ pub(crate) async fn answer(
                 grant,
                 "knowledge.comment",
                 json!({"operationId": operation, "id": prompt.target, "body": comment}),
+            )
+            .await
+        }
+        // One comment on the thread, as the member, keyed by the reply's event.
+        "comment_mention" => {
+            let comment = match &given {
+                Given::Text(text) if !text.trim().is_empty() => text.trim().to_owned(),
+                _ => return Ok("Reply in this thread with your comment.".into()),
+            };
+            worker::run(
+                state,
+                grant,
+                "threads.comment",
+                json!({"threadId": prompt.target, "operationId": operation, "body": comment}),
             )
             .await
         }

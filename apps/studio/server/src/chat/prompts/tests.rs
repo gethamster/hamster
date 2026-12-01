@@ -3712,4 +3712,310 @@ async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_w
     .await
 }
 
+#[test]
+fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
+    use super::super::slack::{outcome_blocks, prompt_card_blocks};
+    let thread = Uuid::new_v4();
+    let entry = Uuid::new_v4();
+    let author = Uuid::new_v4().to_string();
+    let target = Uuid::new_v4().to_string();
+    let follower = Uuid::new_v4().to_string();
+    let url = format!("https://foundry.example/#thread={thread}");
+    let event = json!({
+        "name": "thread.activity",
+        "eventId": "evt_cm_1",
+        "timestamp": "2026-12-01T10:00:00Z",
+        "data": {
+            "change": "comment",
+            "entryId": entry,
+            "threadId": thread,
+            "threadTitle": "Tighten Slack DM routing",
+            "studioUrl": url,
+            "at": "2026-12-01T10:00:00Z",
+            "by": {"memberId": author, "name": "Ana"},
+            "to": [{"memberId": target, "name": "Edwin Chow"}],
+            "about": null,
+            "body": "@Edwin Chow can you take a look at this?"
+        }
+    });
+
+    // Mentioned recipient: aimed_at is true, produces a compact comment_mention card.
+    assert!(aimed_at(&event, Some(&target)));
+    let targeted = items_for(&event, Some(&target));
+    assert_eq!(targeted.len(), 1);
+    assert_eq!(targeted[0].kind, "comment_mention");
+    assert_eq!(targeted[0].target, thread);
+    assert_eq!(targeted[0].request, entry.to_string());
+    assert_eq!(targeted[0].detail["freeform"], true);
+    let card = &targeted[0].detail["card"];
+    let blocks = prompt_card_blocks(card, Uuid::nil(), &[], &url);
+    let rendered = json!(blocks).to_string();
+    assert!(rendered.contains("Ana mentioned you"), "{rendered}");
+    assert!(rendered.contains("Tighten Slack DM routing"), "{rendered}");
+    assert!(
+        rendered.contains(">@Edwin Chow can you take a look at this?"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Reply to comment on the thread"),
+        "{rendered}"
+    );
+
+    // Settled card preserves the quoted comment body.
+    let mut settled = targeted[0].detail.clone();
+    settled["outcome"] = json!({"answer": "On it!", "by": "UEDWIN", "at": 1_795_653_908});
+    let (_, out_blocks) = outcome_blocks(&lead(&settled), &settled);
+    let out_rendered = json!(out_blocks).to_string();
+    assert!(
+        out_rendered.contains(">@Edwin Chow can you take a look at this?")
+            && out_rendered.contains("*On it!*"),
+        "{out_rendered}"
+    );
+
+    // Non-mentioned follower: aimed_at is false, items_for is empty, notice is None.
+    assert!(!aimed_at(&event, Some(&follower)));
+    assert!(items_for(&event, Some(&follower)).is_empty());
+    assert!(notice(&event).is_none());
+
+    // Author mentioning themselves: never self-DM even if `to` somehow contained author.
+    let mut self_event = event.clone();
+    self_event["data"]["to"] = json!([{"memberId": author, "name": "Ana"}]);
+    assert!(!aimed_at(&self_event, Some(&author)));
+    assert!(items_for(&self_event, Some(&author)).is_empty());
+
+    // Change/document comment (non-null `about`): not a thread comment mention.
+    let mut change_comment = event.clone();
+    change_comment["data"]["about"] = json!({"kind": "change", "id": "submission:1"});
+    assert!(!aimed_at(&change_comment, Some(&target)));
+    assert!(items_for(&change_comment, Some(&target)).is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligible_targets()
+-> anyhow::Result<()> {
+    use crate::system_mcp::events::{chat as chat_events, sweep};
+    use std::os::unix::fs::PermissionsExt;
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    let secret_dir = std::env::temp_dir().join(format!("chat-mention-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&secret_dir)?;
+    let gcloud = secret_dir.join("gcloud");
+    std::fs::write(&gcloud, "#!/bin/sh\nprintf xoxb-test\n")?;
+    std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755))?;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &gcloud);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+    }
+    let result = studio_db::test_util::isolated("chat_prompt_comment_mention", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let edwin = roleplay_eval::teammate(&state, &ana, "Edwin Chow").await?;
+        let follower = roleplay_eval::teammate(&state, &ana, "Sam Follower").await?;
+        let muted = roleplay_eval::teammate(&state, &ana, "Muted Reader").await?;
+        let outsider = roleplay_eval::teammate(&state, &ana, "No Access").await?;
+
+        let install_id = app(&pool, &ana).await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UANA", &ana).await?;
+        link(&pool, install_id, "UEDWIN", &edwin).await?;
+        link(&pool, install_id, "UFOLLOWER", &follower).await?;
+        link(&pool, install_id, "UMUTED", &muted).await?;
+        link(&pool, install_id, "UOUTSIDER", &outsider).await?;
+
+        // Profiles: Edwin = balanced (default), Follower = all (still must NOT get non-mentioned
+        // comment DMs), Muted = none (must NOT get DM even when mentioned).
+        set_slack_profile(&pool, install_id, "UFOLLOWER", "all").await?;
+        set_slack_profile(&pool, install_id, "UMUTED", "none").await?;
+
+        // Revoke outsider's project read grants so they cannot read the thread.
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+            .bind(ana.org_id)
+            .bind(outsider.actor_id)
+            .execute(&pool)
+            .await?;
+
+        // Ensure chat subscriptions exist BEFORE the thread comments happen.
+        chat_events::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &edwin).await?, 5, "edwin chat subs");
+
+        let thread_id = Uuid::parse_str(
+            crate::workspace::create_thread_as(
+                &state,
+                ana.actor_id,
+                crate::workspace::CreateThread {
+                    org_id: ana.org_id,
+                    project_id: Some(ana.project_id),
+                    idea: "Slack DM comment mentions".into(),
+                    operation_id: "start-mention-thread".into(),
+                    attachment_ids: Vec::new(),
+                },
+            )
+            .await?["id"]
+                .as_str()
+                .unwrap(),
+        )?;
+
+        // Subscribe Sam Follower to the thread so they receive thread.activity as a follower.
+        {
+            let mut conn = pool.acquire().await?;
+            crate::thread_conversation::subscribe(
+                &mut conn,
+                ana.org_id,
+                thread_id,
+                &[follower.actor_id],
+                crate::thread_conversation::Reason::Subscribed,
+            )
+            .await?;
+        }
+
+        // 1. Ana posts a comment mentioning @Edwin Chow, @Muted Reader, @No Access, and herself (@Ana).
+        //    Sam Follower is a thread follower with profile `all` but NOT mentioned.
+        worker::run(
+            &state,
+            &ana,
+            "threads.comment",
+            json!({
+                "threadId": thread_id,
+                "operationId": "cm-mention-1",
+                "body": "Hi @Edwin Chow, @Muted Reader, @No Access, and @Ana — please check this!"
+            }),
+        )
+        .await?;
+
+        // 2. Also test explicit `recipientIds` targeting without `@Name` in text.
+        worker::run(
+            &state,
+            &ana,
+            "threads.comment",
+            json!({
+                "threadId": thread_id,
+                "operationId": "cm-explicit-2",
+                "body": "Explicitly targeted follow-up.",
+                "recipientIds": [edwin.actor_id, ana.actor_id]
+            }),
+        )
+        .await?;
+
+        // Verify thread_activity recorded addressed recipients (excluding author & unreadable outsider).
+        let addressed_rows: Vec<Vec<Uuid>> = sqlx::query_scalar(
+            "SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='comment' ORDER BY created_at",
+        )
+        .bind(thread_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(addressed_rows.len(), 2, "two comments recorded");
+        assert!(
+            addressed_rows[0].contains(&edwin.actor_id)
+                && addressed_rows[0].contains(&muted.actor_id)
+                && !addressed_rows[0].contains(&ana.actor_id)
+                && !addressed_rows[0].contains(&outsider.actor_id)
+                && !addressed_rows[0].contains(&follower.actor_id),
+            "first comment addressed: {:?}",
+            addressed_rows[0]
+        );
+        assert_eq!(
+            addressed_rows[1],
+            vec![edwin.actor_id],
+            "second comment addressed: {:?}",
+            addressed_rows[1]
+        );
+
+        // Run MCP events sweep and post every queued prompt to mock Slack.
+        sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+        while post_next(&state).await? {}
+
+        // Inspect all chat_prompts rows created.
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT external_user_id, kind, state FROM chat_prompts WHERE install_id=$1 ORDER BY external_user_id, created_at",
+        )
+        .bind(install_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![
+                ("UEDWIN".to_owned(), "comment_mention".to_owned(), "open".to_owned()),
+                ("UEDWIN".to_owned(), "comment_mention".to_owned(), "open".to_owned()),
+            ],
+            "Only Edwin (readable + balanced) should receive the 2 comment_mention DMs; got {rows:?}"
+        );
+
+        // Verify mock Slack received 2 chat.postMessage calls for UEDWIN with expected card content.
+        let posts: Vec<(String, String)> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| {
+                let pairs: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(b.as_bytes())
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                (
+                    pairs.get("channel").cloned().unwrap_or_default(),
+                    pairs.get("blocks").cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(posts.len(), 2, "expected 2 Slack DM posts: {posts:?}");
+        assert!(
+            posts[0].1.contains("Ana mentioned you")
+                && posts[0].1.contains("Slack DM comment mentions")
+                && posts[0].1.contains("please check this!")
+                && posts[0].1.contains(&format!("Open in {}", studio_core::PRODUCT_NAME))
+                && posts[0].1.contains("Reply to comment on the thread"),
+            "first DM card blocks: {}",
+            posts[0].1
+        );
+        assert!(
+            posts[1].1.contains("Ana mentioned you")
+                && posts[1].1.contains("Explicitly targeted follow-up."),
+            "second DM card blocks: {}",
+            posts[1].1
+        );
+
+        // 3. Replying to the Slack DM card posts a reply comment back on the thread as Edwin.
+        let first_prompt = prompt(
+            &sqlx::query(&format!(
+                "SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND external_user_id='UEDWIN' ORDER BY created_at LIMIT 1"
+            ))
+            .bind(install_id)
+            .fetch_one(&pool)
+            .await?,
+        );
+        let reply_status = answer(
+            &state,
+            &edwin,
+            &first_prompt,
+            Given::Text("Looks good to me!".into()),
+            "chat:ev-reply-1",
+        )
+        .await?;
+        assert_eq!(reply_status, RECORDED);
+        let edwin_comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment' AND actor_id=$2 AND body='Looks good to me!'",
+        )
+        .bind(thread_id)
+        .bind(edwin.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(edwin_comments, 1);
+        Ok(())
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(&secret_dir);
+    result
+}
+
 mod burst;

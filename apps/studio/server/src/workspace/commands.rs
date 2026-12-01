@@ -864,8 +864,120 @@ pub(crate) fn comment_operation(actor: Uuid, operation: &str) -> String {
     format!("thread-comment:{actor}:{operation}")
 }
 
+/// Parses optional explicit `recipientIds` from a comment payload.
+fn comment_recipients(p: &Value) -> AppResult<Vec<Uuid>> {
+    let Some(value) = p.get("recipientIds").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| AppError::Invalid("recipientIds must be a list of member ids.".into()))?;
+    if list.len() > crate::team_messages::MAX_RECIPIENTS {
+        return Err(AppError::Invalid(format!(
+            "Target at most {} members on one comment.",
+            crate::team_messages::MAX_RECIPIENTS
+        )));
+    }
+    let mut ids = Vec::with_capacity(list.len());
+    for item in list {
+        let id = item
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| AppError::Invalid("Each recipientId must be a valid member id.".into()))?;
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Normalizes a member's display name for `@mention` matching (trimmed, collapsed whitespace).
+fn normalized_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Extracts member IDs explicitly `@mentioned` in `text` by matching active org member names.
+///
+/// Mirrors the Studio web mention matcher (`mentions.mjs`): `@` must appear at the start of text
+/// or after whitespace (so emails like `sam@example.com` do not match), names match longest-first
+/// case-insensitively, and a match must end at a non-word boundary.
+pub(crate) fn parse_mentions(text: &str, members: &[(Uuid, String)]) -> Vec<Uuid> {
+    let mut candidates: Vec<(Uuid, String)> = members
+        .iter()
+        .filter_map(|(id, name)| {
+            let norm = normalized_name(name).to_lowercase();
+            (!norm.is_empty()).then_some((*id, norm))
+        })
+        .collect();
+    if candidates.is_empty() || !text.contains('@') {
+        return Vec::new();
+    }
+    // Longest name first so `@Sam Lee` wins over `@Sam`.
+    candidates.sort_by(|a, b| {
+        b.1.chars()
+            .count()
+            .cmp(&a.1.chars().count())
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    // Map char-indexed scanning when lowercasing preserves char count; fall back to per-char
+    // matching on the original string when Unicode case-folding expands a character.
+    let same_len = lower.len() == chars.len();
+    let mut matched = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '@' || (i > 0 && !chars[i - 1].is_whitespace()) {
+            i += 1;
+            continue;
+        }
+        let mut best_len: Option<usize> = None;
+        for (id, name_lower) in &candidates {
+            let name_chars: Vec<char> = name_lower.chars().collect();
+            let nlen = name_chars.len();
+            if let Some(best) = best_len
+                && nlen < best
+            {
+                break;
+            }
+            let end = i + 1 + nlen;
+            if end > chars.len() {
+                continue;
+            }
+            let name_matches = if same_len {
+                lower[i + 1..end] == name_chars[..]
+            } else {
+                chars[i + 1..end]
+                    .iter()
+                    .collect::<String>()
+                    .to_lowercase()
+                    == *name_lower
+            };
+            if !name_matches {
+                continue;
+            }
+            let boundary = end == chars.len()
+                || (!chars[end].is_alphanumeric() && chars[end] != '_');
+            if !boundary {
+                continue;
+            }
+            best_len = Some(nlen);
+            matched.push(*id);
+        }
+        if let Some(len) = best_len {
+            i += 1 + len;
+        } else {
+            i += 1;
+        }
+    }
+    matched.sort_unstable();
+    matched.dedup();
+    matched
+}
+
 /// Stores a comment as an attributed entry of the thread's conversation, with its images and
-/// videos put on the thread; the author follows the thread.
+/// videos put on the thread; the author follows the thread. Explicit recipients (`recipientIds`
+/// and `@Name` mentions in `text`) are recorded in `addressed` when they can read the thread.
 async fn comment(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -892,6 +1004,40 @@ async fn comment(
             conversation::BODY_MAX
         )));
     }
+    let explicit = comment_recipients(p)?;
+    let needs_members = !explicit.is_empty() || text.is_some_and(|t| t.contains('@'));
+    let mut addressed = Vec::new();
+    if needs_members {
+        let members: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT u.id,u.name FROM users u JOIN memberships m ON m.user_id=u.id \
+             WHERE m.org_id=$1 AND m.active AND u.active",
+        )
+        .bind(org)
+        .fetch_all(&mut **tx)
+        .await?;
+        if !explicit.is_empty() {
+            let member_ids: std::collections::HashSet<Uuid> =
+                members.iter().map(|(id, _)| *id).collect();
+            if explicit.iter().any(|id| !member_ids.contains(id)) {
+                return Err(AppError::Invalid(
+                    "Choose active members of this organization in to.".into(),
+                ));
+            }
+            addressed.extend(explicit);
+        }
+        if let Some(text) = text {
+            addressed.extend(parse_mentions(text, &members));
+        }
+        addressed.sort_unstable();
+        addressed.dedup();
+        addressed.retain(|id| *id != actor);
+        if !addressed.is_empty() {
+            addressed = state
+                .authz
+                .filter_actors_in_tx(tx, org, thread, addressed, "read")
+                .await?;
+        }
+    }
     crate::media::attach_to_message(state, tx, actor, thread, &media).await?;
     let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
         .bind(thread)
@@ -906,7 +1052,7 @@ async fn comment(
             actor: Some(actor),
             kind: "comment",
             subject: None,
-            addressed: Vec::new(),
+            addressed,
             body: text,
             data: json!({"mediaIds": media}),
             operation: comment_operation(actor, operation),
@@ -1246,5 +1392,30 @@ mod external_human_tests {
         }
         assert!(!super::protected_human_action("request_review"));
         assert!(!super::protected_human_action("build"));
+    }
+
+    #[test]
+    fn parse_mentions_matches_longest_name_case_insensitively_and_ignores_emails() {
+        let sam = uuid::Uuid::new_v4();
+        let sam_lee = uuid::Uuid::new_v4();
+        let alex = uuid::Uuid::new_v4();
+        let members = vec![
+            (sam, "Sam".to_owned()),
+            (sam_lee, "  Sam   Lee ".to_owned()),
+            (alex, "Alex".to_owned()),
+        ];
+        // Longest name wins over prefix name.
+        assert_eq!(
+            super::parse_mentions("Hey @Sam Lee, can you check?", &members),
+            vec![sam_lee]
+        );
+        // Case-insensitive + punctuation boundary + deduplication.
+        let mut both = super::parse_mentions("@alex please ask @ALEX and @sam!", &members);
+        both.sort_unstable();
+        let mut expected = vec![alex, sam];
+        expected.sort_unstable();
+        assert_eq!(both, expected);
+        // Email address and mid-word @ do not match; partial word after name does not match.
+        assert!(super::parse_mentions("email sam@example.com or @Samuel", &members).is_empty());
     }
 }
