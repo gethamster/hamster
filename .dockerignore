@@ -3,8 +3,14 @@
 **/target
 **/node_modules
 **/dist
+**/dist-native
 **/.adam
 **/.env*
+**/.DS_Store
+.hamster-oss
+.supabuild
+**/test-results
+**/playwright-report
 **/*.db
 **/*.sqlite*
 **/__pycache__

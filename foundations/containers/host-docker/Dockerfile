@@ -13,7 +13,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=walgit /usr/local/bin/walgit-server /usr/local/bin/walgit-server
 COPY --from=rustfs /usr/bin/rustfs /usr/local/bin/rustfs
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
-COPY foundations/containers/host-docker/entrypoint.sh /usr/local/bin/system-foundations
-RUN chmod 755 /usr/local/bin/system-foundations
+COPY --chmod=755 foundations/containers/host-docker/entrypoint.sh /usr/local/bin/system-foundations
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-foundations"]
