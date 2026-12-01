@@ -173,15 +173,19 @@ function IncidentMilestones({ item, status, work, project }: { item: SignalRecor
           : noStartNextStep(data.no_start_reason)}</p>
       </TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
-        <strong className="font-medium">Recorded merge</strong>
+        <strong className="font-medium">Merge that shipped the failing revision</strong>
         {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}
         {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
         {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </TimelineRow>}
-      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">No verified merge thread</strong></TimelineRow>}
+      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">Couldn’t verify which merge shipped the failing revision.</strong></TimelineRow>}
       {data?.thread_id && <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
         <strong className="font-medium">Thread linked</strong>
         <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
+      </TimelineRow>}
+      {data?.fix_merge_commit && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
+        <strong className="font-medium">Fix merged</strong>
+        <p className="signal-evidence">Revision <code className="break-all">{data.fix_merge_commit}</code></p>
       </TimelineRow>}
       {releases.map(receipt => <TimelineRow key={`${receipt.stage}:${receipt.build_id}`} role="listitem" icon={<SearchCheck aria-hidden="true" />}
         date={receipt.verified_at && <time dateTime={receipt.verified_at}>{formatHistoryDate(receipt.verified_at)}</time>}>

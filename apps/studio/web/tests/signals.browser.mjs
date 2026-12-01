@@ -423,7 +423,7 @@ try {
   await page.getByRole("button", { name: "Open Queue errors" }).click();
   await page.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await page.getByText("Analysis recommends work", { exact: true }).count(), 1);
-  assert.equal(await page.getByText("Recorded merge", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Merge that shipped the failing revision", { exact: true }).count(), 1);
   const mergeBrief = detailPanel.getByText(
     "Merge thread brief: Charge once after the gateway accepts", { exact: true },
   );
@@ -488,7 +488,7 @@ try {
   failReloads = false;
   shipping = { status: "unknown" };
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
-  await detailPanel.getByText("No verified merge thread", { exact: true }).waitFor();
+  await detailPanel.getByText("Couldn’t verify which merge shipped the failing revision.", { exact: true }).waitFor();
   assert.equal(await shippingLink.count(), 0);
   assert.equal(await mergeBrief.count(), 0);
   assert.equal(await detailPanel.getByText("Analysis recommends work", { exact: true }).count(), 1);

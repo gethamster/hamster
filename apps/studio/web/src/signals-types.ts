@@ -92,6 +92,7 @@ export type SignalSuggestion = {
 
 export type IncidentWork = {
   thread_id?: string;
+  fix_merge_commit?: string;
   status?: string;
   analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
   /** Why Start work started nothing for this incident when its analysis recommended work. */

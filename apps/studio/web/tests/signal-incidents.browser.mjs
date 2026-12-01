@@ -39,6 +39,7 @@ const noStart = { [route.id]: "no_repository", [logs.id]: "capacity" };
 await page.route("**/api/**", request => reply(request, []));
 // Project Source opens only for a member who manages the project's repositories.
 let canManageSource = true;
+let fixWork;
 await page.route("**/auth/session", request => reply(request, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture", organizations: [{ id: "org-1", name: "Fixture" }],
   projects: [{ id: projectId, orgId: "org-1", name: "Studio", telemetryConfigured: true, canManageSource }],
@@ -47,7 +48,12 @@ await page.route(url => url.pathname.startsWith(base), request => {
   const url = new URL(request.request().url());
   const path = url.pathname.slice(base.length);
   if (path === "" && url.searchParams.get("view") === "incidents") return reply(request, { items: incidents });
-  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [], no_start_reason: noStart[path.split("/")[2]] ?? null });
+  if (path.endsWith("/work")) {
+    if (fixWork && path === `/incidents/${route.id}/work`) return reply(request, fixWork);
+    return reply(request, {
+      thread_id: "thread-1", releases: [], no_start_reason: noStart[path.split("/")[2]] ?? null,
+    });
+  }
   const incident = incidents.find(item => path === `/incidents/${item.id}`);
   if (incident) return reply(request, incident);
   if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
@@ -124,6 +130,47 @@ try {
   await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
   await activity.getByText("No repository was selected in Source.", { exact: true }).waitFor();
   assert.equal(await activity.getByRole("link", { name: "Source", exact: true }).count(), 0);
+  assert.equal(await activity.getByText("Fix merged", { exact: true }).count(), 0);
+
+  fixWork = {
+    thread_id: "thread-1", releases: [],
+    shipping: { status: "verified", thread_id: "shipping-thread", commit: "a".repeat(40) },
+    fix_merge_commit: "b".repeat(40),
+  };
+  await page.reload();
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  await activity.getByRole("link", { name: "Open merge thread", exact: true }).waitFor();
+  await activity.getByText("No verified release recorded", { exact: true }).waitFor();
+  if (process.env.SIGNAL_FIX_MERGE_SCREENSHOTS) {
+    for (const [width, theme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]]) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.evaluate(dark => document.documentElement.classList.toggle("dark", dark), theme === "dark");
+      await activity.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: `${process.env.SIGNAL_FIX_MERGE_SCREENSHOTS}-${width}-${theme}.png`,
+        animations: "disabled",
+      });
+    }
+  }
+  const fix = activity.getByRole("listitem").filter({ hasText: "Fix merged" });
+  assert.equal(await fix.count(), 1, "the incident shows the verified fix merge separately");
+  assert.equal(await fix.getByText("b".repeat(40), { exact: true }).count(), 1);
+  await activity.getByText("Merge that shipped the failing revision", { exact: true }).waitFor();
+  await activity.getByText("Recovery is recorded after enough successful observations on this route.").waitFor();
+  assert.equal(await detailPanel.getByText("Open", { exact: true }).count(), 1);
+  assert.equal(await activity.getByText("Recovery observed", { exact: true }).count(), 0);
+
+  fixWork.shipping = { status: "unknown" };
+  fixWork.releases = [{ stage: "deployed", build_id: "build-1", commit_sha: fixWork.fix_merge_commit, artifacts: [] }];
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.reload();
+  await page.getByRole("button", { name: "Open checkout: POST /orders/{id}" }).click();
+  await activity.getByText("Couldn’t verify which merge shipped the failing revision.").waitFor();
+  await activity.getByText("Deployment verified", { exact: true }).waitFor();
+  assert.equal(await fix.count(), 1);
+
+  assert.deepEqual(errors, []);
+  console.log("Verified fix merge appears separately and leaves the incident open.");
 } finally {
   await browser.close();
   await server.close();
