@@ -224,7 +224,7 @@ pub(super) fn with_keys(content: &str, keys: &[String]) -> AppResult<String> {
 /// The refusal for a lesson with no topic to take, naming the lesson and the one fix.
 pub(super) fn missing(title: &str, on_thread: bool) -> AppError {
     let why = if on_thread {
-        "has no applies_to, and its thread has no scope or decisions with keys, and names no team term the lesson also names"
+        "has no applies_to, and its thread gives no topic: no scope or decision on it has keys, and no team term is named by both"
     } else {
         "has no applies_to"
     };
