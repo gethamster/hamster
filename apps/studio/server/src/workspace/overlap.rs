@@ -354,17 +354,12 @@ const SETTLED_AT_SQL: &str = "GREATEST(CASE WHEN c.kind='done' THEN c.set_at END
 /// proposal or question, no "more coming", no delivery under way and no change pending, held or
 /// merging; it is Done, its delivery completed, or a change on it settled; and since it settled
 /// no live session joined (`LIVE_JOIN`: one that raised no change since joining, which settled)
-/// and nobody reopened it. The same facts the Threads list reads Done from (`team_work::status`),
-/// with every change settled counting as finished too.
+/// and nobody reopened it. The open proposal and question facts are `team_work::attention::open_work`
+/// itself, so a stopped delivery's question is withdrawn here exactly as in the Threads list;
+/// every change settled counts as finished here too.
 fn finished_sql() -> String {
     let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
-    // Like team_work::attention::open_work, except a stopped delivery's question is withdrawn, as in team_work's question view.
-    let open_work = format!(
-        "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id=t.id AND NOT {decided}) \
-         OR (w.state IS DISTINCT FROM 'stopped' AND EXISTS(SELECT 1 FROM team_questions q \
-              WHERE q.thread_id=t.id AND q.answer IS NULL AND q.wait_for_answer)) \
-         OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id=t.id AND q.status='open'))"
-    );
+    let open_work = crate::team_work::attention::open_work("t.id");
     format!(
         "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
          AND (delivery.state IS NULL OR delivery.state='completed') \
@@ -387,7 +382,7 @@ pub(crate) async fn candidates(
     let rows = sqlx::query(&format!(
         "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
            o.user_id AS owner_id,u.name AS owner,{finished} AS finished, \
-           CASE WHEN delivery.reopened AND c.kind='done' THEN EXISTS(SELECT 1 FROM thread_activity j \
+           CASE WHEN c.kind='done' THEN EXISTS(SELECT 1 FROM thread_activity j \
              WHERE j.thread_id=t.id AND j.kind='joined' AND {live} AND j.created_at>{SETTLED_AT_SQL}) \
              ELSE false END AS live_join \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
@@ -444,9 +439,8 @@ pub(crate) async fn candidates(
             let thread: Uuid = row.get("id");
             let sessions = sessions.remove(&thread).unwrap_or_default();
             let finished: bool = row.get("finished");
-            let reopened: bool = row.get("reopened");
             let closeout: Option<String> = row.get("closeout");
-            let hide_done = reopened && !finished && closeout.as_deref() == Some("done");
+            let hide_done = !finished && closeout.as_deref() == Some("done");
             let (closeout, local_sessions) = if hide_done {
                 (None, usize::from(row.get::<bool, _>("live_join")))
             } else {
