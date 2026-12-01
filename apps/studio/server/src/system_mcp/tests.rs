@@ -97,7 +97,7 @@ async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
     let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
     // Without a connection, a report from a person who cannot sign in is challenged like any call.
-    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/supabuild?kind=broken","body":"Help, it won't let me sign in."}}}"#;
+    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/hamster?kind=broken","body":"Help, it won't let me sign in."}}}"#;
     for body in [INITIALIZE, root, subscription, report] {
         let missing = app.clone().oneshot(post(body, &[])).await?;
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
@@ -193,7 +193,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(
         listed.len(),
         5,
-        "submit_feedback is create feedback/tools now, unlisted"
+        "submit_feedback is create feedback/hamster now, unlisted"
     );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.

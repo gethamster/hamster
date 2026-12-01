@@ -712,25 +712,14 @@ impl SystemMcp {
                     }
                 }
             }
-            Ok(tools::Resolved::Call(call)) if call.operation() == feedback::TOOLS_OPERATION => {
-                self.feedback(
-                    &call.arguments,
-                    access,
-                    context,
-                    feedback::EntryPoint::Canonical,
-                )
-                .await?
-            }
-            Ok(tools::Resolved::Call(call))
-                if call.operation() == feedback::SUPABUILD_OPERATION =>
-            {
-                self.feedback(
-                    &call.arguments,
-                    access,
-                    context,
-                    feedback::EntryPoint::Supabuild,
-                )
-                .await?
+            Ok(tools::Resolved::Call(call)) if call.operation() == feedback::REPORT_OPERATION => {
+                match feedback::select(&call.arguments) {
+                    Ok((entry_point, arguments)) => {
+                        self.feedback(&arguments, access, context, entry_point)
+                            .await?
+                    }
+                    Err(refused) => refused,
+                }
             }
             Ok(tools::Resolved::Call(call))
                 if [
@@ -1801,8 +1790,8 @@ impl SystemMcp {
         entry_point: feedback::EntryPoint,
     ) -> Result<Value, ErrorData> {
         let parsed = match entry_point {
-            feedback::EntryPoint::Supabuild => feedback::request_supabuild(arguments),
-            feedback::EntryPoint::Canonical | feedback::EntryPoint::Legacy => {
+            feedback::EntryPoint::Product => feedback::request_supabuild(arguments),
+            feedback::EntryPoint::Tool | feedback::EntryPoint::Legacy => {
                 feedback::request(arguments)
             }
         };
@@ -2128,7 +2117,7 @@ impl ServerHandler for SystemMcp {
     }
 }
 
-/// The path tools: what every connection lists. `submit_feedback` is `create feedback/tools`
+/// The path tools: what every connection lists. `submit_feedback` is `create feedback/hamster`
 /// now; it is still served, unlisted, for a client that kept the old list.
 fn definitions() -> Vec<Tool> {
     tools::definitions()
