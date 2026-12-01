@@ -48,6 +48,7 @@ try {
     fixture.set(snapshot);
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`, { waitUntil: 'commit' });
+    await detail.getByRole('heading', { name: snapshot.title, exact: true }).waitFor({ timeout: 30000 });
     await fullQuestion.waitFor({ timeout: 30000 });
   }
 
@@ -86,15 +87,17 @@ try {
   assert.equal(await details.count(), 0);
 
   const failedOpening = [
-    title, 'Discovery could not complete a supported analysis of this evidence.', `Signals incident ${incident}`,
+    title,
+    'Discovery could not complete a supported analysis of this evidence.',
+    `Signals incident ${incident}`,
   ].join('\n\n');
-  await open(snapshot(failedOpening));
+  await open({ ...snapshot(failedOpening), title: 'Analysis did not complete' });
   const failedAnalysisUnfolded = await details.count() === 0
     && await opening.getByText(failedOpening, { exact: true }).isVisible();
 
   const multiline = `${summary}\nThe gateway remained unreachable.\n\nRetry after checking its health.`;
   const multilineOpening = fullOpening.replace(summary, multiline);
-  await open(snapshot(multilineOpening));
+  await open({ ...snapshot(multilineOpening), title: 'Analysis with a longer finding' });
   const fullFinding = opening.getByText(multiline, { exact: true });
   const multilineFindingFolded = await details.count() === 1 && await fullFinding.isVisible();
   assert.deepEqual({ failedAnalysisUnfolded, multilineFindingFolded }, {
