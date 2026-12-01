@@ -3,8 +3,10 @@ ARG RUNTIME_IMAGE
 ARG WEB_BUILD_IMAGE
 FROM ${WEB_BUILD_IMAGE} AS web
 WORKDIR /build
-COPY apps/studio/web/package.json apps/studio/web/package-lock.json apps/studio/web/tsconfig.json ./apps/studio/web/
-RUN cd apps/studio/web && npm ci
+COPY apps/studio/web/package.json apps/studio/web/package-lock.json ./apps/studio/web/
+RUN --mount=type=cache,id=sandbox-preview-npm,target=/root/.npm \
+    cd apps/studio/web && npm ci --no-audit --no-fund
+COPY apps/studio/web/tsconfig.json ./apps/studio/web/
 COPY apps/studio/web/src ./apps/studio/web/src
 COPY packages/sandbox-preview/web ./packages/sandbox-preview/web
 RUN node packages/sandbox-preview/web/build.mjs

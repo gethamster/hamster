@@ -299,7 +299,7 @@ impl GithubStorage {
         }
         let mut command = Command::new("gh");
         command.env("GH_HOST", "github.com");
-        command.args(["api", "repos/gethamster/oss-system/releases?per_page=100"]);
+        command.args(["api", "repos/gethamster/hamster/releases?per_page=100"]);
         let mut metadata = Vec::new();
         run(
             &mut command,

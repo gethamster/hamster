@@ -5,7 +5,7 @@ Hamster maintains Hamster OSS and handles security reports for it.
 ## Reporting a vulnerability
 
 Report vulnerabilities through
-[GitHub's private reporting form](https://github.com/gethamster/oss-system/security/advisories/new)
+[GitHub's private reporting form](https://github.com/gethamster/hamster/security/advisories/new)
 (**Report a vulnerability** on the repository's Security tab), or by email to
 **max@tryhamster.com**. Only you and the
 Hamster maintainers can see the report. Do not disclose vulnerabilities in

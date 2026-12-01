@@ -2,7 +2,8 @@
 FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS web
 WORKDIR /src/web
 COPY apps/studio/web/package.json apps/studio/web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=cache,id=studio-web-npm,target=/root/.npm \
+    npm ci --no-audit --no-fund
 COPY apps/studio/web ./
 # The web app imports the eval contracts and each eval's results from outside its own
 # directory. Copy every one, so a new eval family does not break this build.

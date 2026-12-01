@@ -25,10 +25,18 @@ use uuid::Uuid;
 /// `conversation` is the one `conversations::load`ed for `read` as `context`'s actor.
 #[rustfmt::skip]
 pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext,conversation:&conversations::Conversation)->AppResult<()> {
+    if conversation.org!=context.organization_id {return Err(AppError::Forbidden);}
+    let Some(_)=conversation.session.as_deref() else{return Ok(())};
+    let history=conversations::history_of(state,context.actor_id,conversation).await?;
+    capture_native_inputs_from_history(state,context,conversation,&history,true).await
+}
+
+/// Captures native inputs from an already-read `history` snapshot without contacting the harness.
+#[rustfmt::skip]
+async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionContext,conversation:&conversations::Conversation,history:&Value,flush_held:bool)->AppResult<()> {
     let id=conversation.id;
     if conversation.org!=context.organization_id {return Err(AppError::Forbidden);}
     let Some(session)=conversation.session.as_deref() else{return Ok(())};
-    let history=conversations::history_of(state,context.actor_id,conversation).await?;
     let events=history["events"].as_array().ok_or(AppError::Unavailable("Native input history is unavailable.".into()))?;
     let (pending,resolved)=reduce_inputs(events)?;
     for (request_id,request) in pending {
@@ -65,8 +73,8 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext,con
     for request_id in resolved {
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
     }
-    // A read is when answers held behind a lapsed teammate route can go.
-    if let Err(error)=routed::flush_held(state,conversation).await {
+    // A live read is when answers held behind a lapsed teammate route can go.
+    if flush_held && let Err(error)=routed::flush_held(state,conversation).await {
         tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
     }
     Ok(())
@@ -1135,6 +1143,31 @@ pub(crate) async fn channel_requests(
     capture_native_inputs(state, &context, &conversation).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
+/// Like [`channel_requests`], but reads from an already-fetched stored `history` snapshot without
+/// contacting the harness or touching workspace activity. Used by background event sweeps.
+pub(crate) async fn channel_requests_from_history(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    history: &Value,
+) -> AppResult<Vec<Value>> {
+    let conversation = conversations::authorized(state, actor, id, "read").await?;
+    let Some(session) = conversation.session.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let mut context = browser_context(
+        state,
+        actor,
+        conversation.org,
+        conversation.thread.or(Some(id)),
+    )
+    .await?;
+    context.conversation_id = Some(id);
+    capture_native_inputs_from_history(state, &context, &conversation, history, false).await?;
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
+        .bind(id).bind(session).fetch_all(&state.pool).await?)
 }
 
 #[cfg(test)]

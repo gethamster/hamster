@@ -10,8 +10,8 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   replacing earlier kit hooks and leaving the person's own hooks alone.
 - `install --client cursor` copies the skill to `~/.cursor/skills/hamster-oss` and merges the
   kit's hooks (session start, pre-edit gate, stop) into `~/.cursor/hooks.json`.
-- `install --client antigravity` copies the skill to `~/.gemini/antigravity/skills/hamster-oss`
-  and adds the kit's hook entry to `~/.gemini/config/hooks.json`.
+- `install --client antigravity` copies the skill to `~/.gemini/config/skills/hamster-oss`
+  and adds the kit's four hooks to `~/.gemini/config/hooks.json`.
 - Every client also points Git at the kit's credential helper for the instance's Git address only
   (`credential.<origin>/git.helper`), so the first fetch, clone or push signs Git in once in
   the browser (git_credential.py).
@@ -157,7 +157,7 @@ def _file_client(client, home):
     if client == "cursor":
         return (home / ".cursor" / "skills" / PLUGIN, home / ".cursor" / "hooks.json",
                 "cursor/hooks.json")
-    return (home / ".gemini" / "antigravity" / "skills" / PLUGIN,
+    return (home / ".gemini" / "config" / "skills" / PLUGIN,
             home / ".gemini" / "config" / "hooks.json", "antigravity/hooks.json")
 
 
@@ -378,7 +378,7 @@ def git_check(origin, home, ls_remote=git_credential.ls_remote, check=git_creden
         report["lsRemote"] = {"url": clone_urls[0], **listed}
         if not git_credential.status(origin)["token"]:
             report.update(token=False, state="revoked",
-                          next="Studio no longer accepts this machine's Git token (revoked). "
+                          next="Your Hamster instance no longer accepts this machine's Git token (revoked). "
                                "The next git fetch, clone or push opens the browser to approve again.")
             return report
         if listed["ok"]:

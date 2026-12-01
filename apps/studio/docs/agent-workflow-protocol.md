@@ -29,20 +29,21 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-Use `create feedback/supabuild?kind=broken|confusing|missing|idea` with the person's words in
-`body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
+Use `create feedback/hamster?kind=broken|confusing|missing|idea` with no `tool` and the person's
+words in `body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
 they ask to tell Hamster, the Supabuild team or support. The person does not have to ask for a
 report: "help, it won't let me sign in" is one. The assistant never asks for a password, code or
 token, and tells the person what the receipt says. A report gets no reply. A charge or a security
 problem needs an answer, so it is not a report: the person contacts the people who run this
-Supabuild installation directly. Use
-`create feedback/tools?kind=broken|confusing|missing|idea` once per problem
-only for the assistant's own trouble with these tools: a tool errors, returns something wrong or
-confusing, lacks what the task needs, or has a misleading description. That call optionally names
-the operation with `tool`. The older `submit_feedback` call still takes `expected`, `error` and
+Supabuild installation directly. Use the same path with
+`&tool=<tool and path>`, or `&about=tool` when no call is to blame, once per problem only for the
+assistant's own trouble with these tools: a tool errors, returns something wrong or confusing,
+lacks what the task needs, or has a misleading description. `about=product` makes the person's
+report explicit; a `tool` with `about=product` is refused. A `create` on the earlier
+`feedback/tools` or `feedback/supabuild` path records nothing and is told the call to make
+instead. The older `submit_feedback` call still takes `expected`, `error` and
 `image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
-that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
-image, so its body names the part of Supabuild in the person's words, for example "search misses
+that image in knowledge object storage. A product report has no `tool` and no image, so its body names the part of Supabuild in the person's words, for example "search misses
 documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
 recorded: at most 2,500 characters and at most 5,000 bytes as a JSON string (the quotes and each
 escape count), with no control characters other than line feeds (LF) and tabs; a CR, so also a
@@ -142,15 +143,16 @@ carries its ID, time, build revision, normalized operation, kind and the text as
 written, without the local connection or attachment details. Project feedback stays on
 the installation. An installation without managed platform bindings sends nothing.
 
-The call is `feedback/supabuild` because that is the name an assistant recognises; stored and
-wire data say `product`, so the value does not depend on the product's name. Product reports
+The call is `feedback/hamster`, the name the app shows people; stored and wire data say
+`product`, so the value does not depend on the product's name. Product reports
 keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
 operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
 that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
 names is the relay's name. Since 21 November it also carries product reports and reports from
 people on the account site, told apart by `about` and by `installationId` versus
-`origin`/`userId`. `create feedback/supabuild` sends `about: product` on the relay, the same value
-the account site's `send_feedback` sends when it has no `tool`.
+`origin`/`userId`. A product report from `create feedback/hamster` sends `about: product` on the
+relay, the same value the account site's `send_feedback` sends when it has no `tool`; a tool
+report sends no `about`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a

@@ -63,7 +63,7 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
   (`Card::request` in `mcp_apps.rs`). They stay tools because MCP Apps and the OpenAI
   Apps SDK bind a card to a whole tool, with no per-result opt-out: on `read`, every read
   would open a card. Keep their listed definitions small (no output schema).
-  `submit_feedback` (now `create feedback/tools`) and `delete` (now `update` to an end
+  `submit_feedback` (now `create feedback/hamster` with `about=tool`) and `delete` (now `update` to an end
   state) are unlisted and kept only so old clients get served or redirected. Removing or
   adding any tool changes the public contract: agree it with the person who asked first.
 - `mcp_apps::tests::mcp_apps_surface_is_gated` and

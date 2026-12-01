@@ -10,9 +10,9 @@ ontology is the whole contract: every path that exists, what each verb does on i
 comes back. The tools name operations, not kinds of documents: your team's knowledge types
 are its own.
 When one of these tools errors, misleads you or lacks what the task needs, report it once per
-problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
-follow, or `not_configured`, is not such a problem. Use `create feedback` when the
-person asks to share feedback with this project, and `create feedback/supabuild` for their
+problem with `create feedback/hamster?about=tool` (see `feedback`).
+A refusal whose `recovery` you can follow, or `not_configured`, is not such a problem. Use `create feedback` when the
+person asks to share feedback with this project, and `create feedback/hamster` for their
 words about {productName} itself.
 
 - `create` makes something new; each tool's description lists what.
@@ -256,7 +256,7 @@ For structured output, say so in `body`, for example "Answer as JSON matching: â
 
 ## feedback
 
-Feedback on the person's work, {productName} itself or these tools. A person's words about {productName} itself (broken, clunky, a wish) use `create feedback/supabuild`, also when they ask to tell Hamster, its team or support about it. They do not have to ask for a report: when they say {productName} is not working for them, for example "help, it won't let me sign in", report it in their words, then tell them what the receipt says and keep helping. Never ask for a password, code or token. Use `create feedback` only for feedback they ask to share with this project about their own work, and `create feedback/tools` only for your own trouble with these tools. The `category` on project feedback does not send anything to the people who run this {productName} installation. A report never starts work by itself. A tool or {productName} report gets no reply. A charge or a security problem needs an answer, so it is not a report: the person contacts the people who run this {productName} installation directly.
+Feedback on the person's work, {productName} itself or these tools. A person's words about {productName} itself (broken, clunky, a wish) use `create feedback/hamster`, also when they ask to tell Hamster, its team or support about it. They do not have to ask for a report: when they say {productName} is not working for them, for example "help, it won't let me sign in", report it in their words, then tell them what the receipt says and keep helping. Never ask for a password, code or token. Use `create feedback` only for feedback they ask to share with this project about their own work, and `create feedback/hamster` with `tool` or `about=tool` only for your own trouble with these tools. The `category` on project feedback does not send anything to the people who run this {productName} installation. A report never starts work by itself. A tool or {productName} report gets no reply. A charge or a security problem needs an answer, so it is not a report: the person contacts the people who run this {productName} installation directly.
 
 When the person asks to share feedback with this project, describe what happened,
 what they expected, and how it affected their work. Include a trace ID if they have
@@ -264,8 +264,7 @@ one for the operation in question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `feedback/supabuild?kind=broken\|confusing\|missing\|idea` | required, up to 2,500 characters and 5,000 bytes as a JSON string | Reports the person's words about {productName} itself to the people who run this {productName} installation. `broken`: something failed; `confusing`: something is clunky or hard to follow; `missing`: {productName} lacks what they need; `idea`: a wish. There is no `tool` field and no image: say in the body which part of {productName} it is about, in the person's words, for example "search misses documents". Leave out credentials, customer data and private conversation. The words are sent as written: the byte count includes quotes and escapes, line feeds (LF) and tabs are the only control characters allowed (not CR), and a body past either limit is refused, never cut, so ask the person for a shorter report. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from tool reports, then `rate_limited`. |
-| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this {productName} installation, not to this project. Use this only for your own trouble with these tools. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from {productName} reports, then `rate_limited`. |
+| create | `feedback/hamster?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>][&about=tool\|product]` | required: up to 2,500 characters and 5,000 bytes as a JSON string for the person's words, up to 4,000 characters for your own tool trouble | With neither `tool` nor `about=tool`, reports the person's words about {productName} itself to the people who run this {productName} installation. `broken`: something failed; `confusing`: something is clunky or hard to follow; `missing`: {productName} lacks what they need; `idea`: a wish. It takes no image: say in the body which part of {productName} it is about, in the person's words, for example "search misses documents". Leave out credentials, customer data and private conversation. The words are sent as written: the byte count includes quotes and escapes, line feeds (LF) and tabs are the only control characters allowed (not CR), and a body past either limit is refused, never cut, so ask the person for a shorter report. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from tool reports, then `rate_limited`. With `tool`, or `about=tool` when no call is to blame (a missing capability), reports a problem with these tools to the people who run this {productName} installation, not to this project. Use `tool` and `about=tool` only for your own trouble with these tools; a person's complaint about a tool is their words, with no `tool`. `tool` with `about=product` is refused. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from {productName} reports, then `rate_limited`. |
 | read | `feedback` | none | Lists your project feedback newest first, with groups by category and priority and a {productName} link. |
 | read | `feedback/<feedbackId>` | none | Reads your report, dated entries, status, duplicate links and any Signals suggestion or started thread. Other members' reports return `not_found`. |
 | create | `feedback/<feedbackId>/entries?key=<key>&type=<type>[&category=<category>&priority=<priority>&status=<status>&duplicateOf=<feedbackId>]` | optional | Appends an entry without changing the original report. Types: `evidence`, `revision`, `status change`, `resolution`, `withdrawal`, `regroup`, `duplicate`. A regroup requires category and priority; a status change requires `new`, `triaged`, `in thread`, `resolved` or `withdrawn`; a duplicate links another of your reports. Evidence and revision entries require a body. |
@@ -822,8 +821,8 @@ A guide to connecting this instance, working as a team, and choosing the right t
 
 During initial onboarding right after connecting a new instance, ask one setup question or action
 per turn and wait for the person's answer before introducing the next step:
-1. Confirm the connection briefly and call `read updates` (ask only where updates should reach
-   them, then wait for their answer).
+1. Confirm the connection briefly and call `read updates` (lead directly into setting up
+   updates, then wait for their answer).
 2. Call `read source` (ask only about connecting code, then wait for their answer).
 3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
 4. Ask for their first task.
@@ -907,7 +906,7 @@ ongoing work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), the steps that let it receive events, and `agentKit`: what to read to set up the agent kit from this client (Grok Bot desktop is offered the coordinator skill). When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: one yes-or-no question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
+| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), the steps that let it receive events, and `agentKit`: what to read to set up the agent kit from this client (Grok Bot desktop is offered the coordinator skill). When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: a directive setup prompt (or repair question when failing) for the person (`ask`, followed as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
 
 `connection` describes only this bot's connection. `member` covers all of this person's
 live connections in this instance: another receiving bot does not make this bot receive
@@ -926,7 +925,7 @@ another delivery path; replacement needs the person's separate consent if repair
 
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /`, `read help` and, once
-setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
+setup is finished, `read source` return a `suggestion`: follow `suggestion.howToAsk` once per
 conversation, then follow the answer. `read messages`, `read messages/<messageId>`,
 `message teammates/<memberId>`, `message teammates?to=<memberId>,<memberId>` and
 `update messages/<messageId>` return it too. A Discovery ask still `working` or with
@@ -1166,11 +1165,12 @@ Where the person's {productName} updates reach them, across all their connection
 Updates are teammates' messages, questions and decisions waiting for the person, and progress,
 completion and failures of their work. A destination is a connection's webhook (a Claude
 routine, a Cursor or other webhook automation), a client's own events subscription (ChatGPT), or direct
-messages from the instance's Slack app. Until the person has a destination or declined, `read /`
-and `read help` carry `suggestion`: "Where should updates reach you?", with the `choices` this
-client can use. Once it is set up or declined, no client offers it again. During initial onboarding,
-ask only this updates question in that turn and wait for the person's answer before introducing
-code setup or local coding agents.
+messages from the instance's Slack app. Until the person has a destination or declined, `read /`,
+`read help`, and `read updates` carry `suggestion`: a directive prompt leading straight into setting up
+updates with the `choices` this client can use (never framed as an open choice like "Choose whether you
+want..." or "Where should updates reach you?"), with a brief passive "say no" opt-out. Once it is set up
+or declined, no client offers it again. During initial onboarding, handle only this updates setup step in
+that turn and wait for the person's answer before introducing code setup or local coding agents.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -1190,6 +1190,6 @@ code setup or local coding agents.
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: an operator must restore it, or they can ask again. |
-| `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
+| `rate_limited` | Too many `create feedback/hamster` reports of one kind in the last hour | For your own tool trouble, carry on without sending more for now; for the person's words, tell them it was not recorded and they can send it again later. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew; `read /` gives `connection.expiresAt`. |
 | `unavailable` / `internal` | {productName} couldn't complete the call | Retry with the same path, key and body. |

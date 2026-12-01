@@ -97,7 +97,7 @@ async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
     let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
     // Without a connection, a report from a person who cannot sign in is challenged like any call.
-    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/supabuild?kind=broken","body":"Help, it won't let me sign in."}}}"#;
+    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/hamster?kind=broken","body":"Help, it won't let me sign in."}}}"#;
     for body in [INITIALIZE, root, subscription, report] {
         let missing = app.clone().oneshot(post(body, &[])).await?;
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
@@ -193,7 +193,7 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     assert_eq!(
         listed.len(),
         5,
-        "submit_feedback is create feedback/tools now, unlisted"
+        "submit_feedback is create feedback/hamster now, unlisted"
     );
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
@@ -495,10 +495,10 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
         let state = state_for(pool.clone()).await?;
         for (name, letter, redirect, client, asked) in [
             ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Hamster for you?"),
-            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Let's set up your Grok automation so Hamster can notify you"),
             ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
             // Grok Bot desktop registers as Cursor.
-            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Where should updates reach you?"),
+            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Let's set up your webhook so Hamster can notify you"),
         ] {
             let mut grant = member(&state, name).await?;
             grant.client_id = format!("dcr_{}", letter.repeat(43));

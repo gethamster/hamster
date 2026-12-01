@@ -3,18 +3,20 @@
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS package
 RUN apt-get update && apt-get install -y --no-install-recommends python3 libssl-dev pkg-config clang cmake \
     && rm -rf /var/lib/apt/lists/*
-COPY system.bundle sdk.bundle /inputs/
+# Mirror the rarely changing Adam SDK bundle first so System commits reuse this layer.
+COPY sdk.bundle /inputs/sdk.bundle
+RUN git clone --mirror /inputs/sdk.bundle /sdk.git \
+    && git config --global url.file:///sdk.git.insteadOf https://github.com/gethamster/adam.git
+COPY system.bundle /inputs/system.bundle
 ARG SYSTEM_SOURCE_COMMIT
+WORKDIR /source
+RUN git clone /inputs/system.bundle . && test "$(git rev-parse HEAD)" = "$SYSTEM_SOURCE_COMMIT" \
+    && test -z "$(git status --porcelain)"
 ARG EXECUTION_PROFILE
 ARG TARGETARCH
 ARG SANDBOX_BACKEND=docker
 ARG MODEL_PROVIDER=chatgpt
 ARG MODEL_ID=gpt-6.1-sol
-WORKDIR /source
-RUN git clone /inputs/system.bundle . && test "$(git rev-parse HEAD)" = "$SYSTEM_SOURCE_COMMIT" \
-    && test -z "$(git status --porcelain)" \
-    && git clone --mirror /inputs/sdk.bundle /sdk.git \
-    && git config --global url.file:///sdk.git.insteadOf https://github.com/gethamster/adam.git
 RUN --mount=type=cache,id=system-native-linux-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=system-native-linux-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=system-native-linux-target-${TARGETARCH},target=/target,sharing=locked \
