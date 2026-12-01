@@ -1,88 +1,181 @@
-# System
+# Hamster OSS
 
-System brings a team's workspace, agents, delivery, releases, and operational findings into one installation. [Studio](apps/studio/README.md) is the browser application and owning API for shared threads, documents, identity, permissions, and review decisions. The [System agent](apps/agent/README.md) runs discovery and thread delivery in OpenShell sandboxes using the pinned Adam SDK. Releases owns artifact promotion and Signals owns findings. Hamster OSS turns OpenShell's upstream telemetry off.
+[![Licence: Apache-2.0 with Commons Clause](https://img.shields.io/badge/licence-Apache--2.0%20%2B%20Commons%20Clause-blue)](LICENSE)
+[![Platforms: macOS arm64 · Linux x86_64 · Linux arm64](https://img.shields.io/badge/platforms-macOS%20arm64%20%C2%B7%20Linux%20x86__64%20%C2%B7%20Linux%20arm64-lightgrey)](#quickstart)
 
-This repository owns those applications, the `system` CLI, integration contracts, distribution assembly, and installation tooling. Older delivery integrations remain in their explicitly scoped modules for historical reads and exact recorded-request reconciliation. New work uses native team delegation; fresh legacy Build requests are rejected.
+**Hamster OSS is a self-hosted workspace where your team and its coding agents
+plan, build and ship together.**
 
-## Source ownership
+You describe the work in plain words. Chief, the team's agent, researches it with
+your team's knowledge and opens a thread for it. Each thread gets its own
+delivery sandbox, where a coding agent changes the code, runs the checks and
+gives you a preview. You review the change and decide whether it merges. Everything
+runs on your own machine or server, with the models you choose.
 
-| Location | Responsibility |
+<!-- TODO(Max): add a screenshot of a thread in Studio here (Chief on the left, delivery progress and preview on the right). -->
+
+## What you get
+
+- **Chief, the team's agent.** It answers from your team's knowledge, does
+  research, and starts work when you ask for it.
+- **Threads.** Each piece of work has one thread with its brief, discussion,
+  decisions and changes, shared by the people and agents on it.
+- **Delivery sandboxes.** Each thread's coding agent works in its own
+  policy-enforced sandbox. It commits to a branch, runs checks and gives you a
+  preview to inspect before you accept the change.
+- **Team knowledge and vocabulary.** Decisions, lessons and your team's own
+  terms are kept, and later conversations and deliveries use them.
+- **Your models.** Connect Claude, Codex or Cursor subscriptions, or API keys.
+  Credentials stay outside the sandboxes.
+- **Your tools.** Use Hamster OSS from Claude Code, Codex, Cursor or any other
+  MCP client, as well as from the Studio web app and Slack.
+
+## Quickstart
+
+You need macOS on Apple Silicon, or Linux on x86_64 or arm64, with Docker running
+and about 1 GB of free disk space.
+
+```sh
+curl -fsSL https://dl.tryhamster.dev/install.sh | sh
+```
+
+The script downloads the signed `system` command-line tool and checks its
+signature, checks that Docker is running, then installs and starts Hamster OSS and
+opens Studio in your browser. Then:
+
+1. Create the first account. It becomes the administrator of your installation.
+2. Connect a model in **Settings → Providers**: a Claude, Codex or Cursor
+   subscription, or an API key.
+3. Connect a repository, and ask Chief for a change.
+
+Useful options: `--track <name>` selects a release track, `--prefix <dir>`
+changes where the tool is installed (default `~/.local`),
+`SYSTEM_SKIP_INSTALL=1` installs only the tool, and `SYSTEM_NO_OPEN=1` keeps the
+browser closed. Run `system status`, `system stop` and `system start` to manage the
+installation afterwards.
+
+## How it works
+
+```mermaid
+flowchart LR
+    people["People<br/>browser, Slack"] --> studio
+    clients["Coding agents<br/>Claude Code, Codex, Cursor (MCP)"] --> studio
+    studio["Studio<br/>web app and API, PostgreSQL"] --> chief["Chief<br/>team workspace sandbox"]
+    studio --> delivery["Delivery sandbox<br/>one per thread"]
+    chief --> access
+    delivery --> access
+    access["Sandbox access<br/>authorizes every sandbox operation"] --> openshell["OpenShell<br/>sandbox runtime"]
+    chief -. model calls .-> broker["Model broker<br/>holds model credentials"]
+    delivery -. model calls .-> broker
+    studio --> preview["Sandbox preview<br/>authorized app previews"]
+    studio --> releases["Releases<br/>promotes verified artifacts"]
+    studio --> signals["Signals<br/>telemetry and incidents"]
+```
+
+- **Studio** is the web app and the API that owns accounts, permissions, threads,
+  knowledge and review decisions. It stores them in PostgreSQL.
+- **Chief** and each **delivery sandbox** are agent applications built on
+  [Adam][adam]. They run in sandboxes and reach your data only through Studio's
+  API, with the permissions of the person they work for.
+- **Sandbox access** stands between the agents and [OpenShell][openshell], the
+  sandbox runtime. It asks Studio to authorize every sandbox operation. Hamster
+  OSS installs turn off OpenShell's upstream usage telemetry.
+- **The model broker** holds model credentials, so sandboxes never see them.
+  **Sandbox preview** serves a thread's running app only to people allowed to see it.
+- **Releases** promotes verified artifacts, and **Signals** turns telemetry into
+  findings and incidents.
+
+## Repository layout
+
+| Directory | What it holds |
 | --- | --- |
-| `apps/studio/web`, `apps/studio/server` | Browser application, identity, PostgreSQL product state, permissions, and reviews |
-| `apps/agent` | Discovery and delivery definitions, product tools, and the shared native runtime |
-| `apps/cli`, `packages/system` | Installation, artifact selection, update orchestration, and the CLI |
-| `packages/sandbox-access` | Scoped OpenShell authorization, provisioning, and transport |
-| `packages/sandbox-preview` | Authorized application preview transport |
-| `packages/model-broker` | Trusted inference transport and credential handling |
-| `discovery`, `delivery`, `releases`, `signals`, `sandboxes`, `foundations` | Component deployment resources |
-| `distribution`, `contracts` | Distribution assembly and versioned integration contracts |
+| `apps/studio` | Studio: the React web app (`web`) and the Rust API server (`server`) |
+| `apps/agent` | Chief and the delivery agent, built on Adam |
+| `apps/studio/agent-kit` | The kit that connects Claude Code, Codex, Cursor and Antigravity to an instance |
+| `apps/cli`, `packages/system` | The `system` command-line tool: install, update, local development |
+| `packages/sandbox-access` | Authorizes and carries sandbox operations to OpenShell |
+| `packages/model-broker` | Makes model calls with credentials the sandboxes never see |
+| `packages/sandbox-preview` | Serves authorized previews of a thread's app |
+| `discovery`, `delivery`, `releases`, `signals`, `sandboxes`, `foundations` | Deployment resources for each component |
+| `distribution`, `contracts` | How components are assembled, and the interfaces between them |
+| `docs` | Design notes, decision records and operating guides |
 
-Services retain separate authority, credentials, and state. A thread connects the work cycle: clarify requirements, make committed source changes, validate them, inspect a preview, accept an exact artifact, and verify deployment. Sharing an executable does not combine service permissions or tenant data.
+## Related repositories
 
-## Development and installation
+Hamster OSS is built from four repositories:
 
-Run the affected component's existing checks. `./scripts/check.sh` exposes the aggregate repository checks; Studio and the native agent also have checks under their application directories. The root Cargo workspace contains `packages/system` and shared identity code, while application manifests keep their own dependency locks.
+| Repository | What it is |
+| --- | --- |
+| [Hamster OSS][repo] (this one) | Studio, Chief, threads and the installer |
+| [Adam][adam] | The Rust agent framework Chief and delivery sandboxes are built on |
+| [OpenShell (Hamster fork)][openshell] | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
+| [OpenShell microVM driver][microvm] | Runs a sandbox as its own microVM, so agents can use Docker inside it |
 
-Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To cap the compile cache and speed up rebuilds of one checkout, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md); it does not share dependencies between checkouts.
+## Use it from your coding agent
 
-For application development, follow [Studio's local guide](apps/studio/docs/local.md)
-and the [native agent guide](apps/agent/README.md). Foundry push setup is in
-[local development](apps/cli/README.md#local-development). Current deployments use an
-operator-selected host or tenant catalog with its matching artifacts and private
-configuration. See [deployment profiles](docs/deployment-profiles.md) and
-[local operations](docs/local.md).
-
-### Agent sessions on your machine
-
-Claude Code and Codex sessions in this checkout work with your team's Hamster instance
-as they go: they check for overlapping work and join the idea's thread before coding,
-follow the team's decisions and terms, save lessons, and raise the pushed branch as a
-change on the thread. Connect once (about two minutes):
+Connect Claude Code, Codex or another MCP client to your instance. Your agent can
+then find the team's threads and decisions, join a thread, share progress and
+raise a change. Replace the address with your own instance's:
 
 ```sh
-# Claude Code: then run /mcp in Claude Code, pick the server, choose Authenticate
-claude mcp add --transport http --scope user foundry https://foundry.tryhamster.dev/mcp
+# Claude Code: then run /mcp, pick the server and choose Authenticate
+claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
 # Codex: the login opens the browser sign-in
-codex mcp add foundry --url https://foundry.tryhamster.dev/mcp && codex mcp login foundry
+codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
 ```
 
-Replace `foundry` with your instance name. Claude Code runs this repository's session
-hooks as is. Codex reads the same steps from `AGENTS.md`; its project hooks are in
-`.codex/hooks.json`, but Codex 0.163 did not load them in testing, so check `/hooks`
-in Codex. The sign-in lasts 30 days; the session tells you when to
-reconnect. Without a connection the hooks only suggest setup and never block; set
-`HAMSTER_OSS_LOCAL_DEV=off` to silence them (the older `SUPABUILD_LOCAL_DEV` still
-works). Details are in the [hamster-oss skill](.agents/skills/hamster-oss/SKILL.md),
-which is the agent kit's skill in [`apps/studio/agent-kit`](apps/studio/agent-kit/README.md),
-and its [setup guide](apps/studio/agent-kit/skills/hamster-oss/references/setup.md).
+## Development
 
-The portable `system install` path uses complete catalogs; its `native` default
-describes process packaging. Releases after v0.1.37 no longer ship the older
-Discovery/Run composition (Runs, Horde and its bridge, the Adam Discovery host
-and the Codex CLI), and updating an installation retires those services. Use
-the [retained installer guide](docs/install.md) when operating or migrating an
-existing installation with its exact catalog.
-
-Installation identities, cloud projects, artifact buckets, domains, credentials,
-and live state belong in operator-owned configuration outside the checkout.
-The `standalone` profile describes a deployment scope, not a fixed instance name.
-
-The assembly manifest in `distribution/assembly.v1.json` combines deployment resources. Export the embedded bundle with:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks to
+run and how to send a change. In short: install Rust (stable), Node 24,
+Python 3 and Docker, then build and test the component you are changing, for
+example the Studio web app:
 
 ```sh
-cargo run --locked --bin system -- resources export /tmp/system-resources
+npm --prefix apps/studio/web ci
+npm --prefix apps/studio/web test
+npm --prefix apps/studio/web run build
 ```
 
-Edit the owning module or distribution inputs instead of exported resources. Deployments consume verified artifacts pinned by digest. Runtime health alone does not prove tenant sign-in, authorization, or a completed delivery; record evidence for the selected release and actual user journey.
+> [!NOTE]
+> The complete local stack (`cargo dev`) still needs a Google Cloud project for
+> models and an identity image we do not publish yet. Building and testing each
+> component does not. CONTRIBUTING.md says exactly what works today.
 
-Google Cloud access uses only CLI tools with an explicit project and exact Kubernetes context. If authentication expires, the operator runs `gcloud auth login` in their own terminal. Keep private configuration, databases, credentials, and transcripts outside Git.
+## Community and support
 
-## License
+- **Questions and ideas:** [GitHub Discussions][discussions].
+- **Bugs and feature requests:** [GitHub Issues][issues]. Please use the templates.
+- **Security problems:** report them privately, as [SECURITY.md](SECURITY.md)
+  explains. Do not open a public issue.
+- Everyone taking part follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Hamster-authored work and modifications are source-available under the
+## Licence
+
+Hamster-authored work in this repository is **source-available** under the
 [Apache License 2.0 with the Commons Clause License Condition v1.0](LICENSE).
-The Commons Clause restricts selling the software as defined in the license;
-this combination is not an OSI-approved open-source license.
+The Commons Clause restricts selling the software, as the licence defines it.
+This combination is not an OSI-approved open-source licence.
 
-Third-party and upstream materials retain their own licenses and copyright
-notices. Licenses already granted for earlier versions remain in effect.
+Third-party and upstream material keeps its own licence and copyright notice; see
+[NOTICE](NOTICE). Licences already granted for earlier versions remain in effect.
+
+### What this means for you
+
+- **Can I use it at work?** Yes. You can read, run, change and self-host it, for
+  yourself or for your company, including in production.
+- **Can I change it and share my changes?** Yes, under the same licence. You can
+  also contribute changes back to this repository.
+- **What can't I do?** Sell it. That includes selling hosting, support or
+  consulting whose value comes entirely or mainly from this software, without a
+  commercial licence from Hamster.
+- **I want to offer it commercially.** Contact us at max@tryhamster.com about
+  a commercial licence.
+
+<!-- Repository addresses. When a repository is renamed, change it here. -->
+[repo]: https://github.com/gethamster/oss-system
+[adam]: https://github.com/gethamster/adam
+[openshell]: https://github.com/gethamster/oss-openshell
+[microvm]: https://github.com/gethamster/oss-openshell-kata
+[discussions]: https://github.com/gethamster/oss-system/discussions
+[issues]: https://github.com/gethamster/oss-system/issues
