@@ -1,8 +1,8 @@
 # Media: screenshots and recordings on the thread and the change
 
 A local session shows its working copy to the team as media: images (PNG, JPEG, WebP,
-GIF, up to 10 MiB) and short videos (MP4 or WebM, up to 50 MiB), each with a one-line
-caption. They go on the joined thread as progress, and the chosen ones go on the change
+GIF, up to 10 MiB), short videos (MP4 or WebM, up to 50 MiB), and charts, tables or
+prototypes sent as one `.html` file (up to 2 MiB), each with a one-line caption. They go on the joined thread as progress, and the chosen ones go on the change
 as evidence for its review. Read `ontology/media` once before the first media call in a
 conversation; it is the contract, and it wins where this page differs.
 
@@ -64,8 +64,41 @@ or say in one line that the screenshot was not shared, and carry on. A link that
 needs the same create call again (same key): it returns the same item with a fresh link.
 
 A client that cannot run `curl` (a chat-only host) leaves out `type`, `size` and
-`sha256` and puts one image of at most 1 MiB in the body, after the caption on its own
-line, as `data:image/png;base64,<data>`.
+`sha256` and puts one image, or one chart, table or prototype as `.html`, of at most 1 MiB in the body, after the caption
+on its own line, as `data:image/png;base64,<data>` or `data:text/html;base64,<data>`.
+
+## Charts, tables and prototypes as live views
+
+**Send a chart, a table or before/after numbers as the thing itself, not a screenshot of it.**
+It is sharper, its text can be selected, it follows the reader's light or dark theme, and it is
+quicker to make than a rendered image. **Keep screenshots for real UI**: a page, a dialog, a
+Slack message as people see it.
+
+**Words.** In captions, comments, change descriptions and anything else people read, say what
+it shows ("a chart of callback timings", "a before/after table", "a prototype of the picker"),
+never "HTML page" or its media kind. Where a label must be generic, use the caption, or "Open"
+or "Open in full". The media kind `html` and the `.html` file are for calls only.
+
+Write it as one `.html` file:
+
+- Start with `<!doctype html>`, UTF-8, at most 2 MiB.
+- Put the data in the file. It runs isolated: it can load scripts, styles and fonts
+  only from cdnjs.cloudflare.com, cdn.jsdelivr.net and unpkg.com, and fetch nothing else.
+  Inline SVG and CSS draw most charts; for a chart library, load it from one of those three
+  with a pinned version.
+- Follow the theme: define colours as CSS variables on `:root`, then again for dark under
+  `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { … } }` and under
+  `:root[data-theme="dark"] { … }`. The instance sets `data-theme` to the reader's theme.
+- Size it to its content (no `100vh`), and keep it readable at phone width.
+- Forms, popups and links to other sites do not work in it.
+
+Send it with its picture, for Slack, Teams and cards that cannot run it:
+
+1. `python3 <this skill's folder>/scripts/media.py picture <chart.html> <chart.png>` takes a
+   1,000 px wide screenshot with a local Chrome. Without one, screenshot it yourself.
+2. Upload the picture as an image (as above), on no target or on the thread.
+3. Describe and create the chart with `&poster=<the picture's mediaId>`, then upload it.
+   Studio runs the chart itself on the thread; chat apps show the picture and a link.
 
 ## Take the screenshots yourself
 
@@ -98,10 +131,10 @@ HTML mockup** that faithfully represents the surface (for example, side-by-side 
 after, or separate before/after views) and capture it to a **PNG** via headless Chrome or
 Playwright.
 
-- **Upload the PNG, not the HTML:** Hamster media accepts PNG, JPEG, WebP, and GIF, not raw
-  `.html` files. Capture the rendered mockup to PNG and upload it through `create media` as
-  usual. Keep temporary `.html` files out of git (for example in a temp directory or under
-  `.hamster-oss/`).
+- **Upload the mockup itself with its picture, or a PNG of it:** where the instance takes
+  `.html` media (above), the mockup can go up as it is, with its picture; otherwise capture it
+  to PNG and upload that. Keep temporary `.html` files out of git (for example in a temp
+  directory or under `.hamster-oss/`).
 - **Great for visual illustration:** use this to show before/after layout, copy, or
   message-format changes (like Slack thread replies, parent cards, MCP client cards, or
   static UI copy) without booting the full stack.

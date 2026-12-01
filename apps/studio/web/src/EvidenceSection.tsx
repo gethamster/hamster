@@ -6,6 +6,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PillPicker } from './components/PillPicker';
 import { ImageLightbox } from './components/ImageLightbox';
+import { HtmlFrame } from './components/HtmlFrame';
 import { toast } from './components/ui/sonner';
 import { EVIDENCE_TYPES, captionFromFile, evidenceRows, mediaLinks, takenAt, type Evidence } from './evidence.mjs';
 import { SectionTitle } from './release-parts';
@@ -88,7 +89,9 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
         const links = linksFor(media);
         const taken = takenAt(attachment, headSha);
         return <figure key={attachment.id} className="m-0 flex min-w-0 flex-col gap-1.5">
-          {media.kind === 'video'
+          {media.kind === 'html'
+            ? <HtmlFrame src={links.src} title={media.caption} />
+            : media.kind === 'video'
             ? <video controls preload="metadata" src={links.src} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
             : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
               className="block w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong">
@@ -97,6 +100,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
           <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground wrap-anywhere">
             {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
+            {media.kind === 'html' && <a className="underline" href={links.src} target="_blank" rel="noopener noreferrer">Open in full</a>}
             <span dir="auto">{media.caption}</span>
             {taken && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>

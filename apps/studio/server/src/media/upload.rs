@@ -179,26 +179,26 @@ async fn upload(
     Ok(Json(json!({ "media": ready, "attachments": attachments })))
 }
 
-/// Decodes the inline fallback for chat-only clients: one `data:` URL of an image of at most
-/// [`INLINE_BYTES`]. Returns the declared media type and the bytes.
+/// Decodes the inline fallback for chat-only clients: one `data:` URL of an image or an HTML
+/// page of at most [`INLINE_BYTES`]. Returns the declared media type and the bytes.
 pub(crate) fn inline_image(url: &str) -> AppResult<(String, Vec<u8>)> {
     let refused = || {
         AppError::Invalid(
-            "Send the image as one data URL: data:image/png;base64,<data>. A video needs the upload link.".into(),
+            "Send the image, or the chart, table or prototype, as one data URL: data:image/png;base64,<data> or data:text/html;base64,<data>. A video needs the upload link.".into(),
         )
     };
     let rest = url.trim().strip_prefix("data:").ok_or_else(refused)?;
     let (header, data) = rest.split_once(',').ok_or_else(refused)?;
     let media_type = header.strip_suffix(";base64").ok_or_else(refused)?;
     let parsed = kind::MediaType::parse(media_type).ok_or_else(refused)?;
-    if parsed.kind() != kind::Kind::Image {
+    if parsed.kind() == kind::Kind::Video {
         return Err(refused());
     }
     // Base64 is 4 characters for every 3 bytes: refuse an oversized one before decoding it.
     let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let too_big = || {
         AppError::Invalid(
-            "An inline image can be at most 1 MiB. Upload a larger image through the upload link."
+            "An inline file can be at most 1 MiB. Upload a larger one through the upload link."
                 .into(),
         )
     };
@@ -263,6 +263,15 @@ mod tests {
         assert_eq!(
             inline_image(&url).unwrap(),
             ("image/png".into(), png.to_vec())
+        );
+        let page = b"<!doctype html><p>Hi</p>";
+        let url = format!(
+            "data:text/html;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(page)
+        );
+        assert_eq!(
+            inline_image(&url).unwrap(),
+            ("text/html".into(), page.to_vec())
         );
         for bad in [
             "image/png;base64,AAAA",

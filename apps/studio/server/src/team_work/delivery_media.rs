@@ -8,7 +8,9 @@
 //! Upload, by the delivery's member, onto the thread:
 //!
 //! 1. `begin` with an `operationId`, the file's `mediaType`, `size`, `sha256`, a `caption`,
-//!    and an optional `side`, `pair` and `posterId`. The item's id derives from the thread
+//!    and an optional `side`, `pair` and `posterId` (a video's poster or an HTML page's
+//!    picture). With `picture: true` the item goes on no target: it is a picture to name as
+//!    an HTML page's `posterId` next (decision 8ca7f39e). The item's id derives from the thread
 //!    and the operation, so a retry finds the item it made. Returns the item, `partBytes`,
 //!    the number of `parts` and the indexes already `received`.
 //! 2. `part` with the `mediaId`, an `index` and base64 `data`: every part is `partBytes`
@@ -222,6 +224,15 @@ async fn begin(state: &AppState, binding: &minion::Binding, args: &Value) -> App
         target.side = Some(Side::parse(side)?);
     }
     target.pair = args["pair"].as_str().map(str::to_owned);
+    // A picture for an HTML page (`picture: true`) goes on no target: it shows only as that
+    // page's still, and lives while the page lives.
+    let picture = args["picture"].as_bool().unwrap_or(false);
+    if picture && (target.side.is_some() || target.pair.is_some()) {
+        return Err(AppError::Invalid(
+            "A picture goes on no target, so it takes no side or pair. Put them on its page."
+                .into(),
+        ));
+    }
     let poster = match args["posterId"].as_str() {
         Some(poster) => Some(
             poster
@@ -240,7 +251,7 @@ async fn begin(state: &AppState, binding: &minion::Binding, args: &Value) -> App
         sha256: text("sha256"),
         caption: text("caption"),
         poster,
-        targets: vec![target],
+        targets: if picture { Vec::new() } else { vec![target] },
     };
     let id = item_id(binding.thread, operation);
     let item = match media::create_with_id(state, id, new.clone()).await {

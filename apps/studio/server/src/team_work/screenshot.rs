@@ -522,6 +522,7 @@ pub(super) async fn download(
             (Storage::configured()?.read(&object).await?, "image/png")
         }
     };
+    let media_type = walkthrough_type(media_type)?;
     // Studio's API boundary adds `nosniff` and `no-store` to every /api/ response.
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
@@ -530,7 +531,22 @@ pub(super) async fn download(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static("inline"),
     );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
     Ok(response)
+}
+
+/// The type a walkthrough route serves: only an image. Anything else that a screenshot id
+/// names (an HTML page moved in under that id) is not served here: it opens only through the
+/// media routes, which isolate it.
+fn walkthrough_type(media_type: &'static str) -> AppResult<&'static str> {
+    if media_type.starts_with("image/") {
+        Ok(media_type)
+    } else {
+        Err(AppError::NotFound)
+    }
 }
 
 /// The newest sandbox generation's walkthrough items that can be read, in index order, each
@@ -557,6 +573,19 @@ async fn newest(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<(Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_walkthrough_route_serves_only_images() {
+        for image in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+            assert_eq!(walkthrough_type(image).unwrap(), image);
+        }
+        for other in ["text/html", "video/mp4", "image", ""] {
+            assert!(
+                matches!(walkthrough_type(other), Err(AppError::NotFound)),
+                "{other}"
+            );
+        }
+    }
 
     fn shot(index: u64, png: &[u8]) -> Value {
         json!({"operationId":"shot-1","index":index,"kind":"image","caption":"The plan picker on a phone",

@@ -62,13 +62,15 @@ pub async fn run(state: AppState) {
 }
 
 /// One pass. First, items past `expires_at` become `deleted` and lose any attachment
-/// (an unfinished upload after 1 hour, a finished but unattached item after 24 hours).
+/// (an unfinished upload after 1 hour, a finished but unattached item after 24 hours). A
+/// video's poster or an HTML page's picture stays while that item lives, attached or not;
+/// it goes on the first pass after the item is deleted.
 /// Then every stored version of deleted items (and any parts a delivery sandbox sent) is
 /// deleted and the item marked swept; the record stays as a tombstone. Last, link records a day past their expiry are deleted.
 pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     let mut tx = state.pool.begin().await?;
     let expired: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT id FROM media WHERE expires_at<now() AND state<>'deleted' ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING id",
+        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT m.id FROM media m WHERE m.expires_at<now() AND m.state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media p WHERE p.poster_id=m.id AND p.state<>'deleted') ORDER BY m.expires_at LIMIT $1 FOR UPDATE OF m SKIP LOCKED) RETURNING id",
     )
     .bind(BATCH)
     .fetch_all(&mut *tx)

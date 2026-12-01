@@ -362,19 +362,30 @@ the change again for `merged` and its `mergeSha`.
 
 ## media
 
-Images and short videos on threads, changes and releases. Each is one stored item with a
-caption. Anyone who can read a thread or change can see its media; a release's needs the
-member's manage access. Images are PNG, JPEG, WebP or GIF up to 10 MiB and 8,000 px; videos
+Images, short videos, and charts, tables or prototypes sent as `.html`, on threads, changes and
+releases. Each is one stored item with a caption. Anyone who can read a thread or change can see its media; a release's needs
+the member's manage access. Images are PNG, JPEG, WebP or GIF up to 10 MiB and 8,000 px; videos
 are MP4 or WebM up to 50 MiB. SVG and other files are refused. The type is read from the
 file, not from what you declare. A thread holds at most 500 items and 2 GiB.
+
+For a chart, a table or before/after numbers, prefer one `.html` file (`type=text/html`, up to
+2 MiB, starting with `<!doctype html>`) to a screenshot; keep screenshots for real UI. Its
+`kind` is `html`, but name it to people by what it shows (a chart, a table, a prototype) and its
+caption, never by its format. {productName} runs it inline, isolated: its scripts run, but it
+reaches nothing except scripts, styles and fonts from cdnjs.cloudflare.com, cdn.jsdelivr.net
+and unpkg.com, so put its data in the file. Style dark under `:root[data-theme="dark"]`
+({productName} sets it) and size it to its content. Give it a picture for chat apps that
+cannot run it: upload a screenshot of it as an image first and pass its id as `poster`.
 
 A target is `thread:<threadId>`, `change:<changeId>` (as `read changes` gives it, for
 example `change:submission:<id>`) or `release:<buildId>`. Adding to a target needs
 `comment` on it. An item on a change also shows on that change's thread, and records the
 change's head. An item on no target is visible only to you, and is removed after 24 hours.
 
-Thread and change reads give each item a `url` (the file) and `previewUrl` (an image's JPEG
-preview, or a video's poster) that open with no sign-in. They are issued to you: they act as
+Thread and change reads give each item a `url` (the file; for `kind: html`, the item
+running isolated) and `previewUrl` (an image's JPEG preview, a video's poster or the picture
+of a chart, table or prototype)
+that open with no sign-in. They are issued to you: they act as
 you, end at `linksExpireAt` (at most 24 hours) and stop at once when your access, this
 connection or the item ends. Read again for fresh ones. Show media with the card where the
 host offers one. Otherwise give the person the link. Do not write it as an inline image on
@@ -382,8 +393,8 @@ ChatGPT, which shows private links as unverified images.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `media?key=<key>[&type=<media type>&size=<bytes>&sha256=<hex>][&target=<target>,<target>...][&side=before\|after][&pair=<pair>][&poster=<mediaId>]` | required: the caption, one line of at most 200 characters (also the alt text) | Creates the item and returns `media` (its `id` and `state`), `attachments` (each with its `id`), and `uploadUrl`, `expiresAt` and `uploadWith`. Upload the file within 15 minutes with `curl --fail --upload-file <file> '<uploadUrl>'`: the link works once, only for that exact file. {productName} checks the size, digest and type, and the item becomes `ready`. A second upload is refused: "This item is already uploaded.". A retry with the same key returns the same item and a fresh link while it waits for its file. `side` and `pair` show two items side by side as before and after. A video's `poster` is an uploaded image. A client that cannot run `curl` leaves out `type`, `size` and `sha256` and puts one image of at most 1 MiB in the body, after the caption on its own line, as `data:image/png;base64,<data>`: the item is ready at once, with no link. Video always needs the link. |
-| read | `media/<mediaId>` | none | The item and its live `attachments`. |
+| create | `media?key=<key>[&type=<media type>&size=<bytes>&sha256=<hex>][&target=<target>,<target>...][&side=before\|after][&pair=<pair>][&poster=<mediaId>]` | required: the caption, one line of at most 200 characters (also the alt text) | Creates the item and returns `media` (its `id` and `state`), `attachments` (each with its `id`), and `uploadUrl`, `expiresAt` and `uploadWith`. Upload the file within 15 minutes with `curl --fail --upload-file <file> '<uploadUrl>'`: the link works once, only for that exact file. {productName} checks the size, digest and type, and the item becomes `ready`. A second upload is refused: "This item is already uploaded.". A retry with the same key returns the same item and a fresh link while it waits for its file. `side` and `pair` show two items side by side as before and after. A video's `poster`, or the picture of a chart, table or prototype, is an uploaded image. A client that cannot run `curl` leaves out `type`, `size` and `sha256` and puts one image, or one chart, table or prototype as `.html`, of at most 1 MiB in the body, after the caption on its own line, as `data:image/png;base64,<data>` or `data:text/html;base64,<data>`: the item is ready at once, with no link. Video always needs the link. |
+| read | `media/<mediaId>` | none | The item and its live `attachments`; for `kind: html` also `page.html`, its source, when it is at most 100,000 characters. |
 | create | `media/<mediaId>/attachments?key=<key>&target=<target>[&side=before\|after][&pair=<pair>]` | none | Shows the item on another target too, without uploading it again. Already there, it returns that attachment. |
 | update | `media/<mediaId>/attachments/<attachmentId>/removal` | none | Removes the item from that target, for its uploader or anyone with `comment` there. `mediaDeleted: true` means that was its last target: the item is deleted at once. |
 

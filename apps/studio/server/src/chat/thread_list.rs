@@ -2809,6 +2809,7 @@ fn media_fallback_label(kind: &str) -> &'static str {
     match kind {
         "image" => "Image",
         "video" => "Video",
+        "html" => "Open in full",
         _ => "File",
     }
 }
@@ -2922,12 +2923,18 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let preview = item["previewUrl"].as_str().filter(|url| !url.is_empty());
         let url = item["url"].as_str().filter(|url| !url.is_empty());
         let video = item["kind"] == "video";
-        if !video && let Some(shown) = preview.or(url) {
+        // An HTML page shows only its picture inline, never the page itself, and keeps its
+        // link below so the page opens in full.
+        let page = item["kind"] == "html";
+        let inline = if page { preview } else { preview.or(url) };
+        if !video && let Some(shown) = inline {
             images.push(super::media::Image {
                 url: shown.to_owned(),
                 caption: caption.to_owned(),
             });
-            continue;
+            if !page {
+                continue;
+            }
         }
         // Items with an id get their permanent `/api/v1/media/<id>` link in `activity_images`
         // so videos and other files are not linked twice.
@@ -2937,7 +2944,7 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let Some(url) = url.or(preview) else {
             continue;
         };
-        let fallback = if video { "Video" } else { "File" };
+        let fallback = media_fallback_label(item["kind"].as_str().unwrap_or(""));
         let label = slack_safe_link_label(caption, fallback);
         other.push_str(&format!("\n[{label}]({url})"));
     }
@@ -2979,7 +2986,8 @@ fn activity_media_from_payload_with_videos(
                 continue;
             }
             // Inline images render as Slack image blocks, so omit their hyperlink from `other`.
-            if item["kind"] != "video" {
+            // A video and an HTML page keep theirs (a page's picture is not the page).
+            if item["kind"] != "video" && item["kind"] != "html" {
                 continue;
             }
             if let Some(id) = item["id"]
@@ -2991,7 +2999,10 @@ fn activity_media_from_payload_with_videos(
                 if studio_ids.iter().any(|kept: &String| kept == id) {
                     continue;
                 }
-                if upload_videos && let Ok(uuid) = Uuid::parse_str(id) {
+                if upload_videos
+                    && item["kind"] == "video"
+                    && let Ok(uuid) = Uuid::parse_str(id)
+                {
                     studio_ids.push(id.to_owned());
                     videos.push(VideoRef {
                         id: uuid,
@@ -3068,7 +3079,16 @@ async fn activity_images(
         } else {
             caption
         };
+        let page = kind == "html";
+        if page && let Some(url) = link.preview_url.clone() {
+            // An HTML page's picture inline, and its link so the page opens in full.
+            images.push(super::media::Image {
+                url,
+                caption: caption.to_owned(),
+            });
+        }
         if kind != "video"
+            && !page
             && let Some(url) = link.preview_url.clone().or_else(|| {
                 inline_types
                     .contains(&media_type.as_str())
@@ -4935,6 +4955,36 @@ pub(super) mod tests {
             inline_transcript_line(&video_only_data, &video_images).unwrap(),
             "Max added a video to the thread: “Walkthrough”"
         );
+
+        // 7b. An HTML page shows its picture inline and keeps the link that opens the page; without
+        // a picture it is the link alone, never the page as an image.
+        let page_id = "33333333-3333-3333-3333-333333333333";
+        let page = |preview: Option<String>| {
+            json!({
+                "line": "Max added a chart to the thread",
+                "media": [{
+                    "id": page_id,
+                    "kind": "html",
+                    "caption": "Callback timings",
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{page_id}/original/999/sig"),
+                    "previewUrl": preview,
+                }]
+            })
+        };
+        let with_picture = page(Some(format!(
+            "http://localhost:31765/m/{page_id}/preview/999/sig"
+        )));
+        let (page_images, page_other, _) = activity_media_from_payload(origin, &with_picture);
+        assert_eq!(page_images.len(), 1);
+        assert!(page_images[0].url.contains("/preview/"));
+        assert_eq!(
+            page_other,
+            format!("\n[Callback timings]({origin}/api/v1/media/{page_id})")
+        );
+        let (bare_images, bare_other, _) = activity_media_from_payload(origin, &page(None));
+        assert!(bare_images.is_empty());
+        assert_eq!(bare_other, page_other);
 
         // 8. Legacy/fallback image without a UUID still falls back to linking image.url in fallback text.
         let legacy_img = super::super::media::Image {

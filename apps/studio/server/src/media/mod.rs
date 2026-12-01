@@ -11,7 +11,12 @@
 //!
 //! Bytes live in the knowledge object store at `media/<org>/<project>/<id>` and
 //! `…/<id>-preview`; the record pins each exact `ObjectRef` version, and no key or version
-//! ever leaves Studio. A walkthrough item moved in from before media keeps its original at
+//! ever leaves Studio.
+//!
+//! An HTML item (decision 8ca7f39e) is one page of at most 2 MiB, told from its bytes like
+//! the rest. It is always served isolated ([`html`]): its scripts run in an opaque origin
+//! that reaches only three CDNs. Like a video's poster, its picture is another ready image
+//! item the uploader names; its preview is that picture's preview. A walkthrough item moved in from before media keeps its original at
 //! its old key (`threads/<thread>/screenshots/…`). Records live in `media` and `media_attachments` (migration 0177).
 //!
 //! # Retention
@@ -83,6 +88,7 @@
 #![allow(dead_code, unused_imports)]
 mod access;
 mod composer;
+mod html;
 mod kind;
 pub(crate) mod layout;
 mod listing;
@@ -91,6 +97,8 @@ mod read;
 mod session;
 mod store;
 mod sweep;
+#[cfg(test)]
+mod html_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 mod upload;

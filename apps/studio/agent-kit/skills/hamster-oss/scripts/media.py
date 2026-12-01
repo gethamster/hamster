@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Describe a screenshot or recording before it goes on a thread as media.
+"""Describe a screenshot, recording, or a chart, table or prototype (.html) before it goes on a thread as media.
 
 `media.py describe <file>` prints JSON with the file's media `type`, `size` and
 `sha256`, and the `query` to add to `create media?key=<key>&...&target=thread:<id>`.
@@ -7,20 +7,30 @@ It reads the type from the bytes, as the instance does, and exits 1 with one pla
 sentence for a file the instance would refuse (SVG, HEIC, QuickTime, an unknown type,
 or too large), so the agent does not spend a create call on it.
 
+`media.py picture <chart.html> <picture.png>` takes the picture a chart, table or prototype needs for
+chat apps that cannot run it: a 1,000 px wide screenshot in light theme, made with a
+local headless Chrome or Chromium (`HAMSTER_OSS_CHROME` names one; otherwise the usual
+install places are tried). Upload the picture first, then the page with `poster=<its id>`.
+
 Standard library only, so it runs on any machine with Python 3.9 or newer.
 """
 
 import argparse
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MAX_IMAGE_BYTES = 10 << 20
 MAX_VIDEO_BYTES = 50 << 20
+MAX_HTML_BYTES = 2 << 20
 UNSUPPORTED = (
-    "This file is not an image or video the instance can show. Send a PNG, JPEG, WebP "
-    "or GIF image, or an MP4 or WebM video."
+    "The instance cannot show this file. Send a PNG, JPEG, WebP or GIF image, an MP4 or "
+    "WebM video, or a chart, table or prototype as one .html file that starts with <!doctype html>."
 )
 QUICKTIME = (
     "QuickTime (.mov) recordings are refused. Convert it first, for example "
@@ -54,6 +64,9 @@ def sniff(head):
         if major in HEIF_BRANDS:
             raise Refused("HEIC and AVIF images are refused. Export the image as PNG or JPEG.")
         return "video/mp4"
+    text = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    if text.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        return "text/html"
     if head.lstrip().startswith((b"<svg", b"<?xml")):
         raise Refused("SVG images are refused, because they can carry script. Export a PNG.")
     raise Refused(UNSUPPORTED)
@@ -66,7 +79,17 @@ def describe(path):
     except OSError as error:
         raise Refused(f"Cannot read {path}: {error.strerror}.") from error
     media_type = sniff(data[:64])
-    limit = MAX_VIDEO_BYTES if media_type.startswith("video/") else MAX_IMAGE_BYTES
+    if media_type == "text/html":
+        if len(data) > MAX_HTML_BYTES:
+            raise Refused(
+                f"The file is {len(data) >> 20} MiB; a chart, table or prototype can be at most 2 MiB. "
+                "Keep it to one page with inline styles, SVG and data."
+            )
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise Refused("Save the .html file as UTF-8 text.") from error
+    limit = {"video": MAX_VIDEO_BYTES, "image": MAX_IMAGE_BYTES, "text": MAX_HTML_BYTES}[media_type.split("/")[0]]
     if len(data) > limit:
         raise Refused(
             f"The file is {len(data) >> 20} MiB; a {media_type.split('/')[0]} can be at most "
@@ -83,14 +106,66 @@ def describe(path):
     }
 
 
+CHROMES = (
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "chrome-headless-shell",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+)
+
+
+def chrome():
+    """A local Chrome or Chromium to take a page's picture with, or Refused."""
+    named = os.environ.get("HAMSTER_OSS_CHROME")
+    for candidate in ([named] if named else []) + list(CHROMES):
+        found = shutil.which(candidate) or (candidate if Path(candidate).is_file() else None)
+        if found:
+            return found
+    raise Refused(
+        "No Chrome or Chromium found for the picture. Set HAMSTER_OSS_CHROME to one, or "
+        "screenshot the page yourself and upload that as its picture."
+    )
+
+
+def picture(page, out, height=800):
+    """Screenshots `page` 1,000 px wide in light theme into `out` (PNG)."""
+    page = Path(page).resolve()
+    if describe(page)["type"] != "text/html":
+        raise Refused(f"{page} is not an .html file that starts with <!doctype html>.")
+    with tempfile.TemporaryDirectory() as profile:
+        command = [
+            chrome(), "--headless=new", "--disable-gpu", "--hide-scrollbars",
+            "--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}",
+            "--force-device-scale-factor=1", f"--window-size=1000,{height}",
+            "--virtual-time-budget=5000", f"--screenshot={Path(out).resolve()}", page.as_uri(),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Refused(f"Chrome could not take the picture: {error}.") from error
+    if not Path(out).is_file():
+        raise Refused("Chrome made no picture. Screenshot the page yourself instead.")
+    return describe(out)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     describing = commands.add_parser("describe", help="type, size and sha256 of a file")
     describing.add_argument("file")
+    picturing = commands.add_parser("picture", help="a PNG picture of a chart, table or prototype (.html)")
+    picturing.add_argument("page")
+    picturing.add_argument("out")
+    picturing.add_argument("--height", type=int, default=800)
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(describe(args.file)))
+        if args.command == "picture":
+            print(json.dumps(picture(args.page, args.out, args.height)))
+        else:
+            print(json.dumps(describe(args.file)))
     except Refused as error:
         print(str(error), file=sys.stderr)
         return 1

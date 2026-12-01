@@ -1,6 +1,6 @@
 export type EvidenceMedia = {
   id: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'html';
   mediaType: string;
   caption: string;
   width?: number | null;

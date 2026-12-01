@@ -285,9 +285,10 @@ class Eval:
         settled = {"completed", "done", "failed", "waiting", "blocked", "needs_input"}
         return self.wait(f"threads/{thread}", lambda r: str(r.get("status", r.get("state", ""))).lower() in settled, timeout)
 
-    def share(self, file, caption: str, target: str, side: str | None = None, pair: str | None = None) -> dict:
-        """Put a capture on `target` (`thread:<id>`, `change:<id>`) as media; the item plus `link`."""
-        item = share_media(self.mcp, Path(file), caption, target, self.key(media_key(file)), side, pair)
+    def share(self, file, caption: str, target: str, side: str | None = None, pair: str | None = None, poster: str | None = None) -> dict:
+        """Put a capture on `target` (`thread:<id>`, `change:<id>`, or "" for none) as media; the
+        item plus `link`. `poster` names a video's poster or the picture of a chart, table or prototype."""
+        item = share_media(self.mcp, Path(file), caption, target, self.key(media_key(file)), side, pair, poster)
         log("media", item["id"], item.get("state", ""), item["link"])
         return item
 
@@ -311,19 +312,21 @@ def media_type(data: bytes) -> str:
     for magic, offset, kind in MEDIA_TYPES:
         if data[offset : offset + len(magic)] == magic:
             return kind
-    raise EvalError("not a PNG, JPEG, GIF, WebP, MP4 or WebM file")
+    if data.removeprefix(b"\xef\xbb\xbf").lstrip()[:14].lower().startswith((b"<!doctype html", b"<html")):
+        return "text/html"
+    raise EvalError("not a PNG, JPEG, GIF, WebP, MP4 or WebM file, or an .html file")
 
 
 def media_key(file: Path) -> str:
-    return "media-" + "".join(c if c.isalnum() or c in "._-" else "-" for c in Path(file).stem)[:60]
+    return "media-" + "".join(c if c.isalnum() or c in "._-" else "-" for c in Path(file).name)[:60]
 
 
-def share_media(mcp: Mcp, file: Path, caption: str, target: str, key: str, side: str | None = None, pair: str | None = None) -> dict:
+def share_media(mcp: Mcp, file: Path, caption: str, target: str, key: str, side: str | None = None, pair: str | None = None, poster: str | None = None) -> dict:
     """Create a media item on `target`, upload `file` to its one-time link, and return the item
     with `link`, its signed-in Studio address for citing in reports."""
     data = Path(file).read_bytes()
-    query = {"key": key, "type": media_type(data), "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "target": target}
-    query.update({name: value for name, value in (("side", side), ("pair", pair)) if value})
+    query = {"key": key, "type": media_type(data), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    query.update({name: value for name, value in (("target", target), ("side", side), ("pair", pair), ("poster", poster)) if value})
     created = mcp.call("create", {"path": "media?" + urllib.parse.urlencode(query, safe="/:,"), "body": caption})
     if created["isError"]:
         raise EvalError(f"create media failed: {json.dumps(created)[:400]}")
