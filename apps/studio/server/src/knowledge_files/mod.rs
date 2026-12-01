@@ -15,6 +15,8 @@ mod lesson_topics;
 pub(crate) mod lesson_uses;
 #[cfg(test)]
 mod lesson_uses_smoke;
+#[cfg(test)]
+mod binding_repair_smoke;
 mod lessons;
 pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]

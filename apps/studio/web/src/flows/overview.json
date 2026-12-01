@@ -983,6 +983,17 @@
           }
         },
         {
+          "id": "D110",
+          "label": "A thread follows only its own topics",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-thread-follows-only-its-own-topics"
+          }
+        },
+        {
           "id": "D56",
           "label": "Your bot offers to coordinate your coding",
           "actor": "bot",

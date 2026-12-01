@@ -429,6 +429,8 @@ impl Owner {
             retained.id == source_id && retained.phase != super::placement::Phase::Deleting,
             "promotion source changed or is deleting; preserve its destination"
         );
+        self.release_source_providers(work, &key, &source, &source_authority, source_id)
+            .await;
         if let Some(pending) = &source.pending_deletion {
             ensure!(
                 pending.name == intent.target_name
@@ -663,6 +665,49 @@ impl Owner {
             },
         );
         Ok(())
+    }
+
+    /// Detach from a move's source, and from the sandboxes it retains as replaced, the
+    /// managed providers its environment no longer wants, once per provider revision. A move can retry for days while its source
+    /// cannot start, and the source keeps what it was created with: hosted, 1 Dec 2026,
+    /// a team's revoked OpenRouter connection stayed attached to such a source, and
+    /// OpenShell refused to delete it. A failure is recorded and tried at the next
+    /// attempt; it never holds the move.
+    async fn release_source_providers(
+        &mut self,
+        work: &Value,
+        key: &str,
+        source: &Record,
+        authority: &super::placement::Authority,
+        source_id: &str,
+    ) {
+        let Some(revision) = super::providers::revision(work) else {
+            return;
+        };
+        let memo = format!("{key}/move-source/{source_id}");
+        if self.released_stopped_providers.get(&memo) == Some(&revision) {
+            return;
+        }
+        let keep = self.environment_providers(work, work["kind"] == "workspace", authority);
+        let installation = self.config.model_provider.as_deref();
+        let released = async {
+            self.placement
+                .release_absent_providers(authority, &source.name, source_id, &keep, installation)
+                .await?;
+            // The sandboxes it replaced and still retains hold theirs too.
+            super::providers::release_replaced(self.placement.as_ref(), source, &keep, installation)
+                .await
+        }
+        .await;
+        match released {
+            Ok(()) => {
+                self.released_stopped_providers.insert(memo, revision);
+            }
+            Err(error) => self.store.record(json!({
+                "event": "promotion_source_release_pending", "subject": key,
+                "sandboxName": source.name, "error": format!("{error:#}")
+            })),
+        }
     }
 
     pub(super) async fn settle_promotion(&mut self, work: &Value, key: &str) -> Result<bool> {

@@ -1578,7 +1578,7 @@ async fn wake_for_follow_up(
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
         // Every other state moves to `queued`, so a refusal is blocked or ended work
-        // (a missing row fails earlier, at the owner lookup): none is in flight.
+        // (a missing row fails earlier, at the owner lookup, as `no_delivery_to_steer`): none is in flight.
         let lifecycle: Option<String> =
             sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
                 .bind(thread)
@@ -1619,6 +1619,14 @@ async fn wake_for_follow_up(
     Ok(None)
 }
 
+/// The refusal for a message to a thread that never started a delivery.
+fn no_delivery_to_steer() -> AppError {
+    AppError::ConflictWithRecovery {
+        message: "This thread has no delivery to steer, so nothing was sent.".into(),
+        recovery: "To post on the thread, create threads/<threadId>/comments?key=<key> with the comment in body. To start delivery, create discovery?key=<key> with the request in body.".into(),
+    }
+}
+
 /// Queues follow-up work from `actor`, through their client grant when they have
 /// one. A thread that takes no messages says so first; only then must its owner
 /// still be able to run it.
@@ -1638,10 +1646,15 @@ async fn queue_follow_up(
         .authz
         .check_in_tx(tx, actor, org, thread, "execute")
         .await?;
-    let owner_id: Uuid = sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
-        .bind(thread)
-        .fetch_one(&mut **tx)
-        .await?;
+    let owner_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    // A record thread has no delivery, so a message has nothing to steer.
+    let Some(owner_id) = owner_id else {
+        return Err(no_delivery_to_steer());
+    };
     if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
         .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
         if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
@@ -4139,6 +4152,8 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod record_thread_tests;
 pub(crate) mod knowledge_bundle;
 pub mod knowledge_fetches;
 #[cfg(test)]

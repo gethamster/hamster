@@ -60,6 +60,15 @@ else
   echo
 fi"#;
 
+/// Whether the bootstrap waits for its agent: `waiting` when the image takes a delivered
+/// agent and the start pointer is gone. The bootstrap removes the pointer at every start,
+/// so a sandbox whose processes restarted outside System (a gateway restart restarts the
+/// workload on Docker and Podman) answers `waiting` with its agent gone.
+pub(super) const AWAITING_SCRIPT: &str = r#"if [ ! -f /usr/local/share/system-sandbox/contract ]; then echo carried
+elif [ -s /tmp/system-agent.start ]; then echo started
+else echo waiting
+fi"#;
+
 /// `$1` the digest; `$2`, when given, the uploaded archive to install first. The
 /// bundle is extracted beside the current one, verified, made read-only and swapped
 /// in; then the start pointer names it.
@@ -268,9 +277,34 @@ pub async fn deliver(
     Ok(true)
 }
 
+/// Whether a sandbox the owner already delivered an agent to waits for one again, which
+/// means every process in it restarted outside System. An image that carries its own
+/// agent, and an answer the owner cannot read, say nothing (`false`).
+pub async fn awaits_delivery(
+    placement: &dyn Placement,
+    authority: &Authority,
+    name: &str,
+    id: &str,
+) -> bool {
+    let command = vec!["/bin/sh".to_owned(), "-c".into(), AWAITING_SCRIPT.into()];
+    placement
+        .capture(authority, name, id, command)
+        .await
+        .is_ok_and(|answer| String::from_utf8_lossy(&answer).trim() == "waiting")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn awaiting_reads_the_pointer_the_bootstrap_removes_at_every_start() {
+        // The bootstrap removes the pointer before it waits; PLACE writes it last.
+        assert!(BOOTSTRAP.contains("start=/tmp/system-agent.start"));
+        assert!(BOOTSTRAP.contains("rm -f \"$start\""));
+        assert!(PLACE.contains("mv /tmp/system-agent.start.part /tmp/system-agent.start"));
+        assert!(AWAITING_SCRIPT.contains("-s /tmp/system-agent.start"));
+    }
 
     #[test]
     fn probe_reads_contract_and_installed_digest() {

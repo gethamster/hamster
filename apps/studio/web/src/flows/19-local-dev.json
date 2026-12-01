@@ -2406,6 +2406,35 @@
       "falsifier": "A lesson changes before a person accepts, a proposal is served as a second lesson, or a rejected proposal comes back"
     },
     {
+      "id": "a-thread-follows-only-its-own-topics",
+      "label": "Own topics bind",
+      "title": "A thread follows decisions only through topics it names itself",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "decision",
+                "type": "decision",
+                "title": "Event deliveries are debounced per receiver",
+                "standing": "accepted",
+                "revision": "f6f0ea44",
+                "path": "decisions/webhook-deliveries-debounced.md",
+                "snippet": "Keyed system-mcp. Not followed by a thread whose words only matched a note keyed system-mcp; followed once the thread's own knowledge names system-mcp."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's thread has no scope and nothing on it; its title's words match a result note keyed system-mcp, and an accepted decision is keyed system-mcp",
+      "when": "her session reads the thread's guidance, and later puts a note keyed system-mcp on the thread",
+      "then": "the result note is still a seed for context, but no decision binds through its topic; once the thread's own knowledge names system-mcp the decision binds with that reason; a delivery's stored binding keeps only decisions its scope, its terms, its request or a link name",
+      "falsifier": "A decision binds through the topic of a note that only the thread's words matched, or a stored delivery binding keeps one"
+    },
+    {
       "id": "session-hooks-prompt-and-stay-quiet-in-delivery",
       "label": "Session hooks",
       "title": "Session hooks prompt the loop locally and stay quiet inside delivery",
@@ -4980,6 +5009,41 @@
           "build": "oss-system 288e6bb5"
         },
         "note": "Screenshots in light, dark and 390 px are on the L5 thread on Foundry."
+      },
+      {
+        "step": "a-thread-follows-only-its-own-topics",
+        "title": "A word-matched note's topic bound no decision; the thread's own note did; a stored binding dropped its borrowed decision",
+        "who": "Priya",
+        "given": "A local cargo dev stack (slot 5, no sandboxes) on this branch with a seeded record thread titled “Keep the MCP root index under its character cap”, a result note keyed system-mcp whose words match it, and an accepted decision keyed system-mcp",
+        "when": "The seeded founder read the thread's guidance and searched the guidance for the same request over the live-eval MCP harness, then put a note keyed system-mcp on the thread and read the guidance again",
+        "then": "The note was a seed and the decision was in neither result; after the note went on the thread the decision was bound with appliesTo system-mcp matched seed. A delivery binding seeded in the slot database with one decision on a borrowed key and one on its scope's key kept only the second after the repair migration ran, and its required count dropped from 3 to 2",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Own topics bind",
+              "elements": [
+                "read threads/<thread>/guidance → seeds [Result: MCP routes …], decisions without the system-mcp decision",
+                "search knowledge/context → applicableDecisions without it",
+                "create threads/<thread>/knowledge&document=<note keyed system-mcp> → read guidance → decision bound (matched seed)"
+              ],
+              "actions": [
+                "read",
+                "search",
+                "create"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread and the delivery binding were seeded in the slot database; the stack had no Chief or sandboxes.",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 77ddfbbd"
+        }
       }
     ]
   }

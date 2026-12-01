@@ -134,12 +134,11 @@ pub fn normalize(key: &str) -> String {
 /// What the work is about, for `applies_to` matching.
 #[derive(Default)]
 pub struct WorkKeys {
-    /// Normalized keys of the work's seed documents.
-    pub seed_keys: BTreeSet<String>,
     /// Normalized keys of the seeds the work names itself (its scope, the knowledge on its
-    /// thread, the terms its request names): not of documents seeded only because the
-    /// request's words matched them. Only these keys choose a lesson.
-    pub named_seed_keys: BTreeSet<String>,
+    /// thread, the terms its request names), not of documents seeded only because the
+    /// request's words matched them: such notes carry broad keys, and every decision, method
+    /// or lesson sharing one would apply to work it has nothing to do with.
+    pub seed_keys: BTreeSet<String>,
     /// Stemmed tokens of the request text.
     pub request_terms: BTreeSet<String>,
     /// Phrases an accepted term the request names lends to matching: its names and
@@ -151,13 +150,8 @@ pub struct WorkKeys {
 /// the work's seed documents, a key whose every token appears in the request, or a
 /// key that is another name (or a key) of a term the request names.
 fn key_match(keys: &[String], work: &WorkKeys) -> Option<Value> {
-    key_match_with(keys, &work.seed_keys, work)
-}
-
-/// [`key_match`] against `seed_keys` instead of every seed's keys.
-fn key_match_with(keys: &[String], seed_keys: &BTreeSet<String>, work: &WorkKeys) -> Option<Value> {
     keys.iter().find_map(|key| {
-        if seed_keys.contains(&normalize(key)) {
+        if work.seed_keys.contains(&normalize(key)) {
             return Some(json!({"kind":"appliesTo","key":key,"matched":"seed"}));
         }
         let tokens = super::graph::tokens(key);
@@ -167,6 +161,11 @@ fn key_match_with(keys: &[String], seed_keys: &BTreeSet<String>, work: &WorkKeys
         let (term, phrase) = work.alias_keys.get(&Phrase::of(key)?)?;
         Some(json!({"kind":"appliesTo","key":key,"matched":"alias","term":term,"phrase":phrase}))
     })
+}
+
+/// Whether a seed is there only because the request's words matched it.
+pub fn seeded_by_words(seed: &Seed) -> bool {
+    seed.why["kind"] == "relevant"
 }
 
 /// Accepted records that replace `id` through `supersedes`, following superseded
@@ -382,15 +381,11 @@ pub fn select_for(
             }
         }
     }
-    // 2. Explicit applicability from the seeds' keys or keys the request names.
+    // 2. Explicit applicability from the keys of the seeds the work names itself, or keys
+    // the request names. A seed found only by the request's words lends no keys.
     work.seed_keys = seeds
         .iter()
-        .flat_map(|s| applies_to(graph, s.id))
-        .map(|k| normalize(&k))
-        .collect();
-    work.named_seed_keys = seeds
-        .iter()
-        .filter(|s| s.why["kind"] != "relevant")
+        .filter(|s| !seeded_by_words(s))
         .flat_map(|s| applies_to(graph, s.id))
         .map(|k| normalize(&k))
         .collect();
@@ -517,7 +512,7 @@ fn lessons_to_know(
         .filter(|id| lesson_effective(graph, *id))
         .filter_map(|id| {
             let score = relevance.get(&id).copied();
-            if let Some(reason) = key_match_with(&applies_to(graph, id), &work.named_seed_keys, work) {
+            if let Some(reason) = key_match(&applies_to(graph, id), work) {
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
             let score = score?;

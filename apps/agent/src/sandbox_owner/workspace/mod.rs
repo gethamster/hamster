@@ -637,7 +637,7 @@ impl Owner {
     }
 
     /// Replaced workspace environments whose files their successor holds (a committed
-    /// copy) are deleted once that successor serves.
+    /// copy) are deleted once that successor serves. A fresh create copies nothing.
     pub(super) async fn delete_replaced(&mut self, key: &str) {
         if self.config.retain_replaced_workspaces {
             // Retained disks are stopped through the paced background cleanup.
