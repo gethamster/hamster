@@ -62,9 +62,9 @@ credential unissued and reports an error. Existing producers remain usable.
 
 By default, Signals opens an HTTP incident for a service and route when three
 qualifying one-minute buckets end within five minutes of one another.
-Of the server spans with an HTTP status code, at least 5% and at least two
-must report 5xx, or all must report 5xx. Signals waits at least five minutes
-after each minute ends to give slow requests time to finish and export.
+A bucket qualifies when, of its server spans with an HTTP status code, at
+least 5% and at least two report 5xx, or all of them do. Signals waits at least
+five minutes after each minute ends to give slow requests time to finish and export.
 An app that catches an error and returns HTTP 200 does not count as an HTTP
 failure. Signals reads qualifying error logs separately; a trace exporter
 alone does not send those logs.
