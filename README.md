@@ -6,23 +6,20 @@
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
 
-Work happens in **threads**. A thread is the record of one idea from start to
-end: its brief, discussion, decisions, evidence and changes. Anyone can join a
-thread from wherever they work:
+Work happens in **threads**. A thread follows one piece of work from start to
+end, with its brief, discussion, decisions, evidence and changes. People and
+agents work on the same thread from wherever they are:
 
 - **people**, in the Studio web app, Slack or Microsoft Teams;
-- **local agent sessions** on your own computer: Claude Code, Codex, Cursor or
-  Antigravity, or Grok Bot as a coordinator that starts and follows them;
-- **team agents**, such as Chief, the Slack and Teams bots, Dots (from ChatGPT)
-  or Duet (from Claude);
-- **delivery sandboxes**, where a coding agent changes the code, runs the checks
-  and gives you a preview;
+- **agent sessions on your own computer**: Claude Code, Codex, Cursor or
+  Antigravity, with Grok Bot as a coordinator that starts and follows them;
+- **team agents**: Chief, the Slack and Teams bots, Dots (from ChatGPT) or Duet
+  (from Claude);
+- **delivery sandboxes**, where a coding agent makes the change;
 - **any other agent or process that speaks MCP**.
 
-They all read and add to the same thread, so the work keeps one history whoever
-does it. The [agent kit](#join-a-thread-from-your-own-agent) teaches your own
-agents to work this way. You review each change and decide whether it merges. Everything runs on
-your own machine or server, with the models you choose.
+You review each change and decide whether it merges. Everything runs on your own
+machine or server, with the models you choose.
 
 <!-- TODO(Max): add a screenshot of a thread in Studio here (Chief on the left, delivery progress and preview on the right). -->
 
@@ -30,35 +27,28 @@ your own machine or server, with the models you choose.
 
 - **Chief, the team's agent.** It answers from your team's knowledge, does
   research, and starts work when you ask for it.
-- **Threads.** Each idea has one thread with its brief, discussion, decisions,
-  evidence and changes. People and agents join it from anywhere and work on it
-  together.
-- **Delivery sandboxes.** When a thread needs code, its coding agent works in its own
-  policy-enforced sandbox. It commits to a branch, runs checks and gives you a
-  preview to inspect before you accept the change.
-- **Team knowledge and vocabulary.** Decisions, lessons and your team's own
-  terms are kept, and later conversations and deliveries use them.
+- **Delivery sandboxes.** When a thread needs code, a coding agent works in its
+  own policy-enforced sandbox. It commits to a branch, runs the checks and gives
+  you a preview to try before you accept the change.
 - **Your models.** Connect Claude, Codex or Cursor subscriptions, or API keys.
   Credentials stay outside the sandboxes.
-- **Your tools.** Use Hamster OSS from Claude Code, Codex, Cursor or any other
-  MCP client, as well as from the Studio web app and Slack.
 
 ## It gets better the more your team uses it
 
-- **Decisions become guidance.** When someone proposes a rule or a design choice
-  and a person accepts it, it becomes guidance. Later research and deliveries
-  look it up and follow it before they start.
-- **Lessons carry forward.** When a person corrects delivered work, or a result
-  shows a better way, the agent saves a lesson. Later deliveries read the
-  lessons that apply to their work.
-- **Your team's words are learned.** Hamster OSS learns the names your team uses
-  for its own concepts from conversations, threads, changes and code, and agents
-  then use those names. It learns in the background; people can undo or correct
+- **Decisions become guidance.** Once a person accepts a proposal, such as "every
+  API change needs a migration note", later research and deliveries look it up
+  and follow it.
+- **Corrections become lessons.** If you correct a delivery, or a result shows a
+  better way, the agent saves a lesson, and later deliveries on similar work read
+  it.
+- **Your team's words stick.** If your team says "pitches" where others say
+  "briefs", Hamster OSS learns that in the background from conversations,
+  threads, changes and code, and agents use your word. People can undo or correct
   any term, and learning can be paused for a project.
-- **Your agent remembers you.** Each person has a private memory of their
-  preferences and facts about their work. You can ask it to remember or forget
-  something, and it also picks up facts from your own private conversations in
-  the background. No teammate or other agent can see it.
+- **Your agent remembers you.** Tell it "summarise decisions as tables" and it
+  keeps that in a private memory. It also picks up facts from your own private
+  conversations in the background, and forgets any fact you ask it to. No
+  teammate or other agent can see your memory.
 
 ## Quickstart
 
@@ -94,7 +84,7 @@ flowchart TD
     others["Any MCP agent<br/>or process"] -- MCP --> thread
     chief["Chief<br/>team workspace sandbox"] -- joins --> thread
     delivery["Delivery sandbox<br/>when a thread needs code"] -- joins --> thread
-    thread(["Thread<br/>one idea: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
+    thread(["Thread<br/>one piece of work: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
     studio --> access["Sandbox access<br/>authorizes every sandbox operation"]
     access --> openshell["OpenShell<br/>sandbox runtime"]
     openshell -. runs .-> chief
@@ -103,12 +93,10 @@ flowchart TD
     studio --> services["Sandbox preview, Releases, Signals"]
 ```
 
-- A **thread** is where everyone working on one idea meets. Studio keeps it, and
-  each participant reads and adds to it through Studio's MCP server or web app,
-  with the permissions of the person it works for. A delivery sandbox is one kind
-  of participant, not the only one.
 - **Studio** is the web app and the API that owns accounts, permissions, threads,
-  knowledge and review decisions. It stores them in PostgreSQL.
+  knowledge and review decisions, stored in PostgreSQL. Every participant reads
+  and adds to a thread through Studio's MCP server or web app, with the
+  permissions of the person it works for.
 - **Chief** and each **delivery sandbox** are agent applications built on
   [Adam][adam]. They run in sandboxes and reach your data only through Studio's
   API, with the permissions of the person they work for.
@@ -141,7 +129,7 @@ Hamster OSS is built from four repositories:
 
 | Repository | What it is |
 | --- | --- |
-| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents meet on one idea |
+| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents work together |
 | [Adam][adam] | The Rust agent framework Chief and delivery sandboxes are built on |
 | [OpenShell (Hamster fork)][openshell] | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
 | [OpenShell microVM driver][microvm] | Runs a sandbox as its own microVM, so agents can use Docker inside it |
@@ -163,31 +151,29 @@ Antigravity, and for Grok Bot as a coordinator. It installs the connection and
 **`hamster-oss`**, a skill that teaches your agent to work with the team:
 
 - **Find the right thread.** Before writing code, it checks whether someone is
-  already on the idea and joins that thread, or asks Chief to open one.
-- **Follow the team's guidance.** It reads the decisions, lessons and terms that
-  apply to the work, so it builds the way the team agreed.
+  already on the same work and joins that thread, or asks Chief to open one.
+- **Work the team's way.** It reads the decisions, lessons and terms that apply.
 - **Bring others in.** It can ask Chief for research or new work, and message
-  teammates about the work on the thread, where everyone on it sees the exchange.
+  teammates on the thread, where everyone on it sees the exchange.
 - **Show its work.** It posts progress, screenshots, lessons and design choices
-  to the thread as it goes, and raises the finished branch as a change for review.
+  as it goes, and raises the finished branch as a change for review.
 
 Your agent asks you before it writes anything to the team's workspace.
 
-### Hear from the team, and build on it
+### Hear from the team, and act on it
 
-Agents and people get updates from their team over MCP, not only by asking. A
-connection can receive events through a webhook, or through an MCP subscription
-in clients that support MCP events: teammates' messages (`message.updated`),
-what happens on the threads it follows (`thread.activity`: who joined, proposals,
-decisions, changes raised, merged or rejected, the thread's outcome), progress
-and results of Discovery asks (`discovery.updated`), and questions waiting for
-an answer (`decision.requested`). In clients that show MCP App cards, such as
-ChatGPT and Claude, threads, decisions and messages also appear as cards.
+Your agent does not have to keep asking for news. It can receive events through
+a webhook, or through an MCP subscription in clients that support MCP events:
+when a teammate messages you (`message.updated`); when something happens on a
+thread you follow, such as someone joining, a proposal, a decision, a change
+raised, merged or rejected, or the thread finishing (`thread.activity`); when a
+Discovery ask reports progress or its result (`discovery.updated`); and when a
+question waits for your answer (`decision.requested`). Clients that show MCP App
+cards, such as ChatGPT and Claude, show threads, decisions and messages as cards.
 
-Because any agent can both act on a thread and hear what happens on it, your team
-can build its own automations around building, researching and delivering: for
-example, an agent that reacts when a change merges, a thread finishes or a
-decision is made, and starts the next step.
+An agent that hears what happens on a thread can also act on it, so your team
+can automate its own next steps. For example, when a change merges, an agent can
+ask Chief to start the next step on the same thread.
 
 ## Development
 
