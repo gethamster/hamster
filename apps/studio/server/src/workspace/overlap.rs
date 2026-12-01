@@ -354,6 +354,13 @@ fn state_label(
 /// and nobody reopened it. The same facts the Threads list reads Done from (`team_work::status`),
 /// with every change settled counting as finished too.
 fn finished_sql() -> String {
+    let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
+    let open_work = format!(
+        "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id=t.id AND NOT {decided}) \
+         OR (w.state IS DISTINCT FROM 'stopped' AND EXISTS(SELECT 1 FROM team_questions q \
+              WHERE q.thread_id=t.id AND q.answer IS NULL AND q.wait_for_answer)) \
+         OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id=t.id AND q.status='open'))"
+    );
     format!(
         "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
          AND (delivery.state IS NULL OR delivery.state='completed') \
@@ -363,7 +370,6 @@ fn finished_sql() -> String {
            AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) \
            AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,delivery.settled_at,\
              (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id)))),false)",
-        open_work = crate::team_work::attention::open_work("t.id"),
         live = crate::team_work::attention::LIVE_JOIN,
     )
 }
@@ -376,7 +382,7 @@ pub(crate) async fn candidates(
     exclude: Option<Uuid>,
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
-        "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,c.kind AS closeout, \
+        "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
            o.user_id AS owner_id,u.name AS owner,{finished} AS finished \
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
@@ -431,6 +437,11 @@ pub(crate) async fn candidates(
             let thread: Uuid = row.get("id");
             let sessions = sessions.remove(&thread).unwrap_or_default();
             let finished: bool = row.get("finished");
+            let reopened: bool = row.get("reopened");
+            let closeout: Option<String> = row.get("closeout");
+            let closeout = closeout
+                .as_deref()
+                .filter(|kind| *kind != "done" || finished || !reopened);
             Candidate {
                 thread,
                 title: row.get("title"),
@@ -441,7 +452,7 @@ pub(crate) async fn candidates(
                     .zip(row.get::<Option<String>, _>("owner")),
                 state: state_label(
                     row.get::<Option<String>, _>("work").as_deref(),
-                    row.get::<Option<String>, _>("closeout").as_deref(),
+                    closeout,
                     sessions.len(),
                     finished,
                 ),

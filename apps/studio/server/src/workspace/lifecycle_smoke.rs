@@ -572,6 +572,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(branch)
         .execute(&pool)
     };
+    sqlx::query(
+        "INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer)
+         VALUES($1,$2,'before-stop','Which index?',$3,true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(stopped)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
     merge_follow_up("other/follow-up", "g").await?;
     let settled_follow_up = stopped_candidate().await?.expect("settled candidate");
     assert_eq!(
@@ -653,6 +662,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             (finished.state.as_str(), finished.finished),
         ),
         (("in progress in a local session", false), ("Done", true))
+    );
+    run(
+        &state,
+        other,
+        stopped,
+        "join",
+        json!({"branch":"other/new-follow-up"}),
+    )
+    .await?;
+    let active = super::overlap::check(&state, other, org, project, stopped_title, None)
+        .await
+        .json();
+    assert_eq!(
+        active["overlaps"][0]["state"], "in progress in a local session",
+        "{active}"
+    );
+    assert!(
+        active["notice"].as_str().is_some_and(|notice| {
+            notice.contains("in progress in a local session") && !notice.contains(", Done")
+        }),
+        "{active}"
     );
 
     // Closing a thread whose delivery still runs stops that delivery, as cancellation does.
