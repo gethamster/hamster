@@ -471,6 +471,20 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"blocked","message":non_empty(&s.progress, "Delivery is blocked."),"deliveryId":blocked_delivery.map(|d| d.id),"failureCode":blocked_delivery.and_then(|d| d.failure_code.clone())}),
         );
     }
+    // The owner stopped trying to bring the sandbox back: nothing runs until a person
+    // retries or sends a message, so the thread asks for that instead of reading as working.
+    if s.environment.as_deref() == Some("lost")
+        && !s.wake_requested
+        && let Some(message) = parked(s)
+    {
+        return action(
+            viewer,
+            &s.asked.thread,
+            "Execution needs attention",
+            "Execution needs attention",
+            json!({"kind":"environment_stopped","message":message,"lostReason":s.lost_reason}),
+        );
+    }
     if let Some(waiting) = environment(s) {
         return progress(IN_PROGRESS, waiting);
     }
@@ -509,7 +523,8 @@ fn parked(s: &Signals) -> Option<String> {
         .to_owned()
     } else {
         format!(
-            "{PRODUCT_NAME} stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to restart the delivery environment after {tries} {}. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it.",
+            if tries == 1 { "try" } else { "tries" }
         )
     })
 }

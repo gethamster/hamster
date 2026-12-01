@@ -138,6 +138,15 @@ pub(super) fn stopped_restarting(reason: &str) -> Option<(u32, &str)> {
     Some((tries.parse().ok()?, cause.trim().trim_end_matches('.')))
 }
 
+/// SQL that holds when the owner stopped trying to bring back the lost environment of the
+/// thread `thread` (an SQL expression) and no retry or message asked again since: nothing
+/// runs on the thread, whatever its work state says, until a person acts.
+pub(crate) fn given_up_sql(thread: &str) -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM team_delivery_environments ge WHERE ge.thread_id={thread} AND ge.phase='lost' AND ge.wake_requested_at IS NULL AND ge.lost_reason LIKE 'restarts stopped after %')"
+    )
+}
+
 /// A person's retry or message asks for a lost environment to be tried again. The
 /// owner stops restarting one that failed many times (see `Owner::lose`) and starts
 /// again when `resumeRequestedAt` in `desired` appears or changes. The next loss clears
@@ -1249,6 +1258,17 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             let reason = text(input, "reason", 200)?;
             let serving = matches!(phase.as_str(), "starting" | "active" | "suspend_requested");
             let waking = phase == "suspended" && env.get::<bool, _>("wake_requested");
+            // The owner stopped trying to bring back an environment already lost (a move or
+            // start that keeps failing): the loss stands, now with why it stays lost, and a
+            // pending retry is spent, so the person's next retry or message is a new ask.
+            if current == generation && phase == "lost" && stopped_restarting(reason).is_some() {
+                sqlx::query("UPDATE team_delivery_environments SET lost_reason=$2,wake_requested_at=NULL WHERE thread_id=$1")
+                    .bind(thread).bind(reason).execute(&mut *tx).await?;
+                tx.commit().await?;
+                return Ok(
+                    json!({"lost":true,"parked":true,"threadId":thread,"generation":generation}),
+                );
+            }
             if current != generation || !(serving || waking) {
                 return Err(AppError::Conflict(
                     "Only an environment System wants serving can be recorded lost.".into(),
@@ -1590,6 +1610,10 @@ pub(super) async fn with_model_providers(
 #[cfg(test)]
 #[path = "minion_tests.rs"]
 mod contract_tests;
+
+#[cfg(test)]
+#[path = "minion_given_up_tests.rs"]
+mod given_up_tests;
 
 #[cfg(test)]
 mod tests {
