@@ -3110,10 +3110,21 @@ async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
     assert_eq!(record.name, "tw-project1-4");
     assert_eq!(record.sandbox_id.as_deref(), Some("tw-project1-4-id"));
     assert_eq!(record.replaced.len(), 1);
+    // The successor was created fresh, with no copy: the predecessor's disk holds the
+    // only copy of the workspace's files and stays (hosted p2923bad, 1 Dec 2026: the
+    // owner deleted it here and the workspace came back empty).
     h.owner.delete_replaced(&key).await;
-    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
     assert!(
         !h.placement
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("delete")),
+        "{:?}",
+        h.placement.calls()
+    );
+    assert!(
+        h.placement
             .sandboxes
             .lock()
             .unwrap()
@@ -6619,6 +6630,21 @@ async fn emptied_retained_records_retire_an_inflight_stop_without_suppressing_co
     env["phase"] = json!("lost");
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
     assert!(h.owner.retained_cleanup.is_some());
+    // A predecessor whose files its successor holds goes once the successor serves.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    super::cleanup::mark_copied(&mut old);
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
     h.owner.delete_replaced(&key).await;
     assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
@@ -7348,5 +7374,66 @@ async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_o
     assert_eq!(
         (authority.runtime, authority.size),
         (Runtime::Standard, Size::Large)
+    );
+}
+
+/// A replaced workspace's disk is kept, stopped, for the retention period, and then
+/// deleted by the paced cleanup on every install; the record forgets it.
+#[tokio::test]
+async fn a_replaced_workspace_is_deleted_after_its_retention() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let mut env = active_workspace();
+    env["phase"] = json!("lost");
+    // The first pass starts its retention and stops it; nothing is deleted.
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.replaced[0]["replacedAt"].is_u64());
+    assert!(
+        !h.placement
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("delete"))
+    );
+    // Eight days later it goes.
+    let eight_days_ago = super::workspace::image::now() - 8 * 24 * 60 * 60;
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    old["replacedAt"] = json!(eight_days_ago);
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
+    h.owner.retained_checks.clear();
+    h.owner.next_retained_cleanup = Instant::now();
+    for _ in 0..50 {
+        h.owner.reconcile_replaced_workspace_compute(&env).await;
+        if h.owner.store.get(&key).unwrap().replaced.is_empty() {
+            break;
+        }
+        h.owner.next_retained_cleanup = Instant::now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert!(
+        h.placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned())
+    );
+    assert!(
+        !h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
     );
 }

@@ -738,7 +738,10 @@ impl Owner {
         retained.pending_deletion = None;
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
-        replaced.push(serde_json::to_value(retained)?);
+        let mut retired = serde_json::to_value(retained)?;
+        // The target holds the source's files, compared before this commit.
+        super::cleanup::mark_copied(&mut retired);
+        replaced.push(retired);
         let mut target = Record {
             name: intent.target_name.clone(),
             creation_request_id: Some(operation),
