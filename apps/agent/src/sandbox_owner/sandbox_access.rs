@@ -408,6 +408,7 @@ fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wi
 const WORKSPACE_ARCHIVE_LIMIT: usize = 1024 * 1024 * 1024 + 128 * 1024 * 1024;
 
 /// Exports a move's source, including one whose launcher predates the wrapped command.
+/// `$1` is the workspace root, `$2` the source's own workspace helper.
 ///
 /// Sandboxes created before the owner wrapped their command in
 /// `kata-workspace run` run the delivery bootstrap directly beneath the sandbox
@@ -415,17 +416,121 @@ const WORKSPACE_ARCHIVE_LIMIT: usize = 1024 * 1024 * 1024 + 128 * 1024 * 1024;
 /// export, and ending the launcher ends the sandbox's main process, which fails the
 /// sandbox and cancels this stream. While that launcher still waits for its agent
 /// nothing runs in the workspace, so thaw it and export it unquiesced, leaving the
-/// launcher alone. Every other source is quiesced and exported as before.
-const SOURCE_EXPORT: &str = r#"legacy=
+/// launcher alone. Every other source is quiesced, then exported.
+///
+/// The agent harness's own state stays out of the copy whatever helper the source
+/// carries (decision workspace-move-leaves-out-harness-state): once nothing runs, it
+/// is moved into a `.system-import-` folder, which every helper leaves out of an
+/// export, and moved back when the export ends, whether it succeeded or not. A
+/// source helper older than oss-openshell-kata d0a452c counts it otherwise, and a
+/// large session store failed every copy (Foundry, 1 Dec 2026). What a cut export
+/// left aside is moved back first. This shell stays the export's parent, which the
+/// helper's quiescence check allows.
+const SOURCE_EXPORT: &str = r#"root=$1 helper=$2 aside="$1/.system-import-harness-state"
+names="adam.db adam.db-wal adam.db-shm adam.db-journal sandbox cache"
+restore() {
+  [ -d "$aside" ] && [ ! -L "$aside" ] || return 0
+  for name in $names; do
+    if { [ -e "$aside/$name" ] || [ -L "$aside/$name" ]; } &&
+      ! { [ -e "$root/.adam/$name" ] || [ -L "$root/.adam/$name" ]; }; then
+      mv "$aside/$name" "$root/.adam/$name"
+    fi
+  done
+  rmdir "$aside" 2>/dev/null
+  return 0
+}
+hide() {
+  [ -d "$root/.adam" ] && [ ! -L "$root/.adam" ] || return 0
+  mkdir -m 700 "$aside" 2>/dev/null
+  [ -d "$aside" ] && [ ! -L "$aside" ] || return 1
+  for name in adam.db adam.db-wal adam.db-shm adam.db-journal; do
+    if [ -f "$root/.adam/$name" ] && [ ! -L "$root/.adam/$name" ]; then
+      mv "$root/.adam/$name" "$aside/$name" || return 1
+    fi
+  done
+  for name in sandbox cache; do
+    if [ -d "$root/.adam/$name" ] && [ ! -L "$root/.adam/$name" ]; then
+      mv "$root/.adam/$name" "$aside/$name" || return 1
+    fi
+  done
+}
+restore
+legacy=
 for process in /proc/[0-9]*; do
   [ "$(cut -d' ' -f4 "$process/stat" 2>/dev/null)" = 1 ] || continue
   tr '\0' '\n' < "$process/cmdline" 2>/dev/null | grep -qx system-bootstrap && legacy=1
 done
 if [ -n "$legacy" ] && [ ! -s /tmp/system-agent.start ]; then
-  /usr/local/bin/kata-workspace thaw
-  exec /usr/local/bin/kata-workspace export
+  "$helper" thaw || exit
+else
+  "$helper" quiesce || exit
 fi
-exec /usr/local/bin/kata-workspace quiesce-export"#;
+trap restore EXIT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+hide || exit 1
+"$helper" export"#;
+
+/// Counts what a workspace copy would carry, without stopping anything, by the rules
+/// of the pinned helper (oss-openshell-kata d0a452c): it leaves out the helper's own
+/// names, rebuildable caches and build output, the agent harness's own state and
+/// runtime-only files. Prints `<entries> <bytes>`. The source's own helper cannot
+/// check this: an older one counts the harness state, which grows without end.
+/// `$1` is the workspace root.
+const MEASURE_WORKSPACE: &str = r#"cd "$1" || exit 1
+find . -mindepth 1 \
+  \( \( -path ./.system-processes -o -path ./.system-quiesced -o -path './.system-import-*' \) -prune \) -o \
+  \( -type d \( -path ./.adam/sandbox -o -path ./.adam/cache -o -path ./.cache \
+     -o -path ./.cargo/registry -o -path ./.cargo/git -o -path ./.npm/_cacache \
+     -o -path ./.bun/install/cache \) -prune \) -o \
+  \( -type d -name target -execdir test -f Cargo.toml \; -prune \) -o \
+  \( -type d -name node_modules -execdir test -f package.json \; -prune \) -o \
+  \( -type f \( -path ./.adam/adam.db -o -path ./.adam/adam.db-wal \
+     -o -path ./.adam/adam.db-shm -o -path ./.adam/adam.db-journal \) \) -o \
+  \( -type s -o -type p -o -type c -o -type b \) -o \
+  \( -type f -printf 'f %s\n' \) -o -printf 'e\n' |
+  awk '{ entries++; if ($1 == "f") bytes += $2 } END { printf "%d %d\n", entries, bytes }'"#;
+
+/// The pinned helper's copy limits (oss-openshell-kata `MAX_BYTES`, `MAX_ENTRIES`).
+const COPY_BYTES: u64 = 1024 * 1024 * 1024;
+const COPY_ENTRIES: u64 = 100_000;
+
+pub(super) fn measure_workspace_command() -> Vec<String> {
+    ["/bin/sh", "-c", MEASURE_WORKSPACE, "measure", "/sandbox"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// Whether a measured workspace fits one copy. Over a limit is the helper's own
+/// refusal: asking again gets the same answer until the files change.
+pub(super) fn measured_fits(output: &[u8]) -> Result<()> {
+    let text = String::from_utf8_lossy(output);
+    let mut fields = text.split_whitespace().map(str::parse::<u64>);
+    let (Some(Ok(entries)), Some(Ok(bytes)), None) = (fields.next(), fields.next(), fields.next())
+    else {
+        anyhow::bail!("workspace measure returned no counts");
+    };
+    let over = if bytes > COPY_BYTES {
+        Some(format!(
+            "workspace archive byte limit exceeded ({bytes} bytes)"
+        ))
+    } else if entries > COPY_ENTRIES {
+        Some(format!(
+            "workspace archive entry limit exceeded ({entries} entries)"
+        ))
+    } else {
+        None
+    };
+    match over {
+        Some(stderr) => Err(super::placement::HelperRefused {
+            exit_code: 1,
+            stderr,
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
 
 /// Where a transfer stages its archive in the target. The workspace helper keeps
 /// `.system-import-*` names out of every export and import.
@@ -763,7 +868,16 @@ async fn drain(
 }
 
 pub(super) fn source_export_command() -> Vec<String> {
-    vec!["/bin/sh".into(), "-c".into(), SOURCE_EXPORT.into()]
+    [
+        "/bin/sh",
+        "-c",
+        SOURCE_EXPORT,
+        "export",
+        "/sandbox",
+        "/usr/local/bin/kata-workspace",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 #[cfg(test)]
@@ -1234,6 +1348,19 @@ impl Placement for SandboxAccess {
             .into());
         }
         Ok(())
+    }
+    async fn measure_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        let output = self
+            .execute(
+                source,
+                name,
+                id,
+                measure_workspace_command(),
+                Vec::new(),
+                4096,
+            )
+            .await?;
+        measured_fits(&output)
     }
     async fn transfer_workspace(
         &self,
@@ -1851,29 +1978,177 @@ impl SandboxAccess {
 
 #[cfg(test)]
 mod legacy_export_tests {
-    use super::{SOURCE_EXPORT, source_export_command};
+    use super::{MEASURE_WORKSPACE, SOURCE_EXPORT, measured_fits, source_export_command};
+    use std::{fs, path::Path, process::Command};
 
     #[test]
     fn a_waiting_legacy_launcher_is_exported_without_being_ended() {
         let command = source_export_command();
         assert_eq!(&command[..2], ["/bin/sh", "-c"]);
+        assert_eq!(&command[4..], ["/sandbox", "/usr/local/bin/kata-workspace"]);
         // Only the bootstrap directly beneath the sandbox supervisor counts; wrapped
-        // sandboxes run it beneath `kata-workspace run` and keep quiesce-export.
+        // sandboxes run it beneath `kata-workspace run` and are quiesced.
         assert!(SOURCE_EXPORT.contains(r#"= 1 ] || continue"#));
         assert!(SOURCE_EXPORT.contains("grep -qx system-bootstrap"));
         // Ending the launcher would end the sandbox's main process and this stream.
         assert!(!SOURCE_EXPORT.contains("kill"));
         assert!(SOURCE_EXPORT.contains("[ ! -s /tmp/system-agent.start ]"));
-        assert!(SOURCE_EXPORT.contains("exec /usr/local/bin/kata-workspace export"));
+        assert!(SOURCE_EXPORT.contains(r#""$helper" thaw"#));
+        assert!(SOURCE_EXPORT.trim_end().ends_with(r#""$helper" export"#));
+        for script in [SOURCE_EXPORT, MEASURE_WORKSPACE] {
+            let syntax = Command::new("/bin/sh")
+                .args(["-n", "-c", script])
+                .status()
+                .expect("run sh");
+            assert!(syntax.success(), "command must parse");
+        }
+    }
+
+    /// A helper older than oss-openshell-kata d0a452c: it counts the harness state,
+    /// and its limits refuse any export that carries it.
+    const OLD_HELPER: &str = r#"#!/bin/sh
+echo "$1" >> "$OLD_HELPER_LOG"
+case "$1" in
+  quiesce|thaw) exit 0 ;;
+  export)
+    cd "$OLD_HELPER_ROOT" || exit 1
+    if [ -e .adam/adam.db ] || [ -e .adam/sandbox ]; then
+      echo "kata-workspace: workspace archive byte limit exceeded" >&2; exit 1
+    fi
+    [ -z "$OLD_HELPER_FAIL" ] || { echo "kata-workspace: refused" >&2; exit 1; }
+    find . -mindepth 1 ! -path './.system-import-*' | sort ;;
+esac"#;
+
+    fn workspace() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for dir in [".adam/sandbox/sessions/a", ".adam/cache/x", ".adam/compile"] {
+            fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        for file in [
+            ".adam/adam.db",
+            ".adam/adam.db-wal",
+            ".adam/compile/manifest.json",
+            "notes.md",
+        ] {
+            fs::write(root.path().join(file), file).unwrap();
+        }
+        root
+    }
+
+    fn export(root: &Path, fail: bool) -> std::process::Output {
+        let tools = tempfile::tempdir().unwrap();
+        let helper = tools.path().join("kata-workspace");
+        fs::write(&helper, OLD_HELPER).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        Command::new("/bin/sh")
+            .args(["-c", SOURCE_EXPORT, "export"])
+            .arg(root)
+            .arg(&helper)
+            .env("OLD_HELPER_ROOT", root)
+            .env("OLD_HELPER_LOG", tools.path().join("log"))
+            .env("OLD_HELPER_FAIL", if fail { "1" } else { "" })
+            .output()
+            .unwrap()
+    }
+
+    fn harness_state_is_back(root: &Path) {
+        for kept in [
+            ".adam/adam.db",
+            ".adam/adam.db-wal",
+            ".adam/sandbox/sessions/a",
+            ".adam/cache/x",
+        ] {
+            assert!(
+                root.join(kept).exists(),
+                "{kept} must be back in the source"
+            );
+        }
+        assert!(!root.join(".system-import-harness-state").exists());
+    }
+
+    /// Jeremiah's review, 1 Dec 2026: an old helper in the source counted the session
+    /// store, so the first move off an old image could never pass its limits.
+    #[test]
+    fn an_old_helper_source_exports_without_the_harness_state_and_keeps_it() {
+        let root = workspace();
+        let run = export(root.path(), false);
         assert!(
-            SOURCE_EXPORT
-                .trim_end()
-                .ends_with("exec /usr/local/bin/kata-workspace quiesce-export")
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
         );
-        let syntax = std::process::Command::new("/bin/sh")
-            .args(["-n", "-c", SOURCE_EXPORT])
-            .status()
-            .expect("run sh");
-        assert!(syntax.success(), "export command must parse");
+        let listed = String::from_utf8_lossy(&run.stdout);
+        assert!(listed.contains("./notes.md") && listed.contains("./.adam/compile/manifest.json"));
+        assert!(
+            !listed.contains("adam.db") && !listed.contains(".adam/sandbox"),
+            "{listed}"
+        );
+        harness_state_is_back(root.path());
+    }
+
+    #[test]
+    fn a_failed_export_puts_the_harness_state_back() {
+        let root = workspace();
+        assert!(!export(root.path(), true).status.success());
+        harness_state_is_back(root.path());
+    }
+
+    #[test]
+    fn what_a_cut_export_left_aside_is_moved_back_first() {
+        let root = workspace();
+        let aside = root.path().join(".system-import-harness-state");
+        fs::create_dir(&aside).unwrap();
+        fs::rename(root.path().join(".adam/adam.db"), aside.join("adam.db")).unwrap();
+        fs::rename(root.path().join(".adam/sandbox"), aside.join("sandbox")).unwrap();
+        let run = export(root.path(), false);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        harness_state_is_back(root.path());
+    }
+
+    #[test]
+    fn a_measure_over_a_limit_is_the_helpers_refusal() {
+        assert!(measured_fits(b"100000 1073741824\n").is_ok());
+        for over in [&b"100001 10\n"[..], b"10 1073741825\n"] {
+            let error = measured_fits(over).unwrap_err();
+            assert!(
+                error
+                    .downcast_ref::<super::super::placement::HelperRefused>()
+                    .is_some()
+            );
+        }
+        assert!(measured_fits(b"").is_err());
+    }
+
+    /// Needs GNU find, as the images have; skipped where `find` has no `-printf`.
+    #[test]
+    fn the_measure_leaves_out_what_the_pinned_helper_leaves_out() {
+        let probe = Command::new("find")
+            .args([".", "-maxdepth", "0", "-printf", ""])
+            .status();
+        if !probe.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let root = workspace();
+        fs::create_dir_all(root.path().join("app/target/debug")).unwrap();
+        fs::write(root.path().join("app/Cargo.toml"), "x").unwrap();
+        fs::write(root.path().join("app/target/debug/big"), "0123456789").unwrap();
+        fs::create_dir_all(root.path().join(".system-import-x")).unwrap();
+        let run = Command::new("/bin/sh")
+            .args(["-c", MEASURE_WORKSPACE, "measure"])
+            .arg(root.path())
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        // .adam, .adam/compile, manifest.json, notes.md, app, app/Cargo.toml
+        let bytes = ".adam/compile/manifest.json".len() + "notes.md".len() + 1;
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            format!("6 {bytes}")
+        );
     }
 }

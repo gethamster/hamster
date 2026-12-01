@@ -156,6 +156,10 @@ impl Placement for Scripted {
     async fn docker_trigger(&self, _: &Authority, _: &str, _: &str, _: &str) -> Option<String> {
         self.docker_trigger.lock().unwrap().clone()
     }
+    /// The copy check shares the preflight's switches and request log.
+    async fn measure_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        self.preflight_workspace(source, name, id).await
+    }
     async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
         self.preflight_requests
             .lock()
