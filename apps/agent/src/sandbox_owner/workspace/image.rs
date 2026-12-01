@@ -45,7 +45,7 @@
 //! installed revision: the first owner with this rule replaces nothing.
 use crate::sandbox_owner::delivery::docker_move::MOVE_COPY_FAILURES;
 use crate::sandbox_owner::placement::HelperRefused;
-use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent, cleanup, state};
+use crate::sandbox_owner::{Loss, Owner, Record, agent_bundle::SandboxAgent, state};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -78,6 +78,11 @@ const HOLD: Duration = LIMIT;
 /// How long a copy check that failed for another reason than the helper's refusal
 /// (the sandbox did not answer, say) holds the update.
 const RETRY: Duration = Duration::from_secs(60 * 60);
+/// Attempts in a row whose source did not start, after which an image update is
+/// given up. Each attempt starts the source and, after a failure, stops it again, so
+/// a source in a lasting error (hosted p55f, `ProvisioningTimedOut`) is restarted in
+/// place instead, where repeated losses replace it from its checkpoint.
+pub(in crate::sandbox_owner) const SOURCE_NOT_READY_LIMIT: u32 = 5;
 /// How long an ended workspace may take to record its replacement before the owner
 /// stops holding the others back for it.
 const BEGIN: Duration = Duration::from_secs(300);
@@ -237,7 +242,8 @@ impl Owner {
 
     /// Why a workspace's image update must stop copying, if it must: copies into
     /// `MOVE_COPY_FAILURES` targets failed (a workspace over the copy tool's limits
-    /// fails every time), or the next target would have no valid name.
+    /// fails every time), the gateway refused its creates or its source did not start
+    /// that many times in a row, or the next target would have no valid name.
     pub(in crate::sandbox_owner) fn image_update_exhausted(
         &self,
         record: &Record,
@@ -250,9 +256,21 @@ impl Owner {
                 intent.refused_targets.len()
             ));
         }
-        if intent.target_id.is_some()
-            && cleanup::next_name(&intent.target_name, intent.generation).is_err()
-        {
+        if intent.refused_creates as usize >= MOVE_COPY_FAILURES {
+            return Some(format!(
+                "the gateway refused the copy target's create {} times in a row",
+                intent.refused_creates
+            ));
+        }
+        if intent.unready_sources >= SOURCE_NOT_READY_LIMIT {
+            return Some(format!(
+                "the workspace to copy from did not start in {} attempts in a row",
+                intent.unready_sources
+            ));
+        }
+        // Every attempt may need the next name, also a refused create that placed
+        // nothing (hosted p2923bad parked at `-999` with no target, 30 Nov 2026).
+        if crate::sandbox_owner::promotion::next_target(record, intent).is_err() {
             return Some("the image update ran out of sandbox names".into());
         }
         None

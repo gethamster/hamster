@@ -17,7 +17,39 @@ pub(super) struct Pending {
 pub(super) struct RetainedStops {
     check_key: String,
     owner_key: String,
+    /// The task deletes the predecessor, which then leaves the record (`RETENTION`).
+    expired: bool,
     pub task: JoinHandle<Result<()>>,
+}
+
+/// How long a replaced workspace sandbox keeps its disk, stopped, before the owner
+/// deletes it. A replacement that could not copy (its source was dead) keeps what
+/// only that disk held recoverable for this long, and no longer.
+const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Where a replaced record notes when the owner first saw it replaced, in Unix seconds.
+const REPLACED_AT: &str = "replacedAt";
+
+/// Where a replaced record notes that its successor holds a committed copy of its
+/// files. Only such a record may be deleted as soon as its successor serves.
+const COPIED: &str = "copied";
+
+/// Marks a replaced record whose files its successor holds.
+pub(super) fn mark_copied(value: &mut serde_json::Value) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert(COPIED.into(), true.into());
+    }
+}
+
+/// Whether a replaced record's successor holds a committed copy of its files.
+pub(super) fn copied(value: &serde_json::Value) -> bool {
+    value[COPIED] == true
+}
+
+/// Whether a replaced record has been kept for [`RETENTION`]. One with no time yet is not.
+fn expired(value: &serde_json::Value, now: u64) -> bool {
+    value[REPLACED_AT]
+        .as_u64()
+        .is_some_and(|at| now.saturating_sub(at) >= RETENTION.as_secs())
 }
 
 // A stopped predecessor is revalidated through the paced background sweep.
@@ -32,6 +64,7 @@ struct RetainedTarget {
     authority: Authority,
     check_key: String,
     current: bool,
+    expired: bool,
 }
 
 impl RetainedTarget {
@@ -53,6 +86,7 @@ impl RetainedTarget {
             authority,
             check_key: format!("retained:{:x}", sha2::Sha256::digest(bytes)),
             current: protected,
+            expired: expired(value, super::workspace::image::now()),
         }))
     }
 
@@ -67,6 +101,12 @@ impl RetainedTarget {
             !self.current,
             "retained predecessor is still the current workspace"
         );
+        if self.expired {
+            placement
+                .delete(&self.authority, &self.name, &self.id)
+                .await?;
+            return Ok(());
+        }
         if found.phase != super::placement::Phase::Stopped {
             let stopped = placement
                 .stop(&self.authority, &self.name, &self.id)
@@ -101,6 +141,44 @@ pub(super) fn next_name(name: &str, minimum: i64) -> Result<String> {
         .into());
     }
     Ok(next)
+}
+
+/// The next target name of a move. A move with its own request identity
+/// (`Promotion::identity`) never runs out of names: past the provider's bound it wraps
+/// back to the lowest number, skipping the names in `taken` (the source and the
+/// workspaces it replaced). Its create identity includes the move's own part, so a
+/// wrapped name replays no earlier move's request. A move without one keeps
+/// [`next_name`] (hosted p2923bad ran out at `-999`, 30 Nov 2026).
+pub(super) fn next_target_name(
+    name: &str,
+    minimum: i64,
+    wraps: bool,
+    taken: &[&str],
+) -> Result<String> {
+    let mut next = match next_name(name, minimum) {
+        Ok(next) => next,
+        Err(error) if !wraps => return Err(error),
+        // The generation can be past the bound by itself: count on from this name.
+        Err(_) => next_name(name, 0).or_else(|_| next_name(&wrapped_base(name, 0), 0))?,
+    };
+    // At most one name per taken one is skipped, and the wrap happens at most once.
+    for _ in 0..=taken.len() + 1 {
+        if !taken.contains(&next.as_str()) {
+            return Ok(next);
+        }
+        next = next_name(&next, 0).or_else(|_| next_name(&wrapped_base(&next, 0), 0))?;
+    }
+    Err(super::backoff::Exhausted(format!("no free sandbox name after {name}")).into())
+}
+
+/// `name` with its number set to `number`, so that `next_name` gives `number + 1`.
+fn wrapped_base(name: &str, number: i64) -> String {
+    match name.rsplit_once('-') {
+        Some((base, suffix)) if base.contains('-') && suffix.parse::<i64>().is_ok() => {
+            format!("{base}-{number}")
+        }
+        _ => format!("{name}-{number}"),
+    }
 }
 
 impl Owner {
@@ -143,7 +221,14 @@ impl Owner {
                 RetainedStops {
                     check_key,
                     owner_key: key.to_owned(),
-                    task: tokio::spawn(target.stop(placement)),
+                    expired: false,
+                    task: tokio::spawn(
+                        RetainedTarget {
+                            expired: false,
+                            ..target
+                        }
+                        .stop(placement),
+                    ),
                 },
             );
         }
@@ -166,6 +251,76 @@ impl Owner {
             std::time::Instant::now() + RETAINED_RECHECK,
         );
         Ok(pending.check_key == expected)
+    }
+
+    /// Removes a deleted predecessor from its record.
+    fn forget_retained(&mut self, owner_key: &str, check_key: &str) {
+        let Some(record) = self.store.records.get(owner_key) else {
+            return;
+        };
+        let keep: Vec<serde_json::Value> = record
+            .replaced
+            .iter()
+            .filter(|value| {
+                !RetainedTarget::from_record(record, value)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|target| target.check_key == check_key)
+            })
+            .cloned()
+            .collect();
+        let saved = self.store.update(owner_key, |record| Record {
+            replaced: keep,
+            ..record
+        });
+        self.store.record(match saved {
+            Ok(_) => serde_json::json!({"event":"retained_workspace_deleted",
+                "subject":owner_key}),
+            Err(error) => serde_json::json!({"event":"retained_cleanup_pending",
+                "error":format!("{error:#}")}),
+        });
+    }
+
+    /// Notes when the owner first saw each replaced record, which starts its retention.
+    fn stamp_replaced(&mut self, key: &str) {
+        // A changed record ends an attempt in flight without its result.
+        let Some(record) = self
+            .store
+            .records
+            .get(key)
+            .filter(|record| record.promotion.is_none() && !self.promotions.contains_key(key))
+        else {
+            return;
+        };
+        if record
+            .replaced
+            .iter()
+            .all(|value| value[REPLACED_AT].is_u64())
+        {
+            return;
+        }
+        let now = super::workspace::image::now();
+        let stamped = record
+            .replaced
+            .iter()
+            .cloned()
+            .map(|mut value| {
+                if !value[REPLACED_AT].is_u64()
+                    && let Some(fields) = value.as_object_mut()
+                {
+                    fields.insert(REPLACED_AT.into(), now.into());
+                }
+                value
+            })
+            .collect();
+        if let Err(error) = self.store.update(key, |record| Record {
+            replaced: stamped,
+            ..record
+        }) {
+            self.store
+                .record(serde_json::json!({"event":"retained_cleanup_pending",
+                "error":format!("{error:#}")}));
+        }
     }
 
     fn retained_checked(&self, key: &str) -> bool {
@@ -192,6 +347,10 @@ impl Owner {
             .context("retained cleanup task failed")
             .and_then(|result| result);
         match result {
+            Ok(()) if pending.expired => {
+                self.backoff.succeeded(&pending.check_key);
+                self.forget_retained(&pending.owner_key, &pending.check_key);
+            }
             Ok(()) => {
                 self.backoff.succeeded(&pending.check_key);
                 self.retained_checks.insert(
@@ -242,6 +401,7 @@ impl Owner {
             );
             return true;
         }
+        self.stamp_replaced(&key);
         let Some(record) = self.store.records.get(&key) else {
             return true;
         };
@@ -270,6 +430,7 @@ impl Owner {
             self.retained_cleanup = Some(RetainedStops {
                 check_key,
                 owner_key: key.clone(),
+                expired: target.expired && !target.current,
                 task: tokio::spawn(target.stop(placement)),
             });
             self.next_retained_cleanup = std::time::Instant::now() + RETAINED_INTERVAL;
@@ -448,5 +609,40 @@ impl Owner {
             state: "recorded sandbox deletion is still pending",
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// Hosted p2923bad ran out at `tw-5805f6ae9d19-999`, the 19-character bound.
+    #[test]
+    fn a_move_with_its_own_identity_wraps_instead_of_running_out() {
+        let last = "tw-5805f6ae9d19-999";
+        assert!(next_name(last, 0).is_err());
+        assert!(
+            next_target_name(last, 0, false, &[]).is_err(),
+            "older moves"
+        );
+        assert_eq!(
+            next_target_name(last, 0, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-1"
+        );
+        assert_eq!(
+            next_target_name(last, 0, true, &["tw-5805f6ae9d19-1", "tw-5805f6ae9d19-2"]).unwrap(),
+            "tw-5805f6ae9d19-3",
+            "the source and the replaced names are skipped"
+        );
+        // A generation past the bound counts on from the name instead of looping.
+        assert_eq!(
+            next_target_name("tw-5805f6ae9d19-1", 5000, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-2"
+        );
+        assert_eq!(
+            next_target_name("tw-5805f6ae9d19-10", 94, true, &[]).unwrap(),
+            "tw-5805f6ae9d19-94",
+            "within the bound the generation still sets the floor"
+        );
     }
 }

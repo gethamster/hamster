@@ -199,6 +199,8 @@ struct Owner {
     image_replacement: Option<(String, Instant)>,
     /// Alerts an operator must hear about (`alert.rs`).
     alerts: alert::Alerts,
+    /// Team workspaces that want to run without a ready sandbox (`workspace/ready_watch.rs`).
+    ready_watch: workspace::ready_watch::ReadyWatch,
     next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
     /// provider work is backed off or parked.
@@ -360,6 +362,9 @@ enum InPlace {
     Replace,
 }
 
+/// Losses counted against a sandbox from which it is replaced (`InPlace::after`).
+const REPLACE_AFTER_LOSSES: u32 = 3;
+
 impl InPlace {
     /// `losses` are those `Owner::counted_losses` counted against this sandbox. A running
     /// sandbox's entry already consumed a boot (see
@@ -370,7 +375,7 @@ impl InPlace {
             0 | 1 if running => Self::Reboot,
             0 | 1 => Self::Start,
             2 => Self::Reboot,
-            _ => Self::Replace,
+            REPLACE_AFTER_LOSSES.. => Self::Replace,
         }
     }
 }
@@ -526,6 +531,7 @@ impl Owner {
             retained_checks: HashMap::new(),
             image_replacement: None,
             alerts: alert::Alerts::from_env(),
+            ready_watch: Default::default(),
             next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
@@ -657,6 +663,13 @@ impl Owner {
                                 env["kind"] == "workspace" && &env["projectId"] == pending.project()
                             })
                     });
+                    self.ready_watch.retain(
+                        &environments
+                            .iter()
+                            .filter(|env| env["kind"] == "workspace")
+                            .filter_map(|env| env["projectId"].as_str().map(workspace_key))
+                            .collect::<Vec<_>>(),
+                    );
                     for env in environments {
                         let subject = env
                             .get("threadId")
@@ -669,6 +682,16 @@ impl Owner {
                         if env["kind"] == "workspace" {
                             self.publish_workspace_start_status(&env).await;
                             self.reconcile_replaced_workspace_compute(&env).await;
+                            self.watch_workspace_ready(&workspace_key, &env);
+                            // Nobody asks to retry a team workspace: its park lapses.
+                            if self.backoff.lapse(
+                                &subject,
+                                Instant::now(),
+                                workspace::ready_watch::PARK_LAPSE,
+                            ) {
+                                self.store.record(json!({"event": "workspace_park_lapsed",
+                                    "subject": workspace_key, "state": state}));
+                            }
                         }
                         let key = if env["kind"] == "workspace" {
                             &workspace_key

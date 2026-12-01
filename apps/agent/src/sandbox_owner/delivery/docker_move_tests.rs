@@ -247,6 +247,9 @@ fn plan_docker_move(h: &mut Harness, target_name: &str) {
                 step_up: false,
                 admission_started: None,
                 refused_targets: Vec::new(),
+                identity: None,
+                refused_creates: 0,
+                unready_sources: 0,
                 trigger: None,
             });
             record

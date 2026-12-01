@@ -149,11 +149,39 @@ pub(super) fn replacement_reason(cause: &str) -> String {
     reason
 }
 
-pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
-    let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
+/// The create request identity for a target of a move with its own `identity`
+/// (`Promotion::identity`); without one, the source and the name alone, as before.
+pub(super) fn creation_operation_for(
+    source_id: &str,
+    target_name: &str,
+    identity: Option<&str>,
+) -> String {
+    let seed = match identity {
+        Some(identity) => format!("{source_id}/{target_name}/{identity}"),
+        None => format!("{source_id}/{target_name}"),
+    };
+    let digest = Sha256::digest(seed.as_bytes());
     let mut operation = [0u8; 16];
     operation.copy_from_slice(&digest[..16]);
     uuid::Uuid::from_bytes(operation).to_string()
+}
+
+/// The name of the move's next target (`cleanup::next_target_name`): never the
+/// source's name or a name of a workspace it replaced.
+pub(super) fn next_target(source: &Record, intent: &Promotion) -> Result<String> {
+    let replaced: Vec<String> = source
+        .replaced
+        .iter()
+        .filter_map(|old| old["name"].as_str().map(str::to_owned))
+        .collect();
+    let mut taken: Vec<&str> = replaced.iter().map(String::as_str).collect();
+    taken.push(&source.name);
+    super::cleanup::next_target_name(
+        &intent.target_name,
+        intent.generation,
+        intent.identity.is_some(),
+        &taken,
+    )
 }
 
 fn access_origin(endpoint: &str) -> Result<String> {
@@ -171,6 +199,7 @@ fn access_origin(endpoint: &str) -> Result<String> {
 
 impl Owner {
     /// The create for a move to Docker, or for an image refresh in place.
+    #[cfg(test)]
     pub(super) fn promotion_create(
         &self,
         source: &Record,
@@ -187,7 +216,7 @@ impl Owner {
             target.size = self.docker_size(&target);
             target.runtime = Runtime::Docker;
         }
-        self.promotion_create_for(source, work, workspace, target_name, target)
+        self.promotion_create_for(source, work, workspace, target_name, target, None)
     }
 
     /// The create that places `source`'s workspace at `authority`.
@@ -198,6 +227,7 @@ impl Owner {
         workspace: bool,
         target_name: &str,
         authority: Authority,
+        identity: Option<&str>,
     ) -> Result<PromotionCreate> {
         let source_id = source
             .sandbox_id
@@ -209,7 +239,7 @@ impl Owner {
             super::agent_bundle::Role::Thread
         };
         Ok(PromotionCreate {
-            request_id: creation_operation(source_id, target_name),
+            request_id: creation_operation_for(source_id, target_name, identity),
             target_name: target_name.to_owned(),
             template: authority.size.template(if workspace {
                 WORKSPACE_TEMPLATE
@@ -266,7 +296,7 @@ impl Owner {
     /// The gateway refused the move's create (`FailedPrecondition`) and placed nothing
     /// under its name: a policy it rejects, or an earlier admission of the same request
     /// that never succeeded. It never accepts that request identity again, and the
-    /// identity follows from the target name (`creation_operation`), so replaying it
+    /// identity follows from the target name (`creation_operation_for`), so replaying it
     /// can never move the sandbox. The same holds for a saved create whose policy is
     /// no longer the operator's: access denies it on every attempt. The next attempt
     /// takes the next name and a create built afresh, with the policy and providers
@@ -278,15 +308,20 @@ impl Owner {
         work: &Value,
         mut intent: Promotion,
         target_authority: Authority,
+        refusal: bool,
     ) -> Result<()> {
         let refused = intent.target_name.clone();
-        intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+        intent.target_name = next_target(source, &intent)?;
+        if refusal {
+            intent.refused_creates = intent.refused_creates.saturating_add(1);
+        }
         intent.create = Some(self.promotion_create_for(
             source,
             work,
             key.starts_with("workspace:"),
             &intent.target_name,
             target_authority,
+            intent.identity.as_deref(),
         )?);
         let renewed = intent.target_name.clone();
         self.store.update(key, |r| Record {
@@ -401,7 +436,7 @@ impl Owner {
                 "promotion cleanup journal does not match the recorded target"
             );
         }
-        let operation = creation_operation(source_id, &intent.target_name);
+        let operation = intent.operation(source_id);
         if let Some(create) = &intent.create {
             ensure!(
                 create.target_name == intent.target_name
@@ -490,7 +525,14 @@ impl Owner {
                     .iter()
                     .all(|provider| create.providers.contains(provider));
             if observed.is_none() && (create.policy != current || !same_providers) {
-                return self.renew_refused_promotion(&key, &source, work, intent, target_authority);
+                return self.renew_refused_promotion(
+                    &key,
+                    &source,
+                    work,
+                    intent,
+                    target_authority,
+                    false,
+                );
             }
             let command = create
                 .command
@@ -521,6 +563,7 @@ impl Owner {
                             work,
                             intent,
                             target_authority,
+                            true,
                         )?,
                         // Only a refusal that says this very request was admitted proves
                         // the sandbox under its name is the move's own; any other refusal
@@ -547,6 +590,7 @@ impl Owner {
                 "promotion create resolved a different target identity"
             );
             intent.target_id = Some(admitted.sandbox_id.clone());
+            intent.refused_creates = 0;
             self.store.update(&key, |r| {
                 let start_image = if discard_target {
                     r.start_image.clone()
@@ -576,7 +620,7 @@ impl Owner {
                     .context("target identity missing")?,
             )
             .await?;
-            intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+            intent.target_name = next_target(&source, &intent)?;
             intent.target_id = None;
             if stale_image {
                 intent.workspace_image_revision = self.config.workspace_image_revision.clone();
@@ -587,6 +631,7 @@ impl Owner {
                 workspace,
                 &intent.target_name,
                 target_authority.clone(),
+                intent.identity.as_deref(),
             )?);
             self.store.update(&key, |r| Record {
                 promotion: Some(intent),
@@ -655,6 +700,13 @@ impl Owner {
                 .record(json!({"event":"promotion_target_reuse_not_cleared",
                 "subject":key,"error":format!("{error:#}")}));
         }
+        if let Some(intent) = &pending.source.promotion
+            && let Err(error) = self.count_unready_source(key, intent, &result)
+        {
+            self.store
+                .record(json!({"event":"promotion_unready_source_not_counted",
+                "subject":key,"error":format!("{error:#}")}));
+        }
         // Keep an interrupted copy journaled for the next reconciliation. Changed
         // desired state can never activate the generation captured by this task.
         if current {
@@ -662,6 +714,48 @@ impl Owner {
             self.commit_promotion(work, key, pending.source).await?;
         }
         Ok(true)
+    }
+
+    /// Counts an attempt that ended because the source could not be started, in the
+    /// record, so the count survives an owner restart; any other outcome ends the run.
+    /// Does nothing when the record plans another target by now.
+    fn count_unready_source(
+        &mut self,
+        key: &str,
+        attempted: &Promotion,
+        result: &Result<()>,
+    ) -> Result<()> {
+        let unready = result.as_ref().err().is_some_and(|error| {
+            error
+                .downcast_ref::<super::promotion_transfer::SourceNotReady>()
+                .is_some()
+        });
+        let Some(planned) = self
+            .store
+            .records
+            .get(key)
+            .and_then(|record| record.promotion.as_ref())
+        else {
+            return Ok(());
+        };
+        if planned.target_name != attempted.target_name
+            || planned.target_id != attempted.target_id
+            || (!unready && planned.unready_sources == 0)
+        {
+            return Ok(());
+        }
+        self.store.update(key, |record| Record {
+            promotion: record.promotion.map(|intent| Promotion {
+                unready_sources: if unready {
+                    intent.unready_sources.saturating_add(1)
+                } else {
+                    0
+                },
+                ..intent
+            }),
+            ..record
+        })?;
+        Ok(())
     }
 
     /// Records a failed copy that its transfer task noted and this loop did not settle.
@@ -731,14 +825,17 @@ impl Owner {
             .as_deref()
             .context("target identity missing")?;
         let target_authority = intent.target(source_authority);
-        let operation = creation_operation(source_id, &intent.target_name);
+        let operation = intent.operation(source_id);
         let definitions = definitions_snapshot(&operation);
         let mut retained = source.clone();
         retained.promotion = None;
         retained.pending_deletion = None;
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
-        replaced.push(serde_json::to_value(retained)?);
+        let mut retired = serde_json::to_value(retained)?;
+        // The target holds the source's files, compared before this commit.
+        super::cleanup::mark_copied(&mut retired);
+        replaced.push(retired);
         let mut target = Record {
             name: intent.target_name.clone(),
             creation_request_id: Some(operation),

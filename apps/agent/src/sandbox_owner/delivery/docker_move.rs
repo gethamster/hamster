@@ -151,6 +151,9 @@ impl Owner {
                 step_up,
                 admission_started: Some(false),
                 refused_targets: Vec::new(),
+                identity: None,
+                refused_creates: 0,
+                unready_sources: 0,
                 trigger: trigger.filter(|_| !step_up),
             };
             let create = self.promotion_create_for(
@@ -159,6 +162,7 @@ impl Owner {
                 key.starts_with("workspace:"),
                 &intent.target_name,
                 intent.target(authority),
+                None,
             )?;
             self.store.update(key, |r| Record {
                 promotion: Some(Promotion {

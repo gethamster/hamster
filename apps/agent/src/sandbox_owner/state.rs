@@ -163,9 +163,37 @@ pub struct Promotion {
     /// (`Placement::docker_trigger`). Studio shows it with the move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// This move's own part of every create request identity (`Promotion::operation`),
+    /// so its target names can wrap within the provider's name bound without replaying
+    /// an earlier move's requests (`cleanup::next_target_name`). Older intents have
+    /// none and keep the identity of the source and the name alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// Creates the gateway refused in a row with nothing placed, each renewed under
+    /// the next name. An image update gives up at `MOVE_COPY_FAILURES`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refused_creates: u32,
+    /// Attempts in a row that ended because the source could not be started. They
+    /// leave the target usable, so without this count the move reused it forever
+    /// (hosted p55f, 30 Nov 2026). An image update gives up at `SOURCE_NOT_READY_LIMIT`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unready_sources: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl Promotion {
+    /// The create request identity of this move's current target.
+    pub fn operation(&self, source_id: &str) -> String {
+        super::promotion::creation_operation_for(
+            source_id,
+            &self.target_name,
+            self.identity.as_deref(),
+        )
+    }
+
     /// Where this move places the workspace: the same runtime for an image refresh or
     /// a step-up, Docker otherwise, at the intent's size.
     pub fn target(&self, source: &super::placement::Authority) -> super::placement::Authority {
