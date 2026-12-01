@@ -94,7 +94,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
-    let [record, next, stopped] = [(); 3].map(|_| Uuid::new_v4());
+    let [record, next, stopped, github] = [(); 4].map(|_| Uuid::new_v4());
+    let stopped_title = "Refresh the search index when documents change";
+    let github_title = "Archive uploaded files before removing expired links";
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Admin'),($2,'Owner'),($3,'Other')")
         .bind(admin)
@@ -121,7 +123,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for (thread, title) in [
         (record, "Checkout retries"),
         (next, "Checkout retries v2"),
-        (stopped, "Search index"),
+        (stopped, stopped_title),
+        (github, github_title),
     ] {
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)").bind(thread).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
         state
@@ -145,16 +148,54 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     }
     // The stopped thread had a delivery that a member stopped.
-    let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
+    let grant = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Lifecycle',$5,now()+interval '1 hour')")
         .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
-        .bind(conversation).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(conversation).bind(org).bind(stopped).bind(project).bind(owner).bind(stopped.to_string()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,ended_by) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','stopped','stopped')")
-        .bind(stopped).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).execute(&mut *tx).await?;
+    for (thread, work_state, ended_by) in [
+        (stopped, "stopped", Some("stopped")),
+        (github, "running", None),
+    ] {
+        let conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(conversation).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,ended_by) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7,$8)")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant)
+            .bind(work_state).bind(ended_by).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
+
+    let head_ref = format!("system/{}-archive-uploads", &github.to_string()[..8]);
+    let mut merge = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO source_review_operations(id,project_id,actor_id,change_id, \
+         head_sha,base_sha,merge_method,stage,merge_sha,head_ref) \
+         VALUES($1,$2,$3,'github:9:7','a','b','squash','merged','c',$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(owner)
+    .bind(&head_ref)
+    .execute(&mut *merge)
+    .await?;
+    crate::team_work::end_merged_in_tx(
+        &mut merge,
+        project,
+        crate::team_work::MergedChange::PullRequest(&head_ref),
+    )
+    .await?;
+    merge.commit().await?;
+
+    let github_match = || async {
+        super::overlap::check(&state, other, org, project, github_title, None)
+            .await
+            .join()
+            .map(|candidate| (candidate.thread, candidate.finished))
+    };
+    assert_eq!(github_match().await, Some((github, true)));
+    run(&state, other, github, "join", json!({})).await?;
+    assert_eq!(github_match().await, Some((github, false)));
 
     // Close: a participant who is not the owner is refused; the owner closes with a reason.
     let refused = run(&state, other, record, "close", json!({"reason":"finished"})).await;
@@ -412,10 +453,45 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 .find(|candidate| candidate.thread == stopped),
         )
     };
-    sqlx::query("UPDATE team_work SET ended_by='change_merged' WHERE thread_id=$1")
+    let merged_change = Uuid::new_v4();
+    let mut merge = pool.begin().await?;
+    sqlx::query("UPDATE team_work SET state='running',ended_by=NULL WHERE thread_id=$1")
         .bind(stopped)
-        .execute(&pool)
+        .execute(&mut *merge)
         .await?;
+    sqlx::query(
+        "INSERT INTO source_submissions(id,project_id,thread_id,repository_id, \
+         base_sha,head_sha,tree_sha,requested_by,state,merge_sha) \
+         VALUES($1,$2,$3,$4,'a','index-head','index-tree',$5,'merged','index-merge')",
+    )
+    .bind(merged_change)
+    .bind(project)
+    .bind(stopped)
+    .bind(repository)
+    .bind(owner)
+    .execute(&mut *merge)
+    .await?;
+    crate::team_work::end_merged_in_tx(
+        &mut merge,
+        project,
+        crate::team_work::MergedChange::Submission(stopped),
+    )
+    .await?;
+    merge.commit().await?;
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
+        "done"
+    );
+    let found = super::overlap::check(&state, other, org, project, stopped_title, None).await;
+    assert!(found.overlaps.is_empty(), "{:?}", found.json());
+    assert_eq!(
+        found
+            .join()
+            .map(|candidate| (candidate.thread, candidate.finished)),
+        Some((stopped, true)),
+        "the merge-ended thread must be related and joinable: {:?}",
+        found.json()
+    );
     run(
         &state,
         owner,
@@ -434,6 +510,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let reopened_after_merge = stopped_candidate().await?.map(|candidate| candidate.state);
+    sqlx::query("DELETE FROM source_submissions WHERE id=$1")
+        .bind(merged_change)
+        .execute(&pool)
+        .await?;
     sqlx::query(
         "UPDATE team_work SET ended_by='stopped',updated_at=clock_timestamp() WHERE thread_id=$1",
     )
