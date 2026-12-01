@@ -358,10 +358,10 @@ fn finished_sql() -> String {
         "COALESCE((NOT {open_work} AND c.kind IS DISTINCT FROM 'more_coming' \
          AND (delivery.state IS NULL OR delivery.state='completed') \
          AND NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id AND s.state NOT IN ('merged','rejected')) \
-         AND (c.kind='done' OR delivery.state='completed' OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
+         AND (c.kind='done' OR delivery.settled_at IS NOT NULL OR EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=t.id)) \
          AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=t.id \
            AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) \
-           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,CASE WHEN delivery.state='completed' THEN w.updated_at END,\
+           AND j.created_at>GREATEST(CASE WHEN c.kind='done' THEN c.set_at END,delivery.settled_at,\
              (SELECT max(s.updated_at) FROM source_submissions s WHERE s.thread_id=t.id)))),false)",
         open_work = crate::team_work::attention::open_work("t.id"),
         live = crate::team_work::attention::LIVE_JOIN,
@@ -381,14 +381,20 @@ pub(crate) async fn candidates(
          FROM workspace_threads t JOIN resources r ON r.id=t.id \
          LEFT JOIN team_work w ON w.thread_id=t.id \
          LEFT JOIN thread_closures k ON k.thread_id=t.id \
-         CROSS JOIN LATERAL (SELECT CASE WHEN reopened THEN NULL ELSE w.state END AS state,reopened \
+         CROSS JOIN LATERAL (SELECT NULLIF(w.state,'stopped') AS state,reopened, \
+           CASE WHEN w.state='completed' THEN w.updated_at \
+             WHEN w.state='stopped' AND NOT reopened THEN \
+               (SELECT max(o.updated_at) FROM source_review_operations o \
+                WHERE o.project_id=w.project_id AND o.stage='merged' \
+                AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') \
+                     OR position(w.thread_id::text in o.head_ref)>0)) END AS settled_at \
            FROM (SELECT {reopened_stop} AS reopened) history) delivery \
          LEFT JOIN thread_closeouts c ON c.thread_id=t.id \
            AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
          LEFT JOIN LATERAL (SELECT m.user_id FROM workspace_thread_members m WHERE m.thread_id=t.id AND m.role='owner' ORDER BY m.user_id LIMIT 1) o ON true \
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR t.id<>$3) \
-         AND ({closed_as}) IS NULL AND delivery.state IS DISTINCT FROM 'stopped' \
+         AND ({closed_as}) IS NULL \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
