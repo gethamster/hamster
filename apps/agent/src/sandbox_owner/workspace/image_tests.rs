@@ -211,3 +211,80 @@ async fn a_thread_is_never_ended_for_the_workspace_image() {
     assert!(h.sent("lost").await.is_empty());
     assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
 }
+
+fn journal(h: &Harness) -> Vec<Value> {
+    std::fs::read_to_string(h._root.path().join("owner-journal.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Foundry, 1 Dec 2026: Chief's workspace copy failed three times on the helper's
+/// limits and the workspace parked for an hour. A copy that keeps failing now gives
+/// the update up and restarts the current sandbox on its own image.
+#[tokio::test]
+async fn an_image_update_whose_copy_keeps_failing_restarts_the_workspace_on_its_image() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        assert!(passes <= 12, "the image update never gave up");
+        let result = provision_workspace_complete(&mut h, &work).await;
+        let record = h.owner.store.get(&key).unwrap();
+        if record.promotion.is_none() {
+            result.expect("giving up is not a failure");
+            break;
+        }
+        if let Err(error) = result {
+            assert!(
+                !super::backoff::permanent(&error),
+                "the update parked: {error:#}"
+            );
+        }
+    }
+    let creates = h
+        .placement
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("create tw-project1-"))
+        .count();
+    assert_eq!(creates, super::delivery::docker_move::MOVE_COPY_FAILURES);
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(record.name, "tw-project1", "the source stays authoritative");
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(record.workspace_image_revision.as_deref(), Some("image-1"));
+    assert_eq!(
+        record
+            .image_update_held
+            .as_ref()
+            .map(|hold| hold.revision.as_str()),
+        Some("image-2")
+    );
+    let sandboxes = h.placement.sandboxes.lock().unwrap().clone();
+    assert!(sandboxes.contains_key("tw-project1"));
+    assert!(
+        sandboxes
+            .keys()
+            .all(|name| !name.starts_with("tw-project1-")),
+        "no target is left behind: {:?}",
+        sandboxes.keys()
+    );
+    assert!(
+        h.owner.workspace_steps.contains_key(&key),
+        "the current sandbox restarts in place"
+    );
+    assert!(journal(&h).iter().any(
+        |event| event["event"] == "workspace_image_update_given_up" && event["to"] == "image-2"
+    ));
+
+    // While held, the workspace is not behind for the same revision; another
+    // installed revision tries at once.
+    assert!(!h.owner.workspace_image_behind(&key));
+    h.owner.config.workspace_image_revision = Some("image-3".into());
+    assert!(h.owner.workspace_image_behind(&key));
+}
