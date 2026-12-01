@@ -595,8 +595,8 @@ if [ "$stored" -ne "$2" ]; then
 fi
 mv "$1.part" "$1""#;
 
-/// The largest upload sent as one command's stdin. The provider ends an exec whose
-/// unread stdin passes 4 MiB, so a larger file goes block by block (`Staging::file`).
+/// The largest upload that can never pass the provider's 4 MiB of unread stdin; only a
+/// larger one is sent again block by block (`Staging::file`) when it does.
 const INLINE_UPLOAD: usize = STAGING_WINDOW;
 
 /// Imports the staged archive once it holds every byte, and removes it either way.
@@ -990,7 +990,20 @@ mod staging_tests {
 
 #[cfg(test)]
 mod upload_staging_tests {
-    use super::{COMMIT_FILE, STAGE_FILE};
+    use super::{COMMIT_FILE, STAGE_FILE, stdin_overflowed};
+
+    #[test]
+    fn only_an_overflowed_stdin_sends_an_upload_again_in_blocks() {
+        let overflow =
+            anyhow::anyhow!("sandbox command exited 74: ").context("uploading the sandbox agent");
+        assert!(stdin_overflowed(&overflow));
+        assert!(!stdin_overflowed(&anyhow::anyhow!(
+            "sandbox command exited 1: no space"
+        )));
+        assert!(!stdin_overflowed(&anyhow::anyhow!(
+            "OpenShell access returned Unavailable"
+        )));
+    }
     use std::io::{Read, Write};
 
     /// Stages `bytes` as one part with a 4-byte block; returns the acknowledged sizes.
@@ -1434,6 +1447,50 @@ mod scheduling_tests {
             assert!(!unschedulable(&[other]));
         }
         assert!(!unschedulable(&[]));
+    }
+}
+
+/// Whether the provider ended a command because its unread stdin passed its limit.
+fn stdin_overflowed(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("sandbox command exited 74")
+}
+
+impl SandboxAccess {
+    /// Writes `bytes` beside `remote` in acknowledged blocks (`Staging::file`) and moves
+    /// the file into place once every byte arrived.
+    async fn upload_in_blocks(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        remote: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let rpc = self.rpc(authority, Some(id));
+        let request = |target: &str, command: Vec<String>| wire::Exec {
+            sandbox: target.into(),
+            command,
+            workdir: "/sandbox".into(),
+            no_login_shell: true,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            workspace_scope: self.rpc.scope(),
+            execution_timeout: Some(wire::Duration {
+                seconds: 300,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        let mut staging = Staging::file(name, remote);
+        staging.write(&rpc, &request, bytes).await?;
+        staging.finish(&rpc, &request).await?;
+        let (stdin, events) = admit(
+            &rpc,
+            request(name, commit_file_command(remote, bytes.len())),
+        )
+        .await?;
+        drop(stdin);
+        drain(events, 4096, None).await?;
+        Ok(())
     }
 }
 
@@ -1950,10 +2007,10 @@ impl Placement for SandboxAccess {
             .map(|_| ())
     }
 
-    /// As the default, but a file larger than one window (the agent bundle is tens of
-    /// MiB) goes block by block, each acknowledged by the target: sent as one stdin,
-    /// it failed with exit 74 whenever the sandbox wrote more slowly than the owner
-    /// sent, as on a busy host.
+    /// As the default, sent as one stdin. When the provider ends that command because
+    /// its unread stdin passed 4 MiB (exit 74), which happens whenever the sandbox
+    /// writes more slowly than the owner sends, as on a busy host, a file larger than
+    /// one window is sent again block by block, each acknowledged by the target.
     async fn upload(
         &self,
         authority: &Authority,
@@ -1968,42 +2025,27 @@ impl Placement for SandboxAccess {
         );
         let started = std::time::Instant::now();
         let bytes = tokio::fs::read(local).await?;
-        if bytes.len() <= INLINE_UPLOAD {
-            let script = r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
-            let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
-            self.exec(authority, name, id, command.to_vec(), bytes.clone())
-                .await?;
-        } else {
-            let rpc = self.rpc(authority, Some(id));
-            let request = |target: &str, command: Vec<String>| wire::Exec {
-                sandbox: target.into(),
-                command,
-                workdir: "/sandbox".into(),
-                no_login_shell: true,
-                request_id: uuid::Uuid::new_v4().to_string(),
-                workspace_scope: self.rpc.scope(),
-                execution_timeout: Some(wire::Duration {
-                    seconds: 300,
-                    nanos: 0,
-                }),
-                ..Default::default()
-            };
-            let mut staging = Staging::file(name, remote);
-            staging.write(&rpc, &request, &bytes).await?;
-            staging.finish(&rpc, &request).await?;
-            let (stdin, events) = admit(
-                &rpc,
-                request(name, commit_file_command(remote, bytes.len())),
-            )
-            .await?;
-            drop(stdin);
-            drain(events, 4096, None).await?;
-        }
+        let script =
+            r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
+        let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
+        let blocks = match self
+            .exec(authority, name, id, command.to_vec(), bytes.clone())
+            .await
+        {
+            Ok(()) => false,
+            Err(error) if bytes.len() > INLINE_UPLOAD && stdin_overflowed(&error) => {
+                self.upload_in_blocks(authority, name, id, remote, &bytes)
+                    .await?;
+                true
+            }
+            Err(error) => return Err(error),
+        };
         tracing::info!(
             target: "step_timing",
             flow = "upload",
             remote,
             bytes = bytes.len(),
+            blocks,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "step timing"
         );
