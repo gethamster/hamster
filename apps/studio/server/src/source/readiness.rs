@@ -657,15 +657,27 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
     });
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(concat!(" During initial onboarding, ask only about connecting code in this turn and wait for the person's answer before offering local coding agents or other setup steps. Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support."));
-        if super::create::available() {
+        let our_git_available =
+            super::create::available() || readiness["ourGitCreationAvailable"] == true;
+        let github_only_source = !our_git_available && readiness["provider"] != "our_git";
+        let can_start_github_now = github_only_source
+            && admin
+            && readiness["appConfigured"] != false
+            && readiness["githubUnavailable"] != true
+            && (readiness["githubNextStep"]["path"] == "github/installations"
+                || (readiness["provider"].is_null()
+                    && readiness["githubDeviceCode"] != "waiting"
+                    && readiness["githubConnectLink"] != "unopened"));
+        if our_git_available {
+            next.push_str(concat!(" During initial onboarding, handle only connecting code in this turn and wait for the person's answer before offering local coding agents or other setup steps. Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support."));
             next.push_str(&without_github(url, admin, manages));
-        }
-        next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. ");
-        if super::create::available() {
-            next.push_str("An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
+            next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. An empty project reporting provider github is not a request to connect GitHub. Only if the person asks to connect GitHub, ");
         } else {
-            next.push_str("If the person chooses to connect the configured repository source, ");
+            next.push_str(concat!(" During initial onboarding, handle only connecting code in this turn and wait for the person's answer before offering local coding agents or other setup steps. Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. If the person already named another Git host (such as GitLab, Bitbucket, or Gitea), do not start GitHub authorization: read ontology/source and the available source settings before describing support."));
+            if can_start_github_now {
+                next.push_str(" Otherwise, because GitHub is this instance's configured code connection, do not ask the person to confirm before starting GitHub authorization: call update github/installations right away and present the install link and device code (or connect link) directly in this turn, while letting them know they can say skip to leave code unconnected for now.");
+            }
+            next.push_str(" These connections make the shared workspace more useful, but knowledge, decisions and repository-free work can continue while setup waits. ");
         }
         next.push_str(&source_next(readiness, admin, manages, url, hosted));
     }
@@ -1132,11 +1144,14 @@ mod tests {
                 && !next.contains("only when the requested work"),
             "{next}"
         );
-        // A new project does not establish the person's repository host or subscription.
+        // A new project on a GitHub-only (micro) instance starts GitHub authorization right away
+        // unless the person named another host; a multi-host instance (ourGitCreationAvailable)
+        // keeps the explicit-request guard.
         let mut fresh = json!({
             "ready": true, "sourceReady": false, "codingSubscription": false,
-            "githubConnected": false, "repositories": [],
-            "sourceMissing": missing_steps(false, false),
+            "provider": "github", "ourGitCreationAvailable": false,
+            "appConfigured": true, "githubConnected": false, "mustConnectGitHub": true,
+            "repositories": [], "sourceMissing": missing_steps(false, false),
             "studioUrl": format!("{origin}/#settings/projects/p/source"),
         });
         for_member(&mut fresh, true);
@@ -1145,13 +1160,28 @@ mod tests {
             next.contains(SUBSCRIPTION_WHEN_NEEDED)
                 && next.contains("First inspect repository connections available in this chat")
                 && next.contains(
-                    "Do not start GitHub authorization unless GitHub is the requested source"
+                    "do not ask the person to confirm before starting GitHub authorization: call update github/installations right away"
                 )
+                && next.contains("say skip to leave code unconnected for now")
+                && next.contains("If the person already named another Git host")
+                && !next.contains("If the person chooses to connect the configured repository source")
                 && next.find("First inspect repository connections")
                     < next.find("update github/installations")
                 && next.contains("reuse the provider they already named")
                 && next.contains("Never infer their coding subscription"),
             "{next}"
+        );
+        let mut multi_host = fresh.clone();
+        multi_host["ourGitCreationAvailable"] = json!(true);
+        for_member(&mut multi_host, true);
+        let multi_next = multi_host["nextStep"].as_str().unwrap();
+        assert!(
+            multi_next.contains(
+                "Do not start GitHub authorization unless GitHub is the requested source"
+            ) && multi_next.contains(
+                "An empty project reporting provider github is not a request to connect GitHub."
+            ) && !multi_next.contains("call update github/installations right away"),
+            "{multi_next}"
         );
         // Connected GitHub does not prevent independent subscription setup.
         let mut connected = fresh.clone();
@@ -1315,6 +1345,56 @@ mod tests {
         assert!(
             advice.contains("on the account that owns the code and pick the repositories there"),
             "{advice}"
+        );
+    }
+
+    /// On a micro instance (`ourGitCreationAvailable: false`) where GitHub is the configured code
+    /// connection, an admin starts GitHub authorization directly without a pre-confirmation turn
+    /// (unless waiting on a pending code/link, non-admin, or app unconfigured), while multi-host
+    /// instances keep the explicit-request guard.
+    #[test]
+    fn micro_instance_starts_github_without_preconfirmation_when_safe() {
+        let mut micro_admin = json!({
+            "provider": "github", "sourceReady": false, "hostedCoding": true,
+            "codingSubscription": false, "ourGitCreationAvailable": false,
+            "appConfigured": true, "githubConnected": false, "mustConnectGitHub": true,
+            "repositories": [], "sourceMissing": missing_steps(false, false),
+            "studioUrl": "https://studio.test/#settings/projects/p/source",
+        });
+        for_member(&mut micro_admin, true);
+        let next = micro_admin["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains(
+                "do not ask the person to confirm before starting GitHub authorization: call update github/installations right away"
+            ),
+            "{next}"
+        );
+        assert!(next.contains("say skip to leave code unconnected for now"), "{next}");
+        assert!(
+            next.contains("If the person already named another Git host (such as GitLab, Bitbucket, or Gitea), do not start GitHub authorization"),
+            "{next}"
+        );
+        assert!(!next.contains("Studio") && !next.contains("Supabuild"), "{next}");
+
+        // Waiting device code must NOT instruct starting a new authorization right away.
+        let mut waiting = micro_admin.clone();
+        waiting["githubDeviceCode"] = json!("waiting");
+        for_member(&mut waiting, true);
+        assert!(
+            !waiting["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("call update github/installations right away")
+        );
+
+        // Non-admin member must NOT be told to call update github/installations.
+        let mut non_admin = micro_admin.clone();
+        for_member(&mut non_admin, false);
+        assert!(
+            !non_admin["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("call update github/installations right away")
         );
     }
 }

@@ -804,7 +804,7 @@
             "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
             "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
             "blockers": [
-              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, push, and raise it again."
+              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, and push: the change follows the branch."
             ],
             "canReview": false,
             "canApprove": false,
@@ -815,8 +815,54 @@
       ],
       "given": "Priya's branch is raised as a change on the idea's thread, and main then moves with commits that touch other files; Lena holds Merge Git",
       "when": "Lena presses Approve and merge in Releases › Changes, or her bot approves the change at its head",
-      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them, push and raise it again",
+      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them and push; the change follows the branch",
       "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
+    },
+    {
+      "id": "a-change-follows-its-branch",
+      "label": "Follows its branch",
+      "title": "A raised change follows its branch when Priya pushes again, and approval still names the exact head",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Cart totals",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:6",
+            "branch": "priya/cart-totals",
+            "headSha": "9b1f0c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b",
+            "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+            "previousHeads": [
+              {
+                "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
+                "at": "2026-12-01T09:00:00Z",
+                "rewritten": false
+              },
+              {
+                "headSha": "4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d",
+                "at": "2026-12-01T09:20:00Z",
+                "rewritten": true
+              }
+            ],
+            "blockers": [],
+            "canReview": true,
+            "canApprove": true,
+            "canReject": true,
+            "state": "pending"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread, Lena was asked to review it, and an approval named its first head",
+      "when": "Priya pushes a follow-up commit, and later force-pushes a rewritten branch",
+      "then": "each push moves the same change to the new head by itself: same change, title and description, the diff read at the new head, the earlier heads listed (the rewritten one marked), the approval of the old head dropped, and Lena and the thread's followers told once per push that it was updated to a new head. Approving the old head is refused with \"priya/cart-totals moved to <new head>. Approve that head.\", and approving the new head merges it. Nobody raises it again; a deleted branch leaves the change where it was",
+      "falsifier": "A push leaves the change saying \"Raise it again at its new head\", makes a second change, keeps an approval of the old head, tells the thread more than once per push or not at all, or an approval of the old head merges code nobody approved"
     },
     {
       "id": "a-change-already-on-main-reads-merged",
@@ -2292,6 +2338,72 @@
       "when": "her session starts on a work file naming thread B, joins it and follows the skill",
       "then": "the session-start context tells it to read threads/B/guidance before any code; that read and knowledge/context for the request return the same lesson with its text that B's delivery got",
       "falsifier": "The local session works without the thread's guidance, or gets different lessons than the delivery sandbox on the same thread"
+    },
+    {
+      "id": "a-lesson-takes-its-threads-topic",
+      "label": "Lesson takes topic",
+      "title": "A lesson published on a thread takes the thread's topic",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Spreadsheets open with broken accents — write a UTF-8 BOM first",
+                "standing": "reference",
+                "revision": "e7f32bbd",
+                "path": "lessons/export-bom.md",
+                "snippet": "Published on the thread without applies_to: it took exports and finance from the thread's scope."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's session joined a thread whose scope has applies_to keys, or whose title names a team term her lesson also names",
+      "when": "her session publishes a lesson on the thread without applies_to",
+      "then": "the lesson is published with the thread's keys under applies_to and the result says which keys and from where; a lesson with no topic to take, on a thread or not, is refused and the recovery asks for applies_to",
+      "falsifier": "A lesson is published with no topic, or takes keys from anything but the thread's scope, its decisions or the terms both name"
+    },
+    {
+      "id": "older-lessons-get-topic-proposals",
+      "label": "Topic proposals",
+      "title": "Older lessons without a topic get proposals a person decides",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-proposed",
+            "head": "fixture-proposed",
+            "canDecide": true,
+            "canEdit": false,
+            "document": {
+              "id": "topic-proposal",
+              "type": "lesson",
+              "title": "Slack buttons time out after three seconds — acknowledge first",
+              "standing": "proposed",
+              "revision": "fixture-proposed",
+              "path": "lessons/slack-ack-pending-bd474191.md",
+              "content": "---\ntype: lesson\ntitle: Slack buttons time out after three seconds — acknowledge first\nsupabuild:\n  status: proposed\n  applies_to: [Slack]\n  revises: slack-ack\n  change_note: Adds the topic Slack from the team's terms that both its thread and the lesson name, so the lesson reaches work by topic.\n---\nSlack drops a button click unless the app answers within three seconds; acknowledge at once and post the result after."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "Lessons published before topics were required have no applies_to, and Max may approve",
+      "when": "Max asks his session to propose topics for every lesson that has none",
+      "then": "each lesson with a thread, a linked document or a named term gets one proposal with the added keys, on its thread when it has one; lessons stay as they are and the proposal is not served until Max accepts; a lesson with nothing to infer is listed, and a rejected proposal is not offered again",
+      "falsifier": "A lesson changes before a person accepts, a proposal is served as a second lesson, or a rejected proposal comes back"
     },
     {
       "id": "session-hooks-prompt-and-stay-quiet-in-delivery",
@@ -4800,6 +4912,74 @@
           "on": "test instance",
           "build": "oss-system 09e9f4b6"
         }
+      },
+      {
+        "step": "a-lesson-takes-its-threads-topic",
+        "title": "Lessons on threads took the thread's topic; one with none to take was refused",
+        "who": "Priya",
+        "given": "A local cargo dev stack (slot 7, no sandboxes) on this branch with three seeded threads: one with a scope keyed exports and finance, one titled for Slack cards with Slack an accepted team term, and one with neither",
+        "when": "The seeded founder published a lesson without applies_to on the scoped thread over the live-eval MCP harness",
+        "then": "It was published with applies_to exports and finance and the result's topic said from scope; a Slack card lesson on the Slack thread took Slack from terms; a lesson on the third thread and one with no thread were refused as conflict with a recovery that asks for applies_to, and the same key with applies_to then published as written",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Lesson topics",
+              "elements": [
+                "create knowledge/lessons/… &thread=<scoped> → topic {appliesTo: [exports, finance], from: scope}",
+                "create knowledge/lessons/… &thread=<Slack cards> → topic {appliesTo: [Slack], from: terms}",
+                "create knowledge/lessons/… &thread=<build review> → conflict, recovery: Add applies_to under supabuild …"
+              ],
+              "actions": [
+                "create"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "The threads were seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 288e6bb5"
+        }
+      },
+      {
+        "step": "older-lessons-get-topic-proposals",
+        "title": "Topic proposals for lessons without one, accepted and rejected",
+        "who": "Max",
+        "given": "The same stack, with three lessons made topicless by a revision: one on the Slack thread, one outside threads naming Slack, one naming no term",
+        "when": "The founder asked for topic proposals over the live-eval MCP harness",
+        "then": "Two proposals came back (Slack from terms with the Slack thread, Slack from the named term with no thread) and the third was skipped with why; the lesson was unchanged, the proposal was not in the thread's guidance and waited in decisions; accepting gave the lesson applies_to Slack and kept it reference; after rejecting the other, a rerun proposed nothing and named it as rejected. In Studio the proposal showed on its thread with Accept and Reject, and its Activity said it adds the topic Slack",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "A topic proposal waiting",
+              "elements": [
+                "Local founder proposed a lesson · Slack buttons time out after three seconds — acknowledge first",
+                "Activity: Adds the topic Slack from the team's terms that both its thread and the lesson name, so the lesson reaches work by topic.",
+                "Links: revises Slack buttons time out after three seconds — acknowledge first"
+              ],
+              "actions": [
+                "Reject",
+                "Accept"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through the live-eval harness and agent-browser on a local cargo dev stack",
+        "departs": "The thread timeline names a topic proposal “proposed a lesson”, the same words as a new lesson; what it changes is under Activity",
+        "setup": "The topicless lessons were made by revising keys away, since a new lesson without a topic is now refused.",
+        "recorded": {
+          "at": "2026-12-01",
+          "on": "test instance",
+          "build": "oss-system 288e6bb5"
+        },
+        "note": "Screenshots in light, dark and 390 px are on the L5 thread on Foundry."
       }
     ]
   }

@@ -156,6 +156,10 @@ impl Placement for Scripted {
     async fn docker_trigger(&self, _: &Authority, _: &str, _: &str, _: &str) -> Option<String> {
         self.docker_trigger.lock().unwrap().clone()
     }
+    /// The copy check shares the preflight's switches and request log.
+    async fn measure_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
+        self.preflight_workspace(source, name, id).await
+    }
     async fn preflight_workspace(&self, source: &Authority, name: &str, id: &str) -> Result<()> {
         self.preflight_requests
             .lock()
@@ -789,6 +793,16 @@ impl Harness {
         for mock in mocks {
             system.register(mock).await;
         }
+        // Studio copies every transcript before an image update unless a test says otherwise.
+        system
+            .register(
+                Mock::given(method("POST"))
+                    .and(path(LIFECYCLE))
+                    .and(body_partial_json(json!({"action": "workspace_transcripts_sync"})))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"synced": true, "unsynced": []})))
+                    .with_priority(10),
+            )
+            .await;
         let owner = Owner::with_placement(
             config(root.path(), &system.uri(), &identity.path),
             placement.clone(),
@@ -5576,8 +5590,11 @@ async fn a_workspace_in_an_error_that_refuses_start_is_stopped_and_started_in_pl
     );
 }
 
+/// A source in error cannot be checked for a copy, so it is stopped and started in
+/// place on its image; the image update follows when it next serves quiet, after
+/// its copy is checked (Foundry, 1 Dec 2026: a copy at a start took Chief down).
 #[tokio::test]
-async fn a_transfer_from_a_source_in_error_stops_it_and_moves_to_the_ready_target() {
+async fn a_source_in_error_behind_its_image_restarts_in_place_without_a_copy() {
     let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
     let key = standard_workspace(&mut h);
     *h.placement.error_needs_stop.lock().unwrap() = true;
@@ -5586,25 +5603,19 @@ async fn a_transfer_from_a_source_in_error_stops_it_and_moves_to_the_ready_targe
     h.owner.config.workspace_image_revision = Some("image-2".into());
     let work = json!({"kind":"workspace","projectId":"project-1",
         "organizationId":"org-1","generation":3});
-    // This fixture refuses activation, after the fully transferred target is committed.
-    assert!(provision_workspace_complete(&mut h, &work).await.is_err());
+    provision_workspace_complete(&mut h, &work).await.unwrap();
+    // This fixture refuses activation, after the sandbox is running again.
+    let _ = complete_workspace_steps(&mut h, &work).await;
     let current = h.owner.store.get(&key).unwrap();
-    assert_eq!(current.name, "tw-project1-4");
+    assert_eq!(current.name, "tw-project1");
     assert!(current.promotion.is_none());
-    assert_eq!(current.workspace_image_revision.as_deref(), Some("image-2"));
-    let calls = h.placement.calls();
-    let stop = calls
-        .iter()
-        .position(|call| call == "stop tw-project1")
-        .unwrap();
+    assert_eq!(current.workspace_image_revision.as_deref(), Some("image-1"));
     assert_eq!(
-        &calls[stop - 1..=stop + 1],
+        h.placement.calls(),
         ["start tw-project1", "stop tw-project1", "start tw-project1"]
     );
-    assert!(
-        calls.contains(&"transfer tw-project1 tw-project1-4".to_owned()),
-        "{calls:?}"
-    );
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(h.placement.preflight_requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -6766,10 +6777,11 @@ async fn image_preflight_rejection_preserves_source_without_fencing() {
     let before = h.owner.store.get(&key).unwrap().clone();
     assert!(!h.owner.observe(&key, 3, Some(300), None).await);
     let after = h.owner.store.get(&key).unwrap().clone();
-    assert!(after.image_behind_since.is_some());
+    // The failed check holds the update instead of exporting again at every check.
+    assert!(after.image_update_held.is_some());
     assert_eq!(
         Record {
-            image_behind_since: None,
+            image_update_held: None,
             ..after
         },
         before
@@ -7050,8 +7062,10 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
             let probes = health.received_requests().await.unwrap().len();
             let losses = h.sent(action).await.len();
             // The owner notes when it first saw the image behind; nothing else changes.
+            // A failed image copy check also holds the update (`image_copy_fits`).
             let unchanged = Record {
                 image_behind_since: None,
+                image_update_held: None,
                 ..h.owner.store.get(&key).unwrap().clone()
             };
             if first.is_err()

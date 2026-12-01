@@ -735,12 +735,24 @@ differences come from the branch belonging to the member:
   that base; if the base moves again before the push, it builds the merge again.
   Only a conflict holds the change, with the blocker "`<branch>` conflicts with
   `<base>` in `<files>`. Merge `<base>` into `<branch>`, resolve the conflicts,
-  push, and raise it again." A detail read and the Source worker's pass settle it:
+  and push: the change follows the branch." A detail read and the Source worker's pass settle it:
   a pending change that conflicts is held, and a held one that merges cleanly
   again is released (back to approved when it was approved at that head, else to
   pending). Approving a held change records the hold instead of being refused.
   The Source worker that keeps Thread branches current never writes to it.
-- Raising the same branch on the same Thread again with a new head freezes the
+- The change follows its branch (`source/follow.rs`). When the branch of a pending
+  or held change moves, by a fast-forward or a force push, a detail read, the
+  Thread summary or the Source worker's 30-second pass moves the same change to
+  the new head: same id, title and description, with base, head, tree, counts,
+  kept patch and merge check read again, and an approval of the earlier head
+  dropped. Each move records one Thread conversation entry (a change entry with
+  `state` `updated`, `previousHeadSha`, and `rewritten` when the old head is not an
+  ancestor of the new one), addressed to the change's reviewers, so they and the
+  Thread's followers hear of it once. Reads list the earlier heads as
+  `previousHeads`. An approval that names a head the change moved past is refused
+  with "`<branch>` moved to `<head>`. Approve that head." A deleted branch, or one
+  with no commits beyond its base, leaves the change where it was.
+- Raising the same branch on the same Thread again with a new head moves the
   same open (pending, held or not yet merging approved) change at that head and
   drops an approval of the earlier head. A partial unique index on
   `(thread_id, repository_id, source_branch)` for pending and held rows keeps one

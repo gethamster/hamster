@@ -218,6 +218,12 @@ pub trait Placement: Send + Sync {
         anyhow::bail!("placement does not support workspace preflight")
     }
 
+    /// Checks, without stopping anything, that the source's files fit one copy by the
+    /// pinned helper's rules, whatever helper the source carries (`MEASURE_WORKSPACE`).
+    async fn measure_workspace(&self, _source: &Authority, _name: &str, _id: &str) -> Result<()> {
+        anyhow::bail!("placement does not support workspace measure")
+    }
+
     /// Quiesces and exports the source in one admitted execution, then verifies its copy.
     async fn transfer_workspace(
         &self,

@@ -172,6 +172,7 @@ async fn routed(
             failure.as_deref(),
             retry_at,
             lost_reason.as_deref(),
+            super::spend::billed(state),
         ));
     }
     if phase == "lost" && attempting {
@@ -226,10 +227,13 @@ async fn routed(
     }))
 }
 
+const SUPPORT_EMAIL: &str = "support@tryhamster.com";
+
 pub(super) fn start_failed(
     class: Option<&str>,
     retry_at: Option<chrono::DateTime<chrono::Utc>>,
     lost_reason: Option<&str>,
+    hosted: bool,
 ) -> AppError {
     // A scheduled replacement keeps accepted messages queued while the owner retries.
     if retry_at.is_some() || class.is_none() {
@@ -249,8 +253,13 @@ pub(super) fn start_failed(
         Some("unavailable") => "The workspace service is unavailable.",
         _ => "The workspace did not become ready.",
     };
+    let next = if hosted {
+        format!("Contact the {PRODUCT_NAME} team at {SUPPORT_EMAIL} to restore it.")
+    } else {
+        "Ask an admin of this instance to restore it.".to_owned()
+    };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} Ask the people who run this Studio installation to restore it."
+        "Chief's workspace could not start. {reason} {next}"
     ))
 }
 
@@ -302,10 +311,29 @@ pub async fn ensure_all(state: &AppState) -> AppResult<usize> {
 }
 
 /// Privileged owner actions for workspaces; called from the minion lifecycle API.
+/// `workspace_transcripts_sync` copies every transcript and lists what it could not.
 /// `workspace_start_status` uses the observed phase and generation, including zero.
 /// It records a safe failure class and the next attempt (null requires an operator).
 /// Reports change neither placement nor bindings.
 pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> AppResult<Value> {
+    // Before the owner ends a workspace for its image: the harness session store does
+    // not move with the workspace, so every transcript is copied first, as sleep does.
+    if action == "workspace_transcripts_sync" {
+        let project = id(input, "projectId")?;
+        let unsynced =
+            crate::integrations::conversations::transcripts::sync_project_each(state, project)
+                .await?;
+        if !unsynced.is_empty() {
+            tracing::warn!(%project, unsynced = unsynced.len(), "workspace transcripts could not all be copied before an image update");
+        }
+        let unsynced: Vec<Value> = unsynced
+            .into_iter()
+            .map(|(conversation, error)| json!({"conversationId": conversation, "error": error}))
+            .collect();
+        return Ok(
+            json!({"projectId": project, "synced": unsynced.is_empty(), "unsynced": unsynced}),
+        );
+    }
     if action == "workspace_ensure" {
         let project = id(input, "projectId")?;
         ensure(state, project).await?;

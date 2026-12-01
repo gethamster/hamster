@@ -126,13 +126,21 @@ impl Owner {
     pub(super) async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
-        if self
+        if let Some(record) = self
             .store
             .records
             .get(&key)
-            .is_some_and(|record| record.promotion.is_some())
+            .filter(|record| record.promotion.is_some())
+            .cloned()
         {
-            return self.promote(work).await;
+            // An image update whose copy keeps failing must not take the workspace
+            // down: it is given up and the current sandbox serves on its image below.
+            match self.image_update_exhausted(&record) {
+                Some(cause) if !self.promotions.contains_key(&key) => {
+                    self.give_up_image_update(&key, &record, &cause).await?;
+                }
+                _ => return self.promote(work).await,
+            }
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         // A workspace that starts a generation behind the installed image is replaced
@@ -182,8 +190,18 @@ impl Owner {
             let project = text(work, "projectId")?.to_owned();
             return self.boot_workspace(&project, &sandbox, generation).await;
         }
-        if allow_wake
+        // A workspace behind its image is copied at this start only from a running
+        // sandbox whose files fit one copy; otherwise it boots in place on its image,
+        // so a copy that would fail never takes it down (Foundry, 1 Dec 2026).
+        let replace_image = allow_wake
             && behind
+            && running
+            && match prior.as_ref() {
+                Some(record) => self.image_copy_fits(&key, record).await,
+                None => false,
+            }
+            && self.transcripts_copied_at_start(&key).await;
+        if replace_image
             && let Some(revision) = self.config.workspace_image_revision.clone()
             && let Some(record) = prior.as_ref()
         {
@@ -207,7 +225,7 @@ impl Owner {
             })?;
             return self.promote(work).await;
         }
-        if allow_wake && !behind && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
+        if allow_wake && !replace_image && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
@@ -223,6 +241,28 @@ impl Owner {
             }
         }
         self.create_workspace(work, prior, generation).await
+    }
+
+    /// Whether a lost workspace's transcripts were copied into Studio before it is
+    /// replaced for its image. What could not be copied is recorded, and the
+    /// workspace boots in place instead: the replacement follows when it next serves
+    /// quiet, after its transcripts are copied (`replace_workspace_image`).
+    async fn transcripts_copied_at_start(&mut self, key: &str) -> bool {
+        match self.copy_transcripts(key).await {
+            Ok(()) => true,
+            Err(error) => {
+                let error = format!("{error:#}").chars().take(400).collect::<String>();
+                tracing::warn!(
+                    subject = key,
+                    error,
+                    "workspace boots in place: its transcripts were not copied before an image update"
+                );
+                self.store
+                    .record(json!({"event": "workspace_transcripts_unsynced",
+                    "subject": key, "error": error}));
+                false
+            }
+        }
     }
 
     /// After an in-place start or reboot of a workspace failed: replace it only when

@@ -75,7 +75,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         {member.startWork
           ? (member.repository ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
           : member.canStartWork ? 'Starts the work Chief recommends on an incident.'
-          : 'Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.'}
+          : 'Off. Chief analyzes incidents without starting work.'}
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'
           : ` Only ${member.turnedOnBy.name} can change this setting.`)}

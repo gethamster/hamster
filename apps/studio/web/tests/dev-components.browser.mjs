@@ -1274,7 +1274,7 @@ try {
     if (!unrun) {
       const family = { COL: 'collaboration', INV: 'invite', LEARN: 'learning', TEAM: 'team', PERM: 'permission' }[scenario.id.split('-')[0]];
       assert.equal(await ledgerLink.getAttribute('href'),
-        `https://github.com/gethamster/oss-system/blob/main/apps/studio/evals/${family}/results.md#scenario-checklist`);
+        `https://github.com/gethamster/hamster/blob/main/apps/studio/evals/${family}/results.md#scenario-checklist`);
     }
     const steps = FLOWS.flatMap(flow => flow.steps.filter(step => step.evals?.includes(scenario.id)));
     const story = steps.length

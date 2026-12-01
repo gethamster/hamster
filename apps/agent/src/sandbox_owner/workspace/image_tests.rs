@@ -211,3 +211,221 @@ async fn a_thread_is_never_ended_for_the_workspace_image() {
     assert!(h.sent("lost").await.is_empty());
     assert_eq!(h.owner.store.get(THREAD).unwrap(), &before);
 }
+
+fn journal(h: &Harness) -> Vec<Value> {
+    std::fs::read_to_string(h._root.path().join("owner-journal.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Foundry, 1 Dec 2026: Chief's workspace copy failed three times on the helper's
+/// limits and the workspace parked for an hour. A copy that keeps failing now gives
+/// the update up and restarts the current sandbox on its own image.
+#[tokio::test]
+async fn an_image_update_whose_copy_keeps_failing_restarts_the_workspace_on_its_image() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        assert!(passes <= 12, "the image update never gave up");
+        let result = provision_workspace_complete(&mut h, &work).await;
+        let record = h.owner.store.get(&key).unwrap();
+        if record.promotion.is_none() {
+            result.expect("giving up is not a failure");
+            break;
+        }
+        if let Err(error) = result {
+            assert!(
+                !super::backoff::permanent(&error),
+                "the update parked: {error:#}"
+            );
+        }
+    }
+    let creates = h
+        .placement
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("create tw-project1-"))
+        .count();
+    assert_eq!(creates, super::delivery::docker_move::MOVE_COPY_FAILURES);
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(record.name, "tw-project1", "the source stays authoritative");
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(record.workspace_image_revision.as_deref(), Some("image-1"));
+    assert_eq!(
+        record
+            .image_update_held
+            .as_ref()
+            .map(|hold| hold.revision.as_str()),
+        Some("image-2")
+    );
+    let sandboxes = h.placement.sandboxes.lock().unwrap().clone();
+    assert!(sandboxes.contains_key("tw-project1"));
+    assert!(
+        sandboxes
+            .keys()
+            .all(|name| !name.starts_with("tw-project1-")),
+        "no target is left behind: {:?}",
+        sandboxes.keys()
+    );
+    assert!(
+        h.owner.workspace_steps.contains_key(&key),
+        "the current sandbox restarts in place"
+    );
+    assert!(journal(&h).iter().any(
+        |event| event["event"] == "workspace_image_update_given_up" && event["to"] == "image-2"
+    ));
+
+    // While held, the workspace is not behind for the same revision; another
+    // installed revision tries at once.
+    assert!(!h.owner.workspace_image_behind(&key));
+    h.owner.config.workspace_image_revision = Some("image-3".into());
+    assert!(h.owner.workspace_image_behind(&key));
+}
+
+/// Foundry, 1 Dec 2026, the path the incident took: a lost workspace behind its
+/// image was stopped and copied with no check, and every new revision did so again.
+/// A start now checks the copy first and boots the current sandbox when it would fail.
+#[tokio::test]
+async fn a_lost_workspace_whose_copy_would_fail_boots_on_its_image_without_a_copy() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    *h.placement.preflight_refused.lock().unwrap() = true;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    h.owner.provision_workspace(&work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.promotion.is_none(), "no copy is planned");
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(
+        h.owner.workspace_steps.contains_key(&key),
+        "it boots in place"
+    );
+    assert_eq!(record.workspace_image_revision.as_deref(), Some("image-1"));
+    let hold = record.image_update_held.expect("held");
+    assert_eq!((hold.revision.as_str(), hold.seconds), ("image-2", None));
+    assert!(journal(&h).iter().any(|event| event["event"]
+        == "workspace_image_update_held"
+        && event["subject"] == key));
+}
+
+/// A serving workspace whose copy check fails keeps serving, is held and alerts once;
+/// the next checks do not export it again.
+#[tokio::test]
+async fn a_failed_copy_check_holds_the_update_instead_of_exporting_at_every_check() {
+    let (mut h, key) = behind().await;
+    *h.placement.preflight_refused.lock().unwrap() = true;
+    for _ in 0..3 {
+        h.owner.next_check.remove(&key);
+        h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    }
+    assert_eq!(image_losses(&h).await, 0, "the workspace keeps serving");
+    assert_eq!(h.placement.preflight_requests.lock().unwrap().len(), 1);
+    let record = h.owner.store.get(&key).unwrap();
+    assert!(record.image_update_held.is_some());
+    let held = journal(&h)
+        .iter()
+        .filter(|event| event["event"] == "workspace_image_update_held")
+        .count();
+    assert_eq!(held, 1);
+}
+
+/// A check that failed for another reason than the helper's refusal holds briefly.
+#[tokio::test]
+async fn a_copy_check_that_did_not_answer_holds_the_update_for_an_hour() {
+    let (mut h, key) = behind().await;
+    *h.placement.preflight_fails.lock().unwrap() = true;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    let hold = h.owner.store.get(&key).unwrap().image_update_held.clone();
+    assert_eq!(hold.and_then(|hold| hold.seconds), Some(60 * 60));
+    assert_eq!(image_losses(&h).await, 0);
+}
+
+fn transcripts_unsynced() -> Mock {
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(
+            json!({"action": "workspace_transcripts_sync"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"synced": false,
+            "unsynced": [{"conversationId": "c-1", "error": "harness unavailable"}]})),
+        )
+}
+
+async fn transcript_syncs(h: &Harness) -> usize {
+    h.system
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+        .filter(|body| body["action"] == "workspace_transcripts_sync")
+        .count()
+}
+
+/// Jeremiah's review, 1 Dec 2026: the session store no longer moves, so a workspace is
+/// ended for its image only after Studio copied its transcripts, as sleep does.
+#[tokio::test]
+async fn a_quiet_workspace_is_ended_for_its_image_only_after_its_transcripts_are_copied() {
+    let (mut h, key) = behind().await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(transcript_syncs(&h).await, 1);
+    assert_eq!(image_losses(&h).await, 1);
+
+    let (mut h, key2) = behind().await;
+    h.system.register(transcripts_unsynced()).await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(image_losses(&h).await, 0, "it keeps serving");
+    let hold = h.owner.store.get(&key2).unwrap().image_update_held.clone();
+    assert_eq!(hold.and_then(|hold| hold.seconds), Some(60 * 60));
+    assert!(journal(&h).iter().any(|event| {
+        event["event"] == "workspace_image_update_held"
+            && event["cause"]
+                .as_str()
+                .is_some_and(|cause| cause.contains("c-1"))
+    }));
+    let _ = key;
+}
+
+/// A lost workspace whose transcripts cannot be copied boots in place and records
+/// which conversations were not copied; it is not held, so the update follows once
+/// it serves quiet.
+#[tokio::test]
+async fn a_lost_workspace_whose_transcripts_are_not_copied_boots_in_place() {
+    let (mut h, key) = behind().await;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.system.register(transcripts_unsynced()).await;
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    h.owner.provision_workspace(&work).await.unwrap();
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(record.promotion.is_none());
+    assert!(h.placement.create_requests.lock().unwrap().is_empty());
+    assert!(h.owner.workspace_steps.contains_key(&key));
+    assert!(record.image_update_held.is_none());
+    assert!(journal(&h).iter().any(|event| {
+        event["event"] == "workspace_transcripts_unsynced"
+            && event["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("c-1"))
+    }));
+}
+
+/// A Studio without the transcript action answers 400; the update waits for it.
+#[tokio::test]
+async fn an_older_studio_holds_the_image_update() {
+    let (mut h, key) = behind().await;
+    h.system
+        .register(lifecycle("workspace_transcripts_sync", 400))
+        .await;
+    h.owner.converge(&quiet(Some(3600))).await.unwrap();
+    assert_eq!(image_losses(&h).await, 0);
+    assert!(h.owner.store.get(&key).unwrap().image_update_held.is_some());
+}

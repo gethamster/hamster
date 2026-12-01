@@ -46,5 +46,6 @@ export function ChangeReviewFacts({ change }: { change: ReleaseChange }) {
       {change.author && <span>{change.author}</span>}
       <CommitId sha={change.headSha} length={12} />
       {change.mergeSha && <span>Merged as <CommitId sha={change.mergeSha} length={12} /></span>}
+      {!!change.previousHeads?.length && <span>Earlier heads: {change.previousHeads.map((head, i) => <span key={head.headSha}>{i > 0 && ', '}<CommitId sha={head.headSha} length={12} />{head.rewritten && ' (history rewritten)'}</span>)}</span>}
   </MetaLine>;
 }

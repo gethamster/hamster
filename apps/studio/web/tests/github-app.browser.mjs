@@ -412,6 +412,7 @@ async function run(theme) {
     await picker.getByRole('checkbox', { name: 'acme/example', exact: true }).waitFor({ state: 'detached' });
     assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'An open picker left with nothing to choose keeps one reconnect action');
     assert.equal(await picker.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'An empty open picker holds no reconnect action');
+    await projectSource.getByText('No repositories available', { exact: true }).waitFor();
     mixedInstallations = true;
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await picker.getByRole('checkbox', { name: 'acme/example', exact: true }).waitFor();

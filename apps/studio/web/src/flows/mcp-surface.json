@@ -11402,6 +11402,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "D108": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A local session publishes a lesson on its thread without applies_to; it takes the thread's topic, or is refused with a recovery asking for applies_to.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-lesson-takes-its-threads-topic"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D109": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A person's session proposes topics for lessons without one; each waits for the person to accept or reject.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "older-lessons-get-topic-proposals"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D56": {
         "moves": [
           {

@@ -129,6 +129,7 @@ pub(super) async fn amend(
         files: None,
         changed: Some(vec![file.clone()]),
         removed: None,
+        topic_optional: false,
     };
     let published = publish(state, grant, publication, storage).await?;
     let mut receipt =

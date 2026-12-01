@@ -25,6 +25,7 @@ import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
 import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
+import { LessonMeasureCard } from "./LessonMeasure";
 import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
 
 type View = "document" | "activity" | "people" | "links" | "versions";
@@ -99,6 +100,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>
       {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
+      {view.measure && <LessonMeasureCard measure={view.measure} />}
     </>}
     {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}

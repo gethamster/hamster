@@ -38,7 +38,7 @@ longer holds.
 type: lesson
 title: '<Symptom in a few words> — <fix in a few words>'
 supabuild:
-  applies_to: [<scope or component keys from the context search, if any>]
+  applies_to: [<its topic: the scope or component keys it is about, from the context search>]
   recorded: <YYYY-MM-DD>
   rationale: 'Lesson from local work on <repo> branch <branch> by <name>.'
   supersedes: <documentId of the older lesson it replaces, or omit>
@@ -61,6 +61,14 @@ What was checked, and how.
 ## Suspected
 What is believed but not checked. Write "none" when everything above was verified.
 ```
+
+Every lesson carries its topic in `applies_to`, so later work on that topic finds it, not
+only work that happens to use its words. Name the keys yourself when you know them. On a
+thread you may leave `applies_to` out: the thread gives its own topic (the keys of its scope
+and decisions, else the team's terms both the thread and the lesson name), and the result's
+`topic` says which keys were added and from where. Check them; when they are wrong, revise
+the lesson with the right keys. A lesson with no `applies_to` and no thread topic to take is
+refused, and nothing is published: add `applies_to` and publish again with the same key.
 
 Leave out `status`: a lesson needs no decision. Lessons published earlier as `type: note`
 under `notes/lessons/` still count as lessons.

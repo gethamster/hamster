@@ -77,8 +77,9 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
         .collect()
 }
 
-/// "Edwin merged the change “T”", "Edwin dropped the change “T”" or "Edwin raised the change
-/// “T”: awaiting review".
+/// "Edwin merged the change “T”", "Edwin dropped the change “T”", "Edwin raised the change
+/// “T”: awaiting review", or "The change “T” was updated to a new head: awaiting review" when its
+/// branch moved since.
 fn change_summary(entry: &Value) -> String {
     let who = entry["by"]["name"].as_str().unwrap_or("Someone");
     let title = entry["about"]["title"]
@@ -97,6 +98,13 @@ fn change_summary(entry: &Value) -> String {
     match entry["data"]["state"].as_str() {
         Some("merged") => format!("{who} merged the change{title}{shipped}"),
         Some("rejected") => format!("{who} dropped the change{title}"),
+        // Its branch moved and the change followed it: no one is named for that.
+        Some("updated") if entry["data"]["rewritten"] == true => format!(
+            "The change{title} was updated to a new head, with its branch's history rewritten: awaiting review"
+        ),
+        Some("updated") => {
+            format!("The change{title} was updated to a new head: awaiting review")
+        }
         _ => format!("{who} raised the change{title}: awaiting review"),
     }
 }
@@ -274,6 +282,22 @@ mod tests {
             json!({"state": state}),
             json!({"kind": "change", "id": of, "title": of}),
         )
+    }
+
+    #[test]
+    fn a_change_that_followed_its_branch_says_so() {
+        let mut moved = change("a2", "2026-12-01T02:05:49Z", "updated", "s:a");
+        moved["data"]["rewritten"] = json!(true);
+        let line = quieter(
+            vec![change("a1", "2026-12-01T02:05:48Z", "raised", "s:a"), moved],
+            &HashMap::new(),
+        );
+        assert_eq!(line.len(), 1);
+        assert_eq!(
+            line[0]["summary"],
+            "The change “s:a” was updated to a new head, with its branch's history rewritten: awaiting review"
+        );
+        assert_eq!(line[0]["entryIds"], json!(["a1", "a2"]));
     }
 
     // Foundry, 24 November 2026: Edwin's thread had a raised and a merged entry per change, a

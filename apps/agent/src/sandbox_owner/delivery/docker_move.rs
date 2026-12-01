@@ -338,6 +338,26 @@ impl Owner {
         record: &Record,
         cause: &str,
     ) -> Result<()> {
+        self.discard_move_target(key, record).await?;
+        self.move_refusals.remove(key);
+        self.store.update(key, |record| Record {
+            promotion: None,
+            docker_wanted: true,
+            ..record
+        })?;
+        self.store
+            .record(json!({"event":"docker_move_given_up","subject":key,
+            "cause":cause.chars().take(200).collect::<String>()}));
+        Ok(())
+    }
+
+    /// Deletes the target a move planned, if one was placed, so the move can end
+    /// without its copy. The source and the move's journal are left as they are.
+    pub(in crate::sandbox_owner) async fn discard_move_target(
+        &mut self,
+        key: &str,
+        record: &Record,
+    ) -> Result<()> {
         if let Some(intent) = &record.promotion {
             if intent.target_id.is_some() {
                 self.discard_thread_promotion(key, record).await?;
@@ -369,15 +389,6 @@ impl Owner {
                 }
             }
         }
-        self.move_refusals.remove(key);
-        self.store.update(key, |record| Record {
-            promotion: None,
-            docker_wanted: true,
-            ..record
-        })?;
-        self.store
-            .record(json!({"event":"docker_move_given_up","subject":key,
-            "cause":cause.chars().take(200).collect::<String>()}));
         Ok(())
     }
 
