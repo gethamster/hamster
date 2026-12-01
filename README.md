@@ -6,9 +6,9 @@
 **Hamster OSS is a self-hosted workspace where your team and its coding agents
 plan, build and ship together.**
 
-Each idea gets a **thread**: the record of that idea from start to end, with
-its brief, discussion, decisions, evidence and changes. People and agents work on
-the same thread from wherever they are:
+Work happens in **threads**. A thread follows one piece of work from start to
+end, with its brief, discussion, decisions, evidence and changes. People and
+agents work on the same thread from wherever they are:
 
 - **people**, in the Studio web app, Slack or Microsoft Teams;
 - **agent sessions on your own computer**: Claude Code, Codex, Cursor or
@@ -84,7 +84,7 @@ flowchart TD
     others["Any MCP agent<br/>or process"] -- MCP --> thread
     chief["Chief<br/>team workspace sandbox"] -- joins --> thread
     delivery["Delivery sandbox<br/>when a thread needs code"] -- joins --> thread
-    thread(["Thread<br/>one idea: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
+    thread(["Thread<br/>one piece of work: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
     studio --> access["Sandbox access<br/>authorizes every sandbox operation"]
     access --> openshell["OpenShell<br/>sandbox runtime"]
     openshell -. runs .-> chief
@@ -129,7 +129,7 @@ Hamster OSS is built from four repositories:
 
 | Repository | What it is |
 | --- | --- |
-| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents meet on one idea |
+| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents work together |
 | [Adam][adam] | The Rust agent framework Chief and delivery sandboxes are built on |
 | [OpenShell (Hamster fork)][openshell] | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
 | [OpenShell microVM driver][microvm] | Runs a sandbox as its own microVM, so agents can use Docker inside it |
@@ -151,7 +151,7 @@ Antigravity, and for Grok Bot as a coordinator. It installs the connection and
 **`hamster-oss`**, a skill that teaches your agent to work with the team:
 
 - **Find the right thread.** Before writing code, it checks whether someone is
-  already on the idea and joins that thread, or asks Chief to open one.
+  already on the same work and joins that thread, or asks Chief to open one.
 - **Work the team's way.** It reads the decisions, lessons and terms that apply.
 - **Bring others in.** It can ask Chief for research or new work, and message
   teammates on the thread, where everyone on it sees the exchange.
@@ -173,7 +173,7 @@ cards, such as ChatGPT and Claude, show threads, decisions and messages as cards
 
 An agent that hears what happens on a thread can also act on it, so your team
 can automate its own next steps. For example, when a change merges, an agent can
-ask Chief to start the next piece of work on the same idea.
+ask Chief to start the next step on the same thread.
 
 ## Development
 
