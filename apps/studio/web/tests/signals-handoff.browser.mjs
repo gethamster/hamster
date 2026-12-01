@@ -8,11 +8,11 @@ const server = await createServer({ root: fileURLToPath(new URL('..', import.met
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
-const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
+const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, repository: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
 const other = { id: 'user-2', name: 'Other', at: '2026-11-22T00:00:00Z' };
 
 // The incident hand-off section of Settings > Telemetry, with the hand-off the server reports.
-async function open(handoff, canManageAccess = true) {
+async function open(handoff, canManageAccess = true, canManageSource = true) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -20,7 +20,7 @@ async function open(handoff, canManageAccess = true) {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/auth/session', route => reply(route, {
     user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
-    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: null, telemetryConfigured: true, canManageAccess }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', backendProjectId: null, telemetryConfigured: true, canManageAccess, canManageSource }],
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items: [], endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' }));
@@ -101,8 +101,34 @@ try {
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
 
+  // Start work changes code, so without a repository in Source it says work won't start and
+  // links to this project's Source settings. Turning it off stays available.
+  const unlinked = await open({ ...on, repository: false });
+  const select = unlinked.section.getByRole('link', { name: 'Source', exact: true });
+  await select.waitFor();
+  assert.equal(await select.locator('xpath=..').innerText(), 'Work won’t start until a repository is selected in Source.');
+  assert.equal(await select.getAttribute('href'), '#settings/projects/project-1/source');
+  assert.equal(await unlinked.section.getByRole('button', { name: 'Turn Start work on', exact: true }).isDisabled(), true);
+  await capture(unlinked, 'start-work-without-repository');
+  await select.click();
+  await unlinked.page.waitForURL(/#settings\/projects\/project-1\/source$/);
+  assert.deepEqual(unlinked.errors, []);
+  await unlinked.page.close();
+  // With Start work on, the same sentence takes the place of the promise that work starts.
+  const removed = await open({ ...on, repository: false, startWork: true });
+  await removed.section.getByText('Work won’t start until a repository is selected in Source.', { exact: true }).waitFor();
+  assert.equal(await removed.section.getByText(/work starts there/).count(), 0);
+  assert.equal(await removed.section.getByRole('button', { name: 'Turn Start work off', exact: true }).isDisabled(), false);
+  await removed.page.close();
+  // A member who cannot open Project Source reads the sentence without a link.
+  const unsourced = await open({ ...on, repository: false }, true, false);
+  await unsourced.section.getByText('Work won’t start until a repository is selected in Source.', { exact: true }).waitFor();
+  assert.equal(await unsourced.section.getByRole('link', { name: 'Source', exact: true }).count(), 0);
+  assert.deepEqual(unsourced.errors, []);
+  await unsourced.page.close();
+
   const another = await open({ ...on, canManage: false, canStartWork: false }, false);
-  await another.section.getByText(/You need permission to manage this project’s access to change this setting\./).waitFor();
+  await another.section.getByText('Off. Chief analyzes incidents without starting work. You need permission to manage this project’s access to change this setting.', { exact: true }).waitFor();
   assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, 'The enabling member still needs permission to manage access');
   await another.page.close();
 

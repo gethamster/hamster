@@ -2888,6 +2888,9 @@
               "elements": [
                 "media: { kind: html, mediaType: text/html, state: ready, posterId }",
                 "refused: over 2 MiB · image declared as HTML · chart as poster"
+              ],
+              "actions": [
+                "create media"
               ]
             }
           }
@@ -2918,6 +2921,9 @@
                 "Callback timings chart running inline, 619 px",
                 "Chart.js chart from cdnjs, 399 px",
                 "third chart paused until on screen"
+              ],
+              "actions": [
+                "open the thread: each chart runs in its own frame"
               ]
             }
           }
@@ -2948,6 +2954,11 @@
                 "media[]: { kind: html, url, previewUrl }",
                 "GET url → shell, CSP sandbox allow-scripts",
                 "chart.html: the source"
+              ],
+              "actions": [
+                "read threads/<threadId>",
+                "read media/<chartId>",
+                "GET the page url"
               ]
             }
           }
@@ -2977,6 +2988,9 @@
               "elements": [
                 "picture: the chart's preview",
                 "[caption](<studio>/api/v1/media/<chartId>)"
+              ],
+              "actions": [
+                "open the caption link in Studio"
               ]
             }
           }

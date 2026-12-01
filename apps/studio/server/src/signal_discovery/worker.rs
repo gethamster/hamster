@@ -1704,8 +1704,9 @@ mod tests {
                 .bind(grant.id).bind(owner).bind(org).bind(project).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by,start_work) VALUES($1,$2,$3,$4,true)")
                 .bind(project).bind(org).bind(grant.id).bind(owner).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state) VALUES($1,'start-work','our-git','token',$2,'organization',$3,$4,'Our Git','our-git','default','active')")
-                .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,state,public_config) VALUES($1,'start-work','our-git','token',$2,'organization',$3,$4,'Our Git','our-git','default','active',$5)")
+                .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+                .bind(json!({"remote":"https://git.example.test/shop/web.git"})).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'shop/web','main')")
                 .bind(repository).bind(project).execute(&mut *tx).await?;
             tx.commit().await?;
@@ -1713,6 +1714,7 @@ mod tests {
             unsafe {
                 std::env::set_var("STUDIO_SIGNALS_URL", &origin);
                 std::env::set_var("STUDIO_HARNESS_URL", &origin);
+                std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "start-work");
                 std::env::set_var(
                     "STUDIO_HARNESS_SERVICE_SECRET",
                     "start-work-test-secret-of-32-bytes!",
@@ -1729,8 +1731,8 @@ mod tests {
                 );
             }
 
-            // One analysed incident of the issue, with Signals' record, through record_incident.
-            let incident = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<(Uuid, Uuid, Option<String>)> {
+            // One incident of the issue, with Signals' record, analysed by Chief.
+            let analyse = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<Job> {
                 let id = Uuid::new_v4();
                 let mut record = record;
                 record["id"] = json!(id.to_string());
@@ -1754,7 +1756,11 @@ mod tests {
                 )
                 .expect("valid cited analysis");
                 settle(&state, &job, if suggested { Ok(analysis) } else { Err("unparseable_reply") }).await?;
-                let job = crate::signal_discovery::load_job(&state, job.id).await?;
+                Ok(crate::signal_discovery::load_job(&state, job.id).await?)
+            };
+            // ... then through record_incident.
+            let incident = async |issue: &str, record: Value, suggested: bool| -> anyhow::Result<(Uuid, Uuid, Option<String>)> {
+                let job = analyse(issue, record, suggested).await?;
                 let notice = record_incident(&state, &grant, &job).await?;
                 let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM signals_discovery_jobs WHERE id=$1")
                     .bind(job.id).fetch_one(&state.pool).await?;
@@ -1765,6 +1771,10 @@ mod tests {
                     .bind(thread).fetch_one(&state.pool).await?)
             };
             let open = json!({"status":"open","service":"checkout"});
+            let reason = async |job: Uuid| -> anyhow::Result<Option<String>> {
+                Ok(sqlx::query_scalar("SELECT no_start_reason FROM signals_discovery_jobs WHERE id=$1")
+                    .bind(job).fetch_one(&state.pool).await?)
+            };
             // The accepted scope's body Start work bound for a thread, and the thread's opening.
             let texts = async |thread: Uuid| -> anyhow::Result<(String, String)> {
                 let binding: Value = sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
@@ -1782,6 +1792,14 @@ mod tests {
                 Ok((scope, opening))
             };
 
+            // Start work changes code: with no repository selected in Source nothing starts, and
+            // the incident records why without telling the member's agents.
+            let (unlinked_job, unlinked, notice) = incident("unlinked", open.clone(), true).await?;
+            assert_eq!((work(unlinked).await?, notice), (0, None));
+            assert_eq!(reason(unlinked_job).await?.as_deref(), Some("no_repository"));
+            sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1")
+                .bind(repository).execute(&state.pool).await?;
+
             // A suggested, open incident starts work on its issue's thread; a recurrence joins it.
             let (_, first, notice) = incident("checkout", open.clone(), true).await?;
             assert_eq!((work(first).await?, notice), (1, None));
@@ -1794,6 +1812,15 @@ mod tests {
             assert_eq!(scope, format!("# {headline}\n\n{opening}\n"), "an incident without product evidence is scoped by its analysis alone");
             let (_, again, _) = incident("checkout", open.clone(), true).await?;
             assert_eq!((again, work(first).await?), (first, 1), "one piece of work per thread");
+            // A repository removed later does not touch a thread that already has work: a
+            // recurrence joining it records no reason and starts nothing new.
+            sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
+                .bind(repository).execute(&state.pool).await?;
+            let (joined_job, joined, notice) = incident("checkout", open.clone(), true).await?;
+            assert_eq!((joined, work(first).await?, notice), (first, 1, None));
+            assert_eq!(reason(joined_job).await?, None);
+            sqlx::query("UPDATE our_git_repositories SET selected=true WHERE id=$1")
+                .bind(repository).execute(&state.pool).await?;
 
             // Nothing starts for a closed incident, this worker's own failure, or no suggestion;
             // Chief's own failed turn is an incident like any other.
@@ -1882,16 +1909,54 @@ mod tests {
                 let (_, thread, notice) = incident(route, open.clone(), true).await?;
                 assert_eq!((work(thread).await?, notice), (1, None), "{route}");
             }
-            let (_, held, notice) = incident("route-c", open.clone(), true).await?;
+            let (held_job, held, notice) = incident("route-c", open.clone(), true).await?;
             assert_eq!(work(held).await?, 0, "a fourth incident's work is held back");
+            assert_eq!(reason(held_job).await?.as_deref(), Some("capacity"));
             assert!(
                 notice.as_deref().is_some_and(|notice| notice.contains("already has 3 incidents' work open")),
                 "{notice:?}"
             );
             sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
                 .bind(chief_turn).execute(&state.pool).await?;
-            let (_, freed, notice) = incident("route-d", open.clone(), true).await?;
+            let (freed_job, freed, notice) = incident("route-d", open.clone(), true).await?;
             assert_eq!((work(freed).await?, notice), (1, None), "an ended piece of work frees its place");
+            assert_eq!(reason(freed_job).await?, None);
+
+            // A hand-off member without approve starts nothing, and neither does a start still
+            // failing past the job's age limit. Each incident records why.
+            sqlx::query("UPDATE team_work SET state='completed' WHERE project_id=$1")
+                .bind(project).execute(&state.pool).await?;
+            let editor = Uuid::new_v4();
+            let no_approve = Uuid::new_v4();
+            let actions: Vec<&str> = crate::authz::ACTIONS.iter().copied()
+                .filter(|action| !["approve", "manage_access", "manage_org", "delegate"].contains(action)).collect();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Editor')").bind(editor).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+                .bind(org).bind(editor).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor without approve',$3)")
+                .bind(no_approve).bind(org).bind(actions).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+                .bind(Uuid::new_v4()).bind(org).bind(editor).bind(no_approve).execute(&state.pool).await?;
+            let lacking = agent_access::Grant { id: Uuid::new_v4(), actor_id: editor, ..grant.clone() };
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Incidents',md5($1::text),now()+interval '30 days')")
+                .bind(lacking.id).bind(editor).bind(org).bind(project).execute(&state.pool).await?;
+            sqlx::query("UPDATE signals_discovery_settings SET grant_id=$2,updated_by=$3 WHERE project_id=$1")
+                .bind(project).bind(lacking.id).bind(editor).execute(&state.pool).await?;
+            let job = analyse("approve", open.clone(), true).await?;
+            let notice = record_incident(&state, &lacking, &job).await?;
+            assert!(notice.as_deref().is_some_and(|notice| notice.contains("approve permission")), "{notice:?}");
+            assert_eq!(reason(job.id).await?.as_deref(), Some("permission"));
+
+            sqlx::query("UPDATE signals_discovery_settings SET grant_id=$2,updated_by=$3 WHERE project_id=$1")
+                .bind(project).bind(grant.id).bind(owner).execute(&state.pool).await?;
+            let job = analyse("late", open.clone(), true).await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET created_at=now()-interval '2 days' WHERE id=$1")
+                .bind(job.id).execute(&state.pool).await?;
+            records.lock().unwrap().remove(&job.incident_id.unwrap().to_string());
+            let job = crate::signal_discovery::load_job(&state, job.id).await?;
+            let notice = record_incident(&state, &grant, &job).await?;
+            assert!(notice.as_deref().is_some_and(|notice| notice.contains("could not start within")), "{notice:?}");
+            assert_eq!(reason(job.id).await?.as_deref(), Some("timed_out"));
             Ok(())
         })
         .await

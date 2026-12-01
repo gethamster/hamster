@@ -5,7 +5,8 @@
 //!
 //! - **served**: `binding` when a delivery is bound to the lesson ([`served`] from
 //!   `team_work`), `guidance` when a local session reads the thread's guidance over MCP.
-//! - **opened**: `delivery` from the delivery fetch log ([`opened_in_copy`], [`opened`]),
+//! - **opened**: `delivery` from the delivery fetch log: a file opened or a command that names
+//!   it ([`opened_in_copy`]), or an on-demand read ([`opened`]),
 //!   `local` when the member a thread's guidance served it to reads the lesson over MCP
 //!   ([`read_locally`]).
 //! - **cited**: a comment, message or change description on the thread names a lesson served
@@ -130,19 +131,28 @@ pub(crate) async fn served_quietly(
     }
 }
 
-/// The delivery sandbox opened files of its knowledge copy: each one that is a lesson the
-/// thread was served counts as opened.
-pub(crate) async fn opened_in_copy(state: &AppState, thread: Uuid, paths: &[&str]) {
-    if paths.is_empty() {
+/// The delivery sandbox used files of its knowledge copy: each lesson the thread was served
+/// counts as opened when the session opened its file (`paths`, relative to the copy) or ran a
+/// command that names it (`commands`, such as `cat /sandbox/knowledge/<path>`).
+pub(crate) async fn opened_in_copy(
+    state: &AppState,
+    thread: Uuid,
+    paths: &[&str],
+    commands: &[&str],
+) {
+    if paths.is_empty() && commands.is_empty() {
         return;
     }
     let recorded = sqlx::query(&format!(
         "INSERT INTO thread_lesson_uses(thread_id,project_id,document_id,kind,via,path,title) \
          SELECT DISTINCT ON (s.document_id) s.thread_id,s.project_id,s.document_id,'opened','delivery',s.path,s.title \
-         FROM thread_lesson_uses s WHERE s.thread_id=$1 AND s.kind='served' AND s.path<>'' AND s.path=ANY($2) {UPSERT}"
+         FROM thread_lesson_uses s WHERE s.thread_id=$1 AND s.kind='served' AND s.path<>'' \
+         AND (s.path=ANY($2) OR EXISTS(SELECT 1 FROM unnest($3::text[]) c \
+              WHERE strpos(c,'/'||s.path)>0 OR strpos(c,' '||s.path)>0)) {UPSERT}"
     ))
     .bind(thread)
     .bind(paths)
+    .bind(commands)
     .execute(&state.pool)
     .await;
     if let Err(error) = recorded {

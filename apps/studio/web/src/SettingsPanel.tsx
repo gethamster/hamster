@@ -12,6 +12,7 @@ import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { SettingsLayout } from "./components/SettingsLayout";
 import { setAppearance } from "./appearance.mjs";
+import { canOpenProjectSource } from "./api";
 import { useAppearanceMode } from "./useAppearanceMode";
 import { Infrastructure } from "./Infrastructure";
 import { ProjectBuildSettings } from "./BuildSettings";
@@ -148,10 +149,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
   const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
   const canManageAccess = !!projects.find(project => project.id === activeProjectId)?.canManageAccess;
-  const canManageSource = !!projects.find(project => project.id === activeProjectId)?.canManageSource;
+  const canOpenSource = canOpenProjectSource(session, activeProjectId);
   const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
-  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : managesOrg || p.id === "dependencies" || p.id === "telemetry" || (p.id === "source" && canManageSource));
+  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : p.id === "source" ? canOpenSource : managesOrg || p.id === "dependencies" || p.id === "telemetry");
   const instPages = instancePages.filter(p => ["updates", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);

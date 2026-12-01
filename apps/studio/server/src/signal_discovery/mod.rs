@@ -261,6 +261,8 @@ pub(crate) struct IncidentLink {
     pub thread_id: Option<Uuid>,
     /// Saved `analysis_outcome`, or `unknown` when this incident has none.
     pub analysis_outcome: &'static str,
+    /// Saved `no_start_reason`: why Start work started nothing, when it would have.
+    pub no_start_reason: Option<&'static str>,
 }
 
 pub(crate) async fn incident_link(
@@ -272,7 +274,7 @@ pub(crate) async fn incident_link(
 ) -> AppResult<IncidentLink> {
     state.authz.check(actor, org, project, "read").await?;
     let row = sqlx::query(
-        "SELECT thread_id, analysis_outcome
+        "SELECT thread_id, analysis_outcome, no_start_reason
          FROM signals_discovery_jobs
          WHERE org_id=$1 AND project_id=$2 AND incident_id=$3
            AND kind='incident'",
@@ -282,12 +284,13 @@ pub(crate) async fn incident_link(
     .bind(incident)
     .fetch_optional(&state.pool)
     .await?;
-    let (thread, stored) = match row {
+    let (thread, stored, no_start) = match row {
         Some(row) => (
             row.get::<Option<Uuid>, _>("thread_id"),
             row.get::<Option<String>, _>("analysis_outcome"),
+            row.get::<Option<String>, _>("no_start_reason"),
         ),
-        None => (None, None),
+        None => (None, None, None),
     };
     let analysis_outcome = match stored.as_deref() {
         Some("suggested") => "suggested",
@@ -295,9 +298,17 @@ pub(crate) async fn incident_link(
         Some("failed") => "failed",
         _ => "unknown",
     };
+    let no_start_reason = match no_start.as_deref() {
+        Some("capacity") => Some("capacity"),
+        Some("permission") => Some("permission"),
+        Some("timed_out") => Some("timed_out"),
+        Some("no_repository") => Some("no_repository"),
+        _ => None,
+    };
     Ok(IncidentLink {
         thread_id: visible_thread(state, actor, org, thread).await?,
         analysis_outcome,
+        no_start_reason,
     })
 }
 
@@ -507,10 +518,12 @@ const OPEN_WORK_LIMIT: i64 = 3;
 /// next thread opens and the member is told.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
-/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, and the
-/// project has under [`OPEN_WORK_LIMIT`] incidents' work open. A start held back by that
-/// limit, refused by the member's rights, or failing until the job's age limit tells the
-/// member and leaves the thread without work. A retry reuses the job's thread.
+/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
+/// project has under [`OPEN_WORK_LIMIT`] incidents' work open, and it has a repository
+/// selected in Source ([`source_selected`]). A start held back by that limit or by no
+/// repository, refused by the member's rights, or failing until the job's age limit saves
+/// its [`NoStart`] reason on the job, tells the member, and leaves the thread without work.
+/// A retry reuses the job's thread.
 async fn record_incident(
     state: &AppState,
     grant: &agent_access::Grant,
@@ -655,48 +668,48 @@ async fn record_incident(
     .fetch_one(&mut *room)
     .await?;
     let started = match incident {
-        _ if open >= OPEN_WORK_LIMIT => Ok(None),
+        _ if open >= OPEN_WORK_LIMIT => Ok(Err(NoStart::Capacity)),
         Some(Err(error)) => Err(error),
-        _ => crate::team_work::start_in_thread(
-            state,
-            grant,
-            thread,
-            &format!("signals-incident:{}", job.id),
-            &job.title,
-            &work_scope(job, incident.as_ref().and_then(|read| read.as_ref().ok())),
-        )
-        .await
-        .map(Some),
+        _ => match new_start_without_source(&mut room, state, job, thread).await {
+            Ok(true) => Ok(Err(NoStart::NoRepository)),
+            Ok(false) => crate::team_work::start_in_thread(
+                state,
+                grant,
+                thread,
+                &format!("signals-incident:{}", job.id),
+                &job.title,
+                &work_scope(job, incident.as_ref().and_then(|read| read.as_ref().ok())),
+            )
+            .await
+            .map(Ok),
+            Err(error) => Err(error),
+        },
     };
     room.commit().await?;
     let refused = match started {
-        Ok(None) => Some(format!(
-            "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
-             work keeps open at once"
-        )),
-        Ok(Some(crate::team_work::ThreadStart::MemberLacks(permission))) => Some(format!(
-            "you lack the {permission} permission on the project, which starting work needs"
-        )),
-        Ok(Some(_)) => None,
+        Ok(Err(reason)) => Some(reason),
+        Ok(Ok(crate::team_work::ThreadStart::MemberLacks(permission))) => {
+            Some(NoStart::Permission(permission))
+        }
+        Ok(Ok(_)) => None,
         Err(error) if job.created_at + worker::MAX_JOB_AGE > chrono::Utc::now() => {
             return Err(error);
         }
         Err(error) => {
             tracing::warn!(job = %job.id, project = %job.project_id, %error,
                 "Signals Discovery stopped trying to start this incident's work");
-            Some(format!(
-                "it could not start within {} hours of the incident arriving",
-                worker::MAX_JOB_AGE.num_hours()
-            ))
+            Some(NoStart::TimedOut)
         }
     };
     sqlx::query(
-        "UPDATE signals_discovery_jobs SET state='started' WHERE id=$1 AND state='thread_pending'",
+        "UPDATE signals_discovery_jobs SET state='started',no_start_reason=$2
+         WHERE id=$1 AND state='thread_pending'",
     )
     .bind(job.id)
+    .bind(refused.map(NoStart::key))
     .execute(&state.pool)
     .await?;
-    let refused = refused.map(|why| {
+    let refused = refused.and_then(NoStart::why).map(|why| {
         format!(
             "Signals incident {} recommended work on thread {thread}, but no work started: \
              {why}. Start it on that thread, or turn Start work off.",
@@ -707,6 +720,74 @@ async fn record_incident(
         (Some(notice), Some(refused)) => Some(format!("{notice} {refused}")),
         (notice, refused) => notice.or(refused),
     })
+}
+
+/// Why Start work started nothing for an incident whose analysis recommended work. Saved on
+/// the job (`no_start_reason`) and shown once in the incident's Activity; for every reason
+/// but a missing repository the hand-off member's agents are also told, with [`NoStart::why`].
+#[derive(Clone, Copy)]
+enum NoStart {
+    Capacity,
+    Permission(&'static str),
+    TimedOut,
+    NoRepository,
+}
+
+impl NoStart {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Capacity => "capacity",
+            Self::Permission(_) => "permission",
+            Self::TimedOut => "timed_out",
+            Self::NoRepository => "no_repository",
+        }
+    }
+
+    fn why(self) -> Option<String> {
+        Some(match self {
+            Self::Capacity => format!(
+                "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
+                 work keeps open at once"
+            ),
+            Self::Permission(permission) => format!(
+                "you lack the {permission} permission on the project, which starting work needs"
+            ),
+            Self::TimedOut => format!(
+                "it could not start within {} hours of the incident arriving",
+                worker::MAX_JOB_AGE.num_hours()
+            ),
+            Self::NoRepository => return None,
+        })
+    }
+}
+
+/// Whether the project has a repository selected in Source. Start work needs one to change
+/// code. A selection Source cannot bind (an Our Git repository with no remote) still counts
+/// as selected: the start then fails as it would without this check.
+pub(super) async fn source_selected(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
+    let mut conn = state.pool.acquire().await?;
+    match crate::source::project_sources_in(&mut conn, project, org).await {
+        Ok(sources) => Ok(!sources.is_empty()),
+        Err(AppError::Unavailable(_)) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether this would be a new start on a project with no repository selected. A thread
+/// that already has work, including this job's own start replayed after it committed, is
+/// left to [`crate::team_work::start_in_thread`], which reports it or repairs its binding.
+async fn new_start_without_source(
+    room: &mut sqlx::PgConnection,
+    state: &AppState,
+    job: &Job,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let has_work: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(room)
+            .await?;
+    Ok(!has_work && !source_selected(state, job.org_id, job.project_id).await?)
 }
 
 /// The newest thread of the incident's Signals issue, if it has one.

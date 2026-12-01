@@ -94,6 +94,8 @@ export type IncidentWork = {
   thread_id?: string;
   status?: string;
   analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
+  /** Why Start work started nothing for this incident when its analysis recommended work. */
+  no_start_reason?: "capacity" | "permission" | "timed_out" | "no_repository" | null;
   shipping?: {
     status: "verified" | "unknown";
     thread_id?: string;

@@ -16,9 +16,9 @@
 //! binds all work; a lesson always carries `applies_to` and binds only matching
 //! work. Proposed, rejected, superseded and retired lessons never bind.
 //!
-//! Lessons apply without an accept: every lesson that matches the work (by `applies_to`
-//! or by its words) and is not rejected, retired or replaced by a newer lesson is a lesson
-//! to know (`Selection::lessons`). Lessons to know never bind and never leave a gap; the
+//! Lessons apply without an accept: every lesson that matches the work (by an `applies_to`
+//! key the work names itself, or by its words) and is not rejected, retired or replaced by a
+//! newer lesson is a lesson to know (`Selection::lessons`), best word match first. Lessons to know never bind and never leave a gap; the
 //! delivery prompt, the coding session and context packages carry them with their text.
 //!
 //! Vocabulary terms are never required guidance themselves. An accepted term the
@@ -134,7 +134,10 @@ pub fn normalize(key: &str) -> String {
 /// What the work is about, for `applies_to` matching.
 #[derive(Default)]
 pub struct WorkKeys {
-    /// Normalized keys of the work's seed documents.
+    /// Normalized keys of the seeds the work names itself (its scope, the knowledge on its
+    /// thread, the terms its request names), not of documents seeded only because the
+    /// request's words matched them: such notes carry broad keys, and every decision, method
+    /// or lesson sharing one would apply to work it has nothing to do with.
     pub seed_keys: BTreeSet<String>,
     /// Stemmed tokens of the request text.
     pub request_terms: BTreeSet<String>,
@@ -158,6 +161,11 @@ fn key_match(keys: &[String], work: &WorkKeys) -> Option<Value> {
         let (term, phrase) = work.alias_keys.get(&Phrase::of(key)?)?;
         Some(json!({"kind":"appliesTo","key":key,"matched":"alias","term":term,"phrase":phrase}))
     })
+}
+
+/// Whether a seed is there only because the request's words matched it.
+pub fn seeded_by_words(seed: &Seed) -> bool {
+    seed.why["kind"] == "relevant"
 }
 
 /// Accepted records that replace `id` through `supersedes`, following superseded
@@ -373,9 +381,11 @@ pub fn select_for(
             }
         }
     }
-    // 2. Explicit applicability from the seeds' keys or keys the request names.
+    // 2. Explicit applicability from the keys of the seeds the work names itself, or keys
+    // the request names. A seed found only by the request's words lends no keys.
     work.seed_keys = seeds
         .iter()
+        .filter(|s| !seeded_by_words(s))
         .flat_map(|s| applies_to(graph, s.id))
         .map(|k| normalize(&k))
         .collect();
@@ -482,9 +492,12 @@ fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
 }
 
 /// Lessons to know for the work: (lesson, why) best first, and how many more matched.
-/// A lesson matches by its `applies_to` keys (as methods do) or by the request's words
-/// (`relevance`). Explicit matches come before word matches; within each, the newest
-/// `recorded` first, then the stronger word match.
+/// A lesson matches by an `applies_to` key the work names itself (a key of its scope, of the
+/// knowledge on its thread or of a term its request names, or a key the request spells out),
+/// or by the request's words (`relevance`). A key of a document seeded only because the words
+/// matched it does not choose a lesson: such notes carry broad keys, and every lesson sharing
+/// one would crowd out the lessons the work's words match. Key matches come before word
+/// matches; within each, the stronger word match first, then the newest `recorded`.
 fn lessons_to_know(
     graph: &Graph,
     work: &WorkKeys,
@@ -514,9 +527,9 @@ fn lessons_to_know(
         .collect();
     found.sort_by(|a, b| {
         a.0.cmp(&b.0)
+            .then_with(|| b.2.total_cmp(&a.2))
             .then_with(|| b.1.is_some().cmp(&a.1.is_some()))
             .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| b.2.total_cmp(&a.2))
             .then_with(|| a.3.cmp(&b.3))
     });
     let truncated = found.len().saturating_sub(LESSON_CAP);
