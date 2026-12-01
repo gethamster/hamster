@@ -1059,7 +1059,8 @@ fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
         ""
     };
     let feedback_rule = if kind == "feedback" {
-        " For feedback, return suggested only when the report describes a concrete problem or request and supports a bounded next step. \
+        " For feedback, return suggested only when the report describes \
+         a concrete problem or request and supports a bounded next step. \
          For a confirmation-only or no-action report, return insufficient_evidence."
     } else {
         ""
@@ -1071,7 +1072,8 @@ fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
          The five keys are outcome (suggested or insufficient_evidence), summary (plain text of at most {SUMMARY_MAX} characters), \
          observations and hypotheses (arrays of up to five plain-text strings of at most {ITEM_MAX} characters each), and evidenceIds \
          ([\"evidence-1\"] when a statement relies on it, otherwise []). A suggested result needs an observation and evidence-1. \
-         Briefly explain missing coverage or ambiguity. Recommend a bounded next step only when the evidence supports it.{feedback_rule} \
+         Briefly explain missing coverage or ambiguity. Recommend a bounded next step \
+         only when the evidence supports it.{feedback_rule} \
          Do not echo private content or claim a cause, repair, deployment, or recovery without evidence.\n\n{}",
         json!({"id":"evidence-1","reference":reference,"data":evidence})
     )
@@ -1436,7 +1438,7 @@ mod tests {
     }
 
     #[test]
-    fn feedback_analysis_requires_an_actionable_report() {
+    fn feedback_prompt_requires_action() {
         let feedback = instructions("feedback", &Value::Null, &Value::Null);
         assert!(
             feedback.contains("a concrete problem or request and supports a bounded next step")
