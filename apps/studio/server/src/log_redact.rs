@@ -2,7 +2,9 @@
 //!
 //! Covers OpenShell `openshell:resolve:` placeholders, GitHub tokens
 //! (`ghp_`, `gho_`, `ghs_`, `ghu_`, `github_pat_`), `x-access-token:…@` URL
-//! credentials, and `Authorization` / `Bearer` values.
+//! credentials, `Authorization` / `Bearer` values, `Cookie` headers, named
+//! secret assignments (`password:`, `token=`, JSON fields), bare JWTs, AWS
+//! access keys, Stripe live keys and Slack tokens.
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -27,6 +29,21 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}",
             format!("${{1}}{MASK}"),
         ),
+        (
+            r"(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]*",
+            format!("${{1}}{MASK}"),
+        ),
+        (
+            r#"(?i)(\b[a-z0-9_-]*(?:api[_-]?key|token|secret|passw(?:or)?d)["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&,;})\]]+)"#,
+            format!("${{1}}{MASK}"),
+        ),
+        (
+            r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+            MASK.to_owned(),
+        ),
+        (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK.to_owned()),
+        (r"\b[sr]k_(?:live|test)_[A-Za-z0-9]+", MASK.to_owned()),
+        (r"\bxox[abeoprs]-[A-Za-z0-9-]+", MASK.to_owned()),
     ]
     .into_iter()
     .map(|(pattern, replacement)| (Regex::new(pattern).expect("redaction pattern"), replacement))
