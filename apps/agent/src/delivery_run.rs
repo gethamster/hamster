@@ -23,6 +23,7 @@ use anyhow::{Context, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -455,6 +456,20 @@ fn tail(text: &str, limit: usize) -> String {
     characters[characters.len().saturating_sub(limit)..]
         .iter()
         .collect()
+}
+
+fn frozen_contract_path(
+    configured: Option<&str>,
+    environment: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    configured
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            environment
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
 }
 
 fn named(harness: Harness) -> &'static str {
@@ -1423,6 +1438,7 @@ async fn check<E: Effects>(
                 operation_id: operation_id.clone(),
                 command: check.argv.clone(),
                 directory: Some(check.directory.clone()),
+                frozen_contract_path: None,
             })
             .await;
         let result = match ran {
@@ -2046,6 +2062,82 @@ async fn after<E: Effects>(
         Ok(runs) => runs,
         Err(step) => return Ok(step),
     };
+    let status = effects.status().await?;
+    if status["verdictMode"] == "enforce" {
+        let scope = status["scopeBinding"]["scope"]["path"].as_str();
+        let scope_text = scope.and_then(|path| {
+            let path = Path::new(path);
+            if path.is_absolute()
+                || path
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                return None;
+            }
+            std::fs::read_to_string(Path::new(KNOWLEDGE).join(path)).ok()
+        });
+        let Some(scope_text) = scope_text else {
+            return Ok(Step::Done(failed(
+                "The bound scope could not be read for verdict validation.",
+                "Restore the bound scope and run validation again.",
+            )));
+        };
+        let actual = format!("{:x}", Sha256::digest(scope_text.as_bytes()));
+        if status["scopeBinding"]["scope"]["contentSha256"].as_str() != Some(actual.as_str()) {
+            return Ok(Step::Done(failed(
+                "The bound scope does not match its recorded hash.",
+                "Restore the bound scope and run validation again.",
+            )));
+        }
+        let applies = scope_text
+            .lines()
+            .any(|line| line == "```toml oss-verdict-contract");
+        let records = status["validationRuns"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let existing = records.iter().rev().find(|record| {
+            record["command"][0] == "/sandbox/.system-agent/bin/oss-verdict"
+                && record["command"][1] == "run"
+        });
+        let applicable = existing.is_some_and(|verdict| {
+            records.iter().any(|record| {
+                record["operationId"]
+                    .as_str()
+                    .is_some_and(|id| runs.iter().any(|run| run == id))
+                    && record["revisions"] == verdict["revisions"]
+            })
+        });
+        if applies && !applicable {
+            let operation_id = format!("{}:verdict:{}", input.operation_id, progress.turns);
+            let directory = report.checks.first().map(|check| check.directory.clone());
+            let verdict = effects
+                .validate(Run {
+                    operation_id,
+                    command: vec![
+                        "/sandbox/.system-agent/bin/oss-verdict".into(),
+                        "run".into(),
+                        "--brief".into(),
+                    ],
+                    directory,
+                    frozen_contract_path: frozen_contract_path(
+                        status["frozenContractPath"].as_str(),
+                        std::env::var_os("OSS_VERDICT_FROZEN_CONTRACT").as_deref(),
+                    ),
+                })
+                .await?;
+            if verdict["passed"] != true {
+                return Ok(Step::Done(failed(
+                    format!(
+                        "The verdict did not pass: {}",
+                        verdict["outputTail"]
+                            .as_str()
+                            .unwrap_or("no verdict was recorded")
+                    ),
+                    "Record the failed verdict and do not complete.",
+                )));
+            }
+        }
+    }
     if let Err(error) = effects.publishable(&runs).await {
         let problem = format!("The work cannot be completed yet: {error:#}.");
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);

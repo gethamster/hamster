@@ -2,6 +2,20 @@ use super::*;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+#[test]
+fn frozen_contract_resolution_prefers_project_then_environment() {
+    let env = std::ffi::OsStr::new("/system/frozen.md");
+    assert_eq!(
+        frozen_contract_path(Some("/project/frozen.md"), Some(env)),
+        Some(PathBuf::from("/project/frozen.md"))
+    );
+    assert_eq!(
+        frozen_contract_path(None, Some(env)),
+        Some(PathBuf::from("/system/frozen.md"))
+    );
+    assert_eq!(frozen_contract_path(None, None), None);
+}
+
 /// Stands in for Studio, the coding session and the validation runner. Each queue is
 /// what the next call of that kind answers; `calls` is what the sequence did, in order.
 #[derive(Default)]

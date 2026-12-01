@@ -36,6 +36,9 @@ pub struct Run {
     /// An absolute checkout path returned by repository_checkout.
     #[serde(default)]
     pub directory: Option<PathBuf>,
+    /// System-provided frozen verdict contract, when this command judges a delivery.
+    #[serde(default)]
+    pub frozen_contract_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +68,9 @@ pub struct Record {
 
 impl Record {
     pub fn passed(&self) -> bool {
-        self.exit_code == Some(0) && self.missing_toolchain.is_none()
+        self.exit_code == Some(0)
+            && self.missing_toolchain.is_none()
+            && self.environment["verdictTrusted"] != false
     }
 }
 
@@ -797,14 +802,105 @@ pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::
     Ok(())
 }
 
+fn verdict_command(command: &[String]) -> bool {
+    command
+        .first()
+        .is_some_and(|program| program == "/sandbox/.system-agent/bin/oss-verdict")
+        && command
+            .get(1)
+            .is_some_and(|subcommand| matches!(subcommand.as_str(), "freeze" | "run"))
+}
+
+fn verdict_hash_matches(output: &str, pin: Option<&str>) -> bool {
+    let hashes: Vec<&str> = output
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("oss-verdict: contract source: ")
+                .and_then(|line| line.rsplit_once(" sha256:").map(|(_, hash)| hash))
+        })
+        .collect();
+    pin.is_some_and(|pin| pin.len() == 64 && hashes.as_slice() == [pin])
+}
+
+fn frozen_contract(path: Option<&Path>) -> Option<&Path> {
+    path.filter(|path| path.is_file())
+}
+
+fn missing_contract_record(input: &Run, workspace: &Path) -> Record {
+    let started = now();
+    Record {
+        operation_id: input.operation_id.clone(),
+        command: input.command.clone(),
+        exit_code: None,
+        missing_toolchain: None,
+        revisions: revisions(workspace),
+        environment: json!({"workingDirectory":input.directory.as_deref().unwrap_or(workspace).display().to_string(),"verdictTrusted":false,"outcome":"untrusted"}),
+        output_tail: "no frozen contract supplied".into(),
+        started_at: started,
+        finished_at: now(),
+    }
+}
+
 /// Tool entry: run, then record the observed execution in System.
 pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> {
     let binding = crate::minion::binding()?
         .filter(|b| b.kind == "thread")
         .context("Validation runs only inside a thread environment")?;
+    let mut input = input;
+    valid(&input)?;
+    let mut verdict_pin = None;
+    if verdict_command(&input.command) {
+        let status = client.execute("team.get", json!({})).await?;
+        if status["verdictMode"] == "off" {
+            return Ok(
+                json!({"skipped":true,"passed":false,"note":"Verdict is off for this project."}),
+            );
+        }
+        if status["verdictMode"] == "enforce" && input.command.get(1).is_some_and(|s| s == "run") {
+            verdict_pin = status["scopeBinding"]["scope"]["contentSha256"]
+                .as_str()
+                .map(str::to_owned);
+            if let Some(contract) = frozen_contract(input.frozen_contract_path.as_deref()) {
+                input.command.push("--contract".into());
+                input.command.push(contract.to_string_lossy().into_owned());
+            } else {
+                let (root, workspace) = crate::coding::sandbox_dirs();
+                let record = missing_contract_record(&input, &workspace);
+                let record = if let Some(prior) = load(&root, &input.operation_id)? {
+                    ensure!(
+                        prior.command == record.command
+                            && prior.output_tail == record.output_tail
+                            && prior.environment["workingDirectory"]
+                                == record.environment["workingDirectory"],
+                        "This operation ID already names a different validation command or directory"
+                    );
+                    prior
+                } else {
+                    record
+                };
+                store(&root, &record)?;
+                let mut report = serde_json::to_value(&record)?;
+                report["generation"] = json!(binding.generation);
+                client.execute("team.validation", report).await?;
+                return Ok(
+                    json!({"passed":false,"outcome":"untrusted","outputTail":"no frozen contract supplied"}),
+                );
+            }
+        }
+    }
     let (root, workspace) = crate::coding::sandbox_dirs();
     let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
-    let record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
+    let mut record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
+    if input.frozen_contract_path.is_some() && verdict_command(&input.command) {
+        let trusted = verdict_hash_matches(&record.output_tail, verdict_pin.as_deref());
+        record.environment["verdictTrusted"] = json!(trusted);
+        if !trusted {
+            record.environment["outcome"] = json!("untrusted");
+            record.environment["reason"] =
+                json!("contract hash is missing or differs from the bound scope");
+        }
+        store(&root, &record)?;
+    }
     let mut report = serde_json::to_value(&record)?;
     report["generation"] = json!(binding.generation);
     client.execute("team.validation", report).await?;
@@ -827,6 +923,77 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn verdict_stub_reports_matching_missing_and_mismatched_hashes() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let stub = temp.path().join("verdict-stub");
+        std::fs::write(&stub, "#!/bin/sh\nprintf '%s\\n' \"$1\" >&2\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pin = "a".repeat(64);
+        for (id, output, expected) in [
+            (
+                "match",
+                format!("oss-verdict: contract source: scope.md sha256:{pin}"),
+                true,
+            ),
+            ("missing", String::new(), false),
+            (
+                "mismatch",
+                format!(
+                    "oss-verdict: contract source: scope.md sha256:{}",
+                    "b".repeat(64)
+                ),
+                false,
+            ),
+        ] {
+            let input = Run {
+                operation_id: id.into(),
+                command: vec![stub.display().to_string(), output],
+                directory: None,
+                frozen_contract_path: None,
+            };
+            let mut record = run(temp.path(), temp.path(), SANDBOX_PATH, &[], &input)
+                .await
+                .unwrap();
+            record.environment["verdictTrusted"] =
+                json!(verdict_hash_matches(&record.output_tail, Some(&pin)));
+            store(temp.path(), &record).unwrap();
+            assert_eq!(load(temp.path(), id).unwrap().unwrap().passed(), expected);
+        }
+    }
+
+    #[test]
+    fn missing_frozen_contract_is_not_usable() {
+        assert!(frozen_contract(None).is_none());
+        let temp = tempfile::tempdir().unwrap();
+        assert!(frozen_contract(Some(&temp.path().join("missing"))).is_none());
+        let input = Run {
+            operation_id: "missing".into(),
+            command: vec!["oss-verdict".into(), "run".into()],
+            directory: None,
+            frozen_contract_path: None,
+        };
+        let record = missing_contract_record(&input, temp.path());
+        assert_eq!(record.output_tail, "no frozen contract supplied");
+        assert_eq!(record.environment["outcome"], "untrusted");
+        assert!(!record.passed());
+    }
+
+    #[test]
+    fn verdict_command_detects_direct_freeze_and_run() {
+        let command = |subcommand: &str| {
+            vec![
+                "/sandbox/.system-agent/bin/oss-verdict".to_owned(),
+                subcommand.to_owned(),
+            ]
+        };
+        assert!(verdict_command(&command("freeze")));
+        assert!(verdict_command(&command("run")));
+        assert!(!verdict_command(&command("show")));
+        assert!(!verdict_command(&["cargo".into(), "test".into()]));
+    }
+
+    #[tokio::test]
     async fn validation_runs_in_one_checkout_and_rejects_a_different_retry_directory() {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("repos");
@@ -839,6 +1006,7 @@ mod tests {
             operation_id: "check-first".into(),
             command: vec!["pwd".into()],
             directory: Some(first.clone()),
+            frozen_contract_path: None,
         };
         let record = run(temp.path(), &workspace, SANDBOX_PATH, &[], &input)
             .await
@@ -873,6 +1041,7 @@ mod tests {
                 "printf %s \"$OSS_VERDICT_TRACE_THREAD\"".into(),
             ],
             directory: None,
+            frozen_contract_path: None,
         };
         let trace = [("OSS_VERDICT_TRACE_THREAD".to_owned(), THREAD.to_owned())];
         let record = run(temp.path(), &workspace, SANDBOX_PATH, &trace, &input)
