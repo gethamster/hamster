@@ -110,9 +110,10 @@ pub(super) fn prepare(
                 .credentials
                 .insert("SYSTEM_CODEX_ACCESS_TOKEN".into(), access);
             result.material.insert("refresh_token".into(), refresh);
-            result
-                .material
-                .insert("client_id".into(), "app_EMoamEEZ73f0CkXaXp7hrann".into());
+            result.material.insert(
+                "client_id".into(),
+                super::provider_identities::codex().client_id.clone(),
+            );
         }
         "cursor" => {
             result

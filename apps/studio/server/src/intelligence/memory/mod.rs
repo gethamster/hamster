@@ -144,10 +144,16 @@ pub(crate) async fn admit(
 ) -> AppResult<()> {
     let revision: Option<i64> = sqlx::query_scalar("SELECT o.auth_revision FROM organizations o JOIN memberships m ON m.org_id=o.id JOIN users u ON u.id=m.user_id WHERE o.id=$1 AND m.user_id=$2 AND m.active AND u.active AND authz_member_valid(o.id,u.id) FOR SHARE OF m")
         .bind(caller.ctx.organization_id).bind(caller.ctx.actor_id).fetch_optional(&mut **tx).await?;
-    if revision != Some(caller.ctx.policy_revision) {
-        return Err(AppError::Forbidden);
+    match revision {
+        // The member is gone or no longer valid: no retry can help.
+        None => Err(AppError::Forbidden),
+        // Only the access rules moved since the context was built: a read retries under
+        // the current rules (`RETRIED_READS`), and anything else reports it as a conflict.
+        Some(revision) if revision != caller.ctx.policy_revision => Err(AppError::Conflict(
+            crate::intelligence::knowledge::ACCESS_RULES_CHANGED.into(),
+        )),
+        Some(_) => Ok(()),
     }
-    Ok(())
 }
 
 fn scope_json(scope: Scope) -> Value {

@@ -1332,3 +1332,90 @@ async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
     tiers::seed_tier_roles_in_tx(conn, org).await?;
     test_roles::seed_test_roles(conn, org).await
 }
+
+/// Owner grants on a record its own transaction created leave the access-rule revision where
+/// it is (decision 5915c1e7); on an existing record they still move it. Both are audited.
+#[tokio::test]
+#[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL; fixtures roll back"]
+async fn postgres_owner_grants_on_a_new_record_keep_the_revision() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let (owner, org) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Revision smoke')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Revision smoke',$2)")
+        .bind(org)
+        .bind(format!("smoke-{org}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    seed_roles(&mut tx, org).await?;
+    authz.grant_owner_in_tx(&mut tx, org, org, owner).await?;
+    let audited = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action IN ('access.grant','access.owner_cap')";
+
+    let fresh = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'thread',$3)",
+    )
+    .bind(fresh)
+    .bind(org)
+    .bind(owner)
+    .execute(&mut *tx)
+    .await?;
+    let before = auth_revision(&mut tx, org).await?;
+    authz.grant_owner_in_tx(&mut tx, org, fresh, owner).await?;
+    assert_eq!(
+        auth_revision(&mut tx, org).await?,
+        before,
+        "a new record's owner grants keep the revision"
+    );
+    let events: i64 = sqlx::query_scalar(audited)
+        .bind(org)
+        .bind(fresh)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert!(events > 0, "a new record's owner grants are still audited");
+    authz
+        .check_in_tx(&mut tx, owner, org, fresh, "edit")
+        .await?;
+
+    // A record that existed before this transaction: created earlier.
+    let existing = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id,created_at) VALUES($1,$2,$2,'thread',$3,now()-interval '1 day')")
+        .bind(existing)
+        .bind(org)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let before = auth_revision(&mut tx, org).await?;
+    authz
+        .grant_owner_in_tx(&mut tx, org, existing, owner)
+        .await?;
+    assert!(
+        auth_revision(&mut tx, org).await? > before,
+        "an existing record's owner grants move the revision"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+async fn auth_revision(conn: &mut PgConnection, org: Uuid) -> AppResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+            .bind(org)
+            .fetch_one(&mut *conn)
+            .await?,
+    )
+}

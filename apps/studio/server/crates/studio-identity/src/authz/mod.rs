@@ -755,6 +755,36 @@ impl Authorization {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
         Ok(())
     }
+    /// Whether this transaction inserted the resource: its row is this transaction's own and was
+    /// created at this transaction's start. A row the transaction only updated keeps its older
+    /// creation time.
+    async fn created_in_tx(conn: &mut PgConnection, org: Uuid, resource: Uuid) -> AppResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT xmin::text=(pg_current_xact_id()::xid)::text AND created_at=now() FROM resources WHERE org_id=$1 AND id=$2",
+        )
+        .bind(org)
+        .bind(resource)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(false))
+    }
+    /// [`Self::bump_in_tx`] when `bump`; otherwise only the audit event, leaving the
+    /// access-rule revision where it is.
+    async fn record_in_tx(
+        conn: &mut PgConnection,
+        bump: bool,
+        org: Uuid,
+        actor: Uuid,
+        resource: Uuid,
+        action: &str,
+        data: Value,
+    ) -> AppResult<()> {
+        if bump {
+            return Self::bump_in_tx(conn, org, actor, resource, action, data).await;
+        }
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
+        Ok(())
+    }
     /// Working access for a member who accepted an invitation: without it an invited
     /// person signs in to an organization in which they can do nothing until an
     /// administrator grants a role by hand. A suspended membership gains nothing.
@@ -816,6 +846,12 @@ impl Authorization {
         if !valid {
             return Err(AppError::Forbidden);
         }
+        // Owner grants on a record this transaction created give access to that record alone,
+        // and grants pass down, never up, so they change no access to anything that existed
+        // before: they are audited but do not move the access-rule revision (decision
+        // 5915c1e7). Every agent read in flight would otherwise refuse with "Access rules
+        // changed" each time a teammate's agent starts a conversation.
+        let bump = !Self::created_in_tx(conn, org, resource).await?;
         let owned: Vec<&str> = ACTIONS
             .iter()
             .copied()
@@ -836,19 +872,33 @@ impl Authorization {
         for (index, action) in owned.iter().enumerate() {
             let role = format!("Owner: {action}");
             if ["read", "comment", "edit", "create"].contains(action) {
-                self.internal_grant(conn, org, resource, creator, &role, "owner_authored", false)
-                    .await?;
+                self.internal_grant_recorded(
+                    conn,
+                    org,
+                    resource,
+                    creator,
+                    &role,
+                    "owner_authored",
+                    false,
+                    bump,
+                )
+                .await?;
             } else if held[index] {
-                self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, false)
-                    .await?;
+                self.linked_owner_grant(
+                    conn, org, resource, creator, parent, &role, action, false, bump,
+                )
+                .await?;
             }
             if delegable[0] && delegable[index + 1] {
-                self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, true)
-                    .await?;
+                self.linked_owner_grant(
+                    conn, org, resource, creator, parent, &role, action, true, bump,
+                )
+                .await?;
             }
         }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     async fn linked_owner_grant(
         &self,
         conn: &mut PgConnection,
@@ -859,6 +909,7 @@ impl Authorization {
         role: &str,
         action: &str,
         delegable: bool,
+        bump: bool,
     ) -> AppResult<()> {
         let source = if delegable {
             "owner_delegate"
@@ -872,8 +923,9 @@ impl Authorization {
             vec![action.to_string()]
         };
         sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_delegable,require_manage_access) VALUES($1,$2,$3,$4,$5,$6,false) ON CONFLICT(grant_id) DO NOTHING").bind(id).bind(org).bind(creator).bind(parent).bind(actions).bind(delegable).execute(&mut *conn).await?;
-        Self::bump_in_tx(
+        Self::record_in_tx(
             conn,
+            bump,
             org,
             creator,
             resource,
@@ -939,6 +991,7 @@ impl Authorization {
     }
     /// Grant the role named `role`; a missing role is refused, never skipped.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     async fn internal_grant(
         &self,
         conn: &mut PgConnection,
@@ -949,6 +1002,22 @@ impl Authorization {
         source: &str,
         delegable: bool,
     ) -> AppResult<()> {
+        self.internal_grant_recorded(conn, org, resource, user, role, source, delegable, true)
+            .await
+    }
+    /// [`Self::internal_grant`], moving the access-rule revision only when `bump`.
+    #[allow(clippy::too_many_arguments)]
+    async fn internal_grant_recorded(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        role: &str,
+        source: &str,
+        delegable: bool,
+        bump: bool,
+    ) -> AppResult<()> {
         let role_id: Uuid =
             sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2")
                 .bind(org)
@@ -956,7 +1025,7 @@ impl Authorization {
                 .fetch_optional(&mut *conn)
                 .await?
                 .ok_or(AppError::NotFound)?;
-        self.grant_role_id(conn, org, resource, user, role_id, source, delegable)
+        self.grant_role_id_recorded(conn, org, resource, user, role_id, source, delegable, bump)
             .await
     }
     #[allow(clippy::too_many_arguments)]
@@ -970,6 +1039,22 @@ impl Authorization {
         source: &str,
         delegable: bool,
     ) -> AppResult<()> {
+        self.grant_role_id_recorded(conn, org, resource, user, role_id, source, delegable, true)
+            .await
+    }
+    /// [`Self::grant_role_id`], moving the access-rule revision only when `bump`.
+    #[allow(clippy::too_many_arguments)]
+    async fn grant_role_id_recorded(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        role_id: Uuid,
+        source: &str,
+        delegable: bool,
+        bump: bool,
+    ) -> AppResult<()> {
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
         )
@@ -981,8 +1066,9 @@ impl Authorization {
             return Err(AppError::Forbidden);
         }
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'allow',$6,$7) ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role_id).bind(delegable).bind(source).execute(&mut *conn).await?;
-        Self::bump_in_tx(
+        Self::record_in_tx(
             conn,
+            bump,
             org,
             user,
             resource,

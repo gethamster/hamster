@@ -11,6 +11,8 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 mod agent;
+#[cfg(test)]
+mod scope_tests;
 pub(crate) use agent::native_agent;
 
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
@@ -370,18 +372,27 @@ fn accepted_outcome(attributes: &Value) -> &str {
         .unwrap_or("unknown")
 }
 
+/// The batch's inference spans, each stamped with the caller's own scope, or a refusal for
+/// the whole batch. Meters and exports nothing.
+fn inference_spans(
+    context: &crate::intelligence::TelemetryScope,
+    session: &str,
+    binding: Option<Uuid>,
+    payload: Value,
+) -> crate::error::AppResult<Vec<Value>> {
+    unpack_spans(payload)?
+        .into_iter()
+        .map(|span| native_span(context, session, binding, span))
+        .collect()
+}
+
 pub(crate) fn native_inference(
     context: &crate::intelligence::TelemetryScope,
     session: &str,
     binding: Option<Uuid>,
     payload: Value,
 ) -> crate::error::AppResult<()> {
-    let spans = unpack_spans(payload)?;
-    let mut safe_spans = Vec::with_capacity(spans.len());
-    for span in spans {
-        let safe = native_span(context, session, binding, span)?;
-        safe_spans.push(safe);
-    }
+    let safe_spans = inference_spans(context, session, binding, payload)?;
     for safe in &safe_spans {
         crate::model_access::sessions::usage(safe);
     }

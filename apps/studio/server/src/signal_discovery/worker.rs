@@ -883,7 +883,12 @@ fn product_evidence(product: &Value, failure_share: &Value) -> Value {
 fn incident_errors(upstream: &Value) -> Option<Value> {
     const MAX_ERRORS: usize = 6;
     const ERROR_BYTES: usize = 7_000;
-    let errors = upstream["errors"].as_array()?;
+    let partial = upstream["errors_truncated"].as_bool() == Some(true);
+    let errors = match upstream["errors"].as_array() {
+        Some(errors) => errors.as_slice(),
+        None if partial => &[],
+        None => return None,
+    };
     let mut bytes = 0;
     let items: Vec<_> = errors
         .iter()
@@ -938,7 +943,7 @@ fn incident_errors(upstream: &Value) -> Option<Value> {
         .collect();
     Some(json!({
         "items": items,
-        "partial": items.len() < errors.len() || upstream["errors_truncated"].as_bool() == Some(true),
+        "partial": partial || items.len() < errors.len(),
     }))
 }
 
@@ -1015,10 +1020,17 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
     }
 }
 
+/// Whether an incident comes from the project's own application: product evidence, directly
+/// or under a metric's measurement, and no fleet report, which takes precedence.
+pub(super) fn application_incident(reference: &Value, evidence: &Value) -> bool {
+    !reference["fleet"].is_object()
+        && (evidence["product"].is_object() || evidence["measurement"]["product"].is_object())
+}
+
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
     let boundary = if reference["fleet"].is_object() {
         " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
-    } else if evidence["product"].is_object() || evidence["measurement"]["product"].is_object() {
+    } else if application_incident(reference, evidence) {
         " The incident comes from this project's own application: the route and error groups Signals stored when it opened. Use the error diagnostics when present and cite relevant routes, error types, releases, source revisions, and trace IDs in the observations. Release names and source revisions are the application's own claims. Shipping says which approved change produced them only when its status is verified; when it is unknown, say the change is unknown rather than guessing one."
     } else {
         ""
@@ -1363,6 +1375,24 @@ mod tests {
         assert!(evidence.get("product").is_none());
         assert_eq!(evidence["error_diagnostics"]["items"][0]["release"], "v1");
         assert!(!instructions("incident", &json!({}), &evidence).contains("own claims"));
+    }
+
+    #[test]
+    fn a_product_incident_keeps_explicit_partial_diagnostics_without_error_groups() {
+        for product in [json!({}), json!({"errors_truncated": false})] {
+            let incident = json!({"evidence": {"product": product}});
+            assert!(
+                incident_evidence(&incident, Value::Null)
+                    .get("error_diagnostics")
+                    .is_none()
+            );
+        }
+
+        let incident = json!({"evidence": {"product": {"errors_truncated": true}}});
+        assert_eq!(
+            incident_evidence(&incident, Value::Null).get("error_diagnostics"),
+            Some(&json!({"items": [], "partial": true}))
+        );
     }
 
     #[test]
@@ -1735,6 +1765,22 @@ mod tests {
                     .bind(thread).fetch_one(&state.pool).await?)
             };
             let open = json!({"status":"open","service":"checkout"});
+            // The accepted scope's body Start work bound for a thread, and the thread's opening.
+            let texts = async |thread: Uuid| -> anyhow::Result<(String, String)> {
+                let binding: Value = sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+                    .bind(thread).fetch_one(&state.pool).await?;
+                let (file, revision): (Uuid, Uuid) = (
+                    serde_json::from_value(binding["scope"]["fileId"].clone())?,
+                    serde_json::from_value(binding["revision"].clone())?,
+                );
+                let storage = crate::knowledge_files::storage::Storage::configured()?;
+                let (_, content, _) = crate::knowledge_files::file_unchecked(&state, project, revision, file, &storage)
+                    .await?.expect("the bound scope file");
+                let (_, scope) = crate::knowledge_files::okf::split(&content).expect("a scope document");
+                let opening: String = sqlx::query_scalar("SELECT text FROM workspace_messages WHERE thread_id=$1 AND operation_id LIKE 'signals-thread:%' ORDER BY created_at LIMIT 1")
+                    .bind(thread).fetch_one(&state.pool).await?;
+                Ok((scope, opening))
+            };
 
             // A suggested, open incident starts work on its issue's thread; a recurrence joins it.
             let (_, first, notice) = incident("checkout", open.clone(), true).await?;
@@ -1744,6 +1790,8 @@ mod tests {
             )
             .bind(first).fetch_one(&state.pool).await?;
             assert_eq!(title, headline, "an incident thread is titled by its headline alone");
+            let (scope, opening) = texts(first).await?;
+            assert_eq!(scope, format!("# {headline}\n\n{opening}\n"), "an incident without product evidence is scoped by its analysis alone");
             let (_, again, _) = incident("checkout", open.clone(), true).await?;
             assert_eq!((again, work(first).await?), (first, 1), "one piece of work per thread");
 
@@ -1788,13 +1836,27 @@ mod tests {
             assert!(notice.as_deref().is_some_and(|notice| notice.contains("24 hours")), "{notice:?}");
             assert_eq!(work(next).await?, 1);
 
+            // An application incident's scope leads with a step the sandbox can take in the
+            // code and keeps the whole analysis as context; the thread's opening is unchanged.
+            let analysed = crate::signal_discovery::load_job(&state, job).await?;
+            let (scope, opening) = texts(next).await?;
+            assert_eq!(opening, crate::signal_discovery::thread_request(&analysed).idea.trim());
+            assert_eq!(
+                scope,
+                format!(
+                    "# {}\n\nFind the reported route and error in the project repositories. Make a bounded fix only if the code and incident evidence support it. If a fix still needs production traces or logs, ask for the specific missing evidence.\n\nIncident analysis (context):\n\n{opening}\n",
+                    analysed.title
+                )
+            );
+
             // A start whose binding was lost after team.start committed is repaired on retry.
             sqlx::query("UPDATE team_work SET scope_binding=NULL WHERE thread_id=$1")
                 .bind(next).execute(&state.pool).await?;
             let job = crate::signal_discovery::load_job(&state, job).await?;
+            let record = records.lock().unwrap()[&job.incident_id.unwrap().to_string()].clone();
             let repaired = crate::team_work::start_in_thread(
                 &state, &grant, next, &format!("signals-incident:{}", job.id), &job.title,
-                &crate::signal_discovery::thread_request(&job).idea,
+                &crate::signal_discovery::work_scope(&job, Some(&record)),
             )
             .await?;
             assert_eq!((repaired, work(next).await?), (crate::team_work::ThreadStart::Started, 1));
