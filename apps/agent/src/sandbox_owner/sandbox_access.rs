@@ -595,8 +595,9 @@ if [ "$stored" -ne "$2" ]; then
 fi
 mv "$1.part" "$1""#;
 
-/// The largest upload that can never pass the provider's 4 MiB of unread stdin; only a
-/// larger one is sent again block by block (`Staging::file`) when it does.
+/// The largest upload sent as one stdin, held in memory; a larger one streams from disk
+/// in acknowledged blocks (`Staging::file`) and can never pass the provider's 4 MiB of
+/// unread stdin.
 const INLINE_UPLOAD: usize = STAGING_WINDOW;
 
 /// Imports the staged archive once it holds every byte, and removes it either way.
@@ -990,20 +991,7 @@ mod staging_tests {
 
 #[cfg(test)]
 mod upload_staging_tests {
-    use super::{COMMIT_FILE, STAGE_FILE, stdin_overflowed};
-
-    #[test]
-    fn only_an_overflowed_stdin_sends_an_upload_again_in_blocks() {
-        let overflow =
-            anyhow::anyhow!("sandbox command exited 74: ").context("uploading the sandbox agent");
-        assert!(stdin_overflowed(&overflow));
-        assert!(!stdin_overflowed(&anyhow::anyhow!(
-            "sandbox command exited 1: no space"
-        )));
-        assert!(!stdin_overflowed(&anyhow::anyhow!(
-            "OpenShell access returned Unavailable"
-        )));
-    }
+    use super::{COMMIT_FILE, STAGE_FILE};
     use std::io::{Read, Write};
 
     /// Stages `bytes` as one part with a 4-byte block; returns the acknowledged sizes.
@@ -1450,22 +1438,23 @@ mod scheduling_tests {
     }
 }
 
-/// Whether the provider ended a command because its unread stdin passed its limit.
-fn stdin_overflowed(error: &anyhow::Error) -> bool {
-    format!("{error:#}").contains("sandbox command exited 74")
-}
+/// How much of a file a streamed upload reads at once.
+const UPLOAD_READ: usize = 64 * 1024;
 
 impl SandboxAccess {
-    /// Writes `bytes` beside `remote` in acknowledged blocks (`Staging::file`) and moves
-    /// the file into place once every byte arrived.
+    /// Streams `local` from disk beside `remote` in acknowledged blocks
+    /// (`Staging::file`), one read buffer at a time, and moves the file into place once
+    /// every byte of its `size` arrived.
     async fn upload_in_blocks(
         &self,
         authority: &Authority,
         name: &str,
         id: &str,
         remote: &str,
-        bytes: &[u8],
+        local: &Path,
+        size: usize,
     ) -> Result<()> {
+        use tokio::io::AsyncReadExt;
         let rpc = self.rpc(authority, Some(id));
         let request = |target: &str, command: Vec<String>| wire::Exec {
             sandbox: target.into(),
@@ -1481,13 +1470,24 @@ impl SandboxAccess {
             ..Default::default()
         };
         let mut staging = Staging::file(name, remote);
-        staging.write(&rpc, &request, bytes).await?;
+        let mut file = tokio::fs::File::open(local).await?;
+        let mut buffer = vec![0u8; UPLOAD_READ];
+        let mut sent = 0;
+        loop {
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            staging.write(&rpc, &request, &buffer[..read]).await?;
+            sent += read;
+        }
+        ensure!(
+            sent == size,
+            "{} changed while it was uploaded",
+            local.display()
+        );
         staging.finish(&rpc, &request).await?;
-        let (stdin, events) = admit(
-            &rpc,
-            request(name, commit_file_command(remote, bytes.len())),
-        )
-        .await?;
+        let (stdin, events) = admit(&rpc, request(name, commit_file_command(remote, sent))).await?;
         drop(stdin);
         drain(events, 4096, None).await?;
         Ok(())
@@ -2007,10 +2007,10 @@ impl Placement for SandboxAccess {
             .map(|_| ())
     }
 
-    /// As the default, sent as one stdin. When the provider ends that command because
-    /// its unread stdin passed 4 MiB (exit 74), which happens whenever the sandbox
-    /// writes more slowly than the owner sends, as on a busy host, a file larger than
-    /// one window is sent again block by block, each acknowledged by the target.
+    /// A file of at most one window is sent as one stdin, as the default does. A larger
+    /// one streams from disk block by block, each acknowledged by the target, so the
+    /// provider never ends it for 4 MiB of unread stdin (exit 74, a sandbox that writes
+    /// more slowly than the owner sends) and the owner holds one window of it at most.
     async fn upload(
         &self,
         authority: &Authority,
@@ -2024,27 +2024,26 @@ impl Placement for SandboxAccess {
             "uploads stay inside /sandbox"
         );
         let started = std::time::Instant::now();
-        let bytes = tokio::fs::read(local).await?;
-        let script =
-            r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
-        let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
-        let blocks = match self
-            .exec(authority, name, id, command.to_vec(), bytes.clone())
-            .await
-        {
-            Ok(()) => false,
-            Err(error) if bytes.len() > INLINE_UPLOAD && stdin_overflowed(&error) => {
-                self.upload_in_blocks(authority, name, id, remote, &bytes)
-                    .await?;
-                true
-            }
-            Err(error) => return Err(error),
-        };
+        let size = usize::try_from(tokio::fs::metadata(local).await?.len())?;
+        // A file larger than one window streams from disk in acknowledged blocks, so
+        // the owner never holds it whole: the 40 MB agent archive read whole, and held
+        // twice to retry, took the owner past its 64 MiB limit (hosted, 1 Dec 2026).
+        let blocks = size > INLINE_UPLOAD;
+        if blocks {
+            self.upload_in_blocks(authority, name, id, remote, local, size)
+                .await?;
+        } else {
+            let bytes = tokio::fs::read(local).await?;
+            let script = r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
+            let command = ["/bin/sh", "-c", script, "upload", remote].map(str::to_owned);
+            self.exec(authority, name, id, command.to_vec(), bytes)
+                .await?;
+        }
         tracing::info!(
             target: "step_timing",
             flow = "upload",
             remote,
-            bytes = bytes.len(),
+            bytes = size,
             blocks,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "step timing"
