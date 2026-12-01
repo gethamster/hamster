@@ -36,6 +36,10 @@ try {
     const filter = listed.telemetry.locator('header').getByRole('combobox', { name: 'Environment', exact: true });
     await filter.waitFor();
     const protocol = listed.telemetry.getByRole('combobox', { name: 'Protocol', exact: true });
+    const setup = listed.telemetry.getByRole('button', { name: 'Endpoint and protocol', exact: true });
+    assert.equal(await protocol.isVisible(), false, 'Existing applications start with setup details collapsed');
+    await setup.click();
+    await listed.telemetry.getByText(endpoints.endpoint, { exact: true }).waitFor();
     const inset = await protocol.evaluate(element => element.closest('[data-slot=settings-row], .settings-field').getBoundingClientRect().right - element.getBoundingClientRect().right);
     assert.ok(Math.abs(inset - 16) < 1, `Protocol ends at the card inset: ${inset}`);
     await listed.page.setViewportSize({ width: 390, height: 1000 });
@@ -45,6 +49,7 @@ try {
     await listed.page.close();
     const empty = await open(canManageAccess, []);
     await empty.telemetry.getByText('No application credentials', { exact: true }).waitFor();
+    await empty.telemetry.getByRole('combobox', { name: 'Protocol', exact: true }).waitFor();
     assert.equal(await empty.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application when nothing is listed`);
     assert.deepEqual(empty.errors, []);
     await empty.page.close();
@@ -79,7 +84,12 @@ try {
   });
   const addApplication = async name => {
     await telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
+    await telemetry.getByText(name === 'checkout' ? endpoints.endpoint : endpoints.grpc_endpoint, { exact: true }).waitFor();
     await telemetry.getByLabel('Application name', { exact: true }).fill(name);
+    if (name === 'checkout') {
+      await telemetry.getByRole('combobox', { name: 'Protocol', exact: true }).click();
+      await page.getByRole('option', { name: 'OTLP gRPC', exact: true }).click();
+    }
     await telemetry.getByRole('button', { name: 'Create credential', exact: true }).click();
   };
   const reloadRequested = page.waitForRequest(request => request.url().endsWith('/telemetry?view=credentials'));
@@ -92,9 +102,17 @@ try {
     await reloadRequested;
     await copy.waitFor();
     assert.ok(await checkout.isVisible(), 'the confirmed application is listed before the reload responds');
+    await telemetry.getByText(endpoints.grpc_endpoint, { exact: true }).waitFor();
+    await telemetry.getByText(/Copy this configuration into your app’s environment.*The token is shown once.*Last received/).waitFor();
+    await telemetry.getByText('development · Waiting for the first telemetry batch', { exact: true }).last().waitFor();
     await copy.click();
     await copied.waitFor();
-    assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Bearer%20fixture-token-checkout/);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), [
+      `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoints.grpc_endpoint}`,
+      'OTEL_EXPORTER_OTLP_PROTOCOL=grpc',
+      'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20fixture-token-checkout',
+      'OTEL_SERVICE_NAME=checkout',
+    ].join('\n'));
   } finally {
     releaseReload();
   }
