@@ -4,8 +4,29 @@ import re
 import dagger
 from dagger import dag
 
-BUILD = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
+BUILD_TOOLCHAIN = '1.98.1'
+BUILD = f'rust:{BUILD_TOOLCHAIN}-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
 RUNTIME = 'gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f'
+
+# Cache volumes persist between builds of one project and branch (dagger.json
+# declares the guard). Every cargo run holds scripts/cache-guard.sh's lock on the
+# Cargo cache volume it mounts, stamps the source newer than any cached output
+# (Git checkouts carry a 1970 mtime, which would make cargo reuse the previous
+# commit's crates) and keeps each volume under its bound. Targets are keyed by
+# platform, toolchain and profile.
+CARGO_CACHE_GIB = '12'
+TARGET_GIB = '40'
+
+
+def guarded(cargo_cache, target, command, *fresh):
+    """COMMAND under the cache guard; each FRESH file must come from this run."""
+    checks = [arg for path in fresh for arg in ('--fresh', path)]
+    return ['sh', 'scripts/cache-guard.sh', '--lock', cargo_cache + '/.cache-guard.lock',
+            '--bound', cargo_cache, CARGO_CACHE_GIB, '--bound', target, TARGET_GIB, *checks, '--', *command]
+
+
+def model_broker_guarded(command, *fresh):
+    return guarded('/usr/local/cargo/registry', '/target', command, *fresh)
 
 
 def model_broker(source, platform):
@@ -13,7 +34,7 @@ def model_broker(source, platform):
         raise ValueError('The release service image requires Linux AMD64')
     return (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
             .with_mounted_cache('/usr/local/cargo/registry', dag.cache_volume('system-service-registry'))
-            .with_mounted_cache('/target', dag.cache_volume('system-model-broker-target'))
+            .with_mounted_cache('/target', dag.cache_volume(f"system-model-broker-target-{platform.replace('/', '-')}-{BUILD_TOOLCHAIN}-release"))
             .with_env_variable('CARGO_TARGET_DIR', '/target')
             .with_env_variable('CARGO_INCREMENTAL', '0')
             .with_directory('/source', source, exclude=['target', '.git', 'dist-native'])
@@ -22,7 +43,8 @@ def model_broker(source, platform):
 
 def model_broker_output(source, platform):
     compiled = (model_broker(source, platform)
-                .with_exec(['cargo', 'build', '--locked', '--release', '--manifest-path', 'packages/model-broker/Cargo.toml'])
+                .with_exec(model_broker_guarded(['cargo', 'build', '--locked', '--release', '--manifest-path', 'packages/model-broker/Cargo.toml'],
+                                                '/target/release/system-model-broker'))
                 .with_exec(['sh', '-ec', 'mkdir -p /output && cp /target/release/system-model-broker /output/system-model-broker']))
     binary = compiled.file('/output/system-model-broker')
     runtime = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)

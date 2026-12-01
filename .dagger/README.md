@@ -4,6 +4,25 @@ Recipes with `source_paths` fingerprint their own configuration and the shared
 Dagger source. Include documentation in those paths when a build consumes it.
 Other documentation changes reuse the existing component builds.
 
+## Persistent Cargo caches
+
+`dagger.json` declares `"releases": {"caches": "freshness-guarded"}`, so Releases
+keeps this module's cache volumes between builds of one project and branch
+instead of starting every commit cold. Every cargo run over those volumes (the
+System helper, the model broker and the Agent package) goes through
+`scripts/cache-guard.sh`. It holds a lock on the Cargo cache volume, empties a
+volume over its bound (Cargo cache 12 GiB, each target 40 GiB) and stamps the
+source newer than every cached output before cargo runs. Git checkouts carry a
+1970 mtime and cargo judges workspace crates by mtime, so without that stamp a
+changed crate would look fresh and the previous commit's binary would ship. The
+helper and model broker builds also fail unless their binary was written by this
+run. The Agent package builds from a fresh clone of the admitted commit, so the
+guard only serialises and bounds its volumes. Targets are named by platform,
+toolchain and profile. A recipe that adds a cargo run over a cache volume uses
+the same guard and lists `scripts/cache-guard.sh` in its `source_paths`.
+`scripts/cache-guard-test.sh` shows the failure and the guard:
+`docker run --rm -v "$PWD/scripts:/scripts:ro" rust:1.98.0-bookworm sh /scripts/cache-guard-test.sh`.
+
 ## Studio build inputs
 
 `tenant-service-studio.json` fingerprints the files consumed by Studio's image.

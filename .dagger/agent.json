@@ -35,6 +35,7 @@
     "apps/studio/server/examples/thread-minion/policy.yaml",
     "dagger.json",
     "packages/identity",
+    "scripts/cache-guard.sh",
     "scripts/managed-agent.py"
   ]
 }
