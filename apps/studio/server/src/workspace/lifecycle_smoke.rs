@@ -94,8 +94,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
-    let [record, next, stopped] = [(); 3].map(|_| Uuid::new_v4());
+    let [record, next, stopped, github] = [(); 4].map(|_| Uuid::new_v4());
     let stopped_title = "Refresh the search index when documents change";
+    let github_title = "Archive uploaded files before removing expired links";
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Admin'),($2,'Owner'),($3,'Other')")
         .bind(admin)
@@ -123,6 +124,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (record, "Checkout retries"),
         (next, "Checkout retries v2"),
         (stopped, stopped_title),
+        (github, github_title),
     ] {
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)").bind(thread).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
         state
@@ -146,16 +148,88 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     }
     // The stopped thread had a delivery that a member stopped.
-    let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
+    let grant = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Lifecycle',$5,now()+interval '1 hour')")
         .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
-        .bind(conversation).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(conversation).bind(org).bind(stopped).bind(project).bind(owner).bind(stopped.to_string()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,ended_by) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','stopped','stopped')")
-        .bind(stopped).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).execute(&mut *tx).await?;
+    for (thread, work_state, ended_by) in [
+        (stopped, "stopped", Some("stopped")),
+        (github, "running", None),
+    ] {
+        let conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+            .bind(conversation).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,ended_by) VALUES($1,$2,$3,$4,$5,$6,$7,'fixture',$8,$9)")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant)
+            .bind(thread.to_string()).bind(work_state).bind(ended_by).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
+
+    let head_ref = format!("system/{}-archive-uploads", &github.to_string()[..8]);
+    let first_merge = "a".repeat(40);
+    let later_merge = "b".repeat(40);
+    let observe_merge = |actor, change: &str, sha: &str| {
+        sqlx::query(
+            "INSERT INTO source_review_operations(id,project_id,actor_id,change_id, \
+             head_sha,base_sha,merge_method,stage,merge_sha,head_ref) \
+             VALUES($1,$2,$3,$4,'head','base','squash','merged',$5,$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(actor)
+        .bind(change.to_owned())
+        .bind(sha.to_owned())
+        .bind(&head_ref)
+    };
+    let mut merge = pool.begin().await?;
+    observe_merge(owner, "github:9:7", &first_merge)
+        .execute(&mut *merge)
+        .await?;
+    crate::team_work::end_merged_in_tx(
+        &mut merge,
+        project,
+        crate::team_work::MergedChange::PullRequest(&head_ref),
+    )
+    .await?;
+    merge.commit().await?;
+
+    let github_match = || async {
+        super::overlap::check(&state, other, org, project, github_title, None)
+            .await
+            .join()
+            .map(|candidate| (candidate.thread, candidate.finished))
+    };
+    assert_eq!(github_match().await, Some((github, true)));
+    run(&state, other, github, "join", json!({})).await?;
+    assert_eq!(github_match().await, Some((github, false)));
+    observe_merge(other, "github:9:7", &first_merge)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        github_match().await,
+        Some((github, false)),
+        "observing the same merge again must not hide a later join"
+    );
+    observe_merge(other, "github:9:8", &later_merge)
+        .execute(&pool)
+        .await?;
+    assert_eq!(github_match().await, Some((github, true)));
+    sqlx::query(
+        "INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref, \
+         commit_sha,tree_sha,approval_reference,merged_at) \
+         VALUES($1,'github','9','refs/heads/main',$2,$3,'github:8',now()-interval '1 day')",
+    )
+    .bind(project)
+    .bind(&later_merge)
+    .bind("c".repeat(40))
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        github_match().await,
+        Some((github, false)),
+        "the recorded merge time takes precedence over when it was observed"
+    );
 
     // Close: a participant who is not the owner is refused; the owner closes with a reason.
     let refused = run(&state, other, record, "close", json!({"reason":"finished"})).await;

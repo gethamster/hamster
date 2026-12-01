@@ -384,10 +384,18 @@ pub(crate) async fn candidates(
          CROSS JOIN LATERAL (SELECT NULLIF(w.state,'stopped') AS state,reopened, \
            CASE WHEN w.state='completed' THEN w.updated_at \
              WHEN w.state='stopped' AND NOT reopened THEN \
-               (SELECT max(o.updated_at) FROM source_review_operations o \
-                WHERE o.project_id=w.project_id AND o.stage='merged' \
-                AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') \
-                     OR position(w.thread_id::text in o.head_ref)>0)) END AS settled_at \
+               (SELECT max(changes.merged_at) FROM ( \
+                  SELECT COALESCE(min(revision.merged_at),min(o.updated_at)) AS merged_at \
+                  FROM source_review_operations o LEFT JOIN source_merged_revisions revision \
+                    ON revision.project_id=o.project_id AND revision.provider='github' \
+                    AND revision.repository_id=split_part(o.change_id,':',2) \
+                    AND revision.approval_reference='github:'||split_part(o.change_id,':',3) \
+                    AND revision.commit_sha=o.merge_sha \
+                  WHERE o.project_id=w.project_id AND o.stage='merged' \
+                  GROUP BY o.change_id \
+                  HAVING bool_or(starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') \
+                    OR position(w.thread_id::text in o.head_ref)>0) \
+                ) changes) END AS settled_at \
            FROM (SELECT {reopened_stop} AS reopened) history) delivery \
          LEFT JOIN thread_closeouts c ON c.thread_id=t.id \
            AND (NOT delivery.reopened OR c.kind='more_coming' OR c.set_at>=k.set_at) \
