@@ -10,11 +10,55 @@ use axum::{
     extract::{Path, State},
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use studio_identity::auth::CurrentUser;
 use uuid::Uuid;
+
+/// Per-sweep cache for Slack channel metadata (`conversations.info`) and membership
+/// (`conversations.members`), preventing multi-project sweeps from fanning out Slack API calls.
+#[derive(Default)]
+pub(crate) struct SweepCache {
+    channel_stops: HashMap<(Uuid, String), Option<ChannelStop>>,
+    channel_members: HashMap<(Uuid, String), Option<Vec<String>>>,
+}
+
+impl SweepCache {
+    async fn channel_stopped(
+        &mut self,
+        install: &super::Install,
+        channel: &str,
+    ) -> AppResult<Option<ChannelStop>> {
+        let key = (install.id, channel.to_owned());
+        if let Some(cached) = self.channel_stops.get(&key) {
+            return Ok(cached.clone());
+        }
+        let result = channel_stopped(&install.token, channel).await?;
+        self.channel_stops.insert(key, result.clone());
+        Ok(result)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn private_members(
+        &mut self,
+        install: &super::Install,
+        channel: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        let key = (install.id, channel.to_owned());
+        if let Some(cached) = self.channel_members.get(&key) {
+            return Ok(cached.clone());
+        }
+        let result = install
+            .provider
+            .private_members(install, channel, max)
+            .await?;
+        self.channel_members.insert(key, result.clone());
+        Ok(result)
+    }
+}
 
 pub(crate) async fn channel(pool: &PgPool, install: Uuid) -> AppResult<Option<String>> {
     let stored: Option<Option<String>> = sqlx::query_scalar(
@@ -26,6 +70,7 @@ pub(crate) async fn channel(pool: &PgPool, install: Uuid) -> AppResult<Option<St
     Ok(stored.flatten())
 }
 
+#[cfg(test)]
 pub(crate) async fn set_channel(
     pool: &PgPool,
     install: Uuid,
@@ -43,12 +88,114 @@ pub(crate) async fn set_channel(
     Ok(())
 }
 
+/// Configured per-project overrides for an install: `(project_id, Some(channel_id))` routes to a
+/// specific private channel, `(project_id, None)` explicitly turns sync off for that project, and
+/// absence of a row inherits `chat_installs.thread_list_channel`.
+pub(crate) async fn project_channel_overrides(
+    pool: &PgPool,
+    install: Uuid,
+) -> AppResult<Vec<(Uuid, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT pc.project_id, pc.channel_id \
+         FROM slack_thread_list_project_channels pc \
+         JOIN projects p ON p.id = pc.project_id AND p.archived_at IS NULL \
+         WHERE pc.install_id=$1 \
+         ORDER BY p.name, p.id",
+    )
+    .bind(install)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Resolves the effective Slack thread-list channel for one project on `install`.
+/// Returns `None` when the project is missing/archived, explicitly overridden to Off (`NULL`),
+/// or inherits a `None` default channel.
+pub(crate) async fn resolve_channel_for_project(
+    pool: &PgPool,
+    install: Uuid,
+    default_channel: Option<&str>,
+    project_id: Option<Uuid>,
+) -> AppResult<Option<String>> {
+    if let Some(project_id) = project_id {
+        let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
+            "SELECT p.archived_at IS NOT NULL, pc.project_id IS NOT NULL, pc.channel_id \
+             FROM projects p \
+             LEFT JOIN slack_thread_list_project_channels pc \
+               ON pc.install_id=$1 AND pc.project_id=p.id \
+             WHERE p.id=$2",
+        )
+        .bind(install)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+        return match row {
+            None | Some((true, _, _)) => Ok(None),
+            Some((false, true, overridden)) => Ok(overridden),
+            Some((false, false, _)) => Ok(default_channel.map(str::to_owned)),
+        };
+    }
+    Ok(default_channel.map(str::to_owned))
+}
+
+/// Whether `install` has at least one active thread-list channel (default or per-project override).
+pub(crate) async fn has_any_list_channel(pool: &PgPool, install: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS( \
+             SELECT 1 FROM chat_installs i \
+             WHERE i.id=$1 AND i.revoked_at IS NULL \
+               AND (i.thread_list_channel IS NOT NULL \
+                    OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
+                              JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
+                              WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL)) \
+         )",
+    )
+    .bind(install)
+    .fetch_one(pool)
+    .await?)
+}
+
 pub(crate) async fn is_list_channel(
     pool: &PgPool,
     install: Uuid,
     conversation: &str,
 ) -> AppResult<bool> {
-    Ok(channel(pool, install).await?.as_deref() == Some(conversation))
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS( \
+             SELECT 1 FROM chat_installs i \
+             WHERE i.id=$1 AND i.revoked_at IS NULL \
+               AND (i.thread_list_channel=$2 \
+                    OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
+                              JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
+                              WHERE pc.install_id=i.id AND pc.channel_id=$2)) \
+         )",
+    )
+    .bind(install)
+    .bind(conversation)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Whether `conversation` is currently the active thread-list channel for `thread_id`'s project.
+pub(crate) async fn is_list_channel_for_thread(
+    pool: &PgPool,
+    install: Uuid,
+    thread_id: Uuid,
+    conversation: &str,
+) -> AppResult<bool> {
+    let default_channel = channel(pool, install).await?;
+    let project_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.project_id FROM resources r \
+         JOIN chat_installs i ON i.id=$2 AND i.org_id=r.org_id \
+         WHERE r.id=$1",
+    )
+    .bind(thread_id)
+    .bind(install)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    let effective =
+        resolve_channel_for_project(pool, install, default_channel.as_deref(), project_id).await?;
+    Ok(effective.as_deref() == Some(conversation))
 }
 
 /// The active consecutive image-only reply under a thread-list parent, edited in place via
@@ -839,6 +986,7 @@ const PHASE_WORDS: &[&str] = &[
 /// Live metadata shown on line 2 of the channel's root card (`chat.postMessage` / `chat.update`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ParentMeta {
+    pub project_name: Option<String>,
     pub starter: Option<String>,
     pub state: Option<String>,
     pub waiting_on: Option<String>,
@@ -2015,7 +2163,16 @@ async fn load_waiting_on(
 }
 
 /// Projects one bridge event into each install's thread-list channel. Origin posts are unchanged.
+#[cfg(test)]
 pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
+    project_with_cache(state, body, &mut SweepCache::default()).await
+}
+
+pub(crate) async fn project_with_cache(
+    state: &AppState,
+    body: &str,
+    cache: &mut SweepCache,
+) -> AppResult<()> {
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let name = event["name"].as_str().unwrap_or("");
     if name != "thread.updated" && name != "thread.activity" {
@@ -2030,6 +2187,8 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     };
     let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
+                p.name AS project_name, \
+                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
@@ -2042,6 +2201,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
                 ) AS rejoined \
          FROM resources r \
          JOIN workspace_threads t ON t.id=r.id \
+         LEFT JOIN projects p ON p.id=r.project_id \
          LEFT JOIN team_work w ON w.thread_id=r.id \
          LEFT JOIN thread_closures k ON k.thread_id=r.id \
          LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
@@ -2058,6 +2218,8 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     let phase: String = record.get("phase");
     let org: Uuid = record.get("org_id");
     let project_id: Option<Uuid> = record.get("project_id");
+    let project_name: Option<String> = record.get("project_name");
+    let multi_project: bool = record.get("multi_project");
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
@@ -2088,6 +2250,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     )
     .await;
     let meta = ParentMeta {
+        project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: event_state,
         waiting_on,
@@ -2109,23 +2272,34 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
         Some(&public_origin),
     );
     let installs = sqlx::query(
-        "SELECT id FROM chat_installs \
+        "SELECT id, thread_list_channel FROM chat_installs \
          WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL \
-           AND thread_list_channel IS NOT NULL",
+           AND (thread_list_channel IS NOT NULL \
+                OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
+                          JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
+                          WHERE pc.install_id=chat_installs.id AND pc.channel_id IS NOT NULL))",
     )
     .bind(org)
     .fetch_all(&state.pool)
     .await?;
     let mut transient_error: Option<AppError> = None;
-    for install_id in installs {
-        let install_id: Uuid = install_id.get("id");
+    for row in installs {
+        let install_id: Uuid = row.get("id");
+        let default_channel: Option<String> = row.get("thread_list_channel");
         let Some(install) = super::install(state, install_id).await? else {
             continue;
         };
-        let Some(list_channel) = channel(&state.pool, install.id).await? else {
+        let Some(list_channel) = resolve_channel_for_project(
+            &state.pool,
+            install.id,
+            default_channel.as_deref(),
+            project_id,
+        )
+        .await?
+        else {
             continue;
         };
-        if let Err(error) = show_in_list(
+        if let Err(error) = show_in_list_with_cache(
             state,
             &install,
             &list_channel,
@@ -2136,6 +2310,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
             &self_url,
             &card,
             &event,
+            cache,
         )
         .await
         {
@@ -2275,6 +2450,8 @@ fn build_activity_reply_with_videos(
     })
 }
 
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
 async fn show_in_list(
     state: &AppState,
     install: &super::Install,
@@ -2287,6 +2464,36 @@ async fn show_in_list(
     card: &super::thread_card::ThreadCard,
     event: &Value,
 ) -> AppResult<()> {
+    show_in_list_with_cache(
+        state,
+        install,
+        list_channel,
+        thread_id,
+        project_id,
+        title,
+        phase,
+        self_url,
+        card,
+        event,
+        &mut SweepCache::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn show_in_list_with_cache(
+    state: &AppState,
+    install: &super::Install,
+    list_channel: &str,
+    thread_id: Uuid,
+    project_id: Option<Uuid>,
+    title: &str,
+    phase: &str,
+    self_url: &str,
+    card: &super::thread_card::ThreadCard,
+    event: &Value,
+    cache: &mut SweepCache,
+) -> AppResult<()> {
     let is_activity = posts_transcript(event["name"].as_str().unwrap_or(""));
     if is_activity {
         let change = event["data"]["change"].as_str().unwrap_or("");
@@ -2294,7 +2501,7 @@ async fn show_in_list(
             return Ok(());
         }
     }
-    if let Some(stop) = channel_stopped(&install.token, list_channel).await? {
+    if let Some(stop) = cache.channel_stopped(install, list_channel).await? {
         tracing::info!(
             problem = stop.reason.settings_problem(),
             reason = stop.reason.key(),
@@ -3846,12 +4053,49 @@ pub(crate) async fn ensure_list_feed(
     actor: Uuid,
     project: Option<Uuid>,
 ) -> AppResult<()> {
-    let Some(project) = project else {
+    let Some(org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install_id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(());
+    };
+    let home_project = match project {
+        Some(project) => Some(project),
+        None => {
+            let candidates: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM projects WHERE org_id=$1 AND archived_at IS NULL ORDER BY created_at, id",
+            )
+            .bind(org_id)
+            .fetch_all(&state.pool)
+            .await?;
+            let mut readable = None;
+            for candidate in candidates {
+                if state
+                    .authz
+                    .check(actor, org_id, candidate, "read")
+                    .await
+                    .is_ok()
+                {
+                    readable = Some(candidate);
+                    break;
+                }
+            }
+            readable
+        }
+    };
+    let Some(home_project) = home_project else {
         return Ok(());
     };
     if let Some(connection) = list_connection(&state.pool, install_id).await? {
         if let Ok(grant) = crate::agent_access::home_grant(state, connection).await {
-            if grant.project_id == project {
+            if grant.project_id == home_project {
+                crate::system_mcp::events::thread_list_feed::sync_connection_projects(
+                    &state.pool,
+                    &[connection],
+                )
+                .await?;
                 return crate::system_mcp::events::thread_list_feed::ensure(state).await;
             }
             drop_list_feed(state, install_id).await?;
@@ -3860,7 +4104,7 @@ pub(crate) async fn ensure_list_feed(
     let grant = crate::agent_access::create_internal(
         state,
         actor,
-        project,
+        home_project,
         LIST_FEED_CLIENT,
         "Slack two-way sync",
     )
@@ -3873,6 +4117,8 @@ pub(crate) async fn ensure_list_feed(
     .bind(grant.id)
     .execute(&state.pool)
     .await?;
+    crate::system_mcp::events::thread_list_feed::sync_connection_projects(&state.pool, &[grant.id])
+        .await?;
     crate::system_mcp::events::thread_list_feed::ensure(state).await
 }
 
@@ -3968,8 +4214,61 @@ pub fn router() -> Router<AppState> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ChannelInput {
     channel: Option<String>,
+    #[serde(default)]
+    project_channels: Option<Vec<ProjectChannelInput>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProjectChannelMode {
+    Default,
+    Channel,
+    Off,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectChannelInput {
+    project_id: Uuid,
+    mode: ProjectChannelMode,
+    channel: Option<String>,
+}
+
+fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(id)
+            if (1..=256).contains(&id.chars().count()) && !id.contains(char::is_whitespace) =>
+        {
+            Ok(Some(id.to_owned()))
+        }
+        Some(_) => Err(AppError::Invalid(
+            "Choose a channel, or leave it empty to turn sync off.".into(),
+        )),
+    }
+}
+
+async fn validate_slack_list_channel(install: &super::Install, channel_id: &str) -> AppResult<()> {
+    let info = match super::slack::api::call(
+        &install.token,
+        "conversations.info",
+        json!({ "channel": channel_id }),
+    )
+    .await
+    {
+        Err(error) => match save_refusal_from_error(&error.to_string()) {
+            Some(reason) => return Err(AppError::Invalid(reason.into())),
+            None => return Err(error),
+        },
+        Ok(info) => info,
+    };
+    if let Some(reason) = save_refusal(&info["channel"]) {
+        return Err(AppError::Invalid(reason.into()));
+    }
+    Ok(())
 }
 
 async fn show(
@@ -3980,6 +4279,7 @@ async fn show(
     let provider = setup::admin(&state, &user, org, &provider).await?;
     let install_id = active_install(&state.pool, org, provider).await?;
     let stored = channel(&state.pool, install_id).await?;
+    let overrides = project_channel_overrides(&state.pool, install_id).await?;
     let loaded = match super::install(&state, install_id).await? {
         Some(install) => {
             let channels = super::slack::private_channels(&install.token).await;
@@ -3987,24 +4287,70 @@ async fn show(
         }
         None => None,
     };
-    let (options, options_error, problem, unlinked) = match loaded {
+    let mut notices: HashMap<String, (Option<String>, i64)> = HashMap::new();
+    let (options, options_error, problem, unlinked) = match &loaded {
         Some((install, Ok(channels))) => {
             let options = json!(
                 channels
-                    .into_iter()
+                    .iter()
                     .map(|(id, name)| json!({"id": id, "name": name}))
                     .collect::<Vec<_>>()
             );
-            let (problem, unlinked) = channel_notice(&state, &install, stored.as_deref()).await?;
+            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
+            if let Some(id) = stored.as_deref() {
+                notices.insert(id.to_owned(), (problem.clone(), unlinked));
+            }
             (options, None, problem, unlinked)
         }
         Some((install, Err(error))) => {
-            let (problem, unlinked) = channel_notice(&state, &install, stored.as_deref()).await?;
+            let (problem, unlinked) = channel_notice(&state, install, stored.as_deref()).await?;
+            if let Some(id) = stored.as_deref() {
+                notices.insert(id.to_owned(), (problem.clone(), unlinked));
+            }
             (json!([]), Some(error.to_string()), problem, unlinked)
         }
         None => (json!([]), None, None, 0),
     };
-    let mut body = json!({ "channel": stored, "options": options, "unlinked": unlinked });
+    let mut project_channels = Vec::with_capacity(overrides.len());
+    for (project_id, ch) in overrides {
+        match ch {
+            Some(channel_id) => {
+                let (p_problem, p_unlinked) = if let Some(cached) = notices.get(&channel_id) {
+                    cached.clone()
+                } else if let Some((install, _)) = &loaded {
+                    let result = channel_notice(&state, install, Some(&channel_id)).await?;
+                    notices.insert(channel_id.clone(), result.clone());
+                    result
+                } else {
+                    (None, 0)
+                };
+                let mut entry = json!({
+                    "projectId": project_id,
+                    "mode": ProjectChannelMode::Channel,
+                    "channel": channel_id,
+                    "unlinked": p_unlinked,
+                });
+                if let Some(p_problem) = p_problem {
+                    entry["problem"] = json!(p_problem);
+                }
+                project_channels.push(entry);
+            }
+            None => {
+                project_channels.push(json!({
+                    "projectId": project_id,
+                    "mode": ProjectChannelMode::Off,
+                    "channel": null,
+                    "unlinked": 0,
+                }));
+            }
+        }
+    }
+    let mut body = json!({
+        "channel": stored,
+        "options": options,
+        "unlinked": unlinked,
+        "projectChannels": project_channels,
+    });
     if let Some(error) = options_error {
         body["optionsError"] = json!(error);
     }
@@ -4092,11 +4438,14 @@ pub(crate) async fn reopen_parent(
     clear_stop_notices(&state.pool, install.id, channel_id).await?;
     let Some(record) = sqlx::query(
         "SELECT t.title, t.phase, \
+                p.name AS project_name, \
+                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
                 COALESCE(k.state = 'closed', false) AS is_closed \
          FROM resources r \
          JOIN workspace_threads t ON t.id=r.id \
+         LEFT JOIN projects p ON p.id=r.project_id \
          LEFT JOIN team_work w ON w.thread_id=r.id \
          LEFT JOIN thread_closures k ON k.thread_id=r.id \
          LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
@@ -4110,6 +4459,8 @@ pub(crate) async fn reopen_parent(
     };
     let title: String = record.get("title");
     let phase: String = record.get("phase");
+    let project_name: Option<String> = record.get("project_name");
+    let multi_project: bool = record.get("multi_project");
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
@@ -4122,6 +4473,7 @@ pub(crate) async fn reopen_parent(
     )
     .await;
     let meta = ParentMeta {
+        project_name: multi_project.then_some(project_name).flatten(),
         starter: creator_name,
         state: work_state,
         waiting_on,
@@ -4149,56 +4501,163 @@ async fn set(
 ) -> AppResult<Json<Value>> {
     let provider = setup::admin(&state, &user, org, &provider).await?;
     let install_id = active_install(&state.pool, org, provider).await?;
-    let chosen = match input.channel.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(id)
-            if (1..=256).contains(&id.chars().count()) && !id.contains(char::is_whitespace) =>
-        {
-            Some(id)
+    let chosen = validate_channel_id(input.channel.as_deref())?;
+
+    let mut normalized_overrides: Option<Vec<(Uuid, Option<String>)>> = None;
+    if let Some(entries) = input.project_channels {
+        let mut seen_projects = HashSet::new();
+        let mut parsed = Vec::new();
+        for entry in entries {
+            if !seen_projects.insert(entry.project_id) {
+                return Err(AppError::Invalid(
+                    "Each project can appear only once in per-project channels.".into(),
+                ));
+            }
+            match entry.mode {
+                ProjectChannelMode::Default => {}
+                ProjectChannelMode::Off => parsed.push((entry.project_id, None)),
+                ProjectChannelMode::Channel => {
+                    let Some(ch) = validate_channel_id(entry.channel.as_deref())? else {
+                        return Err(AppError::Invalid(
+                            "Choose a private channel for each overridden project.".into(),
+                        ));
+                    };
+                    parsed.push((entry.project_id, Some(ch)));
+                }
+            }
         }
-        Some(_) => {
-            return Err(AppError::Invalid(
-                "Choose a channel, or leave it empty to turn sync off.".into(),
-            ));
+        if !parsed.is_empty() {
+            let requested_ids: Vec<Uuid> = parsed.iter().map(|(id, _)| *id).collect();
+            let valid_count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM projects \
+                 WHERE org_id=$1 AND id=ANY($2) AND archived_at IS NULL",
+            )
+            .bind(org)
+            .bind(&requested_ids)
+            .fetch_one(&state.pool)
+            .await?;
+            if valid_count != requested_ids.len() as i64 {
+                return Err(AppError::Invalid(
+                    "Choose only active projects of this organization.".into(),
+                ));
+            }
         }
-    };
-    let previous = channel(&state.pool, install_id).await?;
-    if let Some(id) = chosen {
+        normalized_overrides = Some(parsed);
+    }
+
+    let previous_default = channel(&state.pool, install_id).await?;
+    let previous_overrides = project_channel_overrides(&state.pool, install_id).await?;
+    let mut previous_channels: HashSet<String> = HashSet::new();
+    if let Some(prev) = previous_default {
+        previous_channels.insert(prev);
+    }
+    for (_, ch) in &previous_overrides {
+        if let Some(ch) = ch {
+            previous_channels.insert(ch.clone());
+        }
+    }
+
+    // Collect every unique non-null channel being saved and validate each with Slack's
+    // private + non-shared-outside-workspace rules before writing anything.
+    let mut channels_to_validate: Vec<String> = Vec::new();
+    let mut seen_channels: HashSet<String> = HashSet::new();
+    if let Some(id) = &chosen
+        && seen_channels.insert(id.clone())
+    {
+        channels_to_validate.push(id.clone());
+    }
+    if let Some(overrides) = &normalized_overrides {
+        for (_, ch) in overrides {
+            if let Some(id) = ch
+                && seen_channels.insert(id.clone())
+            {
+                channels_to_validate.push(id.clone());
+            }
+        }
+    }
+
+    let install = if !channels_to_validate.is_empty() {
         let Some(install) = super::install(&state, install_id).await? else {
             return Err(AppError::NotFound);
         };
-        let info = match super::slack::api::call(
-            &install.token,
-            "conversations.info",
-            json!({ "channel": id }),
-        )
-        .await
-        {
-            Err(error) => match save_refusal_from_error(&error.to_string()) {
-                Some(reason) => return Err(AppError::Invalid(reason.into())),
-                None => return Err(error),
-            },
-            Ok(info) => info,
-        };
-        if let Some(reason) = save_refusal(&info["channel"]) {
-            return Err(AppError::Invalid(reason.into()));
+        for channel_id in &channels_to_validate {
+            validate_slack_list_channel(&install, channel_id).await?;
         }
-        set_channel(&state.pool, install_id, chosen).await?;
-        ensure_list_feed(&state, install_id, user.user_id, install.project_id).await?;
-        if welcomes_list(previous.as_deref(), id) {
-            let _ = super::slack::api::post(
-                &install.token,
-                id,
-                None,
-                "This channel stays in sync both ways. Each open thread gets a message. Reply under it to comment. Mention me to ask.",
+        Some(install)
+    } else {
+        super::install(&state, install_id).await?
+    };
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE chat_installs SET thread_list_channel=$2, updated_at=now() \
+         WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install_id)
+    .bind(chosen.as_deref())
+    .execute(&mut *tx)
+    .await?;
+    if let Some(overrides) = &normalized_overrides {
+        sqlx::query("DELETE FROM slack_thread_list_project_channels WHERE install_id=$1")
+            .bind(install_id)
+            .execute(&mut *tx)
+            .await?;
+        for (project_id, ch) in overrides {
+            sqlx::query(
+                "INSERT INTO slack_thread_list_project_channels (install_id, project_id, channel_id) \
+                 VALUES ($1, $2, $3)",
             )
-            .await;
+            .bind(install_id)
+            .bind(project_id)
+            .bind(ch.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    clear_all_stop_notices(&state.pool, install_id).await?;
+
+    let has_active = has_any_list_channel(&state.pool, install_id).await?;
+    if has_active {
+        let project = install.as_ref().and_then(|item| item.project_id);
+        ensure_list_feed(&state, install_id, user.user_id, project).await?;
+        if let Some(install) = &install {
+            for channel_id in &channels_to_validate {
+                if !previous_channels.contains(channel_id) {
+                    let _ = super::slack::api::post(
+                        &install.token,
+                        channel_id,
+                        None,
+                        "This channel stays in sync both ways. Each open thread gets a message. Reply under it to comment. Mention me to ask.",
+                    )
+                    .await;
+                }
+            }
         }
     } else {
         drop_list_feed(&state, install_id).await?;
-        set_channel(&state.pool, install_id, None).await?;
     }
-    Ok(Json(json!({ "channel": chosen })))
+
+    let saved_overrides = project_channel_overrides(&state.pool, install_id).await?;
+    let project_channels: Vec<Value> = saved_overrides
+        .into_iter()
+        .map(|(project_id, ch)| match ch {
+            Some(channel_id) => json!({
+                "projectId": project_id,
+                "mode": ProjectChannelMode::Channel,
+                "channel": channel_id,
+            }),
+            None => json!({
+                "projectId": project_id,
+                "mode": ProjectChannelMode::Off,
+                "channel": null,
+            }),
+        })
+        .collect();
+    Ok(Json(json!({
+        "channel": chosen,
+        "projectChannels": project_channels,
+    })))
 }
 
 /// Why saving this channel fails. `None` when a private channel the app is in can be saved.
@@ -4221,6 +4680,7 @@ fn save_refusal_from_error(error: &str) -> Option<&'static str> {
 
 /// Welcome only the first time a channel becomes the list. Saving the same channel again,
 /// including one an app update copied onto the new install, stays quiet.
+#[cfg(test)]
 fn welcomes_list(previous: Option<&str>, chosen: &str) -> bool {
     previous != Some(chosen)
 }
@@ -9342,6 +9802,509 @@ pub(super) mod tests {
                         log[0].1.get("text")
                     );
                 }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_multi_project_sync_and_overrides() -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let info_calls = Arc::new(AtomicUsize::new(0));
+        let ts_seq = Arc::new(AtomicUsize::new(1));
+
+        let app = Router::new().route(
+            "/{method}",
+            post({
+                let calls = calls.clone();
+                let info_calls = info_calls.clone();
+                let ts_seq = ts_seq.clone();
+                move |Path(method): Path<String>, body: String| {
+                    let calls = calls.clone();
+                    let info_calls = info_calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    async move {
+                        let fields: HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect();
+                        if method == "chat.postMessage" || method == "chat.update" {
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                        }
+                        match method.as_str() {
+                            "conversations.info" => {
+                                info_calls.fetch_add(1, Ordering::SeqCst);
+                                let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                let channel_json = match ch {
+                                    "CPUB" => json!({
+                                        "id": ch,
+                                        "name": "public-chan",
+                                        "is_private": false,
+                                        "is_archived": false,
+                                        "is_mpim": false,
+                                        "is_member": true
+                                    }),
+                                    "CEXT" => json!({
+                                        "id": ch,
+                                        "name": "ext-shared",
+                                        "is_private": true,
+                                        "is_archived": false,
+                                        "is_mpim": false,
+                                        "is_member": true,
+                                        "is_ext_shared": true
+                                    }),
+                                    _ => json!({
+                                        "id": ch,
+                                        "name": ch.to_ascii_lowercase(),
+                                        "is_private": true,
+                                        "is_archived": false,
+                                        "is_mpim": false,
+                                        "is_member": true
+                                    }),
+                                };
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": true, "channel": channel_json })),
+                                )
+                            }
+                            "chat.postMessage" => {
+                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "channel": ch,
+                                        "ts": format!("1700.{n}")
+                                    })),
+                                )
+                            }
+                            "chat.update" => {
+                                let ch = fields.get("channel").cloned().unwrap_or_default();
+                                let ts = fields.get("ts").cloned().unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": true, "channel": ch, "ts": ts })),
+                                )
+                            }
+                            _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-multi-project-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-multi-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-multi-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_thread_list_multi_project", |pool| {
+            let calls = calls.clone();
+            let info_calls = info_calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Edwin Chow',$2)")
+                    .bind(owner)
+                    .bind(format!("owner-{owner}@test.invalid"))
+                    .execute(&pool)
+                    .await?;
+                let restricted_owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Secret Owner',$2)")
+                    .bind(restricted_owner)
+                    .bind(format!("other-{restricted_owner}@test.invalid"))
+                    .execute(&pool)
+                    .await?;
+
+                // Bootstrap org with `restricted_owner` as org admin, then grant `owner` project-level read ONLY on
+                // System, Platform, and Platform Operations (NOT on Restricted).
+                let org = state.authz.bootstrap_org(restricted_owner).await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+
+                async fn make_project(
+                    pool: PgPool,
+                    org: Uuid,
+                    creator: Uuid,
+                    name: &str,
+                ) -> anyhow::Result<Uuid> {
+                    let id = Uuid::new_v4();
+                    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                        .bind(id)
+                        .bind(org)
+                        .bind(name)
+                        .bind(format!("{}-{id}", name.to_ascii_lowercase().replace(' ', "-")))
+                        .execute(&pool)
+                        .await?;
+                    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                        .bind(id)
+                        .bind(org)
+                        .bind(creator)
+                        .execute(&pool)
+                        .await?;
+                    Ok(id)
+                }
+
+                let sys_project = make_project(pool.clone(), org, owner, "System").await?;
+                let platform_project = make_project(pool.clone(), org, owner, "Platform").await?;
+                let restricted_project =
+                    make_project(pool.clone(), org, restricted_owner, "Restricted").await?;
+
+                // Grant `owner` Contributor role on System and Platform only (not Restricted).
+                for proj in [sys_project, platform_project] {
+                    sqlx::query(
+                        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                         SELECT $1,$2,$3,'user',$4,id,'allow','explicit' \
+                         FROM authz_roles WHERE org_id=$2 AND name='Contributor'",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(org)
+                    .bind(proj)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                }
+
+                // Install Slack scoped initially only to `sys_project` as `chat_installs.project_id`.
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'CDEF')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(sys_project)
+                    .execute(&pool)
+                    .await?;
+
+                ensure_list_feed(&state, install_id, owner, Some(sys_project)).await?;
+                let sender = crate::webhooks::Sender::loopback();
+
+                // Baseline sweep.
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                calls.lock().unwrap().clear();
+                info_calls.store(0, Ordering::SeqCst);
+
+                // Dynamically create a brand-new project AFTER `ensure_list_feed` ran, and grant `owner` read on it.
+                let ops_project =
+                    make_project(pool.clone(), org, owner, "Platform Operations").await?;
+                sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                     SELECT $1,$2,$3,'user',$4,id,'allow','explicit' \
+                     FROM authz_roles WHERE org_id=$2 AND name='Contributor'",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(ops_project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                async fn create_thread(
+                    state: &AppState,
+                    pool: &PgPool,
+                    org: Uuid,
+                    creator: Uuid,
+                    project: Uuid,
+                    title: &str,
+                ) -> anyhow::Result<Uuid> {
+                    let mut tx = pool.begin().await?;
+                    let id = crate::workspace::create_thread_in_tx(
+                        state,
+                        &mut tx,
+                        creator,
+                        crate::workspace::CreateThread {
+                            org_id: org,
+                            project_id: Some(project),
+                            idea: title.into(),
+                            operation_id: format!("create-{}", Uuid::new_v4()),
+                            attachment_ids: Vec::new(),
+                        },
+                        None,
+                        Some(title),
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    Ok(id)
+                }
+
+                // 1. Create threads in System, Platform, newly-created Platform Operations, AND Restricted.
+                let t_sys =
+                    create_thread(&state, &pool, org, owner, sys_project, "System thread").await?;
+                let t_plat = create_thread(
+                    &state,
+                    &pool,
+                    org,
+                    owner,
+                    platform_project,
+                    "Platform thread",
+                )
+                .await?;
+                let t_ops = create_thread(
+                    &state,
+                    &pool,
+                    org,
+                    owner,
+                    ops_project,
+                    "Ops thread in new project",
+                )
+                .await?;
+                let t_secret = create_thread(
+                    &state,
+                    &pool,
+                    org,
+                    restricted_owner,
+                    restricted_project,
+                    "Top secret thread",
+                )
+                .await?;
+
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(
+                        log.len(),
+                        3,
+                        "expected System + Platform + new Platform Operations (and NO Restricted leak): {log:?}"
+                    );
+                    for (_, fields) in log.iter() {
+                        assert_eq!(fields.get("channel").map(String::as_str), Some("CDEF"));
+                    }
+                    let texts: Vec<&str> = log
+                        .iter()
+                        .filter_map(|(_, f)| f.get("text").map(String::as_str))
+                        .collect();
+                    assert!(
+                        texts.iter().any(|t| t.contains("System thread") && t.contains("Working · System ·")),
+                        "System card must include project name: {texts:?}"
+                    );
+                    assert!(
+                        texts.iter().any(|t| t.contains("Platform thread") && t.contains("Working · Platform ·")),
+                        "Platform card must include project name: {texts:?}"
+                    );
+                    assert!(
+                        texts.iter().any(|t| t.contains("Ops thread in new project") && t.contains("Working · Platform Operations ·")),
+                        "New project card must sync and include project name: {texts:?}"
+                    );
+                    assert!(
+                        !texts.iter().any(|t| t.contains("Top secret thread")),
+                        "Restricted project thread must never leak: {texts:?}"
+                    );
+                }
+                assert!(row(&pool, install_id, t_sys).await?.is_some());
+                assert!(row(&pool, install_id, t_plat).await?.is_some());
+                assert!(row(&pool, install_id, t_ops).await?.is_some());
+                assert!(
+                    row(&pool, install_id, t_secret).await?.is_none(),
+                    "restricted project must not have a row"
+                );
+                // 2. Sweep-scoped Slack cache: 3 threads posted to CDEF must call conversations.info ONCE.
+                assert_eq!(
+                    info_calls.load(Ordering::SeqCst),
+                    1,
+                    "conversations.info must be cached once per channel per sweep"
+                );
+
+                // 3. Private + non-shared-outside-workspace validation on per-project override channels.
+                let admin_user = CurrentUser {
+                    user_id: restricted_owner,
+                    session_id: Uuid::new_v4(),
+                };
+                let pub_err = set(
+                    State(state.clone()),
+                    admin_user.clone(),
+                    Path((org, "slack".into())),
+                    Json(ChannelInput {
+                        channel: Some("CDEF".into()),
+                        project_channels: Some(vec![ProjectChannelInput {
+                            project_id: platform_project,
+                            mode: ProjectChannelMode::Channel,
+                            channel: Some("CPUB".into()),
+                        }]),
+                    }),
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    pub_err.to_string().contains("private"),
+                    "public override channel must be refused: {pub_err}"
+                );
+
+                let ext_err = set(
+                    State(state.clone()),
+                    admin_user.clone(),
+                    Path((org, "slack".into())),
+                    Json(ChannelInput {
+                        channel: Some("CDEF".into()),
+                        project_channels: Some(vec![ProjectChannelInput {
+                            project_id: platform_project,
+                            mode: ProjectChannelMode::Channel,
+                            channel: Some("CEXT".into()),
+                        }]),
+                    }),
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    ext_err.to_string().contains("outside"),
+                    "externally shared override channel must be refused: {ext_err}"
+                );
+
+                // 4. Configure valid per-project overrides: Platform -> CPLAT, Platform Operations -> Off.
+                let _ = set(
+                    State(state.clone()),
+                    admin_user.clone(),
+                    Path((org, "slack".into())),
+                    Json(ChannelInput {
+                        channel: Some("CDEF".into()),
+                        project_channels: Some(vec![
+                            ProjectChannelInput {
+                                project_id: platform_project,
+                                mode: ProjectChannelMode::Channel,
+                                channel: Some("CPLAT".into()),
+                            },
+                            ProjectChannelInput {
+                                project_id: ops_project,
+                                mode: ProjectChannelMode::Off,
+                                channel: None,
+                            },
+                        ]),
+                    }),
+                )
+                .await?;
+
+                assert!(is_list_channel(&pool, install_id, "CDEF").await?);
+                assert!(is_list_channel(&pool, install_id, "CPLAT").await?);
+                assert!(is_list_channel_for_thread(&pool, install_id, t_sys, "CDEF").await?);
+                assert!(is_list_channel_for_thread(&pool, install_id, t_plat, "CPLAT").await?);
+                assert!(
+                    !is_list_channel_for_thread(&pool, install_id, t_plat, "CDEF").await?,
+                    "moved project must no longer treat old default channel as active"
+                );
+                assert!(
+                    !is_list_channel_for_thread(&pool, install_id, t_ops, "CDEF").await?,
+                    "Off project must not treat default channel as active"
+                );
+
+                calls.lock().unwrap().clear();
+                let t_sys_2 =
+                    create_thread(&state, &pool, org, owner, sys_project, "System thread 2").await?;
+                let t_plat_2 = create_thread(
+                    &state,
+                    &pool,
+                    org,
+                    owner,
+                    platform_project,
+                    "Platform thread 2",
+                )
+                .await?;
+                let t_ops_2 = create_thread(
+                    &state,
+                    &pool,
+                    org,
+                    owner,
+                    ops_project,
+                    "Ops thread 2 (Off)",
+                )
+                .await?;
+
+                crate::system_mcp::events::sweep(&state, &sender).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(
+                        log.len(),
+                        2,
+                        "expected System -> CDEF and Platform -> CPLAT (Ops is Off): {log:?}"
+                    );
+                    assert!(
+                        log.iter().any(|(_, f)| f.get("channel").map(String::as_str) == Some("CDEF")
+                            && f.get("text").is_some_and(|t| t.contains("System thread 2"))),
+                        "System thread 2 should post to CDEF: {log:?}"
+                    );
+                    assert!(
+                        log.iter().any(|(_, f)| f.get("channel").map(String::as_str) == Some("CPLAT")
+                            && f.get("text").is_some_and(|t| t.contains("Platform thread 2"))),
+                        "Platform thread 2 should post to CPLAT: {log:?}"
+                    );
+                }
+                assert_eq!(
+                    row(&pool, install_id, t_sys_2)
+                        .await?
+                        .expect("sys_2 row")
+                        .channel_id,
+                    "CDEF"
+                );
+                assert_eq!(
+                    row(&pool, install_id, t_plat_2)
+                        .await?
+                        .expect("plat_2 row")
+                        .channel_id,
+                    "CPLAT"
+                );
+                assert!(
+                    row(&pool, install_id, t_ops_2).await?.is_none(),
+                    "Off project thread must not post"
+                );
 
                 Ok(())
             }

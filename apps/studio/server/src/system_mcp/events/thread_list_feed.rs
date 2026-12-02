@@ -18,16 +18,49 @@ fn eligible() -> String {
     format!(
         "SELECT i.thread_list_connection FROM chat_installs i \
          JOIN agent_connections c ON c.id=i.thread_list_connection \
-         WHERE i.revoked_at IS NULL AND i.thread_list_channel IS NOT NULL \
+         WHERE i.revoked_at IS NULL \
+           AND (i.thread_list_channel IS NOT NULL \
+                OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
+                          JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
+                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL)) \
            AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL"
     )
+}
+
+/// Ensures every active thread-list feed connection covers all non-archived projects in its
+/// organization, including newly created projects. Live read permission for each project is
+/// still enforced per sweep in `Scopes::scope`.
+pub(crate) async fn sync_connection_projects(
+    pool: &sqlx::PgPool,
+    connections: &[Uuid],
+) -> AppResult<()> {
+    if connections.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO agent_connection_projects (connection_id, org_id, project_id) \
+         SELECT c.id, c.org_id, p.id \
+         FROM agent_connections c \
+         JOIN projects p ON p.org_id = c.org_id AND p.archived_at IS NULL \
+         WHERE c.id = ANY($1) AND c.client_id = $2 AND c.revoked_at IS NULL \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(connections)
+    .bind(crate::chat::thread_list::LIST_FEED_CLIENT)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Makes thread-list subscriptions match installs that have a list channel and live connection.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
     let active_connections: Vec<Uuid> = sqlx::query_scalar(
         "SELECT i.thread_list_connection FROM chat_installs i \
-         WHERE i.revoked_at IS NULL AND i.thread_list_channel IS NOT NULL \
+         WHERE i.revoked_at IS NULL \
+           AND (i.thread_list_channel IS NOT NULL \
+                OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
+                          JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
+                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL)) \
            AND i.thread_list_connection IS NOT NULL",
     )
     .fetch_all(&state.pool)
@@ -38,6 +71,7 @@ pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
         crate::chat::thread_list::LIST_FEED_CLIENT,
     )
     .await?;
+    sync_connection_projects(&state.pool, &active_connections).await?;
     let eligible = eligible();
     sqlx::query(&format!(
         "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({eligible})"

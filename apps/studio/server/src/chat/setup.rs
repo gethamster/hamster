@@ -319,6 +319,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_intros",
         "slack_thread_list_rows",
         "slack_thread_list_events",
+        "slack_thread_list_project_channels",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
@@ -410,7 +411,9 @@ async fn choose_project(
             provider.label()
         )));
     };
-    if thread_list_channel.is_some() {
+    if thread_list_channel.is_some()
+        || super::thread_list::has_any_list_channel(&state.pool, install_id).await?
+    {
         super::thread_list::ensure_list_feed(
             &state,
             install_id,
