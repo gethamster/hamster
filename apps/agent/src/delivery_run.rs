@@ -245,6 +245,10 @@ pub(crate) struct Report {
     /// Set by a blocked session when what it misses is a pinned Git dependency.
     #[serde(default)]
     dependency: Option<Dependency>,
+    /// Set by a blocked session that needs a repository of the project it has no checkout
+    /// of: its address or `owner/name`. A clone made by hand has no Git login.
+    #[serde(default)]
+    checkout: Option<String>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
@@ -338,6 +342,9 @@ pub(crate) struct Progress {
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
     dependencies: Vec<String>,
+    /// Repositories a blocked session asked to have checked out in this round, as it named
+    /// them: each is answered once.
+    checkouts: Vec<String>,
     /// The turn whose screenshots were sent, and the lines for those that were not attached.
     /// A retry of the turn's completion composes the same summary from them, because
     /// Studio compares the summary when it replays `team.complete`.
@@ -1720,6 +1727,81 @@ async fn dependency<E: Effects>(
     )))
 }
 
+/// Whether the session named this repository: its `owner/name`, or an address whose
+/// path ends with it (`https://host/git/owner/name.git`, `git@host:owner/name`).
+fn names_repository(full_name: &str, named: &str) -> bool {
+    let named = named.trim().trim_end_matches('/');
+    let named = named.strip_suffix(".git").unwrap_or(named);
+    let full_name = full_name.to_ascii_lowercase();
+    let named = named.to_ascii_lowercase();
+    named == full_name
+        || named
+            .strip_suffix(&full_name)
+            .is_some_and(|rest| rest.ends_with('/') || rest.ends_with(':'))
+}
+
+/// Checks out the project repository a blocked session named in `checkout`, or tells it
+/// once to continue without it when the project has no such repository. `None` leaves the
+/// question to a member: the report names none, or this one was already answered.
+///
+/// Foundry, 29 November 2026: thread e39655f4 cloned oss-openshell-kata from Our Git by
+/// hand. Only a checkout carries a repository's Git login, so Git stopped with "could not
+/// read Username", and the session reported that Docker sandboxes miss Git credentials.
+async fn requested_checkout<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    report: &Report,
+) -> Option<Step> {
+    let named = report.checkout.as_deref().map(str::trim)?;
+    if named.is_empty()
+        || named.len() > 512
+        || progress.checkouts.iter().any(|given| given == named)
+    {
+        return None;
+    }
+    let offered = match effects.repositories().await {
+        Ok(offered) => offered,
+        Err(error) => {
+            return Some(Step::Done(checkout_blocked(
+                named,
+                &format!("The project's repositories could not be listed: {error:#}"),
+            )));
+        }
+    };
+    progress.checkouts.push(named.to_owned());
+    let Some(repository) = offered
+        .iter()
+        .find(|repository| names_repository(&repository.full_name, named))
+    else {
+        return Some(Step::Turn(format!(
+            "The project has no repository {named}, so it cannot be checked out here. \
+             Continue without it: do what the task needs with the checkouts under \
+             /sandbox/repos, and name each check it stopped in notChecked. Then write the report."
+        )));
+    };
+    let path = match effects.checkout(&repository.repository_id).await {
+        Ok(path) => path,
+        Err(error) => {
+            return Some(Step::Done(checkout_blocked(
+                &repository.full_name,
+                &format!("{error:#}"),
+            )));
+        }
+    };
+    effects
+        .say(&format!(
+            "Checked out {}, which the work also needs. The coding session continues.",
+            repository.full_name
+        ))
+        .await;
+    Some(Step::Turn(format!(
+        "{} is checked out at {}, with its Git login. Use that checkout; a clone made by hand \
+         has no login. Continue the task. Then write the report.",
+        repository.full_name,
+        path.display()
+    )))
+}
+
 /// A blocked session's question for a member, in Chief's question shape: the line, its
 /// answers, background and links, as the session wrote them.
 fn blocked(report: Report) -> Value {
@@ -2105,6 +2187,9 @@ async fn after<E: Effects>(
     };
     if report.status == Standing::Blocked {
         if let Some(step) = dependency(effects, progress, &report).await {
+            return Ok(step);
+        }
+        if let Some(step) = requested_checkout(effects, progress, &report).await {
             return Ok(step);
         }
         return Ok(Step::Done(blocked(report)));
