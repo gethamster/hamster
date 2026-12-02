@@ -354,7 +354,7 @@ else
   ensure_docker
 fi
 
-say "[3/$STEPS] Installing System (up to 3.1 GB to download and 21 GB of disk, so this can take a while)…"
+say "[3/$STEPS] Installing System (this can take a while)…"
 status=0
 if [ -n "${TRACK_REQUESTED:-}" ]; then
   "$PREFIX/bin/system" install --track "$TRACK" || status=$?
