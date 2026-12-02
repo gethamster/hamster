@@ -54,12 +54,19 @@ pub(crate) fn creation_operation(project: Uuid, key: &str) -> AppResult<String> 
     operations(project, key).map(|(create, _)| create)
 }
 
+/// The ask's text, refused before anything is created when the conversation would refuse it,
+/// so a refused ask leaves no conversation behind.
 fn message(args: &Value) -> AppResult<String> {
-    args["message"]
+    let text = args["message"]
         .as_str()
         .filter(|m| !m.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| AppError::Invalid("message is required.".into()))
+        .ok_or_else(|| AppError::Invalid("message is required.".into()))?;
+    if text.len() > super::super::conversations::MESSAGE_MAX {
+        return Err(AppError::Invalid(
+            "Enter a message of at most 32,000 bytes.".into(),
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 /// Whether a `create discovery` call may start a new ask: no follow-up, and a key. Whether
