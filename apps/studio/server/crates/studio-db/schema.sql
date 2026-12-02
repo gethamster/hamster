@@ -3551,7 +3551,10 @@ CREATE TABLE public.source_export_pulls (
     failures integer DEFAULT 0 NOT NULL,
     attempted_at timestamp with time zone,
     claimed_until timestamp with time zone,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    source_branch text DEFAULT ''::text NOT NULL,
+    remote_branch text,
+    last_error text
 );
 
 --
@@ -3573,6 +3576,7 @@ CREATE TABLE public.source_export_targets (
     created_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text,
     CONSTRAINT source_export_targets_kind_check CHECK ((kind = ANY (ARRAY['github'::text, 'gitlab'::text, 'bitbucket'::text, 'gitea'::text]))),
     CONSTRAINT source_export_targets_remote_check CHECK (((length(remote) >= 12) AND (length(remote) <= 2048))),
     CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text])))
@@ -6500,7 +6504,7 @@ ALTER TABLE ONLY public.source_commit_edges
 --
 
 ALTER TABLE ONLY public.source_export_pulls
-    ADD CONSTRAINT source_export_pulls_pkey PRIMARY KEY (repository_id, thread_id);
+    ADD CONSTRAINT source_export_pulls_pkey PRIMARY KEY (repository_id, thread_id, source_branch);
 
 --
 -- Name: source_export_targets source_export_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -

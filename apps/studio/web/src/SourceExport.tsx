@@ -1,7 +1,7 @@
 import { SettingsActions, SettingsSection } from './components/SettingsSection';
 import {repositoryLabel} from './repository-label.mjs';
 import {useEffect,useId,useRef,useState} from 'react';
-import {Upload} from 'lucide-react';
+import {AlertTriangle,Upload} from 'lucide-react';
 import {request} from './api';
 import {Field, formClass, reloadWarning} from './admin/AdminControls';
 import {PanelAddAction} from './components/PanelAddAction';
@@ -34,7 +34,7 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
  const [prefill]=useState(()=>linkedExport(base) as {kind:ExportKind;remote:string}|null);
  if(!repositories.length)return null;
  if(!available)return null;
- return <SettingsSection label="Remote repositories" description={<>When a managed thread submits a change for review, {PRODUCT_NAME} pushes its branch and opens a remote pull request. Review and merge in {PRODUCT_NAME}. After a merge in {PRODUCT_NAME}, the remote base branch fast-forwards to the same commit. Changes on the remote are not read back.</>}>
+ return <SettingsSection label="Remote repositories" description={<>When a change is raised or submitted for review, {PRODUCT_NAME} pushes its branch and opens a remote pull request. Review and merge in {PRODUCT_NAME}. After a merge in {PRODUCT_NAME}, the remote base branch fast-forwards to the same commit and the mirrored branch is removed. Changes on the remote are not read back.</>}>
   <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repositoryLabel(repo.fullName)} current={exports.find(item=>item.repositoryId===repo.repositoryId)} prefill={repo.repositoryId===repositories[0].repositoryId?prefill:null} refresh={refresh}/>)}</DividedList>
  </SettingsSection>;
 }
@@ -56,16 +56,35 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
   if(outcome==='ok'){setRemoving(false);setRemote('');setKind('github');await refresh(failure=>reloadWarning('remote repository settings','source:export-reload',failure))}
   setBusy(false);
  }
+ const exportError=current&&(current.state==='failed'||current.state==='diverged')?current.detail:null;
+ const prError=current?.pullRequestDetail??null;
+ const openReplace=()=>{if(!current)return;setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)};
  const meta=current&&<>
   <span className="block">{kindLabel[current.kind]}: {current.remote}</span>
   {current.state==='pending'&&<span role="status" className="block">First push in progress…</span>}
   {current.state==='current'&&<span className="block">Up to date{current.pushedSha&&<> ({current.pushedSha.slice(0,7)})</>}</span>}
-  {(current.state==='failed'||current.state==='diverged')&&current.detail&&<span role="alert" className="block text-destructive">{current.detail}</span>}
-  {current.pullRequestDetail&&<span role="alert" className="block text-destructive">{current.pullRequestDetail}</span>}
+  {current.state==='diverged'&&<span className="block text-destructive">Remote branch diverged</span>}
+  {current.state==='failed'&&<span className="block text-destructive">Export failed</span>}
  </>;
- const actions=!current?<PanelAddAction label="Connect remote" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('')}}/>:!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Disconnect</Button></>;
+ const actions=!current?<PanelAddAction label="Connect remote" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('')}}/>:!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={openReplace}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Disconnect</Button></>;
  return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not connected'} actions={actions}
   panel={removing&&<ConfirmInline label="Disconnect remote" message={`${PRODUCT_NAME} stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Disconnect remote" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>}>
+  {!showForm&&(exportError||prError)&&<div role="alert" className="mt-2 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+   {exportError&&<div className="flex items-start gap-2">
+    <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true"/>
+    <div className="min-w-0 space-y-0.5">
+     <p className="font-medium">{current?.state==='diverged'?'Remote branch diverged':'Repository export failed'}</p>
+     <p className="text-destructive/90">{exportError}</p>
+    </div>
+   </div>}
+   {prError&&<div className="flex items-start gap-2">
+    <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true"/>
+    <div className="min-w-0 space-y-0.5">
+     <p className="font-medium">Pull request mirroring failed</p>
+     <p className="text-destructive/90">{prError}</p>
+    </div>
+   </div>}
+  </div>}
   {error&&!showForm&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {showForm&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void connect()}}>
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" disabled={busy} value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>

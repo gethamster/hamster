@@ -74,6 +74,7 @@ fn only_a_refused_fast_forward_is_a_divergence() {
         outcome(
             0,
             "To https://host/app.git\n*\trefs/heads/base:refs/heads/main\t[new branch]\nDone\n",
+            "",
             tip()
         ),
         Pushed::Current(tip())
@@ -82,6 +83,7 @@ fn only_a_refused_fast_forward_is_a_divergence() {
         outcome(
             1,
             "To https://host/app.git\n!\trefs/heads/base:refs/heads/main\t[rejected] (fetch first)\nDone\n",
+            "",
             tip()
         ),
         Pushed::Diverged
@@ -90,19 +92,26 @@ fn only_a_refused_fast_forward_is_a_divergence() {
         outcome(
             1,
             "To https://host/app.git\n!\trefs/heads/base:refs/heads/main\t[rejected] (non-fast-forward)\nDone\n",
+            "",
             tip()
         ),
         Pushed::Diverged
     );
-    assert_eq!(
-        outcome(
-            1,
-            "To https://host/app.git\n!\trefs/heads/base:refs/heads/main\t[remote rejected] (protected branch hook declined)\nDone\n",
-            tip()
-        ),
-        Pushed::Failed
+    let protected = outcome(
+        1,
+        "To https://host/app.git\n!\trefs/heads/base:refs/heads/main\t[remote rejected] (protected branch hook declined)\nDone\n",
+        "remote: error: GH006: Protected branch update failed for refs/heads/main.\n",
+        tip(),
     );
-    assert_eq!(outcome(128, "", tip()), Pushed::Failed);
+    assert!(
+        matches!(protected, Pushed::Failed(ref msg) if msg.contains("protected")),
+        "{protected:?}"
+    );
+    let generic = outcome(128, "", "", tip());
+    assert!(
+        matches!(generic, Pushed::Failed(ref msg) if !msg.contains("Studio") && !msg.is_empty()),
+        "{generic:?}"
+    );
 }
 
 /// Each host kind names the user it expects beside an access token.

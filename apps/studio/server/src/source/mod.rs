@@ -4,6 +4,7 @@ pub(crate) mod agent;
 mod config;
 mod create;
 mod export;
+mod export_errors;
 mod export_hosts;
 mod export_pulls;
 pub(crate) mod follow;
