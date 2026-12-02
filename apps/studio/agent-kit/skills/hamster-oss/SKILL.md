@@ -336,7 +336,9 @@ lists documents in `published`, put each on the thread with
 
 ## 4. Close out
 
-1. **Push the branch with the developer's own Git credential.** Run the repository's
+1. **Review the diff before pushing and raising** ([pre-raise review](references/pre-raise-review.md)):
+   run a fresh-context subagent review on `git diff` (max 2 fix rounds) for real bugs, out-of-scope edits, and security/edge cases.
+2. **Push the branch with the developer's own Git credential.** Run the repository's
    own checks before a push (its `AGENTS.md`). Push where `read source` says the
    project's code lives: for a repository in Our Git, its `cloneUrl`. When the checkout
    has no remote with that address, add it: as `origin` in a new clone, or as `hamster`
@@ -350,8 +352,6 @@ lists documents in `published`, put each on the thread with
    on another host for a repository the project keeps in Our Git. When the push says
    Authentication failed, run the kit's doctor and follow its `git` next step. When it
    says the person cannot push here, tell them they need Write Git on the project.
-2. **Review the diff before raising** ([pre-raise review](references/pre-raise-review.md)):
-   run a fresh-context subagent review on `git diff` (max 2 fix rounds) for real bugs, out-of-scope edits, and security/edge cases; push any fixes before raising.
 3. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always

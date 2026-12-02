@@ -1,7 +1,7 @@
 # Pre-raise diff review
 
-Before raising a change or pull request, run a fresh-context diff review to catch real bugs
-before reviewers or production see them.
+Before pushing and raising a change or pull request, run a fresh-context diff review to catch
+real bugs before reviewers or production see them.
 
 ## 1. Run a fresh-context subagent review
 
