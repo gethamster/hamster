@@ -1,7 +1,0 @@
-name = "ax-canary"
-version = "1.0.0"
-inputs = ["task"]
-[[steps]]
-id = "verify"
-kind = "command"
-command = ["sh", "verify.sh"]
