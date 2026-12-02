@@ -9,7 +9,9 @@
 //! per pass ([`INTERVAL`]), never once per change, and only while a change merged in the last
 //! [`WATCH_FOR`] is not yet live there. An instance without Releases records nothing.
 use super::{Build, BuildDetail, Mode, invalid_receipt};
-use crate::{AppState, error::AppResult, managed_releases::client::Client};
+use crate::{
+    AppState, error::AppResult, managed_releases::client::Client, repeated_warning::Repeats,
+};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -24,6 +26,8 @@ const BUILDS: &str = "50";
 /// Build details read per project each pass, newest candidate first.
 const DETAILS: usize = 6;
 const LOCK: &str = "studio.release-watch";
+/// The failure each project last logged: Releases refusing a project fails every pass.
+static FAILURES: Repeats<Uuid> = Repeats::new();
 
 /// Runs forever, one pass per interval; one Studio at a time.
 pub async fn run(state: AppState) {
@@ -74,8 +78,19 @@ async fn watch(state: &AppState) -> AppResult<()> {
     .fetch_all(&state.pool)
     .await?;
     for project in waiting.chunk_by(|a, b| a.project_id == b.project_id) {
-        if let Err(error) = watch_project(state, project).await {
-            tracing::warn!(project = %project[0].project_id, %error, "Release watch for a project pending");
+        let id = project[0].project_id;
+        match watch_project(state, project).await {
+            Ok(()) => {
+                if FAILURES.recovered(&id) {
+                    tracing::info!(project = %id, "Release watch for a project runs again");
+                }
+            }
+            Err(error) => {
+                if FAILURES.failed(id, &error.to_string()) {
+                    tracing::warn!(project = %id, %error,
+                        "Release watch for a project pending: its merged changes get no release status until Releases answers for it; logged again when the error changes");
+                }
+            }
         }
     }
     Ok(())
