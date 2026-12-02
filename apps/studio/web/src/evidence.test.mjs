@@ -106,3 +106,142 @@ test('summarizeBlockedReason falls back cleanly when reason is missing or blank'
     assert.equal(result.summary, 'the description says why.');
   }
 });
+
+test('summarizeBlockedReason keeps single sentences with abbreviations inline', () => {
+  const cases = [
+    'Skipped live checks, e.g. Studio and Signals, because no cluster is running.',
+    'Blocked on auth, i.e. OAuth callback, in this local sandbox.',
+    'Applies to e.g., foo and i.e., bar routes only.',
+    'Live smoke vs. Unit tests cannot run in the U.S. East staging cluster.',
+    'Reported by Dr. Ada and Mr. Lin in ticket No. 42, etc. (see notes).',
+  ];
+  for (const reason of cases) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, false, reason);
+    assert.deepEqual(result.items, [reason], reason);
+  }
+});
+
+test('summarizeBlockedReason keeps filenames, domains, identifiers, versions, and decimals inline', () => {
+  const cases = [
+    'Checks for auth.md, evidence.mjs, and ManagedReleases.tsx need foundry.tryhamster.dev.',
+    'Calling foo.bar() on v0.1.1465 failed after 0.5s with a 1.21 MB payload.',
+    'Release v2.0.0-rc.1 timed out after 3.14 seconds without a live cluster.',
+  ];
+  for (const reason of cases) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, false, reason);
+    assert.deepEqual(result.items, [reason], reason);
+  }
+});
+
+test('summarizeBlockedReason does not split on ellipses inside a sentence', () => {
+  for (const reason of [
+    'Waiting for cluster... Studio was unreachable.',
+    'Checking ... Next step is manual.',
+    'Waiting for cluster… Studio was unreachable.',
+  ]) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, false, reason);
+    assert.deepEqual(result.items, [reason], reason);
+  }
+});
+
+test('summarizeBlockedReason splits sentences ending in quotes or parentheses', () => {
+  const cases = [
+    [
+      'Live check skipped (see auth.md). Next sentence explains how to run it.',
+      ['Live check skipped (see auth.md).', 'Next sentence explains how to run it.'],
+    ],
+    [
+      'Live check skipped (see auth.md.) Next sentence explains how to run it.',
+      ['Live check skipped (see auth.md.)', 'Next sentence explains how to run it.'],
+    ],
+    [
+      'Server returned "not ready." Retry against a live Studio stack.',
+      ['Server returned "not ready."', 'Retry against a live Studio stack.'],
+    ],
+  ];
+  for (const [reason, expected] of cases) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, true, reason);
+    assert.deepEqual(result.items, expected, reason);
+    assert.equal(result.expandLabel, `Show all ${expected.length} items`);
+  }
+});
+
+test('summarizeBlockedReason splits semicolon, bulleted, numbered, and newline lists cleanly', () => {
+  const semicolonList = summarizeBlockedReason('No live stack; DB tests skipped; CLI tests flaky');
+  assert.equal(semicolonList.collapsible, true);
+  assert.deepEqual(semicolonList.items, ['No live stack', 'DB tests skipped', 'CLI tests flaky']);
+  assert.equal(semicolonList.expandLabel, 'Show all 3 items');
+
+  const bulletedSemicolon = summarizeBlockedReason('- item one; - item two');
+  assert.equal(bulletedSemicolon.collapsible, true);
+  assert.deepEqual(bulletedSemicolon.items, ['item one', 'item two']);
+  assert.equal(bulletedSemicolon.expandLabel, 'Show all 2 items');
+
+  const numberedInline = summarizeBlockedReason('1. first 2. second');
+  assert.equal(numberedInline.collapsible, true);
+  assert.deepEqual(numberedInline.items, ['first', 'second']);
+  assert.equal(numberedInline.expandLabel, 'Show all 2 items');
+
+  const numberedSentences = summarizeBlockedReason('1. First check on v2.0.0-rc.1. 2. Second check on U.S. East.');
+  assert.equal(numberedSentences.collapsible, true);
+  assert.deepEqual(numberedSentences.items, ['First check on v2.0.0-rc.1.', 'Second check on U.S. East.']);
+  assert.equal(numberedSentences.expandLabel, 'Show all 2 items');
+
+  const newlineBullets = summarizeBlockedReason('- No live stack\n- DB tests skipped\n- CLI tests flaky');
+  assert.equal(newlineBullets.collapsible, true);
+  assert.deepEqual(newlineBullets.items, ['No live stack', 'DB tests skipped', 'CLI tests flaky']);
+  assert.equal(newlineBullets.expandLabel, 'Show all 3 items');
+
+  // A single prose sentence with an explanatory semicolon or soft line wrap stays inline.
+  const proseSemicolon = 'Live check skipped because there is no live Studio stack; run Studio locally to verify.';
+  assert.equal(summarizeBlockedReason(proseSemicolon).collapsible, false);
+  assert.deepEqual(summarizeBlockedReason(proseSemicolon).items, [proseSemicolon]);
+
+  const wrappedProse = 'Live Slack delivery requires a workspace bot token\nnot available in this sandbox.';
+  const wrappedResult = summarizeBlockedReason(wrappedProse);
+  assert.equal(wrappedResult.collapsible, false);
+  assert.deepEqual(wrappedResult.items, ['Live Slack delivery requires a workspace bot token not available in this sandbox.']);
+
+  const wrappedProperNoun = 'Live check skipped because there is no live\nStudio stack in this sandbox.';
+  const wrappedProperResult = summarizeBlockedReason(wrappedProperNoun);
+  assert.equal(wrappedProperResult.collapsible, false);
+  assert.deepEqual(wrappedProperResult.items, ['Live check skipped because there is no live Studio stack in this sandbox.']);
+
+  // Lowercase words like `ref.` or `no.` at the end of a sentence still split.
+  const lowercaseRef = summarizeBlockedReason('Could not resolve the branch ref. Live smoke was not run.');
+  assert.equal(lowercaseRef.collapsible, true);
+  assert.deepEqual(lowercaseRef.items, ['Could not resolve the branch ref.', 'Live smoke was not run.']);
+
+  const lowercaseNo = summarizeBlockedReason('The live check answered no. Studio was unreachable.');
+  assert.equal(lowercaseNo.collapsible, true);
+  assert.deepEqual(lowercaseNo.items, ['The live check answered no.', 'Studio was unreachable.']);
+
+  // Colon-introduced numbered items do not split right after `1.`.
+  const introNumbered = summarizeBlockedReason('Live check skipped: 1. No live stack. 2. DB tests skipped.');
+  assert.equal(introNumbered.collapsible, true);
+  assert.deepEqual(introNumbered.items, ['Live check skipped: 1. No live stack.', '2. DB tests skipped.']);
+
+  // Ports, timestamps, ISO dates, and hyphenated numbers at sentence ends still split.
+  for (const [reason, expected] of [
+    [
+      'Studio was unreachable at localhost:8080. Live smoke was not run.',
+      ['Studio was unreachable at localhost:8080.', 'Live smoke was not run.'],
+    ],
+    [
+      'Failed on 2026-12-03. Live check was skipped.',
+      ['Failed on 2026-12-03.', 'Live check was skipped.'],
+    ],
+    [
+      'See issue OSS-42. Live check was skipped.',
+      ['See issue OSS-42.', 'Live check was skipped.'],
+    ],
+  ]) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, true, reason);
+    assert.deepEqual(result.items, expected, reason);
+  }
+});
