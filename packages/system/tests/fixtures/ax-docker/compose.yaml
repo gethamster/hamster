@@ -1,5 +1,0 @@
-services:
-  web:
-    image: horde-ax-canary:local
-    ports:
-      - "127.0.0.1:18080:8080"
