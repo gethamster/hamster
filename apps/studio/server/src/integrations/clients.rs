@@ -423,6 +423,13 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
+        if matches!(
+            segments,
+            ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
+        ) && signals_telemetry_off()
+        {
+            return Err(signals_telemetry_off_error());
+        }
         if !signals_scope::named(segments) {
             return Err(AppError::Forbidden);
         }
@@ -694,4 +701,19 @@ pub fn organization_execution(org: Uuid) -> AppResult<OrganizationExecution> {
         ));
     }
     Ok(route)
+}
+
+/// Whether this installation runs without Signals telemetry (ClickHouse and ClickStack),
+/// as a new local install does until `system signals on`. Findings still work; traces,
+/// errors and metrics need the telemetry services.
+pub(crate) fn signals_telemetry_off() -> bool {
+    std::env::var("STUDIO_SIGNALS_TELEMETRY").as_deref() == Ok("off")
+}
+
+/// The answer a trace, error or metric read gets while Signals telemetry is off.
+pub(crate) fn signals_telemetry_off_error() -> AppError {
+    AppError::ConflictWithRecovery {
+        message: "Signals telemetry is off on this installation, so there are no traces, errors or metrics to show.".into(),
+        recovery: "On the computer that runs Hamster, run `system signals on` to turn it on.".into(),
+    }
 }
