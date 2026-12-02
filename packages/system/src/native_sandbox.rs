@@ -208,6 +208,30 @@ pub fn docker_socket() -> Result<(PathBuf, PathBuf)> {
     Ok((cli, PathBuf::from(socket)))
 }
 
+/// Whether this gateway runs the Docker driver as a separate program (OpenShell 0.1.11+).
+/// A gateway whose version cannot be read is assumed to, so a missing driver is reported.
+fn separate_driver(gateway: &Path) -> bool {
+    let output = Command::new(gateway)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output();
+    let text = output
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    gateway_version(&text).is_none_or(|version| version >= (0, 1, 11))
+}
+
+/// `openshell-gateway 0.1.6-system.6` -> (0, 1, 6).
+fn gateway_version(text: &str) -> Option<(u64, u64, u64)> {
+    let word = text.split_whitespace().nth(1)?;
+    let mut parts = word
+        .split(['-', '+'])
+        .next()?
+        .split('.')
+        .map(|part| part.parse().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
 fn find_executable(root: &Path, name: &str) -> Result<PathBuf> {
     let mut stack = vec![root.to_owned()];
     while let Some(dir) = stack.pop() {
@@ -381,9 +405,10 @@ fn prepare(options: &Options) -> Result<Value> {
         .as_deref()
         .context("--openshell is required")?;
     let gateway = find_executable(openshell, "openshell-gateway")?;
-    // The gateway starts the Docker compute driver from its own directory.
+    // From OpenShell 0.1.11 the gateway starts the Docker compute driver as a separate
+    // program from its own directory; earlier gateways (the Mac's 0.1.6) run it inside.
     ensure!(
-        gateway.with_file_name("openshell-driver-docker").is_file(),
+        !separate_driver(&gateway) || gateway.with_file_name("openshell-driver-docker").is_file(),
         "openshell-driver-docker must sit beside {}",
         gateway.display()
     );
@@ -574,4 +599,24 @@ fn enroll(options: &Options) -> Result<Value> {
         .open(root.join("enrolled.json"))?;
     file.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod gateway_tests {
+    use super::gateway_version;
+
+    #[test]
+    fn reads_the_gateway_version_that_decides_on_a_separate_driver() {
+        assert_eq!(
+            gateway_version("openshell-gateway 0.1.6-system.6\n"),
+            Some((0, 1, 6))
+        );
+        assert_eq!(
+            gateway_version("openshell-gateway 0.1.11-system.2"),
+            Some((0, 1, 11))
+        );
+        assert!(gateway_version("openshell-gateway 0.1.11-system.2").unwrap() >= (0, 1, 11));
+        assert!(gateway_version("openshell-gateway 0.1.6").unwrap() < (0, 1, 11));
+        assert_eq!(gateway_version("garbage"), None);
+    }
 }
