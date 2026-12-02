@@ -238,13 +238,45 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
     })
 }
 
+/// An OpenShell reference resolves only for the provider revision that issued it, and a
+/// model built from Adam's default resolver holds the reference the agent booted with
+/// (installations whose own provider is not Vertex install no host factory). After a
+/// member reconnects or changes the selected provider, every call on that model fails
+/// with `credential_unavailable` until the sandbox restarts. Each call therefore takes
+/// the selected API provider's current reference ([`attached_model`]). A model the
+/// session did not select, or one this cannot rebuild, is left as it is.
+fn rebind_attached_api_model(inner: SharedModel) -> SharedModel {
+    let Some(family) = inner.provider().split('.').next() else {
+        return inner;
+    };
+    if !matches!(family, "openrouter" | "tuara" | "openai" | "anthropic") {
+        return inner;
+    }
+    let selected = adam::context::load_context().ok().and_then(|context| {
+        adam::context::get_effective_model_selection(&*context.lock())
+            .ok()
+            .flatten()
+            .and_then(|selected| selected.model)
+    });
+    match selected {
+        Some(instance) if same_attached_model(&instance, family, inner.model_id()) => {
+            attached_model(&instance).unwrap_or(inner)
+        }
+        _ => inner,
+    }
+}
+
+fn same_attached_model(instance: &ModelInstance, family: &str, model_id: &str) -> bool {
+    instance.provider == family && instance.model_id == model_id && instance.api_key_env.is_some()
+}
+
 /// Bind a connected Codex descriptor before the existing native budget boundary.
 /// A deployment's unselected ChatGPT model keeps its established credential owner.
 // Preserve the upstream structured ModelError at the provider boundary.
 #[allow(clippy::result_large_err)]
 pub(crate) fn bind_attached_model(inner: SharedModel) -> ModelResult<SharedModel> {
     if inner.provider() != "codex.responses" {
-        return Ok(inner);
+        return Ok(rebind_attached_api_model(inner));
     }
     let context =
         adam::context::load_context().map_err(|error| ModelError::config(error.to_string()))?;

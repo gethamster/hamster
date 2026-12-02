@@ -238,9 +238,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             true,
             "delivery"
         )
-        .await
-        .is_err(),
-        "explicit disconnected choice must not silently fall back"
+        .await?
+        .is_none(),
+        "a disconnected provider never blocks the work: it falls back to the default"
     );
     let cleared = json!({"scope":"personal","role":"delivery","connectionId":null,"modelId":null});
     assert_eq!(
@@ -560,23 +560,25 @@ async fn postgres_chief_on_a_revoked_discovery_connection_uses_the_default_model
     .await
 }
 
-/// When the Default row is unusable too, Chief is refused.
+/// A disconnected provider never blocks Chief: with the Default row unusable too, Chief
+/// runs on the installation default, and a model saved on a new connection applies at once.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_chief_with_discovery_and_default_unusable_is_refused() -> anyhow::Result<()> {
+async fn postgres_chief_with_discovery_and_default_unusable_uses_the_installation_default()
+-> anyhow::Result<()> {
     with_roles("chief_both_unusable", async |roles| {
         let revoked = roles.revoked().await?;
         roles.save_on("system", revoked, "default-model").await?;
         roles
             .save_on("discovery", revoked, "discovery-model")
             .await?;
-        match selection::selected(&roles.state, &roles.chief).await {
-            Err(AppError::Unavailable(message)) => assert_eq!(
-                message,
-                "The selected model provider is unavailable. Update Models in Settings."
-            ),
-            other => panic!("{:?}", other.map(|selection| selection.map(|s| s.model_id))),
-        }
+        assert_eq!(roles.model(&roles.chief).await?, None);
+        sqlx::query("UPDATE provider_model_defaults SET connection_id=$1,model_id='reconnected-model' WHERE role='system'")
+            .bind(roles.connection).execute(&roles.state.pool).await?;
+        assert_eq!(
+            roles.model(&roles.chief).await?.as_deref(),
+            Some("reconnected-model")
+        );
         Ok(())
     })
     .await
