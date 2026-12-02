@@ -67,7 +67,8 @@ export function MediaCard({ card, bare = false }: { card: MediaCardModel; bare?:
       {run.map(tile => (
         <figure key={tile.key} className="m-0 grid min-w-32 gap-1.5 sm:min-w-40">
           <button type="button" className={cn(FRAME, "cursor-zoom-in hover:border-stroke-hover")} aria-label={`Open ${tile.name}`} onClick={() => setOpen(tile)}>
-            <img className="mx-auto block h-20 w-auto max-w-40 object-contain sm:h-28 sm:max-w-64" src={tile.src} alt={tile.name} loading="lazy" />
+            <img className="mx-auto block h-20 w-auto max-w-40 object-contain sm:h-28 sm:max-w-64"
+              width={tile.width} height={tile.height} src={tile.src} alt={tile.name} loading="lazy" />
           </button>
           <figcaption className="w-0 min-w-full truncate text-xs text-secondary-foreground" dir="auto" title={tile.name}>{tile.name}</figcaption>
         </figure>

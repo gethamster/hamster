@@ -8,6 +8,13 @@ const ana = 'u-ana';
 const item = (id, minute, extra = {}) => ({ id, kind: 'image', caption: `Shot ${id}`, source: 'upload', byId: max, by: 'Max', at: at(minute), ...extra });
 const names = ({ card }) => card.rows.map(row => row.map(tile => tile.name));
 
+test('image tiles keep the uploaded proportions when both dimensions are known', () => {
+  const [placed] = mediaCards([], [item('wide', 1, { width: 1440, height: 900 }), item('legacy', 1, { width: 640 })]);
+  const [wide, legacy] = placed.card.rows.flat();
+  assert.deepEqual([wide.width, wide.height], [1440, 900]);
+  assert.deepEqual([legacy.width, legacy.height], [undefined, undefined]);
+});
+
 test('one person\'s uploads within two minutes share a card placed at the newest', () => {
   const messages = [{ at: at(0) }, { at: at(1, 30) }, { at: at(10) }];
   const placed = mediaCards(messages, [item('a', 1), item('b', 2), item('c', 3, { at: at(3, 1) })]);
