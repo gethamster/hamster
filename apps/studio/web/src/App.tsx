@@ -47,6 +47,7 @@ import { navigateReleases, releaseLocation } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
+import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
 import { projectOrganization } from "./project-selection.mjs";
 import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
@@ -101,9 +102,9 @@ function WorkspaceApp() {
   const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(window.location.hash) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
-  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
+  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : isSystemHash(window.location.hash) ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project || new URLSearchParams(window.location.hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project || systemRoute(window.location.hash).project || new URLSearchParams(window.location.hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   // The tab's saved first page is read here, not in an effect: the first render then already knows the
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
@@ -147,6 +148,7 @@ function WorkspaceApp() {
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
   const [selected,setSelected] = useState<string|null>(()=>threadRoute(window.location.hash).thread);
+  const [chiefConversationId,setChiefConversationId] = useState<string|null>(()=>systemRoute(window.location.hash).conversation);
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
@@ -159,7 +161,8 @@ function WorkspaceApp() {
     setProjectId(createdProjectId);
     setCreatedProjectId("");
     setSection("System");
-    window.location.hash = "system";
+    setChiefConversationId(null);
+    window.location.hash = systemHash();
   }, [createdProjectId, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
     releasesRoute(window.location.hash)?.projectId || "");
@@ -205,6 +208,15 @@ function WorkspaceApp() {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
+  useEffect(() => {
+    const select = () => {
+      const route = systemRoute(window.location.hash);
+      if (route.project && route.project !== projectId && availableProjects.some(project => project.id === route.project)) setProjectId(route.project);
+    };
+    select();
+    window.addEventListener("hashchange", select);
+    return () => window.removeEventListener("hashchange", select);
+  }, [availableProjects, projectId, setProjectId]);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(()=>{
     const { thread, doc } = threadRoute(window.location.hash);
     return thread && doc ? { section: "Artifacts", threadId: thread, id: doc, title: "" } : null;
@@ -287,7 +299,7 @@ function WorkspaceApp() {
       if (releases) {
         const targetOrganization = projectOrganization(session.projects, releases.projectId);
         if (targetOrganization) setOrgId(targetOrganization);
-        setSettingsOpen(false); setSection("Releases"); setSelected(null);
+        setSettingsOpen(false); setSection("Releases"); setSelected(null); setChiefConversationId(null);
         return;
       }
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
@@ -301,10 +313,13 @@ function WorkspaceApp() {
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
+      const system = systemRoute(window.location.hash);
+      if(isSystemHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,system.project);if(targetOrganization)setOrgId(targetOrganization);}
       const nextThread = threadRoute(window.location.hash);
       setSelected(nextThread.thread);
       setRecordTarget(nextThread.thread && nextThread.doc ? { section: "Artifacts", threadId: nextThread.thread, id: nextThread.doc, title: "" } : null);
-      setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
+      setChiefConversationId(isSystemHash(window.location.hash) ? system.conversation : null);
+      setSection(isSignalsHash(window.location.hash)?"Signals":isSystemHash(window.location.hash)?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
@@ -366,7 +381,7 @@ function WorkspaceApp() {
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
-  function backToThreads(){setSelected(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
+  function backToThreads(){setSelected(null);setChiefConversationId(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
   const pins:PinTarget[]=items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
@@ -469,12 +484,24 @@ function WorkspaceApp() {
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
   const [searchOpen,setSearchOpen]=useState(false);
-  const [chiefRequest,setChiefRequest]=useState<{id:string;nonce:number}|null>(null);
   useEffect(()=>{
     const onKey=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="k"){event.preventDefault();setSearchOpen(true);}};
     window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
   },[]);
-  function openChief(){window.location.hash="system";setSection("System");setSelected(null);setRecordTarget(null);}
+  function openChief(conversationId: string | null = null) {
+    const nextHash = `#${systemHash({ conversation: conversationId })}`;
+    setSection("System");
+    setSelected(null);
+    setRecordTarget(null);
+    setChiefConversationId(conversationId);
+    if (window.location.hash !== nextHash) window.location.hash = nextHash;
+  }
+  function syncChiefConversation(conversationId: string | null) {
+    setChiefConversationId(conversationId);
+    if (!isSystemHash(window.location.hash)) return;
+    const nextHash = `#${systemHash({ conversation: conversationId })}`;
+    if (window.location.hash !== nextHash) window.location.hash = nextHash;
+  }
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
@@ -483,7 +510,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "System") { setChiefConversationId(null); if (window.location.hash !== `#${systemHash()}`) window.location.hash = systemHash(); } if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -492,6 +519,7 @@ function WorkspaceApp() {
           setNextCursor(null);
           setLoading(true);
           setSelected(null);
+          setChiefConversationId(null);
           setRecordTarget(null);
           uncertain.clear();
           setQuery("");
@@ -519,11 +547,12 @@ function WorkspaceApp() {
             active: section === "Threads" && selected === target.id,
           };
         })}
-        onSystem={openChief}
+        onSystem={() => openChief()}
         onThreads={() => {
           history.replaceState(null, "", window.location.pathname);
           setSection("Threads");
           setSelected(null);
+          setChiefConversationId(null);
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
@@ -536,12 +565,12 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
 
-        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} openRequest={chiefRequest} />}
+        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} routeConversationId={chiefConversationId} onConversationChange={syncChiefConversation} onConversationLoaded={conversation => { if (conversation.orgId && conversation.orgId !== orgId && session.organizations.some(org => org.id === conversation.orgId)) setOrgId(conversation.orgId); if (conversation.projectId && conversation.projectId !== projectId && availableProjects.some(project => project.id === conversation.projectId)) setProjectId(conversation.projectId); }} />}
         {projectId && <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
-          onOpenConversation={id => { openChief(); setChiefRequest({ id, nonce: Date.now() }); }} />}
+          onOpenConversation={id => openChief(id)} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !selected && (
-          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
               {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} nudged={nudged}
                 orgId={orgId} command={id => (action, payload) => dispatch(id, action, payload ?? {})} onClosed={() => setListAttempt(attempt => attempt + 1)}
@@ -557,7 +586,7 @@ function WorkspaceApp() {
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !listFailure && !visible.length && (listItems.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setOwners([]); } }} />
-                : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
+                : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: () => openChief() }} />)}
           </ThreadInbox>
         )}
         <RowActionDialog compose={compose} onClose={()=>setCompose(null)} />

@@ -33,10 +33,12 @@ import { PRODUCT_NAME } from "./product-name.mjs";
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
-export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,openRequest}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;openRequest?:{id:string;nonce:number}|null}) {
+export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
-  // Chief opens as a new, empty chat; a link or search opens a given conversation (openRequest).
-  const [conversationId,setConversationId]=useState<string|null>(null);
+  // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
+  const [conversationId,setConversationId]=useState<string|null>(()=>routeConversationId??null);
+  const conversationIdRef=useRef<string|null>(conversationId);
+  conversationIdRef.current=conversationId;
   // History's empty state describes a list that loaded; a failed load shows its error instead.
   // Stored titles and what waits for the member, from the same list MCP's `read discovery` returns.
   const [catalogRevision,setCatalogRevision]=useState(0);
@@ -150,8 +152,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   async function readSnapshot(id:string,signal:AbortSignal){
     const current=generation.current;
-    const conversation=await request<Conversation>(`/api/v1/conversations/${id}`,{signal});
+    const conversation=await request<Conversation>(`/api/v1/conversations/${encodeURIComponent(id)}`,{signal});
     if(signal.aborted||generation.current!==current)return;
+    onConversationLoaded?.(conversation);
     const merged=mergeAgentHistory(events.current,conversation.events||[]);
     ownResponse.current=observeChiefResponse(merged,ownResponse.current,conversation.agentSessionId??null);
     updateOwnContact({receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
@@ -177,7 +180,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         }
         let status:{state:string;deliveryId?:string;result?:Admission["result"]};
         try{
-          status=await request(`/api/v1/conversations/${targetId}/messages/${encodeURIComponent(operationId)}?wait=true`,{signal:controller.signal});
+          status=await request(`/api/v1/conversations/${encodeURIComponent(targetId)}/messages/${encodeURIComponent(operationId)}?wait=true`,{signal:controller.signal});
           failures=0;
         }catch(cause){
           if(!isCurrent())return;
@@ -229,7 +232,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         const query=new URLSearchParams({startIndex:String(nextIndex)});
         if(sessionId)query.set("sessionId",sessionId);
         try{
-          await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
+          await consumeNdjson(`/api/v1/conversations/${encodeURIComponent(targetId)}/stream?${query}`,event=>{
             if(!isCurrent())return;
             if(event.$eve){
               leaseEnded=event.$eve==="stream.lease-ended";
@@ -302,19 +305,25 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);setConversationId(id);setCatalogRevision(value=>value+1);}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
     select(null);
+    onConversationChange?.(null);
   }
   function remember(conversation:Conversation){
+    conversationIdRef.current=conversation.id;
     setConversationId(conversation.id);
     setCatalogRevision(value=>value+1);
+    if(viewingConversation.current)onConversationChange?.(conversation.id);
   }
-  useEffect(()=>{if(openRequest&&active)select(openRequest.id);},[openRequest?.nonce]);
   useEffect(()=>{
-    if(!active||!conversationId)return;const abort=new AbortController();
+    if(!active||routeConversationId===undefined)return;
+    if(routeConversationId!==conversationIdRef.current)select(routeConversationId);
+  },[active,routeConversationId]);
+  useEffect(()=>{
+    if(!active||!conversationId||(routeConversationId!==undefined&&conversationId!==routeConversationId))return;const abort=new AbortController();
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
     const load=singleFlight(async()=>{
       if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
@@ -349,7 +358,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       window.removeEventListener("focus",resume);
       window.removeEventListener("online",resume);
     };
-  },[active,conversationId]);
+  },[active,conversationId,routeConversationId]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
     const stick=()=>{if(followLatest.current)el.scrollTop=el.scrollHeight;};
@@ -374,10 +383,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         if(!isCurrent())return;
         created=conversation;targetId=conversation.id;
       }
-      const receipt=await durableAction(`chief-message:${targetId}`,{text:draft},operation=>{
+      const activeId=targetId;
+      const receipt=await durableAction(`chief-message:${activeId}`,{text:draft},operation=>{
         const waiting={...pendingMessage(events.current,operation.value.text),deliveryId:`${apiSession()?.user.id}:${operation.operationId}`};
         awaitingDelivery.current=waiting;setOutbox(waiting);
-        return request(`/api/v1/conversations/${targetId}/messages`,{method:"POST",headers:{Prefer:"respond-async"},body:JSON.stringify({...operation.value,operationId:operation.operationId})});
+        return request(`/api/v1/conversations/${encodeURIComponent(activeId)}/messages`,{method:"POST",headers:{Prefer:"respond-async"},body:JSON.stringify({...operation.value,operationId:operation.operationId})});
       });
       if(!ownsDelivery())return;
       if(!receipt.state&&awaitingDelivery.current){const legacy={...awaitingDelivery.current,deliveryId:undefined};awaitingDelivery.current=legacy;setOutbox(legacy);}
