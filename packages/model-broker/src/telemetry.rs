@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(crate) struct Telemetry(Option<mpsc::Sender<Value>>);
+pub(crate) struct Telemetry(Option<system_otlp_export::Exporter>);
 impl Telemetry {
     pub fn from_env() -> Self {
         let setup = || -> anyhow::Result<Self> {
@@ -284,7 +284,8 @@ mod tests {
     #[tokio::test]
     async fn publishes_distinct_first_byte_and_content_timings_without_payloads() {
         let (send, mut receive) = mpsc::channel(1);
-        let mut timing = Telemetry(Some(send)).request();
+        let mut timing =
+            Telemetry(Some(system_otlp_export::Exporter::from_channel(send))).request();
         timing.chunk(false);
         timing.chunk(true);
         timing.finish("completed", 12, Some((10, 2)));

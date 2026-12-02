@@ -12,7 +12,15 @@
 //! flight, so its throughput grows with the backlog instead of being capped by latency. The
 //! queue stays bounded at [`QUEUE`]: a caller's `try_send` still drops rather than waits.
 use serde_json::{Map, Value};
-use std::{fmt, path::Path, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::{Semaphore, mpsc};
 
 /// Requests a sender can queue before `try_send` refuses.
@@ -97,18 +105,73 @@ pub fn merge(requests: Vec<Value>) -> Value {
     Value::Object(merged)
 }
 
+/// Requests an exporter has handled since it started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// Delivered: the receiver answered with success.
+    pub exported: u64,
+    /// Sent but refused, unanswered within the timeout, or unreachable.
+    pub failed: u64,
+    /// Refused by a full queue before they were sent.
+    pub dropped: u64,
+}
+
+#[derive(Default)]
+struct Counts {
+    exported: AtomicU64,
+    failed: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl Counts {
+    fn totals(&self) -> Totals {
+        Totals {
+            exported: self.exported.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// A started exporter. Cloning shares it.
+#[derive(Clone)]
+pub struct Exporter {
+    sender: mpsc::Sender<Value>,
+    counts: Arc<Counts>,
+}
+
+impl Exporter {
+    /// Queues one OTLP request without waiting. A full queue refuses it, and counts it dropped.
+    pub fn try_send(&self, request: Value) -> Result<(), mpsc::error::TrySendError<Value>> {
+        self.sender.try_send(request).inspect_err(|_| {
+            self.counts.dropped.fetch_add(1, Ordering::Relaxed);
+        })
+    }
+
+    /// An exporter whose requests go to `sender`, such as a test's own channel; nothing is
+    /// posted, and only drops are counted.
+    pub fn from_channel(sender: mpsc::Sender<Value>) -> Self {
+        Self {
+            sender,
+            counts: Arc::default(),
+        }
+    }
+
+    /// What the exporter has handled so far.
+    pub fn totals(&self) -> Totals {
+        self.counts.totals()
+    }
+}
+
 /// Starts an exporter that posts queued OTLP/HTTP JSON requests to `url` with `token`, batched
-/// and with bounded concurrency. `name` labels its warnings. Must be called inside a Tokio
-/// runtime.
-pub fn spawn(
-    client: reqwest::Client,
-    url: String,
-    token: String,
-    name: &'static str,
-) -> mpsc::Sender<Value> {
+/// and with bounded concurrency. It logs one summary per [`SUMMARY`] in which a request failed
+/// or was dropped, with the counts, labelled `name`. Must be called inside a Tokio runtime.
+pub fn spawn(client: reqwest::Client, url: String, token: String, name: &'static str) -> Exporter {
     let (send, mut receive) = mpsc::channel::<Value>(QUEUE);
+    let counts = Arc::new(Counts::default());
     let target = Arc::new((client, url, token));
     let permits = Arc::new(Semaphore::new(PARALLEL));
+    let dispatch_counts = counts.clone();
     tokio::spawn(async move {
         while let Some(first) = receive.recv().await {
             let Ok(permit) = permits.clone().acquire_owned().await else {
@@ -121,9 +184,9 @@ pub fn spawn(
                     Err(_) => break,
                 }
             }
-            let target = target.clone();
+            let (target, counts) = (target.clone(), dispatch_counts.clone());
             tokio::spawn(async move {
-                let requests = batch.len();
+                let requests = batch.len() as u64;
                 let (client, url, token) = &*target;
                 let sent = client
                     .post(url)
@@ -131,31 +194,47 @@ pub fn spawn(
                     .json(&merge(batch))
                     .send()
                     .await;
-                match sent {
-                    Ok(response) if !response.status().is_success() => {
-                        tracing::warn!(
-                            exporter = name,
-                            requests,
-                            status = response.status().as_u16(),
-                            "telemetry export failed"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            exporter = name,
-                            requests,
-                            timeout = error.is_timeout(),
-                            connect = error.is_connect(),
-                            "telemetry export failed"
-                        );
-                    }
-                    Ok(_) => {}
-                }
+                let outcome = match sent {
+                    Ok(response) if response.status().is_success() => &counts.exported,
+                    _ => &counts.failed,
+                };
+                outcome.fetch_add(requests, Ordering::Relaxed);
                 drop(permit);
             });
         }
     });
-    send
+    tokio::spawn(summarize(Arc::downgrade(&counts), name));
+    Exporter {
+        sender: send,
+        counts,
+    }
+}
+
+/// How often an exporter that failed or dropped requests says so.
+pub const SUMMARY: Duration = Duration::from_secs(10);
+
+async fn summarize(counts: std::sync::Weak<Counts>, name: &'static str) {
+    let mut last = Totals::default();
+    let mut tick = tokio::time::interval(SUMMARY);
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        let Some(counts) = counts.upgrade() else {
+            return;
+        };
+        let now = counts.totals();
+        let (failed, dropped) = (now.failed - last.failed, now.dropped - last.dropped);
+        if failed > 0 || dropped > 0 {
+            tracing::warn!(
+                exporter = name,
+                exported = now.exported - last.exported,
+                failed,
+                dropped,
+                "telemetry requests failed or were dropped"
+            );
+        }
+        last = now;
+    }
 }
 
 #[cfg(test)]

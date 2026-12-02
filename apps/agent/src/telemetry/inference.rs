@@ -6,13 +6,12 @@ use std::{
     sync::OnceLock,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
 
-static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
-fn exporter() -> Option<&'static mpsc::Sender<Value>> {
+static EXPORT: OnceLock<Option<system_otlp_export::Exporter>> = OnceLock::new();
+fn exporter() -> Option<&'static system_otlp_export::Exporter> {
     EXPORT
         .get_or_init(|| {
-            let setup = || -> anyhow::Result<mpsc::Sender<Value>> {
+            let setup = || -> anyhow::Result<system_otlp_export::Exporter> {
                 let origin = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")?;
                 let url = url::Url::parse(&origin)?;
                 anyhow::ensure!(

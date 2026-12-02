@@ -21,6 +21,8 @@ struct Receiver {
     ca: PathBuf,
     spans: Arc<AtomicUsize>,
     requests: Arc<AtomicUsize>,
+    /// While set, the receiver accepts connections but reads no request: a hung Signals.
+    held: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// An HTTPS/1.1 receiver whose certificate a private CA issued; it answers every request
@@ -56,20 +58,28 @@ async fn receiver(name: &str) -> Receiver {
     let port = listener.local_addr().unwrap().port();
     let spans = Arc::new(AtomicUsize::new(0));
     let requests = Arc::new(AtomicUsize::new(0));
-    let (counted_spans, counted_requests) = (spans.clone(), requests.clone());
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (counted_spans, counted_requests, hold) = (spans.clone(), requests.clone(), held.clone());
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
             let acceptor = acceptor.clone();
-            let (spans, requests) = (counted_spans.clone(), counted_requests.clone());
+            let (spans, requests, hold) = (
+                counted_spans.clone(),
+                counted_requests.clone(),
+                hold.clone(),
+            );
             tokio::spawn(async move {
                 let Ok(stream) = acceptor.accept(stream).await else {
                     return;
                 };
                 let mut stream = BufReader::new(stream);
                 loop {
+                    while hold.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     let mut length = 0usize;
                     let mut line = String::new();
                     loop {
@@ -112,6 +122,7 @@ async fn receiver(name: &str) -> Receiver {
         ca: ca_path,
         spans,
         requests,
+        held,
     }
 }
 
@@ -176,4 +187,56 @@ async fn without_the_private_ca_nothing_is_delivered() {
     send.try_send(span(0)).unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert_eq!(receiver.spans.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hung_receiver_loses_no_request_without_counting_it() {
+    let receiver = receiver("hung").await;
+    let client = system_otlp_export::client(Some(&receiver.ca)).unwrap();
+    let exporter = system_otlp_export::spawn(client, receiver.url.clone(), "t".repeat(43), "test");
+    receiver.held.store(true, Ordering::SeqCst);
+    // A burst past the queue while Signals hangs, then 20 a second through the timeouts.
+    let mut sent = 0;
+    for index in 0..3000 {
+        let _ = exporter.try_send(span(index));
+        sent += 1;
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    for index in 3000..3140 {
+        tick.tick().await;
+        let _ = exporter.try_send(span(index));
+        sent += 1;
+    }
+    receiver.held.store(false, Ordering::SeqCst);
+    for index in 3140..3240 {
+        tick.tick().await;
+        let _ = exporter.try_send(span(index));
+        sent += 1;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let totals = exporter.totals();
+        if totals.exported + totals.failed + totals.dropped == sent
+            || tokio::time::Instant::now() > deadline
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let totals = exporter.totals();
+    assert_eq!(
+        totals.exported + totals.failed + totals.dropped,
+        sent,
+        "{totals:?}"
+    );
+    assert!(totals.dropped > 0 && totals.failed > 0, "{totals:?}");
+    // A request that timed out may still reach a receiver that wakes up later; none is lost
+    // without being counted.
+    let received = receiver.spans.load(Ordering::SeqCst) as u64;
+    assert!(
+        received >= totals.exported && received <= totals.exported + totals.failed,
+        "{received} {totals:?}"
+    );
+    // Once Signals answers again, new requests are delivered.
+    assert!(totals.exported >= 100, "{totals:?}");
 }

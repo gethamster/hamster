@@ -8,17 +8,17 @@ use std::{
     sync::OnceLock,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::mpsc;
+use system_otlp_export::Exporter;
 use uuid::Uuid;
 mod agent;
 #[cfg(test)]
 mod scope_tests;
 pub(crate) use agent::native_agent;
 
-static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
-static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
+static EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
+static INFERENCE_EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 
-fn exporter() -> Option<&'static mpsc::Sender<Value>> {
+fn exporter() -> Option<&'static Exporter> {
     EXPORT
         .get_or_init(|| {
             let path = std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE")?;
@@ -27,7 +27,7 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
         .as_ref()
 }
 
-fn inference_exporter() -> Option<&'static mpsc::Sender<Value>> {
+fn inference_exporter() -> Option<&'static Exporter> {
     INFERENCE_EXPORT
         .get_or_init(|| {
             let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")?;
@@ -48,7 +48,7 @@ pub(crate) fn export_inference(body: Value) -> bool {
     inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
 }
 
-fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
+fn start_exporter(path: OsString) -> anyhow::Result<Exporter> {
     let origin = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")?;
     let url = url::Url::parse(&origin)?;
     anyhow::ensure!(
@@ -120,9 +120,8 @@ pub async fn observe(request: Request, next: Next) -> Response {
     }
     if let Some(exporter) = exporter {
         let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":span,"parentSpanId":parent.unwrap_or_default(),"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
-        if exporter.try_send(body).is_err() {
-            tracing::warn!("Studio telemetry queue full; sample dropped");
-        }
+        // A full queue drops the sample; the exporter counts and reports drops.
+        let _ = exporter.try_send(body);
     }
     response
 }
@@ -147,9 +146,8 @@ fn record_inference(
         .map(|(key, value)| json!({"key":key,"value":{"stringValue":value}}))
         .collect::<Vec<_>>();
     let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":name,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.max(start).to_string(),"attributes":attributes,"status":{"code":if failed{2}else{1}}}]}]}]});
-    if exporter.try_send(body).is_err() {
-        tracing::warn!("Studio telemetry queue full; sample dropped");
-    }
+    // A full queue drops the sample; the exporter counts and reports drops.
+    let _ = exporter.try_send(body);
 }
 pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
     use sqlx::Row;
