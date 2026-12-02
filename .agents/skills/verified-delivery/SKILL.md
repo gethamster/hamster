@@ -43,6 +43,7 @@ workflow. Do not push branches or tags to GitHub, open GitHub pull requests, or
 synchronize GitHub mirrors unless the user explicitly requests that GitHub action.
 An `origin` pointing at GitHub is not the delivery destination. Mirror lag does not
 make a Foundry push incomplete or authorize a second push.
+Without Foundry access, follow CONTRIBUTING.md.
 
 1. **Find the concrete problem.** Read enough source and evidence to understand
    the reported failure or requested behavior. Use an existing reproduction when
