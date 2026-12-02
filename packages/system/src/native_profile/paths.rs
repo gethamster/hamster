@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -45,7 +45,11 @@ pub(crate) fn under(root: &Path, value: &str) -> Result<PathBuf> {
 }
 pub(crate) fn private_directory(path: &Path) -> Result<()> {
     no_symlinks(path)?;
-    fs::create_dir_all(path)?;
+    // Explicit modes for every folder created here, so the umask never leaves one group-writable.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }

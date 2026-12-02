@@ -163,3 +163,72 @@ fn installer_process_never_substitutes_for_selected_service_helper() -> Result<(
     );
     Ok(())
 }
+
+static UMASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn with_umask<T>(mask: libc::mode_t, run: impl FnOnce() -> T) -> T {
+    let _guard = UMASK.lock().unwrap_or_else(|error| error.into_inner());
+    // SAFETY: umask only swaps this process's creation mask and has no preconditions.
+    let previous = unsafe { libc::umask(mask) };
+    let result = run();
+    // SAFETY: as above; this restores the mask saved before the run.
+    unsafe { libc::umask(previous) };
+    result
+}
+
+fn directory_modes(state: &Path) -> Result<Vec<u32>> {
+    let sha = "updates/launchers";
+    let mut modes = Vec::new();
+    for path in [state.join("updates"), state.join(sha)] {
+        modes.push(fs::metadata(path)?.permissions().mode() & 0o777);
+    }
+    Ok(modes)
+}
+
+#[test]
+fn staging_under_a_group_writable_umask_matches_a_private_umask() -> Result<()> {
+    let open = Fixture::new()?;
+    let closed = Fixture::new()?;
+    with_umask(0o002, || stage_selected(&open.state, &open.catalog))?;
+    with_umask(0o022, || stage_selected(&closed.state, &closed.catalog))?;
+    assert_eq!(
+        directory_modes(&open.state)?,
+        directory_modes(&closed.state)?
+    );
+    for mode in directory_modes(&open.state)? {
+        assert_eq!(mode & 0o022, 0);
+    }
+    // The recovery checks accept what staging created.
+    with_umask(0o002, || {
+        stage_selected(&open.state, &open.catalog)?;
+        cleanup(&open.state, &BTreeSet::new())
+    })
+}
+
+#[test]
+fn group_writable_update_folders_from_an_interrupted_run_are_repaired() -> Result<()> {
+    let f = Fixture::new()?;
+    let sha = f.catalog["profile"]["artifacts"]["system-helper"]["sha256"]
+        .as_str()
+        .context("sha")?;
+    let launchers = f.state.join("updates/launchers");
+    fs::create_dir_all(launchers.join(sha))?;
+    for path in [
+        f.state.join("updates"),
+        launchers.clone(),
+        launchers.join(sha),
+    ] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o775))?;
+    }
+    let path = stage_selected(&f.state, &f.catalog)?.context("managed helper")?;
+    assert_eq!(fs::read(&path)?, f.bytes);
+    for mode in directory_modes(&f.state)? {
+        assert_eq!(mode & 0o022, 0);
+    }
+    fs::set_permissions(&launchers, fs::Permissions::from_mode(0o775))?;
+    cleanup(&f.state, &BTreeSet::new())?;
+    // The state directory itself is never repaired: group write there stays refused.
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o775))?;
+    assert!(stage_selected(&f.state, &f.catalog).is_err());
+    Ok(())
+}
