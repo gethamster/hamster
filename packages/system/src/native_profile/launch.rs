@@ -73,9 +73,12 @@ fn command_checked(
     for (key, value) in crate::telemetry::environment(state, name)? {
         environment.insert(key, value.into());
     }
-    let settings_enabled = cfg!(target_os = "macos")
-        || std::fs::read(state.join("host-service.json"))
-            .ok()
+    // A managed Linux host has a host service record and its own systemd update
+    // timer. Every other installation is user-owned: Studio polls through the CLI.
+    let managed = std::fs::read(state.join("host-service.json")).ok();
+    let user_owned = cfg!(target_os = "macos") || managed.is_none();
+    let settings_enabled = user_owned
+        || managed
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|config| config["settings_updates_enabled"] == true);
     if name == "studio" && settings_enabled {
@@ -83,7 +86,7 @@ fn command_checked(
             "STUDIO_SYSTEM_UPDATE_STATE".to_owned(),
             state.as_os_str().to_owned(),
         );
-        if cfg!(target_os = "macos") {
+        if user_owned {
             environment.insert(
                 "STUDIO_SYSTEM_UPDATE_CLI".to_owned(),
                 std::env::current_exe()?.into_os_string(),

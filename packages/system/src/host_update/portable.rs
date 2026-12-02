@@ -200,6 +200,11 @@ pub(super) fn platform() -> &'static str {
     }
 }
 
+/// User-owned installations on every published platform take signed updates.
+pub(super) fn supported() -> bool {
+    platform() != "unsupported"
+}
+
 fn private_read(path: &Path) -> Result<Vec<u8>> {
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::symlink_metadata(path)?;
@@ -412,7 +417,7 @@ pub(crate) fn register_install(
     input: &crate::install::InstallOptions,
     state: &Path,
 ) -> Result<Option<Value>> {
-    if platform() != "darwin-arm64" {
+    if !supported() {
         return Ok(None);
     }
     if paths::under(state, CONFIG_FILE)?.exists() {
@@ -453,6 +458,42 @@ pub(crate) fn register_install(
     Ok(Some(result))
 }
 
+/// Move a reinstalled installation to its selected track's current signed release.
+/// A reinstall keeps the installed catalog, so without this it stays on the release
+/// it first installed until the next scheduled update.
+pub(crate) fn refresh_install(
+    input: &crate::install::InstallOptions,
+    state: &Path,
+) -> Result<Option<Value>> {
+    if !supported() || !paths::under(state, CONFIG_FILE)?.exists() {
+        return Ok(None);
+    }
+    let config: Configuration =
+        serde_json::from_slice(&private_read(&paths::under(state, CONFIG_FILE)?)?)?;
+    ensure!(
+        config.scope == input.scope,
+        "native update scope differs from the installed scope"
+    );
+    let engine_config = engine_config(state, &config)?;
+    ensure!(
+        private_read(&engine_config.trusted_public_key)? == PUBLIC_KEY.as_bytes(),
+        "native update trust anchor differs from this System release"
+    );
+    let private_config = input
+        .config
+        .as_ref()
+        .map(fs::canonicalize)
+        .transpose()?
+        .or(config.private_config);
+    let source = GithubStorage::public(&input.scope)?;
+    let host = PortableHost {
+        state,
+        scope: &input.scope,
+        private_config: private_config.as_deref(),
+    };
+    Engine::new(engine_config, &source, &host)?.maybe_apply_track()
+}
+
 fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Result<()> {
     let config: Configuration =
         serde_json::from_slice(&private_read(&paths::under(state, CONFIG_FILE)?)?)?;
@@ -483,7 +524,7 @@ fn selected_command(launcher: &Path, args: &[String]) -> std::process::Command {
 
 /// Forward installation commands to the signature-verified selected CLI.
 pub(crate) fn dispatch(args: &[String]) -> Result<()> {
-    if platform() != "darwin-arm64" {
+    if !supported() {
         return Ok(());
     }
     let Some(action) = args.first().map(String::as_str) else {
@@ -616,8 +657,8 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
 
 fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     ensure!(
-        platform() == "darwin-arm64",
-        "portable signed updates currently require Apple Silicon macOS"
+        supported(),
+        "signed updates require Apple Silicon macOS, or Linux on x86_64 or arm64"
     );
     ensure!(
         unsafe { libc::geteuid() } != 0,

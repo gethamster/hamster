@@ -147,12 +147,10 @@ async fn submit(
     Ok(Json(json!({"requestId":id})))
 }
 
-/// Mac installations poll through their installation-owned CLI; Linux retains its systemd timer.
+/// User-owned installations poll through their installation-owned CLI, which the launcher
+/// names. A managed Linux host names none: its systemd timer polls instead.
 /// A detached child continues an update when the Studio process itself restarts.
 pub fn start_poller() -> Option<tokio::task::JoinHandle<()>> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
     let cli = std::env::var_os("STUDIO_SYSTEM_UPDATE_CLI")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())?;
