@@ -579,7 +579,9 @@ async fn push(
             ],
         ),
     )
-    .await?;
+    .await;
+    export_cache::finish_use(cache).await;
+    let pushed = pushed?;
     if pushed.code == 0 {
         Ok(())
     } else {
