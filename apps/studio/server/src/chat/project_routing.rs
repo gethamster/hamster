@@ -54,6 +54,8 @@ const READ_GUESS_MARGIN: f64 = 0.05;
 const FLAT_DM_WINDOW_MINUTES: i32 = 10;
 /// Maximum number of recent flat DM turns included in Jev context.
 const FLAT_DM_MAX_TURNS: i64 = 2;
+/// How long a pending project clarification stays live (minutes).
+const CLARIFICATION_TTL_MINUTES: i32 = 15;
 /// Maximum length of a project description snippet sent to Jev.
 const DESCRIPTION_MAX_CHARS: usize = 240;
 /// Maximum length of a recent DM turn snippet sent to Jev.
@@ -117,6 +119,7 @@ pub(crate) enum RouteOutcome {
     /// silently creating work in the wrong project.
     Clarify {
         options: Vec<String>,
+        candidate_ids: Vec<Uuid>,
         reply: String,
     },
     /// The channel is mapped to 1+ projects, none of which the speaker can read.
@@ -440,7 +443,9 @@ fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
                         .filter(|s| s.is_empty() || !s.starts_with(char::is_alphanumeric))
                         .unwrap_or(after);
                     if after_project.is_empty()
-                        || after_project.starts_with([',', ':', ';', '-', '\n'])
+                        || after_project.starts_with([',', ':', ';', '\n'])
+                        || after_project.starts_with("- ")
+                        || after_project.starts_with("— ")
                         || after_project.starts_with(" —")
                         || after_project.starts_with(" -")
                     {
@@ -581,12 +586,10 @@ pub(crate) fn fallback_project(
 /// Formats the 1-line Slack clarification when a write/create ask is ambiguous or tied.
 pub(crate) fn clarification_text(names: &[String]) -> String {
     match names {
-        [] => "Which project should this go in? Reply with `in <project>, <your ask>`.".into(),
-        [only] => format!(
-            "Which project should this go in: **{only}**? Reply with `in {only}, <your ask>`."
-        ),
+        [] => "Which project should this go in? Reply with the project name.".into(),
+        [only] => format!("Which project should this go in: **{only}**? Reply with the project name."),
         [first, second] => format!(
-            "Which project should this go in: **{first}** or **{second}**? Reply with `in <project>, <your ask>`."
+            "Which project should this go in: **{first}** or **{second}**? Reply with the project name."
         ),
         many => {
             let (last, head) = many.split_last().expect("non-empty slice");
@@ -596,10 +599,203 @@ pub(crate) fn clarification_text(names: &[String]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "Which project should this go in: {joined}, or **{last}**? Reply with `in <project>, <your ask>`."
+                "Which project should this go in: {joined}, or **{last}**? Reply with the project name."
             )
         }
     }
+}
+
+/// A persisted pending project clarification awaiting the speaker's project choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingClarification {
+    pub conversation_id: String,
+    pub thread_id: String,
+    pub external_user_id: String,
+    pub original_text: String,
+    pub candidate_project_ids: Vec<Uuid>,
+}
+
+/// Saves or refreshes a short-lived pending clarification for `(install_id, conversation_id, thread_id)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn save_clarification(
+    pool: &PgPool,
+    install_id: Uuid,
+    conversation_id: &str,
+    thread_id: &str,
+    external_user_id: &str,
+    original_text: &str,
+    candidate_project_ids: &[Uuid],
+) -> AppResult<()> {
+    let text = truncate_chars(original_text.trim(), 8000);
+    sqlx::query(
+        "INSERT INTO chat_project_clarifications(install_id,conversation_id,thread_id,external_user_id,original_text,candidate_project_ids,expires_at) \
+         VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(mins=>$7)) \
+         ON CONFLICT (install_id,conversation_id,thread_id) DO UPDATE SET \
+           external_user_id=excluded.external_user_id, \
+           original_text=excluded.original_text, \
+           candidate_project_ids=excluded.candidate_project_ids, \
+           expires_at=excluded.expires_at, \
+           created_at=now()",
+    )
+    .bind(install_id)
+    .bind(conversation_id)
+    .bind(thread_id)
+    .bind(external_user_id)
+    .bind(&text)
+    .bind(candidate_project_ids)
+    .bind(CLARIFICATION_TTL_MINUTES)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Looks up an unexpired pending clarification belonging to `external_user_id`.
+/// For channel threads and threaded DMs (`!flat_dm`), matches exact `(conversation_id, thread_id)`.
+/// For flat top-level DMs (`flat_dm`), matches the speaker's most recent unexpired clarification
+/// in that DM conversation.
+pub(crate) async fn find_pending_clarification(
+    pool: &PgPool,
+    install_id: Uuid,
+    conversation_id: &str,
+    thread_id: &str,
+    external_user_id: &str,
+    flat_dm: bool,
+) -> AppResult<Option<PendingClarification>> {
+    let row = if flat_dm {
+        sqlx::query(
+            "SELECT conversation_id, thread_id, external_user_id, original_text, candidate_project_ids \
+             FROM chat_project_clarifications \
+             WHERE install_id=$1 AND conversation_id=$2 AND external_user_id=$3 AND expires_at>now() \
+             ORDER BY created_at DESC \
+             LIMIT 1",
+        )
+        .bind(install_id)
+        .bind(conversation_id)
+        .bind(external_user_id)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT conversation_id, thread_id, external_user_id, original_text, candidate_project_ids \
+             FROM chat_project_clarifications \
+             WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND external_user_id=$4 AND expires_at>now()",
+        )
+        .bind(install_id)
+        .bind(conversation_id)
+        .bind(thread_id)
+        .bind(external_user_id)
+        .fetch_optional(pool)
+        .await?
+    };
+    Ok(row.map(|r| PendingClarification {
+        conversation_id: r.get("conversation_id"),
+        thread_id: r.get("thread_id"),
+        external_user_id: r.get("external_user_id"),
+        original_text: r.get("original_text"),
+        candidate_project_ids: r.get("candidate_project_ids"),
+    }))
+}
+
+/// Removes a consumed or superseded pending clarification.
+pub(crate) async fn clear_clarification(
+    pool: &PgPool,
+    install_id: Uuid,
+    conversation_id: &str,
+    thread_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM chat_project_clarifications WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3",
+    )
+    .bind(install_id)
+    .bind(conversation_id)
+    .bind(thread_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Deletes expired pending clarifications (called from `worker::prune_rows`).
+pub(crate) async fn prune_clarifications(pool: &PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_project_clarifications WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Matches a user's reply to a pending clarification against ONLY `candidates` (which must
+/// already be filtered to projects the speaker can read).
+///
+/// Returns `Some((candidate_idx, None))` when the reply only names a project (`"System"`,
+/// `"in Platform"`, `"the System project."`), signaling that the saved `original_text` should run.
+/// Returns `Some((candidate_idx, Some(updated_text)))` when the reply gives an explicit directive
+/// with updated ask text (`"in System, open a thread for deploys"`).
+pub(crate) fn match_clarification_reply(
+    reply_text: &str,
+    candidates: &[ProjectCandidate],
+) -> Option<(usize, Option<String>)> {
+    let trimmed = reply_text.trim();
+    if trimmed.is_empty() || candidates.is_empty() {
+        return None;
+    }
+    let normalized = trimmed
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ':' | ' '))
+        .to_lowercase();
+
+    // 1. Bare project name or short prepositional answer -> resume saved original_text.
+    let mut bare_match: Option<(usize, usize)> = None;
+    let mut bare_tied = false;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let mut names = vec![candidate.name.trim().to_lowercase()];
+        let slug = candidate.slug.trim().to_lowercase();
+        if !slug.is_empty() && slug != names[0] {
+            names.push(slug);
+        }
+        let mut matched_len: Option<usize> = None;
+        for name in names {
+            if name.len() < 2 {
+                continue;
+            }
+            let exact_forms = [
+                name.clone(),
+                format!("in {name}"),
+                format!("for {name}"),
+                format!("under {name}"),
+                format!("project {name}"),
+                format!("the {name} project"),
+                format!("in project {name}"),
+                format!("in the {name} project"),
+                format!("for project {name}"),
+                format!("for the {name} project"),
+            ];
+            if exact_forms.iter().any(|form| normalized == *form) {
+                matched_len = Some(matched_len.map_or(name.len(), |prev| prev.max(name.len())));
+            }
+        }
+        if let Some(len) = matched_len {
+            match bare_match {
+                None => {
+                    bare_match = Some((idx, len));
+                    bare_tied = false;
+                }
+                Some((_, prev_len)) if len > prev_len => {
+                    bare_match = Some((idx, len));
+                    bare_tied = false;
+                }
+                Some((_, prev_len)) if len == prev_len => {
+                    bare_tied = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !bare_tied
+        && let Some((idx, _)) = bare_match
+    {
+        return Some((idx, None));
+    }
+
+    // 2. Explicit directive with updated ask text (e.g. "in System, open a thread for deploys").
+    explicit_project_override(trimmed, candidates).map(|idx| (idx, Some(trimmed.to_owned())))
 }
 
 /// Pure decision combiner for Jev's project routing answers.
@@ -664,8 +860,13 @@ pub(crate) fn decide_from_answers(
             candidates[top_idx].name.clone(),
             candidates[second_idx].name.clone(),
         ];
+        let candidate_ids: Vec<Uuid> = candidates.iter().map(|c| c.id).collect();
         let reply = clarification_text(&options);
-        return RouteOutcome::Clarify { options, reply };
+        return RouteOutcome::Clarify {
+            options,
+            candidate_ids,
+            reply,
+        };
     }
 
     if p1 >= READ_GUESS_MIN && margin >= READ_GUESS_MARGIN {
@@ -1061,6 +1262,39 @@ mod tests {
             explicit_project_override("what is the latest release status?", &candidates),
             None
         );
+        // Hyphenated English words must NOT falsely trigger explicit override.
+        assert_eq!(
+            explicit_project_override(
+                "for platform-specific billing rules, why did the invoice fail?",
+                &candidates
+            ),
+            None
+        );
+        assert_eq!(
+            explicit_project_override("in system-wide billing settings, update tax", &candidates),
+            None
+        );
+        // Spaced dash separator still works.
+        assert_eq!(
+            explicit_project_override("in Platform - check staging deploys", &candidates),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn match_clarification_reply_handles_bare_names_and_updated_asks() {
+        let candidates = vec![
+            candidate("System", "system", None, &[]),
+            candidate("Platform", "platform", None, &[]),
+        ];
+        assert_eq!(match_clarification_reply("System", &candidates), Some((0, None)));
+        assert_eq!(match_clarification_reply("platform.", &candidates), Some((1, None)));
+        assert_eq!(match_clarification_reply("in Platform!", &candidates), Some((1, None)));
+        assert_eq!(
+            match_clarification_reply("in System, open a thread for deploys", &candidates),
+            Some((0, Some("in System, open a thread for deploys".into())))
+        );
+        assert_eq!(match_clarification_reply("never mind, check billing", &candidates), None);
     }
 
     #[test]
@@ -1085,7 +1319,8 @@ mod tests {
             decide_from_answers(&tied_write, &candidates, Some(c0.id)),
             RouteOutcome::Clarify {
                 options: vec!["System".into(), "Platform".into()],
-                reply: "Which project should this go in: **System** or **Platform**? Reply with `in <project>, <your ask>`.".into(),
+                candidate_ids: vec![c0.id, c1.id],
+                reply: "Which project should this go in: **System** or **Platform**? Reply with the project name.".into(),
             }
         );
 
@@ -1648,7 +1883,8 @@ mod tests {
                 outcome,
                 RouteOutcome::Clarify {
                     options: vec!["Platform".into(), "System".into()],
-                    reply: "Which project should this go in: **Platform** or **System**? Reply with `in <project>, <your ask>`.".into(),
+                    candidate_ids: vec![billing, platform, system],
+                    reply: "Which project should this go in: **Platform** or **System**? Reply with the project name.".into(),
                 }
             );
             let recorded_routing: i64 = sqlx::query_scalar(
@@ -1661,6 +1897,108 @@ mod tests {
                 recorded_routing >= 3,
                 "project_routing decisions must be persisted in chat_decisions (found {recorded_routing})"
             );
+
+            // 7b. Pending clarification follow-up:
+            // (a) Channel thread reply with bare "System" (no @Hamster) is admitted by ingress::follows_up
+            //     and resolves to System with the saved original ask text.
+            save_clarification(
+                &pool,
+                install_id,
+                "C_SHARED",
+                "5.1",
+                "UMEMBER",
+                "open a thread to fix deploys",
+                &[platform, system],
+            )
+            .await?;
+            let bare_channel_reply = Message {
+                user: "UMEMBER".into(),
+                conversation: "C_SHARED".into(),
+                thread: "5.1".into(),
+                in_thread: true,
+                text: "System".into(),
+                direct: false,
+                mention: false,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            assert!(
+                crate::chat::ingress::follows_up(&pool, install_id, &bare_channel_reply).await?,
+                "channel thread reply to pending clarification must be admitted without @mention"
+            );
+            let pending_chan = find_pending_clarification(
+                &pool,
+                install_id,
+                "C_SHARED",
+                "5.1",
+                "UMEMBER",
+                false,
+            )
+            .await?
+            .expect("pending channel clarification found for speaker");
+            let readable_chan = readable_candidates(
+                &state,
+                member,
+                org,
+                Some(&pending_chan.candidate_project_ids),
+            )
+            .await?;
+            let (idx, updated) =
+                match_clarification_reply(&bare_channel_reply.text, &readable_chan)
+                    .expect("bare 'System' matches clarification candidate");
+            assert_eq!(readable_chan[idx].id, system);
+            assert_eq!(updated, None);
+            assert_eq!(pending_chan.original_text, "open a thread to fix deploys");
+            clear_clarification(&pool, install_id, "C_SHARED", "5.1").await?;
+            assert!(
+                !crate::chat::ingress::follows_up(&pool, install_id, &bare_channel_reply).await?,
+                "cleared clarification no longer admits unmentioned channel replies"
+            );
+
+            // (b) Flat DM reply with bare "Platform" resolves to Platform with saved original ask.
+            save_clarification(
+                &pool,
+                install_id,
+                "D_FLAT",
+                "6.1",
+                "UMEMBER",
+                "create a decision for egress allowlists",
+                &[platform, system, restricted],
+            )
+            .await?;
+            let pending_dm =
+                find_pending_clarification(&pool, install_id, "D_FLAT", "6.2", "UMEMBER", true)
+                    .await?
+                    .expect("pending flat-DM clarification found");
+            let readable_dm = readable_candidates(
+                &state,
+                member,
+                org,
+                Some(&pending_dm.candidate_project_ids),
+            )
+            .await?;
+            // (c) Permission & hijack boundary: another user cannot read this clarification,
+            //     and naming an unreadable project ("Secret Security") never matches.
+            assert!(
+                find_pending_clarification(&pool, install_id, "D_FLAT", "6.2", "UOTHER", true)
+                    .await?
+                    .is_none(),
+                "another speaker cannot hijack a pending clarification"
+            );
+            assert_eq!(
+                match_clarification_reply("Secret Security", &readable_dm),
+                None,
+                "unreadable project cannot be selected via clarification"
+            );
+            let (dm_idx, dm_updated) = match_clarification_reply("Platform", &readable_dm)
+                .expect("bare 'Platform' matches flat-DM clarification");
+            assert_eq!(readable_dm[dm_idx].id, platform);
+            assert_eq!(dm_updated, None);
+            assert_eq!(
+                pending_dm.original_text,
+                "create a decision for egress allowlists"
+            );
+            clear_clarification(&pool, install_id, "D_FLAT", "6.1").await?;
 
             // 8. Archived default_project_id + Jev failure -> graceful fallback to first readable non-archived project (Billing).
             sqlx::query("UPDATE projects SET archived_at = now() WHERE id = $1")

@@ -1272,6 +1272,25 @@ CREATE TABLE public.chat_mutes (
 );
 
 --
+-- Name: chat_project_clarifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_project_clarifications (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    external_user_id text NOT NULL,
+    original_text text NOT NULL,
+    candidate_project_ids uuid[] NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_project_clarifications_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_project_clarifications_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_project_clarifications_original_text_check CHECK ((char_length(original_text) <= 8000)),
+    CONSTRAINT chat_project_clarifications_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
 -- Name: chat_prompts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5066,6 +5085,13 @@ ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
+-- Name: chat_project_clarifications chat_project_clarifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_clarifications
+    ADD CONSTRAINT chat_project_clarifications_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
 -- Name: chat_prompts chat_prompts_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7237,6 +7263,12 @@ CREATE INDEX chat_link_offers_user ON public.chat_link_offers USING btree (insta
 CREATE UNIQUE INDEX chat_links_one_active ON public.chat_links USING btree (install_id, external_user_id) WHERE (revoked_at IS NULL);
 
 --
+-- Name: chat_project_clarifications_user_lookup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_project_clarifications_user_lookup ON public.chat_project_clarifications USING btree (install_id, conversation_id, external_user_id, expires_at DESC);
+
+--
 -- Name: chat_prompts_message; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8578,6 +8610,13 @@ ALTER TABLE ONLY public.chat_mute_notes
 
 ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_project_clarifications chat_project_clarifications_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_clarifications
+    ADD CONSTRAINT chat_project_clarifications_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_prompts chat_prompts_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

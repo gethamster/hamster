@@ -145,6 +145,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
         .await?;
     super::ambient::prune(pool).await?;
     super::prompts::prune(pool).await?;
+    super::project_routing::prune_clarifications(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
@@ -570,7 +571,7 @@ async fn route(
             return Ok(true);
         }
     }
-    let (message, unsure) = apply_named(state, message);
+    let (mut message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -645,21 +646,36 @@ async fn route(
             return Ok(false);
         }
     }
+    let pending_clarification = if ask.is_none() {
+        super::project_routing::find_pending_clarification(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+            &message.user,
+            message.direct && !message.in_thread,
+        )
+        .await?
+    } else {
+        None
+    };
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
-    // to the app; outside an ask thread it is not for the app.
+    // to the app; outside an ask thread it is only admitted when answering this speaker's own
+    // pending project clarification.
     let mut judged = false;
     if !message.direct && !message.mention && (ask.is_none() || !own) {
-        let Some(row) = &ask else {
-            return Ok(false);
-        };
-        let starter: String = row.get("starter");
-        if message.runs_no_turn()
-            || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
-                .await?
-        {
+        if let Some(row) = &ask {
+            let starter: String = row.get("starter");
+            if message.runs_no_turn()
+                || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
+                    .await?
+            {
+                return Ok(false);
+            }
+            judged = true;
+        } else if pending_clarification.is_none() {
             return Ok(false);
         }
-        judged = true;
     }
     let first = (message.mention || message.direct)
         && first_time(&state.pool, install.id, &message.user).await?;
@@ -814,7 +830,44 @@ async fn route(
     let pinned_project: Option<Uuid> = ask
         .as_ref()
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"));
-    let project = if let Some(pinned) = pinned_project {
+    let clarified_project = if pinned_project.is_none()
+        && let Some(pending) = pending_clarification
+    {
+        let readable = super::project_routing::readable_candidates(
+            state,
+            active.actor_id,
+            active.org_id,
+            Some(&pending.candidate_project_ids),
+        )
+        .await?;
+        match super::project_routing::match_clarification_reply(&message.text, &readable) {
+            Some((idx, updated_text)) => {
+                super::project_routing::clear_clarification(
+                    &state.pool,
+                    install.id,
+                    &pending.conversation_id,
+                    &pending.thread_id,
+                )
+                .await?;
+                message.text = updated_text.unwrap_or(pending.original_text);
+                Some(readable[idx].id)
+            }
+            None if !message.direct && !message.mention => return Ok(false),
+            None => {
+                super::project_routing::clear_clarification(
+                    &state.pool,
+                    install.id,
+                    &pending.conversation_id,
+                    &pending.thread_id,
+                )
+                .await?;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let project = if let Some(pinned) = pinned_project.or(clarified_project) {
         pinned
     } else {
         match super::project_routing::resolve_for_message(
@@ -828,7 +881,21 @@ async fn route(
         .await?
         {
             super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
-            super::project_routing::RouteOutcome::Clarify { reply, .. } => {
+            super::project_routing::RouteOutcome::Clarify {
+                candidate_ids,
+                reply,
+                ..
+            } => {
+                super::project_routing::save_clarification(
+                    &state.pool,
+                    install.id,
+                    &message.conversation,
+                    &message.thread,
+                    &message.user,
+                    &message.text,
+                    &candidate_ids,
+                )
+                .await?;
                 say(install, &message, &reply).await?;
                 return Ok(true);
             }
