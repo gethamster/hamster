@@ -307,10 +307,12 @@ pub(crate) async fn save_with(
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
-    sqlx::query("UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND selected")
-        .bind(project)
-        .execute(&mut *tx)
-        .await?;
+    let deselected_our_git: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND selected RETURNING id",
+    )
+    .bind(project)
+    .fetch_all(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND NOT (repository_id = ANY($3))")
         .bind(org)
         .bind(project)
@@ -387,6 +389,9 @@ pub(crate) async fn save_with(
     )
     .await?;
     tx.commit().await?;
+    for id in deselected_our_git {
+        super::export_cache::remove(id).await;
+    }
     tracing::info!(
         target: studio_core::onboarding::LOG_TARGET,
         event = "onboarding.source_connected",

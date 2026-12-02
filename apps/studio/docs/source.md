@@ -579,16 +579,22 @@ remote URLs in `.git/config`.
   its environment) every 25 exports (`STUDIO_SOURCE_EXPORT_CACHE_GC_EVERY`) or
   24 hours (`STUDIO_SOURCE_EXPORT_CACHE_GC_INTERVAL_SECS`). A compaction failure
   logs a warning and never fails the export push.
-- **Size cap and idle eviction:** A background maintenance sweep runs on
-  startup, every 5 minutes (`STUDIO_SOURCE_EXPORT_CACHE_SWEEP_INTERVAL_SECS`),
-  and at most once per minute after exports. It first evicts repositories idle
-  for 7 days (`STUDIO_SOURCE_EXPORT_CACHE_IDLE_TTL_SECS`), then evicts
+- **Size cap, orphan pruning, and idle eviction:** A background maintenance
+  sweep runs on startup, every 5 minutes
+  (`STUDIO_SOURCE_EXPORT_CACHE_SWEEP_INTERVAL_SECS`), and at most once per
+  minute after exports. On startup and every 5-minute sweep, Studio queries
+  Postgres for active, selected, unarchived export targets and immediately
+  prunes any orphaned cache directories not in that set (skipping orphan
+  pruning cleanly if the database query fails so transient errors never wipe
+  live caches). The sweep then evicts repositories idle for 7 days
+  (`STUDIO_SOURCE_EXPORT_CACHE_IDLE_TTL_SECS`), followed by
   least-recently-used repositories until total size is at or below 2 GiB
   (`STUDIO_SOURCE_EXPORT_CACHE_MAX_BYTES`, accepting plain bytes or `K`/`M`/`G`
   / `KiB`/`MiB`/`GiB` suffixes). Eviction skips any repository holding an
-  in-flight export lock and removes a repository's cache immediately when its
-  export target is disconnected. An evicted repository re-initializes its cache
-  transparently on the next export.
+  in-flight export lock. Studio also removes a repository's cache immediately
+  when its export target is disconnected, the repository is deselected or
+  revoked, the project switches to GitHub, or the project is archived. An
+  evicted repository re-initializes its cache transparently on the next export.
 
 ## Commit authorship
 
