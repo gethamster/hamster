@@ -346,7 +346,9 @@ async fn push(
             ],
         ),
     )
-    .await?;
+    .await;
+    export_cache::finish_use(cache).await;
+    let pushed = pushed?;
     Ok(outcome(pushed.code, &pushed.stdout, &pushed.stderr, tip))
 }
 
@@ -703,6 +705,8 @@ pub(super) async fn run_with(
     let mut last_oob_check = tokio::time::Instant::now();
     let mut next_fallback = tokio::time::Instant::now() + fallback_tick;
 
+    export_cache::schedule_sweep_if_due(Duration::ZERO);
+
     loop {
         // Register the wake listener *before* querying Postgres so a `wake()`
         // racing with our DB queries is never missed.
@@ -793,6 +797,9 @@ pub(super) async fn run_with(
                 }
             });
         }
+
+        // Run periodic cache maintenance (idle-TTL and LRU size-cap eviction) in the background.
+        export_cache::schedule_sweep_if_due(export_cache::sweep_interval());
 
         let now = tokio::time::Instant::now();
         if next_fallback <= now {
