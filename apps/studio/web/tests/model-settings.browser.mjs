@@ -65,6 +65,27 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 
 try {
+  {
+    const modelRead = Promise.withResolvers();
+    const newAdmin = route => reply(route, {
+      user: { id: 'new-admin', name: 'Local test' }, csrfToken: 'fixture', canManageInstance: true,
+      organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [],
+    });
+    const firstRead = async route => {
+      await modelRead.promise;
+      await reply(route, { ...complete, canManageInstance: true, installationDefault: null });
+    };
+    await page.route('**/auth/session', newAdmin);
+    await page.route('**/api/v1/models/settings', firstRead);
+    await page.goto(server.resolvedUrls.local[0]);
+    try {
+      await page.getByRole('status').filter({ hasText: 'Loading setup…' }).waitFor({ state: 'attached' });
+      assert.equal(await page.getByRole('textbox', { name: 'Name', exact: true }).count(), 0);
+    } finally { modelRead.resolve(); }
+    await page.getByRole('heading', { name: 'Choose Chief’s model' }).waitFor();
+    await page.unroute('**/auth/session', newAdmin);
+    await page.unroute('**/api/v1/models/settings', firstRead);
+  }
   const modelScope = async scope => {
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
     const group = dialog.getByRole('region', { name: scope === 'instance' ? 'Instance settings' : 'Personal', exact: true });

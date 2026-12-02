@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
 import { SettingsNote, SettingsSection } from './components/SettingsSection';
@@ -16,15 +16,16 @@ import { LATER, chiefModelChosen, needsModelChoice, skipModelChoice, skippedMode
  */
 export function useFirstModelChoice(userId: string, canManageInstance: boolean) {
   const [needed, setNeeded] = useState<boolean>();
+  const checkModel = useMemo(() => canManageInstance && !skippedModelChoice(userId), [userId, canManageInstance]);
   useEffect(() => {
-    if (!canManageInstance || skippedModelChoice(userId)) { setNeeded(false); return; }
+    if (!checkModel) { setNeeded(undefined); return; }
     const controller = new AbortController();
     loadModelSettings(controller.signal)
       .then(settings => { if (!controller.signal.aborted) setNeeded(needsModelChoice(settings)); })
       .catch(() => { if (!controller.signal.aborted) setNeeded(false); });
     return () => controller.abort();
-  }, [userId, canManageInstance]);
-  return { needed, finish: () => setNeeded(false) };
+  }, [userId, checkModel]);
+  return { needed: checkModel ? needed : false, finish: () => setNeeded(false) };
 }
 
 /** First-run step: connect a model and choose the one Chief uses, or skip with the way back. */
