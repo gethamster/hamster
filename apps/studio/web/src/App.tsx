@@ -561,7 +561,8 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >
-        {firstModel.needed ? <FirstModel userId={session.user.id} onDone={firstModel.finish} /> : !availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
+        {firstModel.needed === undefined && !session.projects.length ? <PageContent fill><LoadingPulse label="Loading setup…" /></PageContent>
+        : firstModel.needed ? <FirstModel userId={session.user.id} onDone={firstModel.finish} /> : !availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
 
