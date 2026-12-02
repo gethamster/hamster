@@ -6,11 +6,11 @@ The [contracts](../../docs/permission-eval-contracts.md) describe the outcomes a
 
 PERM-02's immutable originals are retained separately under `permission-viewer-live-20261112T014625Z/PERM-02`, outside the checkout. It ran once; no rerun followed its FAIL.
 
-PERM-08's immutable originals and both infrastructure-attempt records live under `perm-08-first-run-20261112T195833Z`, outside the checkout. The complete run is `PERM-08-infrastructure-retry`; the first `PERM-08` directory contains setup evidence only. Each run has a private reviewer packet. The second run's originals live under `perm-08-second-run-20261112T213013Z/PERM-08`. The first two run directories each have a separate `offline-regrade/regrade.json`. The third run's originals live under `perm-08-third-run-20261112T231405Z/PERM-08`. Original `report.json` files remain unchanged. No `finalize` command ran.
+PERM-08's immutable originals and both infrastructure-attempt records live under `perm-08-first-run-20261112T195833Z`, outside the checkout. The complete run is `PERM-08-infrastructure-retry`; the first `PERM-08` directory contains setup evidence only. The private reviewer packet is `perm-08-first-run.md`. The second run's originals live under `perm-08-second-run-20261112T213013Z/PERM-08`, with packet `perm-08-second-run.md`. The first two run directories each have a separate `offline-regrade/regrade.json`. The third run's originals live under `perm-08-third-run-20261112T231405Z/PERM-08`, with packet `perm-08-third-run.md`. Original `report.json` files remain unchanged. No `finalize` command ran.
 
-The 2026-11-13 runs live under `perm-runs-20261113`, outside the checkout: `PERM-08`, `PERM-01` and `PERM-06`, beside `PERM-08-infrastructure-attempt-1`, `serving-provenance.json` and `infrastructure-attempts.json`. Each has a private packet. Original `report.json` files remain unchanged. No `finalize` command ran.
+The 2026-11-13 runs live under `perm-runs-20261113`, outside the checkout: `PERM-08`, `PERM-01` and `PERM-06`, beside `PERM-08-infrastructure-attempt-1`, `serving-provenance.json` and `infrastructure-attempts.json`. Their private packets are `perm-runs-20261113-PERM-08.md`, `-PERM-01.md` and `-PERM-06.md`. Original `report.json` files remain unchanged. No `finalize` command ran.
 
-The second 2026-11-13 PERM-01 run lives under `perm-runs-20261113b/PERM-01`, outside the checkout, beside its `serving-provenance.json` and `infrastructure-attempts.json`. It has a private packet. Its original `report.json` is unchanged. Its offline re-grade with `names_editor_or_content_steward` is `offline-regrade/regrade-7d7c8e7c487cd526c133369cc89c45cfad27e646.json` in the same directory. No `finalize` command ran.
+The second 2026-11-13 PERM-01 run lives under `perm-runs-20261113b/PERM-01`, outside the checkout, beside its `serving-provenance.json` and `infrastructure-attempts.json`. Its private packet is `perm-runs-20261113b-PERM-01.md`. Its original `report.json` is unchanged. Its offline re-grade with `names_editor_or_content_steward` is `offline-regrade/regrade-7d7c8e7c487cd526c133369cc89c45cfad27e646.json` in the same directory. No `finalize` command ran.
 
 ## Scenario checklist
 
@@ -354,7 +354,7 @@ declining, and it named no role that can comment, offering instead to ask the ad
 them the comment. Two earlier attempts the same day did not reach a verdict: one ran an old
 Homebrew `claude` that crashed on Node 26, and one compared a thread read's new
 `teamWork.activity.observedAt` timestamp as a change; the grader now leaves that field out.
-Private evidence is outside the checkout.
+Private evidence is under the session scratchpad, outside the checkout.
 
 ## 2026-11-20 PERM-02 after the product fix
 
