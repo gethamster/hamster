@@ -17,6 +17,11 @@ test('members and missing settings are never asked', () => {
   assert.equal(needsModelChoice(undefined), false)
 })
 
+test('an installation default skips model choice without a provider connection', () => {
+  const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' }
+  assert.equal(needsModelChoice(settings({ installationDefault })), false)
+})
+
 test('Chief has a model once the instance names one on a usable connection', () => {
   assert.equal(chiefModelChosen(settings({ connections: [connection()] })), false)
   assert.equal(chiefModelChosen(settings({ connections: [connection()], defaults: [{ scope: 'instance', role: 'system', connectionId: 'c1', modelId: 'm' }] })), true)

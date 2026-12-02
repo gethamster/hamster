@@ -8,7 +8,8 @@ export function usableModelConnection(connection) {
 
 /** True when an administrator has not connected any model Chief can use yet. */
 export function needsModelChoice(settings) {
-  return !!settings?.canManageInstance && !settings.connections.some(usableModelConnection)
+  return !!settings?.canManageInstance && settings.installationDefault == null
+    && !settings.connections.some(usableModelConnection)
 }
 
 /** True when the instance names a model for Chief on a usable connection. */
