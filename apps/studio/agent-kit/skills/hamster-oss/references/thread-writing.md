@@ -5,6 +5,12 @@ goes on a thread and how it reads, for every session that writes there: a person
 coding session and a delivery sandbox's coding session alike. How each one sends what it
 writes is in its own guide; the words follow these rules.
 
+- **No private or local client tracker IDs:** Never put private or local client tracker IDs
+  (such as Orca `Item #160` or local session/dispatch IDs) in Hamster discovery asks, thread
+  titles, change titles/descriptions, comments, or shared knowledge — teammates and Chief
+  cannot open them; keep the mapping in your local client instead. Shared team tracker IDs
+  that teammates can open (such as Linear, GitHub, or Jira issue IDs) are fine when relevant.
+
 ## Progress comments
 
 Post a short comment after each step of the work: something people can now see or use,
