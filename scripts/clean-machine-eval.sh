@@ -78,4 +78,20 @@ cat >"$OUT/result.json" <<EOF
  "studio": "$studio"}
 EOF
 cat "$OUT/result.json"
+
+# 6. Reinstalling over a running install and stopping leave nothing running: no
+#    listener on the installation's ports and no process from inside it.
+leftovers() {
+  ports=$(ss -ltn | grep -cE '(127\.0\.0\.1|\[::1\]):174[0-9][0-9] ' || true)
+  procs=0
+  for pid in $(ps -u "$USER" -o pid=); do
+    case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in "$STATE"/*) procs=$((procs + 1)) ;; esac
+  done
+  echo "$ports $procs"
+}
+SYSTEM_NO_OPEN=1 "$HOME/.local/bin/system" install >"$OUT/reinstall.log" 2>&1 || fail "reinstalling over a running install failed; see $OUT/reinstall.log"
+"$HOME/.local/bin/system" stop >"$OUT/stop.log" 2>&1 || fail "system stop failed; see $OUT/stop.log"
+set -- $(leftovers)
+[ "$1" -eq 0 ] && [ "$2" -eq 0 ] || fail "after system stop, $1 ports still listen and $2 installation processes still run"
+"$HOME/.local/bin/system" start >"$OUT/start.log" 2>&1 || fail "system start after stop failed; see $OUT/start.log"
 echo "clean-machine-eval: terminal steps passed. Next: the journey's browser steps against $studio."
