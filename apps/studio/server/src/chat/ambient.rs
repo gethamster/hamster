@@ -391,6 +391,8 @@ struct Decided {
     failure: Option<String>,
     /// The decision provider and model asked, or that the burst's settings named.
     provider: Option<(String, String)>,
+    /// The project resolved for this burst (overrides `burst.project` when recorded).
+    project: Option<Uuid>,
 }
 
 impl Decided {
@@ -407,6 +409,7 @@ impl Decided {
             detail,
             failure: None,
             provider: None,
+            project: None,
         }
     }
 }
@@ -460,8 +463,25 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             };
         }
     }
-    let Some(project) = burst.project else {
-        return Decided::vetoed("no_project", json!({}));
+    let project = match super::project_routing::resolve_for_ambient(
+        state,
+        burst.install,
+        burst.org,
+        burst.project,
+        &burst.conversation,
+        &burst.burst_text,
+    )
+    .await
+    {
+        Ok(Some(project)) => project,
+        Ok(None) => return Decided::vetoed("no_project", json!({})),
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient project routing failed");
+            match burst.project {
+                Some(project) => project,
+                None => return Decided::vetoed("no_project", json!({})),
+            }
+        }
     };
     let candidates = match retrieve(state, burst.org, project, &burst.burst_text).await {
         Ok(c) => c,
@@ -469,6 +489,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             tracing::warn!(install = %burst.install, %error, "ambient retrieval failed");
             return Decided {
                 failure: Some(format!("retrieval: {error}").chars().take(500).collect()),
+                project: Some(project),
                 ..Decided::vetoed("retrieval_failed", json!({}))
             };
         }
@@ -479,7 +500,10 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         .map(|c| json!({"ref":c.label,"source":c.source.as_str(),"id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
         .collect();
     if candidates.is_empty() {
-        return Decided::vetoed("no_candidate", json!({"scope":scope}));
+        return Decided {
+            project: Some(project),
+            ..Decided::vetoed("no_candidate", json!({"scope":scope}))
+        };
     }
     let mut conversation = burst.lines.join("\n");
     if conversation.len() > STATE_MAX_CHARS {
@@ -506,6 +530,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail: json!({"scope": scope, "candidates": listed}),
                 failure: Some(f.message.chars().take(500).collect()),
                 provider: f.provider.zip(f.model),
+                project: Some(project),
             };
         }
     };
@@ -553,6 +578,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail,
                 failure: None,
                 provider: who,
+                project: Some(project),
             }
         }
         Err(error) => {
@@ -567,6 +593,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail,
                 failure: Some(error.chars().take(500).collect()),
                 provider: who,
+                project: Some(project),
             }
         }
     }
@@ -614,7 +641,7 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
     .bind(&d.detail)
     .bind(&excerpt)
     .bind(&d.failure)
-    .bind(burst.project)
+    .bind(d.project.or(burst.project))
     .bind(d.cost_usd)
     .execute(pool)
     .await?
