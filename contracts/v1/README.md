@@ -90,5 +90,4 @@ must use the returned ID rather than constructing one.
 an empty body and returns 202 with the same status schema after scheduling the
 existing scoped job. The
 worker inspects remote refs before retrying a publication. This operation never
-builds an artifact, starts a Run, or authorizes deployment. A matching immutable
-`refs/tags/releases/<release_id>` points to the recorded merge commit.
+builds an artifact, starts a Run, or authorizes deployment.

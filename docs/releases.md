@@ -124,12 +124,12 @@ a combined checkpoint. Configure `walgit` and `github` as
 separate remotes; Run branches track and publish to WALGIT.
 
 After deployment health succeeds, Releases records a durable publication job
-for the release merge commit and immutable `releases/<release-id>` tag. Only
+for the release merge commit. It publishes no tag. Only
 fast-forward base-branch updates are permitted. If GitHub advances beyond the
 release's ancestry, publication becomes held until a later validated release
 includes those commits. A publication retry inspects remote refs and never
 rebuilds or redeploys the artifact. Matching refs complete the corresponding
-step; conflicting tags or protected-branch rejection require intervention.
+step; protected-branch rejection requires intervention.
 Deployment success remains separate from publication status.
 
 Enable one private repository only after proving its credential scope, GitHub
