@@ -476,6 +476,7 @@ pub(super) fn stop_selected(catalog: &Catalog, state: &Path, selected: &[String]
     // for the next stop.
     let mut failed = Vec::new();
     let mut stopped = Vec::new();
+    let mut skipped = Vec::new();
     for name in catalog
         .order
         .iter()
@@ -496,11 +497,12 @@ pub(super) fn stop_selected(catalog: &Catalog, state: &Path, selected: &[String]
         write_json(&state.join("processes.json"), &processes)?;
         // The registry can be empty or stale while the service runs: find it by the
         // verified executable this installation launches it from.
-        match stop_unrecorded(catalog, state, name) {
-            Ok(found) => {
-                if was_running || found {
+        match stop_unrecorded(catalog, state, name, selected, &processes) {
+            Ok(sweep) => {
+                if was_running || sweep.found {
                     stopped.push(name.clone());
                 }
+                skipped.extend(sweep.skipped);
             }
             Err(error) => failed.push(format!("{name}: {error:#}")),
         }
@@ -510,38 +512,137 @@ pub(super) fn stop_selected(catalog: &Catalog, state: &Path, selected: &[String]
         "these native services did not stop and may still be running: {}",
         failed.join("; ")
     );
-    Ok(json!({"profile":"native","stopped":true,"services":stopped}))
+    Ok(
+        json!({"profile":"native","stopped":!stopped.is_empty(),"services":stopped,"skipped":skipped}),
+    )
 }
 
-/// Stops processes running a service's executable that the registry does not record.
-/// Returns whether any were found.
-fn stop_unrecorded(catalog: &Catalog, state: &Path, name: &str) -> Result<bool> {
+/// What a sweep for unrecorded processes did.
+struct Sweep {
+    /// Whether any process was found and stopped.
+    found: bool,
+    /// Processes left running because they could belong to a service that is not stopping.
+    skipped: Vec<String>,
+}
+
+/// The executables a service runs from inside its artifact.
+fn expected_executables(catalog: &Catalog, state: &Path, name: &str) -> Vec<PathBuf> {
     let service = &catalog.profile.services[name];
     let Some(artifact) = catalog.profile.artifacts.get(&service.artifact) else {
-        return Ok(false);
+        return Vec::new();
     };
     let Ok(root) = paths::under(state, &format!("artifacts/{}", artifact.sha256)) else {
-        return Ok(false);
+        return Vec::new();
     };
-    let expected: Vec<PathBuf> = [
+    [
         Some(&service.executable),
         service.runtime_executable.as_ref(),
     ]
     .into_iter()
     .flatten()
     .filter_map(|executable| paths::under(&root, executable).ok())
-    .collect();
+    .collect()
+}
+
+/// The command line a process was started with, as `ps` prints it.
+fn command_line(pid: u32) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let line = String::from_utf8(output.stdout).ok()?;
+    let line = line.trim();
+    (output.status.success() && !line.is_empty()).then(|| line.to_owned())
+}
+
+/// The command line `launch::command` would start the service with.
+fn launch_line(catalog: &Catalog, state: &Path, name: &str) -> Option<String> {
+    let command = native_profile::launch::command(&catalog.profile, name, state).ok()?;
+    let mut parts = vec![command.get_program().to_string_lossy().into_owned()];
+    parts.extend(
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
+    Some(parts.join(" "))
+}
+
+/// Stops processes running a service's executable that the registry does not record.
+///
+/// An artifact's executable names an artifact, not a service, so two services can run the
+/// same one. A process the registry records for another service is never touched, with its
+/// process group. A process that no record claims, and that another service staying up
+/// could own, is stopped only when its command line is this service's and no other's;
+/// otherwise it is left running and named in the result.
+fn stop_unrecorded(
+    catalog: &Catalog,
+    state: &Path,
+    name: &str,
+    selected: &[String],
+    recorded: &BTreeMap<String, Process>,
+) -> Result<Sweep> {
+    let expected = expected_executables(catalog, state, name);
+    let others: Vec<u32> = recorded
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .map(|(_, process)| process.pid)
+        .collect();
+    let siblings: Vec<&String> = catalog
+        .order
+        .iter()
+        .filter(|other| other.as_str() != name && !selected.contains(other))
+        .filter(|other| {
+            expected_executables(catalog, state, other)
+                .iter()
+                .any(|path| expected.contains(path))
+        })
+        .collect();
+    let own_line = launch_line(catalog, state, name);
+    let sibling_lines: Vec<Option<String>> = siblings
+        .iter()
+        .map(|other| launch_line(catalog, state, other))
+        .collect();
+    let mut skipped = Vec::new();
     let own = std::process::id();
     let table = process_table();
     let leaders: Vec<(u32, u32)> = table
         .iter()
         .copied()
+        .filter(|(pid, group)| {
+            *pid != own
+                && !others.contains(pid)
+                && !others.contains(group)
+                && executable(*pid).is_some_and(|exe| expected.contains(&exe))
+        })
         .filter(|(pid, _)| {
-            *pid != own && executable(*pid).is_some_and(|exe| expected.contains(&exe))
+            if siblings.is_empty() {
+                return true;
+            }
+            let line = command_line(*pid);
+            let mine = line.is_some() && line == own_line;
+            let theirs = sibling_lines
+                .iter()
+                .any(|other| other.is_none() || *other == line);
+            if mine && !theirs {
+                return true;
+            }
+            skipped.push(format!(
+                "{name}: left process {pid} running; it could belong to {}, which is not stopping",
+                siblings
+                    .iter()
+                    .map(|other| other.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            false
         })
         .collect();
     if leaders.is_empty() {
-        return Ok(false);
+        return Ok(Sweep {
+            found: false,
+            skipped,
+        });
     }
     let groups: Vec<u32> = leaders.iter().map(|(_, group)| *group).collect();
     let victims = || -> Vec<u32> {
@@ -549,7 +650,10 @@ fn stop_unrecorded(catalog: &Catalog, state: &Path, name: &str) -> Result<bool> 
             .into_iter()
             .filter(|(pid, group)| {
                 *pid != own
-                    && (leaders.iter().any(|(leader, _)| leader == pid)
+                    && !others.contains(pid)
+                    && !others.contains(group)
+                    && ((leaders.iter().any(|(leader, _)| leader == pid)
+                        && executable(*pid).is_some_and(|exe| expected.contains(&exe)))
                         || (groups.contains(group) && owned(*pid, state)))
             })
             .map(|(pid, _)| pid)
@@ -567,7 +671,10 @@ fn stop_unrecorded(catalog: &Catalog, state: &Path, name: &str) -> Result<bool> 
             thread::sleep(Duration::from_millis(100));
         }
         if victims().is_empty() {
-            return Ok(true);
+            return Ok(Sweep {
+                found: true,
+                skipped,
+            });
         }
         if sig != 0 {
             signal(sig);
@@ -893,18 +1000,109 @@ mod identity_tests {
                 "arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
             "readiness":{}
         }))?;
-        let mut child = Command::new(state_path.join("artifacts/abc/bin/sleep"))
-            .arg("300")
-            .spawn()?;
+        let mut child = spawn_sleeper(&state_path.join("artifacts/abc/bin/sleep"))?;
         let pid = child.id();
         // The registry is empty, as after its file was lost.
         let report = stop_selected(&catalog, &state_path, &["svc".into()])?;
-        let _ = child.wait();
         assert_eq!(report["services"], json!(["svc"]));
-        assert!(
-            executable(pid).is_none(),
-            "the service is no longer running"
-        );
+        assert_eq!(report["stopped"], true);
+        // Poll instead of waiting, so a regression fails in seconds, not minutes.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait()?.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "service {pid} is still running after stop"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    /// Two services run one artifact's executable, as in the update fixtures.
+    #[cfg(target_os = "linux")]
+    fn shared_artifact_catalog(state: &Path) -> Result<Catalog> {
+        fs::create_dir_all(state.join("artifacts/abc/bin"))?;
+        fs::copy("/bin/sleep", state.join("artifacts/abc/bin/sleep"))?;
+        let service = json!({"artifact":"svc","role":"service","executable":"bin/sleep",
+            "arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+        Ok(serde_json::from_value(json!({
+            "schemaVersion":1,"order":["one","two"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{"svc":{
+                "archive":"svc.tar.gz","sha256":"abc","bytes":1,
+                "platform":{"os":"linux","architecture":"x86_64"},"sourceCommit":"x"}},
+            "services":{"one":service,"two":service}},
+            "readiness":{}
+        }))?)
+    }
+
+    /// Starts a copied binary in its own process group. A parallel test's fork can hold
+    /// the copy's write handle for a moment, which makes the exec fail as busy: retry.
+    #[cfg(target_os = "linux")]
+    fn spawn_sleeper(path: &Path) -> Result<std::process::Child> {
+        let mut attempts = 0;
+        loop {
+            match Command::new(path).arg("300").process_group(0).spawn() {
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempts < 50 => {
+                    attempts += 1;
+                    thread::sleep(Duration::from_millis(20));
+                }
+                other => return Ok(other?),
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_shared(state: &Path) -> Result<std::process::Child> {
+        spawn_sleeper(&state.join("artifacts/abc/bin/sleep"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_one_service_leaves_another_on_the_same_artifact_running() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        let catalog = shared_artifact_catalog(&state_path)?;
+        let mut one = spawn_shared(&state_path)?;
+        let mut two = spawn_shared(&state_path)?;
+        let processes = BTreeMap::from([
+            ("one".to_owned(), record(one.id())?),
+            ("two".to_owned(), record(two.id())?),
+        ]);
+        write_json(&state_path.join("processes.json"), &processes)?;
+        let report = stop_selected(&catalog, &state_path, &["one".into()]);
+        let one_gone = one.try_wait()?.is_some();
+        let two_alive = two.try_wait()?.is_none();
+        let _ = two.kill();
+        let _ = two.wait();
+        let _ = one.kill();
+        let _ = one.wait();
+        let report = report?;
+        assert!(one_gone, "the stopped service exited");
+        assert!(two_alive, "the other service on the artifact still runs");
+        assert_eq!(report["services"], json!(["one"]));
+        assert_eq!(read(&state_path)?.keys().collect::<Vec<_>>(), ["two"]);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unrecorded_process_that_could_be_another_services_is_left_and_named() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        let catalog = shared_artifact_catalog(&state_path)?;
+        // Nothing is recorded and both look the same: the sweep cannot tell them apart.
+        let mut one = spawn_shared(&state_path)?;
+        let mut two = spawn_shared(&state_path)?;
+        let report = stop_selected(&catalog, &state_path, &["one".into()]);
+        let alive = (one.try_wait()?.is_none(), two.try_wait()?.is_none());
+        let _ = one.kill();
+        let _ = one.wait();
+        let _ = two.kill();
+        let _ = two.wait();
+        let report = report?;
+        assert_eq!(alive, (true, true));
+        assert_eq!(report["stopped"], false);
+        assert_eq!(report["skipped"].as_array().map(Vec::len), Some(2));
         Ok(())
     }
 
