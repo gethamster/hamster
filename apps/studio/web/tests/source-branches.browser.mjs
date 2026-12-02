@@ -26,6 +26,8 @@ let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
 let failOurGitSelection=false;
 let failSourceRead=false;
+let failForceSync=false;
+const forceSyncCalls=[];
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/{,projects/*/}github',async route=>{
@@ -46,6 +48,12 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/
   const input=route.request().postDataJSON();
   sourceExports=route.request().method()==='DELETE'?[]:[{repositoryId:'our-1',kind:input.kind,remote:input.remote,state:'current',pushedSha:'a'.repeat(40),detail:null,updatedAt:'2026-11-26T12:00:00Z'}];
   return reply(route,{});
+});
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/repositories/*/export/force-sync',route=>{
+  forceSyncCalls.push({method:route.request().method(),url:route.request().url()});
+  if(failForceSync)return reply(route,{error:'The remote branch is protected and rejected the force-sync. Allow this access token to force-push to the branch on the remote host, then try again.'},400);
+  sourceExports=sourceExports.map(item=>item.repositoryId==='our-1'?{...item,state:'current',detail:null,pushedSha:'b'.repeat(40),updatedAt:'2026-11-26T12:05:00Z'}:item);
+  return reply(route,sourceExports.find(item=>item.repositoryId==='our-1')??{});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/selection',route=>{
   if(failOurGitSelection)return reply(route,{error:'Our Git could not save that selection.'},400);
@@ -161,6 +169,23 @@ try{
   await remoteRow.getByRole('button',{name:'Connect',exact:true}).click();
   await remoteRow.getByText('GitLab: https://gitlab.com/example/first.git',{exact:true}).waitFor();
   assert.deepEqual(remoteWrites[0],{method:'PUT',body:{kind:'gitlab',remote:'https://gitlab.com/example/first.git',token:'fixture-remote-token'}});
+  // Guided diverged recovery: two-step confirmation, inline protected-branch error, then successful force-sync.
+  sourceExports=[{repositoryId:'our-1',kind:'gitlab',remote:'https://gitlab.com/example/first.git',state:'diverged',pushedSha:'a'.repeat(40),detail:'The branch on the other Git host has commits that Our Git does not have. Force-sync from Hamster in Settings to overwrite the remote branch, or remove those commits on the remote host.',updatedAt:'2026-11-26T12:01:00Z'}];
+  await page.reload();
+  await remoteRow.getByRole('button',{name:'Force-sync from Hamster',exact:true}).click();
+  const forcePanel=remoteRow.getByRole('region',{name:'Force-sync example/first',exact:true});
+  await forcePanel.getByText('Overwrite the base branch of example/first on GitLab',{exact:false}).waitFor();
+  await forcePanel.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(forceSyncCalls.length,0,'canceling force-sync confirmation sends no request');
+  await remoteRow.getByRole('button',{name:'Force-sync from Hamster',exact:true}).click();
+  failForceSync=true;
+  await forcePanel.getByRole('button',{name:'Force-sync from Hamster',exact:true}).click();
+  await remoteRow.getByRole('alert').filter({hasText:'The remote branch is protected and rejected the force-sync.'}).waitFor();
+  failForceSync=false;
+  await forcePanel.getByRole('button',{name:'Force-sync from Hamster',exact:true}).click();
+  await remoteRow.getByText('Up to date (bbbbbbb)',{exact:true}).waitFor();
+  await remoteRow.getByText('Remote branch synced from Hamster.',{exact:true}).waitFor();
+  assert.equal(forceSyncCalls.length,2);
   await remoteRow.getByRole('button',{name:'Disconnect',exact:true}).click();
   const disconnect=remoteRow.getByRole('region',{name:'Disconnect remote',exact:true});
   await disconnect.getByText('The repository there stays as it is.',{exact:false}).waitFor();

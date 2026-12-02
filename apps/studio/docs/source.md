@@ -522,8 +522,13 @@ The Source status lists each copy under `exports` with its `state`:
   waits twice as long after each failure, up to about one hour. Check the address
   and that the token can write. Saving the target again starts a push at once.
 - `diverged`: the branch on the other host has commits that Our Git does not
-  have. Studio never forces a push. Remove those commits on the other host, or
-  connect an empty repository. Studio tries again every ten minutes.
+  have. Automatic pushes stay fast-forward only and never force-push. An
+  organization administrator can recover by running an explicit force-sync
+  (`POST /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync`,
+  or **Force-sync from Hamster** in Source settings) to overwrite the diverged
+  remote base branch with Our Git's current tip (audited as
+  `source.export.force_sync`), or by removing those commits on the other host.
+  Studio tries fast-forward again every ten minutes.
 
 ### Pull requests on the other host
 
@@ -537,15 +542,18 @@ nothing back from the pull request.
 - A new submission of the same thread updates the same branch and pull request.
 - A rejected change closes its pull request.
 - After the merge in Supabuild, the base branch push brings the same commits to
-  the other host. GitHub, GitLab and Bitbucket then show the pull request as
-  merged. Gitea and Forgejo do not, so Studio adds a note with the merge commit
-  and closes it.
+  the other host. GitHub, GitLab and Bitbucket Cloud then show the pull request as
+  merged. Gitea, Forgejo and Bitbucket Server receive a merge comment with the
+  merge commit (and Gitea, Forgejo, or a still-open Bitbucket Server PR are
+  closed/declined).
 
 The token must be able to write pull requests as well as repository contents.
 Studio calls the host's own API with it: `api.github.com` for GitHub, `/api/v3`
-on a GitHub Enterprise host, `/api/v4` on a GitLab host, `api.bitbucket.org` for
-Bitbucket Cloud and `/api/v1` on a Gitea or Forgejo host. Bitbucket Server and a
-GitLab under a path prefix get the base branch but no pull requests. A call that
+on a GitHub Enterprise host, `/api/v4` (including relative URL path prefixes on
+self-hosted instances) on a GitLab host, `api.bitbucket.org` for Bitbucket
+Cloud, `/rest/api/1.0/projects/{project}/repos/{repo}` for Bitbucket Server /
+Data Center (`/scm/<project>/<repo>.git` or `/projects/<project>/repos/<repo>`
+addresses), and paginated `/api/v1` calls on a Gitea or Forgejo host. A call that
 fails is tried again after one minute, then with longer waits up to about one
 hour. Replacing or removing the export target leaves the pull requests on the
 old host as they are.

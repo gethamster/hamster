@@ -262,7 +262,6 @@ async fn attempt(
     let head: String = row.get("head_sha");
     let base: String = row.get("base_branch");
     let submission: String = row.get("state");
-    let call = |call| hosts::send(kind, &token, call, development);
 
     if matches!(submission.as_str(), "pending" | "approved" | "held") {
         let remote_branch = remote_branch_name(thread, source_branch);
@@ -299,6 +298,8 @@ async fn attempt(
             closed_pr: false,
             pushed_branch: pushed_branch.clone(),
         };
+        let mut client = hosts::Client::new(kind, &remote, &token, development)
+            .map_err(with_branch)?;
 
         let own = change_title::own_title(
             row.get::<Option<String>, _>("subject").as_deref(),
@@ -329,10 +330,10 @@ async fn attempt(
             row.get::<Option<String>, _>("number"),
         ) {
             let url = row.get("url");
-            let updated =
-                call(hosts::update(kind, &remote, &number, &title, &body).map_err(with_branch)?)
-                    .await
-                    .map_err(with_branch)?;
+            let updated = client
+                .update_pull(&number, &title, &body)
+                .await
+                .map_err(with_branch)?;
             if updated.status.is_success() {
                 return Ok(Some(Done::Open {
                     pull: Pull { number, url },
@@ -346,18 +347,13 @@ async fn attempt(
             }
         }
 
-        let listed = call(hosts::find(kind, &remote, &remote_branch).map_err(with_branch)?)
-            .await
-            .map_err(with_branch)?;
-        if !listed.status.is_success() {
-            return Err(with_branch(api_error(&listed)));
-        }
-        if let Some(pull) = hosts::found(kind, &remote, &remote_branch, &listed.json) {
+        let found_pull = match client.find_open(&remote_branch).await.map_err(with_branch)? {
+            Ok(pull) => pull,
+            Err(response) => return Err(with_branch(api_error(&response))),
+        };
+        if let Some(pull) = found_pull {
             // Keep title/body fresh if an existing open PR was rediscovered.
-            let _ = call(
-                hosts::update(kind, &remote, &pull.number, &title, &body).map_err(with_branch)?,
-            )
-            .await;
+            let _ = client.update_pull(&pull.number, &title, &body).await;
             return Ok(Some(Done::Open {
                 pull,
                 head,
@@ -365,19 +361,21 @@ async fn attempt(
             }));
         }
 
-        let opened = call(
-            hosts::open(kind, &remote, &remote_branch, &base, &title, &body)
-                .map_err(with_branch)?,
-        )
-        .await
-        .map_err(with_branch)?;
-        if !opened.status.is_success() {
-            return Err(with_branch(api_error(&opened)));
-        }
-        let pull = hosts::pull(kind, &remote, &opened.json)
-            .ok_or_else(|| with_branch(AppError::Unavailable(export_errors::pull_failed())))?;
+        let opened = match client
+            .open_pull(&remote_branch, &base, &title, &body)
+            .await
+            .map_err(with_branch)?
+        {
+            Ok(Some(pull)) => pull,
+            Ok(None) => {
+                return Err(with_branch(AppError::Unavailable(
+                    export_errors::pull_failed(),
+                )));
+            }
+            Err(response) => return Err(with_branch(api_error(&response))),
+        };
         return Ok(Some(Done::Open {
-            pull,
+            pull: opened,
             head,
             remote_branch,
         }));
@@ -398,15 +396,15 @@ async fn attempt(
 
     let mut closed_pr = false;
     if is_open && let Some(number) = number {
-        let calls = if submission == "merged" {
+        let mut client = hosts::Client::new(kind, &remote, &token, development)?;
+        if submission == "merged" {
             let merge: Option<String> = row.get("merge_sha");
             let text = format!("Merged in {PRODUCT_NAME} as {}.", merge.unwrap_or_default());
-            hosts::merged(kind, &remote, &number, &text)?
+            if let Some(response) = client.finish_merged(&number, &text).await? {
+                return Err(api_error(&response).into());
+            }
         } else {
-            vec![hosts::close(kind, &remote, &number)?]
-        };
-        for request in calls {
-            let response = call(request).await?;
+            let response = client.close_pull(&number).await?;
             // A pull request that is gone or already closed needs nothing more.
             if !response.status.is_success()
                 && !matches!(response.status.as_u16(), 404 | 409 | 410 | 422)

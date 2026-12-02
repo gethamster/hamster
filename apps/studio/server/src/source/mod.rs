@@ -78,6 +78,10 @@ pub fn router() -> Router<AppState> {
             put(export::save).delete(export::remove),
         )
         .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync",
+            post(export::force_sync),
+        )
+        .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
             post(github_observer::refresh),
         )
