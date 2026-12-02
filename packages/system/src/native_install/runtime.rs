@@ -241,10 +241,18 @@ pub(super) fn start_selected(
         "selected native service is missing"
     );
     let mut processes = read(state)?;
-    for name in catalog.order.iter().filter(|name| selected.contains(name)) {
+    let off = super::telemetry::off_services(catalog, state)?;
+    for name in catalog
+        .order
+        .iter()
+        .filter(|name| selected.contains(name) && !off.contains(name))
+    {
         initialize(catalog, state, name)?;
         // Revalidate immutable bytes even when a service is already running.
         let mut command = native_profile::launch::command(&catalog.profile, name, state)?;
+        if name == "studio" && !super::telemetry::on(state)? {
+            command.env("STUDIO_SIGNALS_TELEMETRY", "off");
+        }
         use sha2::{Digest, Sha256};
         let launch_digest = format!(
             "{:x}",
@@ -411,9 +419,14 @@ pub(super) fn studio_holds_rollout(catalog: &Catalog) -> bool {
 }
 pub(super) fn status(catalog: &Catalog, state: &Path) -> Result<Value> {
     let processes = read(state)?;
+    let off = super::telemetry::off_services(catalog, state)?;
     let mut services = BTreeMap::new();
     let mut healthy = true;
     for name in &catalog.order {
+        if off.contains(name) {
+            services.insert(name, json!({"running":false,"ready":false,"off":true}));
+            continue;
+        }
         let running = processes.get(name).is_some_and(alive);
         let ready = running && ready(name, catalog);
         healthy &= ready;
