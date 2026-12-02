@@ -492,6 +492,7 @@ async fn record(
     )
     .await?;
     tx.commit().await?;
+    super::export::wake();
     Ok(id)
 }
 

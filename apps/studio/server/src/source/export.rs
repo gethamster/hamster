@@ -1,11 +1,7 @@
 //! A copy of an Our Git repository on another Git host. Our Git owns the base
 //! branch: Studio pushes it there after each merge, fast-forward only, and never
 //! reads a change back. The host's access token stays in the project secret store.
-use super::{
-    export_errors,
-    git::{hardened, our_git_token},
-    our_git::merge_tip,
-};
+use super::{export_cache, export_errors, git::hardened, our_git::merge_tip};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -24,9 +20,30 @@ use sqlx::Row;
 use std::{
     net::{IpAddr, SocketAddr},
     process::Stdio,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
+
+/// Fallback polling cadence for retries, recovery, and multi-replica changes.
+const FALLBACK_TICK: Duration = Duration::from_secs(15);
+/// Cadence for lightweight `merge_tip` checks that detect out-of-band Our Git pushes.
+const OOB_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// Maximum concurrent base-branch and pull request export tasks.
+const MAX_CONCURRENCY: usize = 6;
+
+/// Event-driven wakeup for the source export worker.
+static EXPORT_WAKE: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
+
+/// Wake the source export worker immediately when an export target is saved,
+/// a base-branch merge lands, or a submission changes state.
+pub(crate) fn wake() {
+    EXPORT_WAKE.notify_one();
+}
 
 #[cfg(test)]
 #[path = "export_tests.rs"]
@@ -278,39 +295,12 @@ enum Pushed {
     Failed(String),
 }
 
-/// Fetch all of one Our Git branch into a new repository in `directory`, as
-/// `refs/heads/export`; returns its tip.
-/// ponytail: a full fetch each time; keep a mirror per repository if large ones are slow.
-pub(super) async fn fetch_ours(
-    directory: &std::path::Path,
-    our_remote: &str,
-    reference: &str,
-) -> AppResult<String> {
-    let ours = format!("Bearer {}", our_git_token()?);
-    let source = format!("+{reference}:refs/heads/export");
-    for args in [
-        vec!["init", "--bare", "--quiet"],
-        vec!["fetch", "--quiet", "--no-tags", our_remote, &source],
-    ] {
-        if git(directory, &ours, TRANSFER, &args).await?.code != 0 {
-            return Err(AppError::Unavailable(
-                concat!(
-                    "Our Git could not be read. ",
-                    studio_core::product_name!(),
-                    " retries the export."
-                )
-                .into(),
-            ));
-        }
-    }
-    let output = git(directory, &ours, QUICK, &["rev-parse", "refs/heads/export"]).await?;
-    Ok(output.stdout.trim().to_owned())
-}
-
 /// Push the base branch to the other host without force. The other host's branch is
 /// read first: a host Hamster cannot read fails at once, and a branch that already has
-/// the Our Git tip needs no fetch.
+/// the Our Git tip needs no fetch. When a push is needed, objects are fetched
+/// incrementally into the repository's persistent bare Git cache under its per-repo mutex.
 async fn push(
+    repository_id: Uuid,
     our_remote: &str,
     branch: &str,
     kind: Kind,
@@ -320,10 +310,10 @@ async fn push(
 ) -> AppResult<Pushed> {
     let pin = pinned(remote, development).await?;
     let theirs = kind.authorization(token);
-    let directory = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+    let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
     let target = format!("refs/heads/{branch}");
     let listed = git(
-        directory.path(),
+        scratch.path(),
         &theirs,
         QUICK,
         &with_pin(&pin, &["ls-remote", remote.as_str(), &target]),
@@ -339,9 +329,11 @@ async fn push(
     if listed.stdout.split_whitespace().next() == Some(tip.as_str()) {
         return Ok(Pushed::Current(tip));
     }
-    let tip = fetch_ours(directory.path(), our_remote, &target).await?;
+    let cache = export_cache::lock(repository_id).await;
+    let tip =
+        export_cache::fetch_into_cache(&cache, our_remote, &target, "refs/heads/export").await?;
     let pushed = git(
-        directory.path(),
+        cache.path(),
         &theirs,
         TRANSFER,
         &with_pin(
@@ -531,7 +523,9 @@ pub(super) async fn save_in(
             tracing::warn!(%error, "an unused source export token was not revoked");
         }
     }
-    Ok(stored?.0)
+    let value = stored?.0;
+    wake();
+    Ok(value)
 }
 
 /// Record the target in one transaction; returns it with the reference it replaced.
@@ -655,30 +649,230 @@ pub(super) async fn remove_in(
     if let Err(error) = secret_store::revoke(project, &reference).await {
         tracing::warn!(%error, "a removed source export token was not revoked");
     }
+    export_cache::remove(id).await;
     Ok(())
 }
 
-/// Every 15 seconds, push one repository whose newest merge the other host does not have.
-pub(super) async fn run(state: &AppState) {
-    let mut ticks = tokio::time::interval(Duration::from_secs(15));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticks.tick().await;
-        if let Err(error) = reconcile(state).await {
-            tracing::warn!(%error, "a source export remains pending");
-        }
-        if let Err(error) = super::export_pulls::reconcile(state).await {
-            tracing::warn!(%error, "a pull request on another Git host remains pending");
-        }
+/// Drops the semaphore permit *before* waking the coordinator so a woken loop
+/// is guaranteed to see the freed slot, even if the spawned task panics.
+struct PermitWake {
+    permit: Option<OwnedSemaphorePermit>,
+    wake: Arc<Notify>,
+}
+
+impl Drop for PermitWake {
+    fn drop(&mut self) {
+        drop(self.permit.take());
+        self.wake.notify_one();
     }
 }
 
-/// A new target is pushed at once. After that, a push follows each merged revision.
-/// A failed push is retried after one minute, then two, up to about an hour; a diverged
-/// branch every ten minutes. The claim is a lease, so no transaction is open during the
-/// push and a Studio that stops mid-push releases the target when the lease ends.
-/// ponytail: a commit that reaches Our Git outside a Supabuild merge waits for the next merge.
-pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
+struct FlagGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
+/// Event-driven export worker with bounded concurrency, a 15-second fallback
+/// tick for retries/recovery, and periodic lightweight out-of-band Our Git tip
+/// detection.
+pub(super) async fn run(state: &AppState) {
+    run_with(
+        state,
+        EXPORT_WAKE.clone(),
+        FALLBACK_TICK,
+        OOB_CHECK_INTERVAL,
+        MAX_CONCURRENCY,
+    )
+    .await;
+}
+
+pub(super) async fn run_with(
+    state: &AppState,
+    wake: Arc<Notify>,
+    fallback_tick: Duration,
+    oob_interval: Duration,
+    max_concurrency: usize,
+) {
+    let semaphore = Arc::new(Semaphore::new(max_concurrency.max(1)));
+    let oob_running = Arc::new(AtomicBool::new(false));
+    let mut last_oob_check = tokio::time::Instant::now();
+    let mut next_fallback = tokio::time::Instant::now() + fallback_tick;
+
+    loop {
+        // Register the wake listener *before* querying Postgres so a `wake()`
+        // racing with our DB queries is never missed.
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        // Drain due base-branch exports and due PR updates in parallel up to
+        // `max_concurrency`. Each claim sets a 30-minute Postgres lease before
+        // returning, so concurrent tasks never fight over the same repo or PR.
+        let mut base_empty = false;
+        let mut pulls_empty = false;
+        while !base_empty || !pulls_empty {
+            let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                break;
+            };
+            if !base_empty {
+                match claim_base(state).await {
+                    Ok(Some(claimed)) => {
+                        let task_state = state.clone();
+                        let guard = PermitWake {
+                            permit: Some(permit),
+                            wake: wake.clone(),
+                        };
+                        tokio::spawn(async move {
+                            let _guard = guard;
+                            if let Err(error) = execute_base(&task_state, claimed).await {
+                                tracing::warn!(%error, "a source export remains pending");
+                            }
+                        });
+                        continue;
+                    }
+                    Ok(None) => base_empty = true,
+                    Err(error) => {
+                        tracing::warn!(%error, "a source export claim failed");
+                        base_empty = true;
+                    }
+                }
+            }
+            if !pulls_empty {
+                match super::export_pulls::claim(state).await {
+                    Ok(Some(claimed)) => {
+                        let task_state = state.clone();
+                        let guard = PermitWake {
+                            permit: Some(permit),
+                            wake: wake.clone(),
+                        };
+                        tokio::spawn(async move {
+                            let _guard = guard;
+                            if let Err(error) =
+                                super::export_pulls::execute(&task_state, claimed).await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "a pull request on another Git host remains pending"
+                                );
+                            }
+                        });
+                        continue;
+                    }
+                    Ok(None) => pulls_empty = true,
+                    Err(error) => {
+                        tracing::warn!(%error, "a pull request export claim failed");
+                        pulls_empty = true;
+                    }
+                }
+            }
+            drop(permit);
+        }
+
+        // Spawn a non-blocking periodic check for out-of-band Our Git pushes
+        // on idle `'current'` targets.
+        if last_oob_check.elapsed() >= oob_interval
+            && oob_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            last_oob_check = tokio::time::Instant::now();
+            let oob_state = state.clone();
+            let oob_wake = wake.clone();
+            let flag = FlagGuard {
+                flag: oob_running.clone(),
+            };
+            tokio::spawn(async move {
+                let _flag = flag;
+                if let Err(error) = check_out_of_band_pushes(&oob_state, &oob_wake).await {
+                    tracing::warn!(%error, "out-of-band Our Git export check failed");
+                }
+            });
+        }
+
+        let now = tokio::time::Instant::now();
+        if next_fallback <= now {
+            next_fallback = now + fallback_tick;
+        }
+        let sleep_until = if oob_running.load(Ordering::Acquire) {
+            next_fallback
+        } else {
+            next_fallback.min(last_oob_check + oob_interval)
+        };
+        let _ = tokio::time::timeout_at(sleep_until, notified).await;
+    }
+}
+
+/// Lightweight check for commits pushed directly to Our Git's base branch outside a
+/// Hamster merge. Compares each idle `'current'` target's Our Git tip via `merge_tip`
+/// against `pushed_sha`; when the tip has moved, marks the target `'pending'` and wakes
+/// the export worker so it mirrors fast-forward-only (preserving `diverged` detection).
+pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) -> AppResult<usize> {
+    let rows = sqlx::query(
+        "SELECT t.repository_id,t.pushed_sha,r.base_branch,
+                c.public_config->>'remote' AS our_remote
+         FROM source_export_targets t
+         JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
+         JOIN projects p ON p.id=t.project_id AND p.archived_at IS NULL
+         JOIN provider_connections c ON c.id=r.id AND c.state='active'
+         WHERE t.state='current'
+           AND (t.claimed_until IS NULL OR t.claimed_until < now())
+         ORDER BY t.attempted_at NULLS FIRST",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut marked = 0usize;
+    for row in rows {
+        let repository_id: Uuid = row.get("repository_id");
+        let pushed_sha: Option<String> = row.get("pushed_sha");
+        let base_branch: String = row.get("base_branch");
+        let Some(our_remote) = row.get::<Option<String>, _>("our_remote") else {
+            continue;
+        };
+        let tip = match merge_tip(&our_remote, &base_branch).await {
+            Ok(tip) => tip,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    %repository_id,
+                    "out-of-band Our Git tip check skipped for repository"
+                );
+                continue;
+            }
+        };
+        if pushed_sha.as_deref() == Some(tip.as_str()) {
+            continue;
+        }
+        let updated = sqlx::query(
+            "UPDATE source_export_targets
+             SET state='pending',updated_at=now()
+             WHERE repository_id=$1
+               AND state='current'
+               AND pushed_sha IS NOT DISTINCT FROM $2
+               AND (claimed_until IS NULL OR claimed_until < now())",
+        )
+        .bind(repository_id)
+        .bind(&pushed_sha)
+        .execute(&state.pool)
+        .await?;
+        if updated.rows_affected() > 0 {
+            marked += 1;
+        }
+    }
+    if marked > 0 {
+        wake.notify_one();
+    }
+    Ok(marked)
+}
+
+/// Claim one due base-branch export row under a 30-minute lease using
+/// `FOR UPDATE OF t SKIP LOCKED` so concurrent workers never claim the same repository.
+async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
     let row = sqlx::query(
         "WITH due AS (
            SELECT t.repository_id,r.base_branch,c.public_config->>'remote' AS our_remote,
@@ -696,7 +890,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
            ) latest ON true
            WHERE (t.claimed_until IS NULL OR t.claimed_until < now())
              AND (t.state<>'current' OR latest.commit_sha IS DISTINCT FROM t.revision_sha)
-             AND (t.attempted_at IS NULL OR t.attempted_at < now() - CASE t.state
+             AND (t.state='pending' OR t.attempted_at IS NULL OR t.attempted_at <= now() - CASE t.state
                    WHEN 'diverged' THEN interval '10 minutes'
                    WHEN 'failed' THEN interval '30 seconds' * power(2, least(t.failures,7))
                    ELSE interval '0' END)
@@ -710,7 +904,11 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     )
     .fetch_optional(&state.pool)
     .await?;
-    let Some(row) = row else { return Ok(()) };
+    Ok(row)
+}
+
+/// Execute one previously claimed base-branch export and release its lease.
+async fn execute_base(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<()> {
     let pushed = attempt(&row, development(state)).await;
     let (state_name, tip, last_error) = match &pushed {
         Ok(Pushed::Current(tip)) => ("current", Some(tip.as_str()), None),
@@ -745,6 +943,19 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     pushed.map(|_| ())
 }
 
+/// A new target is pushed at once. After that, a push follows each merged revision or
+/// out-of-band Our Git tip advance. A failed push is retried after one minute, then two,
+/// up to about an hour; a diverged branch every ten minutes. The claim is a lease, so no
+/// transaction is open during the push and a Studio that stops mid-push releases the
+/// target when the lease ends.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
+    let Some(row) = claim_base(state).await? else {
+        return Ok(());
+    };
+    execute_base(state, row).await
+}
+
 async fn attempt(row: &sqlx::postgres::PgRow, development: bool) -> AppResult<Pushed> {
     let kind = Kind::parse(row.get("kind")).ok_or(AppError::Forbidden)?;
     let remote = parse_remote(row.get("remote"), development)?;
@@ -752,6 +963,7 @@ async fn attempt(row: &sqlx::postgres::PgRow, development: bool) -> AppResult<Pu
     let our_remote = our_remote.ok_or(AppError::Forbidden)?;
     let token = secret_store::read(row.get("project_id"), row.get("secret_reference")).await?;
     push(
+        row.get("repository_id"),
         &our_remote,
         row.get("base_branch"),
         kind,
