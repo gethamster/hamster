@@ -9,6 +9,9 @@ use uuid::Uuid;
 const MAX_SPANS: usize = 24;
 const MAX_BYTES: usize = 8_192;
 const MAX_EXCEPTION_BYTES: usize = 256;
+const HTTP_METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
+];
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     // The password may hold `/`, `?` or `#`: userinfo runs to the last `@` of the token.
     // `host:port/path@x` is no userinfo: `userinfo_end` leaves it alone.
@@ -280,6 +283,24 @@ pub(crate) fn sanitize(trace: &Value) -> Value {
         if let Some(status @ ("ok" | "error" | "unset")) = raw["status"].as_str() {
             span.insert("status".into(), json!(status));
         }
+        let attributes = &raw["attributes"];
+        let code = &attributes["http.response.status_code"];
+        let code = code.as_u64().or_else(|| {
+            let text = code.as_str()?;
+            if text.len() != 3 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            text.parse().ok()
+        });
+        if let Some(code) = code.filter(|code| (100..=599).contains(code)) {
+            span.insert("http_status_code".into(), json!(code));
+        }
+        if let Some(method) = attributes["http.request.method"]
+            .as_str()
+            .and_then(|value| HTTP_METHODS.into_iter().find(|&method| method == value))
+        {
+            span.insert("http_method".into(), json!(method));
+        }
         if raw["duration_ms"].is_number() {
             span.insert("duration_ms".into(), raw["duration_ms"].clone());
         }
@@ -338,6 +359,59 @@ mod tests {
                 "status":"error", "duration_ms":512.5, "timestamp":"2026-12-01T13:00:00Z",
                 "span_id":"1111111111111111", "parent_span_id":"2222222222222222", "error_type":"Timeout"
             })
+        );
+    }
+
+    #[test]
+    fn keeps_only_valid_typed_http_fields() {
+        let snapshot = sanitize(&json!({"spans":[
+            {"operation":"request", "status":"error", "attributes":{
+                "http.response.status_code":"502", "http.request.method":"POST",
+                "unrelated":"attribute-secret"
+            }},
+            {"operation":"fetch", "status":"unset", "attributes":{
+                "http.response.status_code":204, "http.request.method":"POST"
+            }}
+        ]}));
+        assert_eq!(
+            snapshot,
+            json!({"spans":[
+            {"operation":"request", "status":"error", "http_status_code":502, "http_method":"POST"},
+            {"operation":"fetch", "status":"unset", "http_status_code":204, "http_method":"POST"}
+        ], "sample_truncated":false})
+        );
+    }
+
+    #[test]
+    fn drops_invalid_and_legacy_http_fields() {
+        let mut spans: Vec<_> = [
+            json!(99),
+            json!(600),
+            json!(0),
+            json!(-1),
+            json!(502.5),
+            json!(502.0),
+            json!("502abc"),
+            json!(" 502"),
+            json!("+502"),
+            json!("0502"),
+            json!("５０２"),
+            json!(true),
+            Value::Null,
+            json!([502]),
+        ]
+        .into_iter()
+        .map(|code| json!({"operation":"request", "attributes":{"http.response.status_code":code}}))
+        .collect();
+        spans.extend(["BREW", "post", "GET /x?token=fixture", "_OTHER"].map(
+            |method| json!({"operation":"request", "attributes":{"http.request.method":method}}),
+        ));
+        spans.push(json!({"operation":"request", "attributes":{"http.status_code":502, "http.method":"POST"}}));
+        let count = spans.len();
+        let snapshot = sanitize(&json!({"spans":spans}));
+        assert_eq!(
+            snapshot,
+            json!({"spans":vec![json!({"operation":"request"}); count], "sample_truncated":false})
         );
     }
 

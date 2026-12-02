@@ -233,8 +233,20 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     .await?
     .into_iter()
     .collect();
+    // The head each thread's latest open submission names, when that is a pending one: when
+    // the thread moves past it, the same change follows the thread to its new head.
+    let pending: HashMap<(Uuid, Uuid), String> = sqlx::query_as(
+        "SELECT thread_id,repository_id,head_sha FROM (SELECT DISTINCT ON (thread_id,repository_id) thread_id,repository_id,head_sha,state FROM source_submissions WHERE source_branch IS NULL AND updated_at>now()-interval '14 days' ORDER BY thread_id,repository_id,created_at DESC,id DESC) latest WHERE state='pending'",
+    )
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .map(|(thread, repository, head): (Uuid, Uuid, String)| ((thread, repository), head))
+    .collect();
     // A thread whose turn is still running keeps its branch to itself until it settles.
-    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting'))) recent WHERE n<=20")
+    // A thread whose sandbox the owner gave up on runs nothing until a person acts, so its
+    // branch is brought up to date like a settled one's.
+    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(&format!("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{{\"provider\":\"our_git\"}}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting') OR {})) recent WHERE n<=20", crate::team_work::minion::given_up_sql("r.id")))
         .fetch_all(&state.pool).await?;
     let mut groups: Vec<(Uuid, Uuid, RepositoryBinding, Vec<Uuid>)> = Vec::new();
     for (org, project, thread) in threads {
@@ -269,11 +281,17 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
         let repository = binding.repository_id.parse::<Uuid>().ok();
         for (thread, branch) in branches {
             let accepted = repository.is_some_and(|id| waiting.contains(&(thread, id)));
+            // A pending change its thread moved past follows the thread to its new head.
+            let moved = repository.is_some_and(|id| {
+                pending
+                    .get(&(thread, id))
+                    .is_some_and(|head| *head != branch.head)
+            });
             // An accepted change whose thread already contains its base may be a resolved
             // conflict, which returns for approval.
             let due = match branch.state {
                 metadata::State::Held => true,
-                metadata::State::Available => accepted,
+                metadata::State::Available => accepted || moved,
                 metadata::State::Merged => false,
             };
             let id = &binding.repository_id;
@@ -454,7 +472,7 @@ pub(in crate::source::changes) async fn bring_up_to_date_now(
     let task = tokio::spawn(async move {
         let outcome = async {
             let merge_base = merge_base.as_deref();
-            let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting'))")
+            let working: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting')) AND NOT {}", crate::team_work::minion::given_up_sql("$1")))
                 .bind(thread).fetch_one(&state.pool).await?;
             if working {
                 return resolving(&state, project, thread, &binding, &checkout, merge_base).await;
@@ -578,7 +596,9 @@ pub(super) async fn held_checkout(
     let repository: Uuid = binding.repository_id.parse().ok()?;
     let latest: Option<(String, String)> = sqlx::query_as("SELECT state,head_sha FROM source_submissions WHERE thread_id=$1 AND repository_id=$2 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1")
         .bind(thread).bind(repository).fetch_optional(&state.pool).await.ok()?;
-    if latest.is_some_and(|(state, head)| state == "held" && head != branch.head) {
+    if latest.is_some_and(|(state, head)| {
+        matches!(state.as_str(), "held" | "pending") && head != branch.head
+    }) {
         return None;
     }
     let kept = super::patch::landing(state, repository, &branch.head)
@@ -662,11 +682,11 @@ impl Latest {
     }
 
     /// Whether this submission still stands for a thread now at `head`: it is open and
-    /// names that head, or it is held and the thread moved on from the head it names.
+    /// names that head, or the thread moved on from the head it names. A change whose head
+    /// moves stays the same change, as a raised change follows its branch.
     async fn follows(&self, checkout: &Checkout, head: &str) -> bool {
         match self.state.as_str() {
-            "pending" => self.head == head,
-            "held" => {
+            "pending" | "held" => {
                 self.head == head
                     || is_ancestor(checkout, &self.head, head)
                         .await
@@ -976,17 +996,24 @@ pub(super) async fn record_pushed(
     let latest = Latest::read(&mut tx, thread, project, repository).await?;
     match &latest {
         Some(now) if now.stays(head) => {
-            tx.commit().await?;
             // Our Git refuses to move a branch back, so the thread keeps its merge commit.
             // An approval of `head` still lands `head`: the merge worker takes a branch whose
             // one new commit is this merge. A rejection deletes the branch, as it would have
-            // at `head`, unless the thread moved on again since.
-            if now.state == "rejected"
-                && push_thread(checkout, thread, (commit, ""))
+            // at `head`, unless the thread moved on again since. A host that refuses the
+            // delete keeps the branch at the merge, which only adds the base: the rejection
+            // follows it there, so that head stays rejected.
+            tx.commit().await?;
+            if now.state == "rejected" {
+                let deleted = push_thread(checkout, thread, (commit, ""))
                     .await
-                    .unwrap_or(false)
-            {
-                studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
+                    .unwrap_or(false);
+                if deleted {
+                    studio_identity::auth::bump_our_git_refs(&state.pool, &binding.full_name).await;
+                } else {
+                    sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,updated_at=now() WHERE id=$1 AND state='rejected' AND head_sha=$5")
+                        .bind(now.id).bind(base).bind(commit).bind(tree).bind(head)
+                        .execute(&state.pool).await?;
+                }
             }
             tracing::info!(%thread, state = %now.state, "A thread change was decided while it was brought up to date");
             Ok(Pushed::Decided)
@@ -1078,7 +1105,8 @@ async fn keep_review(
 }
 
 /// The thread contains its base. A held submission of it is a conflict its thread has
-/// resolved, or an approval the thread moved past: it is frozen at the thread's head.
+/// resolved, or an approval the thread moved past, and a pending one names a head the
+/// thread moved past: either is frozen at the thread's head, so it stays the same change.
 #[allow(clippy::too_many_arguments)]
 async fn resolved(
     state: &AppState,
@@ -1095,7 +1123,9 @@ async fn resolved(
     submissions::require_live(&mut tx, org, project, binding).await?;
     let Some(latest) = Latest::read(&mut tx, thread, project, repository)
         .await?
-        .filter(|latest| latest.state == "held")
+        .filter(|latest| {
+            latest.state == "held" || (latest.state == "pending" && latest.head != head)
+        })
     else {
         return Ok(());
     };
@@ -1118,7 +1148,7 @@ async fn resolved(
     if latest.head != head {
         super::patch::replaced(state, repository, &latest.head).await;
     }
-    tracing::info!(%thread, repository = %binding.repository_id, %head, "Returned a held change at its thread's head");
+    tracing::info!(%thread, repository = %binding.repository_id, %head, "Moved an open change to its thread's head");
     announce(state, thread).await;
     Ok(())
 }

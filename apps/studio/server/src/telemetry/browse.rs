@@ -352,7 +352,35 @@ pub(crate) async fn fix_not_deployed(
     thread: Uuid,
     incident: &Value,
 ) -> AppResult<Option<DateTime<Utc>>> {
-    signal_releases::merged_before_fix(state, project, thread, &source_revisions(incident)).await
+    // The hold judges the sample that opened the incident; later failures don't update its evidence.
+    let mut revisions = Vec::new();
+    for evidence in [
+        &incident["evidence"]["product"],
+        &incident["evidence"]["fleet"],
+    ] {
+        if !evidence.is_object() {
+            continue;
+        }
+        if evidence["errors_truncated"] == true {
+            return Ok(None);
+        }
+        let Some(errors) = evidence["errors"]
+            .as_array()
+            .filter(|errors| !errors.is_empty())
+        else {
+            return Ok(None);
+        };
+        for error in errors {
+            let Some(revision) = error["source_revision"]
+                .as_str()
+                .filter(|revision| signal_releases::is_source_revision(revision))
+            else {
+                return Ok(None);
+            };
+            revisions.push(revision.to_owned());
+        }
+    }
+    signal_releases::merged_before_fix(state, project, thread, &revisions).await
 }
 
 /// Hex source revisions on this incident's errors. Other identifiers are not revisions.
@@ -1085,6 +1113,15 @@ mod tests {
             assert_eq!(not_deployed(&[&near, &shipped]).await?, None, "an instance runs the fix");
             assert_eq!(not_deployed(&[&github_only]).await?, None, "not an earlier merge on the fix's branch");
             assert_eq!(not_deployed(&[]).await?, None, "no revision proves nothing");
+            for product in [
+                json!({"errors":[{"source_revision":near},{}]}),
+                json!({"errors":[{"source_revision":near},{"source_revision":""}]}),
+                json!({"errors":[{"source_revision":near},{"source_revision":"unknown"}]}),
+                json!({"errors":[{"source_revision":near}],"errors_truncated":true}),
+            ] {
+                let record = json!({"evidence":{"product":product}});
+                assert_eq!(super::fix_not_deployed(&state, project, ship, &record).await?, None, "{record}");
+            }
 
             assert!(authorized.get("fix_merge_commit").is_none(), "the work thread has no merge");
             let mut tx = state.pool.begin().await?;

@@ -246,15 +246,52 @@ test("Chief work requires an identified runtime turn, not delivery or session al
   }
 });
 
-test("Chief keeps working after assistant text and exposes only actual reasoning stage",()=>{
+test("Chief hides working while response text streams and resumes it for later tool or reasoning steps",()=>{
   const events=[chiefSession,chiefTurn];
   assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
-  events.push({type:"reasoning.appended",data:{turnId:"turn:opaque"}});
-  assert.equal(chiefView(events).label,"Thinking…");
-  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"Hello"}});
-  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
-  events.push({type:"message.completed",data:{turnId:"turn:opaque",message:"Hello"}});
   assert.equal(chiefView(events).working,true);
+  events.push({type:"reasoning.appended",data:{turnId:"turn:opaque"}});
+  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:"Thinking…"});
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:" \n "}});
+  assert.equal(chiefView(events).working,true,"whitespace-only delta does not hide indicator before visible text");
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"Hello"}});
+  assert.deepEqual(chiefView(events),{working:false,reconnecting:false,label:AGENT_WORKING_LABEL});
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:" "}});
+  assert.equal(chiefView(events).working,false,"subsequent whitespace delta keeps indicator hidden");
+  events.push({type:"message.completed",data:{turnId:"turn:opaque",message:"Hello "}});
+  assert.equal(chiefView(events).working,false);
+  // Active turn still tracks disconnect freshness and transitions to reconnecting if stream stalls mid-stream.
+  const midStream=observeChiefResponse(events);
+  assert.equal(midStream.sessions.get("chief:session").active.has("turn:opaque"),true);
+  assert.deepEqual(chiefResponsePresentation(midStream,{...chiefContact,down:true},16_000),
+    {working:false,reconnecting:true,label:AGENT_WORKING_LABEL});
+  assert.equal(chiefResponsePresentation(midStream,chiefContact,1_000,{awaitingDelivery:true}).working,false);
+  // Tool call or next step resumes the indicator until the next visible text delta arrives.
+  events.push({type:"action.started",data:{turnId:"turn:opaque"}});
+  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  events.push({type:"step.started",data:{turnId:"turn:opaque"}});
+  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:AGENT_WORKING_LABEL});
+  events.push({type:"reasoning.appended",data:{turnId:"turn:opaque"}});
+  assert.deepEqual(chiefView(events),{working:true,reconnecting:false,label:"Thinking…"});
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"Follow-up"}});
+  assert.equal(chiefView(events).working,false);
+  // Non-streaming turn: empty message.completed keeps working; visible message.completed hides it.
+  const nonStreaming=[chiefSession,{type:"turn.started",data:{turnId:"turn:direct"}},{type:"message.completed",data:{turnId:"turn:direct",message:""}}];
+  assert.equal(chiefView(nonStreaming).working,true);
+  nonStreaming.push({type:"message.completed",data:{turnId:"turn:direct",message:"Direct reply"}});
+  assert.equal(chiefView(nonStreaming).working,false);
+  // Lagging snapshot merged with retained streamed events preserves both streaming and post-text tool state.
+  const snapReasoning=[
+    {type:"session.started",meta:{id:"s1"},data:{sessionId:"chief:session"}},
+    {type:"turn.started",meta:{id:"t1"},data:{turnId:"turn:lag"}},
+    {type:"reasoning.appended",meta:{id:"r1"},data:{turnId:"turn:lag"}},
+  ];
+  const streamedDelta=[...snapReasoning,{type:"message.appended",meta:{id:"m1"},data:{turnId:"turn:lag",messageDelta:"Hello"}}];
+  const obsStreaming=observeChiefResponse(streamedDelta);
+  assert.equal(chiefResponsePresentation(observeChiefResponse(mergeAgentHistory(streamedDelta,snapReasoning),obsStreaming,"chief:session"),chiefContact,1_000).working,false);
+  const streamedTool=[...streamedDelta,{type:"action.started",meta:{id:"a1"},data:{turnId:"turn:lag"}}];
+  const obsTool=observeChiefResponse(streamedTool);
+  assert.equal(chiefResponsePresentation(observeChiefResponse(mergeAgentHistory(streamedTool,streamedDelta),obsTool,"chief:session"),chiefContact,1_000).working,true);
 });
 
 test("all Chief turn and session terminal facts survive late same-identity starts",()=>{
@@ -468,4 +505,14 @@ test("input.requested and session.waiting pause Chief working until input.resolv
   assert.equal(chiefResponsePresentation(obs,chiefContact,1_000,{waitingForInput:true}).working,false);
   obs=observeChiefResponse([{type:"turn.completed",data:{turnId:"turn_1"}}],obs,"wrun_1");
   assert.equal(chiefResponsePresentation(obs,chiefContact,1_000).working,false);
+});
+
+test("a history read again over the stream keeps a turn that started after Chief's question working",()=>{
+  const question={type:"input.requested",data:{inputRequestId:"q"}};
+  const started={type:"turn.started",data:{turnId:"after-question"}};
+  const streamed=observeChiefResponse([started],observeChiefResponse([question],undefined,"s"),"s");
+  assert.equal(chiefResponsePresentation(streamed,chiefContact,1_000).working,true);
+  // The snapshot replays the whole history, the question included, over what the stream showed.
+  const reread=observeChiefResponse([question,started],streamed,"s");
+  assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });

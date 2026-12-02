@@ -146,10 +146,11 @@ other. Who approves and merges the change does not change.
 
 With Start work on, later incidents of an issue join its newest thread until that
 thread's own change is merged; then the next incident opens the issue's next
-thread, since a thread holds one piece of work. If Studio finds source revisions
-in the sample that opened the incident, and they all match merge commits recorded
-before the fix on the same repository and branch, the incident joins the merged
-thread instead. Later failures on the same incident do not update that evidence.
+thread, since a thread holds one piece of work. The incident joins the merged
+thread instead if the sample that opened it wasn't truncated, every error group
+has a source revision, and every revision matches a merge commit recorded before
+the fix on the same repository and branch. Later failures on the same incident do
+not update that evidence.
 The hold lasts at most 24 hours from the merge. After 24 hours, if a new incident
 still matches those revisions, Studio opens the next thread and tells the
 hand-off member. Without Start work, every incident of an issue joins its newest
@@ -277,6 +278,18 @@ producer directory. The launcher maps the sibling token file to
 the same installation-local OTLP endpoint. Individually managed services can
 set the variable directly to a private mode-0600 inference token file.
 `SYSTEM_TELEMETRY_TOKEN_FILE` continues to authorize System spans.
+
+When the OTLP endpoint is a private HTTPS origin, set
+`OTEL_EXPORTER_OTLP_CERTIFICATE` to the PEM bundle of its CA. Studio, the System
+agent (its spans, inference timings and sandbox owner alerts) and the model
+broker trust it for their telemetry client alone, in addition to the public
+roots; their other connections keep their own trust. These exporters merge up to
+256 queued requests into one and keep up to 4 exports in flight, so a receiver a
+round trip away keeps up with a busy service. The queue stays bounded at 1024
+requests, and a full queue drops the newest sample instead of waiting. Each exporter
+counts requests exported, failed (refused, unanswered within 5 s, or unreachable)
+and dropped, and logs `telemetry requests failed or were dropped` with those counts
+once per 10 s in which any failed or dropped.
 
 To upgrade a configured installation, install the Signals release that supports
 the inference scope and rerun `configure-telemetry.py` against the same private

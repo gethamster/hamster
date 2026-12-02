@@ -21,6 +21,7 @@ import socket
 import http.client
 import signal
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -69,11 +70,18 @@ def private_file(path: Path) -> None:
 def private_write(path: Path, content: str) -> None:
     if path.exists() or path.is_symlink():
         private_file(path)
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as output:
-        output.write(content)
-        output.flush()
-        os.fsync(output.fileno())
+    # During an update two launchers share this state, so a reader sees the previous
+    # file or the new one, never a partly written one.
+    descriptor, name = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def canonical_origin(text: str) -> urllib.parse.ParseResult:
@@ -120,7 +128,13 @@ def process_identity(pid: int) -> str:
     return run("ps", "-p", str(pid), "-o", "lstart=", "-o", "command=", check=False)
 
 
-def native_start(args, state: Path, environment: dict, initialized: bool) -> None:
+def native_start(args, state: Path, environment: dict, initialized: bool) -> dict:
+    """Start the verified native provider and return the process this launcher owns.
+
+    Under a lifecycle owner (--foreground) every launcher starts and owns its own
+    process: an update runs the next launcher beside the serving one, and both
+    providers share the port, so neither reuses nor refuses the other's process.
+    A one-off launch reuses the recorded process instead."""
     binary = args.native_binary.resolve(strict=True)
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("native Zitadel executable is missing")
@@ -129,13 +143,13 @@ def native_start(args, state: Path, environment: dict, initialized: bool) -> Non
     if receipt.get("binarySha256") != fingerprint or receipt.get("loopbackOnly") is not True or receipt.get("upstreamCommit") != REVISION:
         raise ValueError("native identity requires the verified loopback-only build receipt; stock upstream binaries bind all interfaces")
     record = state / "native-process.json"
-    if record.exists():
+    if not getattr(args, "foreground", False) and record.exists():
         private_file(record)
         previous = json.loads(record.read_text())
         if process_identity(previous["pid"]) == previous["signature"]:
             if previous["sha256"] != fingerprint:
                 raise ValueError("stop the recorded identity process through its lifecycle owner before upgrading")
-            return
+            return previous
     # The package/native service owner runs this same pinned binary; no Docker dependency.
     command = [str(binary), "start-from-setup" if initialized else "start-from-init", "--masterkeyFromEnv", "--tlsMode", "external" if environment["ZITADEL_EXTERNALSECURE"] == "true" else "disabled"]
     clean = {key: value for key, value in os.environ.items() if not key.startswith("ZITADEL_")}
@@ -148,8 +162,10 @@ def native_start(args, state: Path, environment: dict, initialized: bool) -> Non
     while time.monotonic() < deadline:
         signature = process_identity(child.pid)
         if signature:
-            private_write(record, json.dumps({"pid": child.pid, "signature": signature, "sha256": fingerprint, "binary": str(binary)}))
-            return
+            owned = {"pid": child.pid, "signature": signature, "sha256": fingerprint, "binary": str(binary)}
+            if not getattr(args, "foreground", False):
+                private_write(record, json.dumps(owned))
+            return owned
         if child.poll() is not None:
             break
         time.sleep(.1)
@@ -332,7 +348,7 @@ def main() -> None:
     env_file = state / "identity.env"
     private_write(env_file, "".join(f"{key}={value}\n" for key, value in environment.items()))
     if args.native_binary:
-        native_start(args, state, environment, (state / "installation.json").exists())
+        owned = native_start(args, state, environment, (state / "installation.json").exists())
     else:
         containers = json.loads(run("docker", "ps", "-a", "--filter", "name=^/" + args.name + "$", "--format", "json") or "null")
         if containers:
@@ -437,7 +453,7 @@ def main() -> None:
     if args.foreground:
         if not args.native_binary:
             raise ValueError("foreground mode requires the native runtime")
-        record = json.loads((state / "native-process.json").read_text())
+        record = owned
         def stop(signum, _frame):
             if process_identity(record["pid"]) == record["signature"]:
                 os.kill(record["pid"], signum)

@@ -3,11 +3,14 @@ import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 export const AGENT_WORKING_LABEL='Working on it…';
 /** What a failed turn says when its event carries no sentence of its own. */
 export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
-type ChiefSession={terminal:boolean;waiting:boolean;active:Set<string>;completed:Set<string>;stage:string};
+type ChiefSession={terminal:boolean;waiting:boolean;active:Set<string>;completed:Set<string>;streaming:Set<string>;stage:string};
 export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
 export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};
-type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown}|null};
+type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown;messageDelta?:unknown;message?:unknown}|null};
 function runtimeId(value:unknown):value is string {
+  return typeof value==="string"&&!!value.trim();
+}
+function hasVisibleText(value:unknown):boolean {
   return typeof value==="string"&&!!value.trim();
 }
 /** Runtime identities and terminal facts, independent of local message admission. */
@@ -35,29 +38,36 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
     else if(data.sessionId!==undefined)continue;
     if(!session)continue;
     let value=sessions.get(session);
-    if(!value){value={terminal:false,waiting:false,active:new Set(),completed:new Set(),stage:AGENT_WORKING_LABEL};sessions.set(session,value);}
+    if(!value){value={terminal:false,waiting:false,active:new Set(),completed:new Set(),streaming:new Set(),stage:AGENT_WORKING_LABEL};sessions.set(session,value);}
     else if(value===previous?.sessions.get(session)){
-      value={...value,active:new Set(value.active),completed:new Set(value.completed)};sessions.set(session,value);
+      value={...value,active:new Set(value.active),completed:new Set(value.completed),streaming:new Set(value.streaming)};sessions.set(session,value);
     }
     if(["session.completed","session.failed","session.cancelled"].includes(event.type)){
-      value.terminal=true;value.waiting=false;value.active.clear();continue;
+      value.terminal=true;value.waiting=false;value.active.clear();value.streaming.clear();continue;
     }
     if(value.terminal)continue;
     if(event.type==="input.requested"||event.type==="session.waiting"){
       value.waiting=true;continue;
     }
     if(event.type==="input.resolved"){
-      value.waiting=false;value.stage=AGENT_WORKING_LABEL;continue;
+      value.waiting=false;value.streaming.clear();value.stage=AGENT_WORKING_LABEL;continue;
     }
     if(!runtimeId(data.turnId))continue;
     if(["turn.completed","turn.failed","turn.cancelled"].includes(event.type)){
-      value.completed.add(data.turnId);value.active.delete(data.turnId);continue;
+      value.completed.add(data.turnId);value.active.delete(data.turnId);value.streaming.delete(data.turnId);continue;
     }
     if(value.completed.has(data.turnId))continue;
-    if(event.type==="turn.started"){value.active.add(data.turnId);value.waiting=false;value.stage=AGENT_WORKING_LABEL;}
+    if(event.type==="turn.started"){
+      if(!value.active.has(data.turnId)){value.active.add(data.turnId);value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+      // A history replayed over what the stream already showed repeats an earlier question before
+      // this turn: the turn still starts after it, so it is no longer waiting for an answer.
+      value.waiting=false;
+    }
     if(!value.active.has(data.turnId))continue;
-    if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.stage="Thinking…";}
-    if(["step.started","message.appended","message.completed"].includes(event.type)){value.waiting=false;value.stage=AGENT_WORKING_LABEL;}
+    if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage="Thinking…";}
+    if(["step.started","action.started","action.result","action.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(event.type==="message.appended"&&hasVisibleText(data.messageDelta)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(event.type==="message.completed"&&hasVisibleText(data.message)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
@@ -65,9 +75,10 @@ export function chiefResponsePresentation(observation:ChiefResponseObservation,c
   const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
   const activeTurn=!denied&&!options?.waitingForInput&&!!session&&!session.terminal&&!session.waiting&&session.active.size>0;
+  const streaming=activeTurn&&[...session.active].every(turnId=>session.streaming.has(turnId));
   const reconnecting=activeTurn&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
-  const awaiting=!denied&&!reconnecting&&Boolean(options?.awaitingDelivery);
-  return {working:(activeTurn&&!reconnecting)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
+  const awaiting=!denied&&!reconnecting&&!streaming&&Boolean(options?.awaitingDelivery);
+  return {working:(activeTurn&&!reconnecting&&!streaming)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
 }
 
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */

@@ -1,7 +1,7 @@
-//! Local sandbox access for a Mac installation.
+//! Local sandbox access for a Mac or Linux installation.
 //!
 //! Studio places sandboxes only through sandbox access, which fronts an OpenShell
-//! gateway. On a Mac the gateway runs sandboxes on the user's Docker. The native
+//! gateway. The gateway runs sandboxes on the user's Docker. The native
 //! catalog runs `system sandbox prepare` before the gateway starts and
 //! `system sandbox enroll` before Studio starts; both are idempotent.
 //!
@@ -33,8 +33,9 @@ const THREAD_POLICY: &str =
 const WORKSPACE_POLICY: &str =
     include_str!("../../../apps/studio/server/examples/team-workspace/policy.yaml");
 
-/// Where Docker Desktop, OrbStack and Homebrew place the Docker CLI.
+/// Where Docker Engine, Docker Desktop, OrbStack and Homebrew place the Docker CLI.
 const DOCKER_CANDIDATES: &[&str] = &[
+    "/usr/bin/docker",
     "/usr/local/bin/docker",
     "/opt/homebrew/bin/docker",
     "/Applications/Docker.app/Contents/Resources/bin/docker",
@@ -114,7 +115,49 @@ fn private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The Docker CLI a Mac user has, from PATH or the usual install locations.
+/// How sandbox supervisors reach the gateway, which listens only on loopback.
+///
+/// Docker Desktop and OrbStack run containers in a VM and forward
+/// `host.docker.internal` to the Mac's loopback, so supervisors use a bridge
+/// network. Docker Engine on Linux runs containers on this host: a bridge
+/// network cannot reach loopback, so supervisors share the host network and
+/// dial the gateway on 127.0.0.1. Workloads stay without networking either way.
+struct Networking {
+    supervisor_mode: &'static str,
+    gateway_host: &'static str,
+}
+
+const NETWORKING: Networking = if cfg!(target_os = "linux") {
+    Networking {
+        supervisor_mode: "host",
+        gateway_host: "127.0.0.1",
+    }
+} else {
+    Networking {
+        supervisor_mode: "bridge",
+        gateway_host: "host.docker.internal",
+    }
+};
+
+/// What to install, or to fix, when Docker is missing or cannot be used.
+struct DockerHelp {
+    missing: &'static str,
+    stopped: &'static str,
+}
+
+const DOCKER_HELP: DockerHelp = if cfg!(target_os = "linux") {
+    DockerHelp {
+        missing: "Docker is not installed. Install Docker Engine (https://docs.docker.com/engine/install/), add your user to the docker group, sign in again and run the installer again",
+        stopped: "Docker is installed, but this user cannot use it. Start Docker (sudo systemctl start docker), add your user to the docker group (sudo usermod -aG docker $USER), sign in again and run the installer again",
+    }
+} else {
+    DockerHelp {
+        missing: "Docker is not installed. Install Docker Desktop (https://www.docker.com/products/docker-desktop/) and run the installer again",
+        stopped: "Docker is installed but not running. Start Docker Desktop and run the installer again",
+    }
+};
+
+/// The Docker CLI the user has, from PATH or the usual install locations.
 pub fn docker_cli() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let path_hits = std::env::var_os("PATH")
@@ -148,12 +191,8 @@ fn docker(cli: &Path, args: &[&str]) -> Result<String> {
 
 /// The running Docker engine's local socket, or a plain-language error.
 pub fn docker_socket() -> Result<(PathBuf, PathBuf)> {
-    let cli = docker_cli().context(
-        "Docker is not installed. Install Docker Desktop (https://www.docker.com/products/docker-desktop/) and run the installer again",
-    )?;
-    docker(&cli, &["info", "--format", "{{.ServerVersion}}"]).context(
-        "Docker is installed but not running. Start Docker Desktop and run the installer again",
-    )?;
+    let cli = docker_cli().context(DOCKER_HELP.missing)?;
+    docker(&cli, &["info", "--format", "{{.ServerVersion}}"]).context(DOCKER_HELP.stopped)?;
     let host = docker(
         &cli,
         &[
@@ -203,30 +242,48 @@ fn identity(state: &Path, file: &str) -> Result<system_identity::ServiceClient> 
 }
 
 /// Loaded owner images: `images.json` maps `thread-minion` and `team-workspace`
-/// to a saved image tar and its image ID.
+/// to a saved image tar, its image ID and, optionally, the manifest digest of
+/// the saved image. Docker's classic image store names a loaded image by its
+/// image ID; the containerd image store (the default for new Docker Engine
+/// installs) names it by its manifest digest. Returns the name this Docker uses.
 fn load_images(cli: &Path, images: &Path) -> Result<(String, String)> {
     let index: Value = serde_json::from_slice(&fs::read(images.join("images.json"))?)
         .context("invalid sandbox image index")?;
+    let digest = |value: &Value| {
+        value
+            .as_str()
+            .filter(|id| id.starts_with("sha256:") && id.len() == 71)
+            .map(str::to_owned)
+    };
     let mut ids = Vec::new();
     for name in ["thread-minion", "team-workspace"] {
         let entry = &index[name];
-        let id = entry["id"]
-            .as_str()
-            .filter(|id| id.starts_with("sha256:") && id.len() == 71)
-            .with_context(|| format!("{name} image ID missing"))?;
-        let present = docker(cli, &["image", "inspect", "--format", "{{.Id}}", id])
-            .is_ok_and(|found| found == id);
-        if !present {
-            let tar = entry["file"]
-                .as_str()
-                .with_context(|| format!("{name} image file missing"))?;
-            eprintln!("Loading the {name} sandbox image into Docker…");
-            let tar = images.join(tar);
-            docker(cli, &["load", "--quiet", "--input", &tar.to_string_lossy()])?;
-            let loaded = docker(cli, &["image", "inspect", "--format", "{{.Id}}", id])?;
-            ensure!(loaded == id, "{name} image identity differs after load");
-        }
-        ids.push(id.to_owned());
+        let accepted: Vec<String> = [digest(&entry["id"]), digest(&entry["manifest"])]
+            .into_iter()
+            .flatten()
+            .collect();
+        ensure!(digest(&entry["id"]).is_some(), "{name} image ID missing");
+        let present = |cli: &Path| {
+            accepted.iter().find(|id| {
+                docker(cli, &["image", "inspect", "--format", "{{.Id}}", id])
+                    .is_ok_and(|found| &found == *id)
+            })
+        };
+        let found = match present(cli) {
+            Some(id) => id.clone(),
+            None => {
+                let tar = entry["file"]
+                    .as_str()
+                    .with_context(|| format!("{name} image file missing"))?;
+                eprintln!("Loading the {name} sandbox image into Docker…");
+                let tar = images.join(tar);
+                docker(cli, &["load", "--quiet", "--input", &tar.to_string_lossy()])?;
+                present(cli)
+                    .with_context(|| format!("{name} image identity differs after load"))?
+                    .clone()
+            }
+        };
+        ids.push(found);
     }
     Ok((ids[0].clone(), ids[1].clone()))
 }
@@ -251,7 +308,7 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
         let output = Command::new(gateway)
             .args(["generate-certs", "--output-dir"])
             .arg(tls)
-            .args(["--server-san", "host.docker.internal"])
+            .args(["--server-san", NETWORKING.gateway_host])
             .stdin(Stdio::null())
             .output()?;
         ensure!(
@@ -378,14 +435,16 @@ dangerously_allow_insecure_http = true
 [openshell.drivers.docker]
 socket_path = {socket}
 sandbox_label = "{GATEWAY_NAME}-{port}"
-supervisor_network_mode = "bridge"
-grpc_endpoint = "https://host.docker.internal:{port}"
+supervisor_network_mode = "{mode}"
+grpc_endpoint = "https://{gateway_host}:{port}"
 default_image = "{DEFAULT_IMAGE}"
 sandbox_runtime_image = "{RUNTIME_IMAGE}"
 supervisor_image = "{SUPERVISOR_IMAGE}"
 enable_bind_mounts = false
 "#,
         port = options.gateway_port,
+        mode = NETWORKING.supervisor_mode,
+        gateway_host = NETWORKING.gateway_host,
         access = options.access_port,
         issuer = serde_json::to_string(studio.principal().issuer())?,
         audience = serde_json::to_string(studio.audience())?,

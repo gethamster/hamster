@@ -83,7 +83,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     if(ownExpiry.current!==null){window.clearTimeout(ownExpiry.current);ownExpiry.current=null;}
     const contact=ownContact.current;
     const status=chiefResponsePresentation(ownResponse.current,contact,Date.now());
-    if(contact.down&&contact.accessStatus===null&&status.working&&contact.receivedAt!==null){
+    const lifecycle=ownResponse.current.sessionId?ownResponse.current.sessions.get(ownResponse.current.sessionId):undefined;
+    const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&!lifecycle.waiting&&lifecycle.active.size>0;
+    if(contact.down&&contact.accessStatus===null&&(status.working||hasActiveTurn)&&!status.reconnecting&&contact.receivedAt!==null){
       const remaining=contact.receivedAt+THREAD_ACTIVITY_FRESHNESS_MS-Date.now();
       if(remaining>0)ownExpiry.current=window.setTimeout(()=>{ownExpiry.current=null;setOwnRevision(value=>value+1);},remaining);
     }
@@ -150,11 +152,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     const current=generation.current;
     const conversation=await request<Conversation>(`/api/v1/conversations/${id}`,{signal});
     if(signal.aborted||generation.current!==current)return;
-    ownResponse.current=observeChiefResponse(conversation.events||[],ownResponse.current,conversation.agentSessionId??null);
+    const merged=mergeAgentHistory(events.current,conversation.events||[]);
+    ownResponse.current=observeChiefResponse(merged,ownResponse.current,conversation.agentSessionId??null);
     updateOwnContact({receivedAt:Date.now(),accessStatus:null});setAccessError("");setStalled("");
     const cursor=conversation.streamCursor;
     if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
-    const merged=mergeAgentHistory(events.current,conversation.events||[]);
     const queued=(conversation.pendingMessages||[]).filter(item=>!receivedPendingMessage(merged,{...item,seen:[]}));
     setAdmissions(queued);
     const waiting=queued.filter(item=>item.state!=="rejected"&&item.result?.code!=="workspace_start_failed").at(-1);

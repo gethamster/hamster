@@ -96,8 +96,14 @@ Portable native profiles use a native provider archive. They do not acquire a
 Docker dependency. Upstream Zitadel 4.20.0 hardcodes a wildcard listener, so its
 unmodified binary cannot provide a private native administrative API.
 [build-native.py](build-native.py) verifies the exact upstream source archive,
-patches the listener to `127.0.0.1`, runs upstream's pinned API build and records
-the binary hash and patch provenance in `identity-build.json`.
+patches the listener to `127.0.0.1`, gives the regular build the shared-port
+listener of upstream's integration build (`SO_REUSEPORT`, so the next identity
+process can bind the port while the serving one still answers), makes its REST
+gateway call its own process's gRPC server through an in-memory listener (upstream
+dials `localhost:<port>`, which on a shared port can reach the other process and
+fail when that one stops), runs upstream's
+pinned API build and records the binary hash and both patches' provenance
+(`listenerPatchSha256`, `sharedPort`, `sharedPortPatchSha256`) in `identity-build.json`.
 
 ```sh
 python3 apps/studio/deploy/identity/build-native.py \
@@ -114,6 +120,10 @@ in place of `--postgres-container`. The libpq file must contain a
 credentials. Neither PostgreSQL credentials nor the master key enter command
 arguments. The runner rejects a binary without the matching loopback build
 receipt. The existing native service owner must control launch, stop and restart.
+Under that owner (`--foreground`) each launcher starts and owns its own provider
+process and forwards termination to it alone, so an update can run the next
+launcher beside the serving one; a one-off launch without `--foreground` reuses
+the recorded process instead.
 
 A complete native release must include the measured `zitadel` archive, a dedicated
 `identity` service, and readiness after PostgreSQL and before Studio. The source

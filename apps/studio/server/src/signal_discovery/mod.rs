@@ -535,6 +535,27 @@ const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// by default, so more open work would only wait in that queue.
 const OPEN_WORK_LIMIT: i64 = 3;
 
+pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM team_work w JOIN signals_discovery_jobs j ON j.thread_id=w.thread_id
+            WHERE w.thread_id=$1 AND j.kind='incident' AND j.incident_id IS NOT NULL
+              AND w.start_operation='signals-incident:' || j.id::text
+              AND NOT EXISTS (SELECT 1 FROM team_delivery_retries r WHERE r.thread_id=w.thread_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM team_deliveries d
+                  WHERE d.thread_id=w.thread_id AND d.state='delivered' AND d.sequence > (
+                      SELECT min(first.sequence) FROM team_deliveries first
+                      WHERE first.thread_id=w.thread_id
+                  )
+              )
+        )",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Records an incident on its Signals issue's thread and, with the hand-off's Start work on,
 /// starts work there. Returns what the hand-off member must be told, if anything.
 ///
@@ -574,8 +595,8 @@ async fn record_incident(
         _ => None,
     };
     let merged = match newest {
-        Some(thread) => crate::team_work::change_merged(&state.pool, thread).await?,
-        None => false,
+        Some((thread, false)) => crate::team_work::change_merged(&state.pool, thread).await?,
+        _ => false,
     };
     let incident = match (wants_work || merged).then_some(()) {
         Some(()) => match worker::incident_record(state, job).await {
@@ -587,7 +608,7 @@ async fn record_incident(
         None => None,
     };
     let fix_merged_at = match (newest.filter(|_| merged), &incident) {
-        (Some(thread), Some(Ok(record))) => {
+        (Some((thread, false)), Some(Ok(record))) => {
             crate::telemetry::fix_not_deployed(state, job.project_id, thread, record).await?
         }
         _ => None,
@@ -620,11 +641,12 @@ async fn record_incident(
             None => None,
         };
         let join = match current {
-            Some(thread) if current == newest => (!merged || held).then_some(thread),
-            Some(thread) if start_work => {
+            Some((_, true)) => None,
+            Some((thread, false)) if current == newest => (!merged || held).then_some(thread),
+            Some((thread, false)) if start_work => {
                 (!crate::team_work::change_merged(&mut *tx, thread).await?).then_some(thread)
             }
-            Some(thread) => Some(thread),
+            Some((thread, false)) => Some(thread),
             None => None,
         };
         match join {
@@ -651,12 +673,33 @@ async fn record_incident(
                     Some(&job.title),
                 )
                 .await?;
+                if let Some((predecessor, _)) = current {
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, job.org_id, predecessor, "read")
+                        .await
+                    {
+                        Ok(()) => {
+                            workspace::lifecycle::follow_in_tx(
+                                state,
+                                &mut tx,
+                                job.org_id,
+                                grant.actor_id,
+                                thread,
+                                &json!({"threadId":predecessor}),
+                            )
+                            .await?
+                        }
+                        Err(AppError::Forbidden | AppError::NotFound) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
                 if fix_merged_at.is_some() && current == newest {
                     notice = Some(format!(
                         "The fix merged on the Signals issue's thread {} still had not reached \
                          the failing instances {} hours after it merged, so incident {} opened \
                          the issue's next thread {thread}.",
-                        newest.unwrap_or(thread),
+                        newest.map_or(thread, |(predecessor, _)| predecessor),
                         FIX_HOLD.num_hours(),
                         job.incident_id.unwrap_or(job.id),
                     ));
@@ -738,22 +781,18 @@ async fn record_incident(
     .bind(refused.map(NoStart::key))
     .execute(&state.pool)
     .await?;
-    let refused = refused.and_then(NoStart::why).map(|why| {
-        format!(
-            "Signals incident {} recommended work on thread {thread}, but no work started: \
-             {why}. Start it on that thread, or turn Start work off.",
-            job.incident_id.unwrap_or(job.id),
-        )
+    let refused = refused.and_then(|reason| {
+        reason.notice(state.config.origin(), job.project_id, job.incident_id?)
     });
     Ok(match (notice, refused) {
-        (Some(notice), Some(refused)) => Some(format!("{notice} {refused}")),
+        (Some(notice), Some(refused)) => Some(format!("{refused}\n\n{notice}")),
         (notice, refused) => notice.or(refused),
     })
 }
 
 /// Why Start work started nothing for an incident whose analysis recommended work. Saved on
 /// the job (`no_start_reason`) and shown once in the incident's Activity; for every reason
-/// but a missing repository the hand-off member's agents are also told, with [`NoStart::why`].
+/// but a missing repository the hand-off member's agents are also told.
 #[derive(Clone, Copy)]
 enum NoStart {
     Capacity,
@@ -772,22 +811,56 @@ impl NoStart {
         }
     }
 
-    fn why(self) -> Option<String> {
-        Some(match self {
+    fn notice(self, origin: &str, project: Uuid, incident: Uuid) -> Option<String> {
+        let reason = match self {
             Self::Capacity => format!(
-                "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
-                 work keeps open at once"
+                "The project already has {OPEN_WORK_LIMIT} incidents' work open."
             ),
             Self::Permission(permission) => format!(
-                "you lack the {permission} permission on the project, which starting work needs"
+                "You need the project's {permission} permission. Ask a project admin for access."
             ),
             Self::TimedOut => format!(
-                "it could not start within {} hours of the incident arriving",
+                "Start work could not start within {} hours of the incident arriving.",
                 worker::MAX_JOB_AGE.num_hours()
             ),
             Self::NoRepository => return None,
-        })
+        };
+        Some(format!(
+            "Work did not start. {reason} [Open incident](\
+             {origin}/#signals&view=incidents&signal={incident}&project={project})"
+        ))
     }
+}
+
+#[test]
+fn signals_no_start_notice_names_the_reason_and_links_the_incident() {
+    let origin = "https://studio.example";
+    let project = Uuid::new_v4();
+    let incident = Uuid::new_v4();
+    let investigation =
+        format!("{origin}/#signals&view=incidents&signal={incident}&project={project}");
+    for (reason, text) in [
+        (
+            NoStart::Capacity,
+            "The project already has 3 incidents' work open.",
+        ),
+        (
+            NoStart::Permission("approve"),
+            "You need the project's approve permission. Ask a project admin for access.",
+        ),
+        (
+            NoStart::TimedOut,
+            "Start work could not start within 2 hours of the incident arriving.",
+        ),
+    ] {
+        assert_eq!(
+            reason.notice(origin, project, incident),
+            Some(format!(
+                "Work did not start. {text} [Open incident]({investigation})"
+            ))
+        );
+    }
+    assert_eq!(NoStart::NoRepository.notice(origin, project, incident), None);
 }
 
 /// Whether the project has a repository selected in Source. Start work needs one to change
@@ -824,9 +897,11 @@ async fn newest_issue_thread(
     conn: impl sqlx::PgExecutor<'_>,
     job: &Job,
     issue: &str,
-) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT j.thread_id FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
+) -> AppResult<Option<(Uuid, bool)>> {
+    Ok(sqlx::query_as(
+        "SELECT j.thread_id, EXISTS(
+             SELECT 1 FROM thread_closures c WHERE c.thread_id=r.id AND c.state='closed'
+         ) FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
          WHERE j.org_id=$1 AND j.project_id=$2 AND j.kind='incident'
              AND j.reference->>'findingId'=$3
          ORDER BY r.created_at DESC,r.id DESC LIMIT 1",

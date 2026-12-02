@@ -485,6 +485,15 @@ fn validate_historical(c: &Catalog) -> Result<()> {
     }
     Ok(())
 }
+/// Keep one copy of a verified archive on disk: hard-link it from the download
+/// cache when both sit on one filesystem, and copy it otherwise.
+fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
+    if fs::hard_link(from, to).is_err() {
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 fn install(options: &mut InstallOptions, state: &Path) -> Result<Catalog> {
     if paths::under(state, "installation.json")?.exists() {
         let old = read_receipt(state, &options.scope)?;
@@ -518,7 +527,7 @@ fn install(options: &mut InstallOptions, state: &Path) -> Result<Catalog> {
         let to = paths::under(&cache, &artifact.archive)?;
         paths::private_directory(to.parent().context("archive parent missing")?)?;
         if !to.exists() {
-            fs::copy(from, &to)?;
+            link_or_copy(&from, &to)?;
         }
     }
     let manifest = cache.join("profile.json");

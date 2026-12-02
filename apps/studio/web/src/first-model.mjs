@@ -1,0 +1,33 @@
+// When Studio asks an administrator to choose Chief's model after the first sign-in.
+
+/** A connected model provider Chief can use now. */
+export function usableModelConnection(connection) {
+  return connection.state === 'active' && connection.selected && connection.usable !== false
+    && (connection.capability ?? 'inference') === 'inference'
+}
+
+/** True when an administrator has not connected any model Chief can use yet. */
+export function needsModelChoice(settings) {
+  return !!settings?.canManageInstance && !settings.connections.some(usableModelConnection)
+}
+
+/** True when the instance names a model for Chief on a usable connection. */
+export function chiefModelChosen(settings) {
+  if (!settings) return false
+  return settings.defaults.some(item => item.scope === 'instance' && (item.role === 'system' || item.role === 'discovery')
+    && settings.connections.some(connection => connection.id === item.connectionId && usableModelConnection(connection)))
+}
+
+export const LATER = 'To add a model later, open Settings → Providers and connect one, then choose Chief’s model in Settings → Models.'
+
+function storage(scope) {
+  try { return scope.localStorage } catch { return undefined }
+}
+const key = userId => `hamster:first-model-skipped:${userId}`
+
+export function skippedModelChoice(userId, scope = globalThis) {
+  try { return storage(scope)?.getItem(key(userId)) === '1' } catch { return false }
+}
+export function skipModelChoice(userId, scope = globalThis) {
+  try { storage(scope)?.setItem(key(userId), '1') } catch { /* the choice is asked again next time */ }
+}

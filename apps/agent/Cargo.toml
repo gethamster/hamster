@@ -13,7 +13,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 system-identity = { path = "../../packages/identity" }
 libc = "0.2"
 opentelemetry = "0.31"
-opentelemetry_sdk = { version = "0.31", features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-client", "trace"] }
 bytes = "1"
 hmac = "0.12"
 prost = "0.14"
@@ -25,6 +26,7 @@ system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
 system-service-lifecycle = { path = "extensions/service-lifecycle" }
+system-otlp-export = { path = "extensions/otlp-export" }
 adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }

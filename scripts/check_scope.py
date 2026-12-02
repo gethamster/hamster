@@ -190,6 +190,9 @@ def affected(path):
         jobs.update(('agent_runtime', 'sandbox_access'))
     elif under(path, 'apps/agent/extensions/model-federation'):
         jobs.update(('agent_runtime', 'model_broker'))
+    elif under(path, 'apps/agent/extensions/otlp-export'):
+        # Studio, the agent and the model broker export their telemetry with this crate.
+        jobs.update(('agent_runtime', 'model_broker', 'studio_runtime', 'studio_database', 'system_runtime'))
     elif under(path, 'apps/agent/extensions/service-lifecycle'):
         # Every service compiles this crate.
         jobs.update(('agent_runtime', 'model_broker', 'sandbox_access', 'studio_runtime',

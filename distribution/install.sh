@@ -37,10 +37,53 @@ case "$(uname -s):$(uname -m)" in
   *) echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64, linux-amd64, and linux-arm64" >&2; exit 1 ;;
 esac
 
-command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 1; }
-command -v openssl >/dev/null 2>&1 || { echo "install: openssl is required" >&2; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo "install: python3 is required" >&2; exit 1; }
-command -v tar >/dev/null 2>&1 || { echo "install: tar is required" >&2; exit 1; }
+# System's databases refuse to run as root, so a root install fails late, after the
+# download. Stop before anything is downloaded.
+if [ "$(id -u)" = 0 ] && [ "${SYSTEM_ALLOW_ROOT:-}" != 1 ]; then
+  if [ "$PLATFORM" = darwin-arm64 ]; then
+    echo "install: do not run this installer as root or with sudo. Run it as your own user." >&2
+  else
+    echo "install: do not run this installer as root or with sudo. Its database refuses to run as root." >&2
+    echo "install: run it as a normal user who is in the docker group:" >&2
+    echo "install:   sudo usermod -aG docker <user>    (then sign in again as <user>)" >&2
+  fi
+  exit 1
+fi
+
+# Check every prerequisite at once. The installer and System's own launchers use python3.
+missing=
+for tool in curl openssl python3 tar; do
+  command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+  echo "install: these programs are required and missing:$missing" >&2
+  if [ "$PLATFORM" = darwin-arm64 ]; then
+    echo "install: install them (for example with Homebrew), then run this installer again." >&2
+  elif command -v apt-get >/dev/null 2>&1; then
+    echo "install: install them with: sudo apt-get install -y$missing ca-certificates" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    echo "install: install them with: sudo dnf install -y$missing" >&2
+  else
+    echo "install: install them with your package manager, then run this installer again." >&2
+  fi
+  exit 1
+fi
+
+# OpenShell's sandboxes confine each workload with Landlock ABI v3 (Linux 6.2 or
+# later, with Landlock enabled). Ask the kernel for its Landlock version before
+# anything is downloaded: the version query of landlock_create_ruleset (syscall 444
+# on x86_64 and arm64) returns the ABI, or fails when Landlock is missing or off.
+if [ "$PLATFORM" != darwin-arm64 ] && [ "${SYSTEM_SKIP_LANDLOCK_CHECK:-}" != 1 ]; then
+  landlock=$(python3 -I -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); print(max(libc.syscall(444, None, 0, 1), 0))' 2>/dev/null || echo 0)
+  if [ "${landlock:-0}" -lt 3 ]; then
+    echo "install: this Linux kernel ($(uname -r)) does not offer Landlock version 3, which System's sandboxes need." >&2
+    echo "install: use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
+    if [ "${landlock:-0}" -eq 0 ]; then
+      echo "install: if the kernel is new enough, add landlock to its lsm= boot parameter, reboot and run this installer again." >&2
+    fi
+    exit 1
+  fi
+fi
 
 say() { printf '%s\n' "$*"; }
 STEPS=3
@@ -183,7 +226,11 @@ esac
 # --- Docker -----------------------------------------------------------------
 APPS=${SYSTEM_APPLICATIONS_DIR:-/Applications}
 POLL=${SYSTEM_DOCKER_POLL_SECONDS:-3}
-DOCKER_URL=https://www.docker.com/products/docker-desktop/
+if [ "$PLATFORM" = darwin-arm64 ]; then
+  DOCKER_URL=https://www.docker.com/products/docker-desktop/
+else
+  DOCKER_URL=https://docs.docker.com/engine/install/
+fi
 
 # SYSTEM_DOCKER names another Docker-compatible CLI.
 DOCKER=${SYSTEM_DOCKER:-docker}
@@ -227,7 +274,24 @@ wait_for_docker() {
 tty_usable() { [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; }
 
 docker_missing_exit() {
-  echo "install: Docker is required. Install Docker Desktop from $DOCKER_URL, open it, then run this installer again." >&2
+  if [ "$PLATFORM" = darwin-arm64 ]; then
+    echo "install: Docker is required. Install Docker Desktop from $DOCKER_URL, open it, then run this installer again." >&2
+  else
+    echo "install: Docker is required. Install Docker Engine from $DOCKER_URL, then add your user to the docker group:" >&2
+    echo "install:   sudo usermod -aG docker \"\$USER\"    (then sign in again and run this installer again)" >&2
+  fi
+  exit 1
+}
+
+# On Linux the daemon usually runs, but a user outside the docker group cannot use it.
+linux_docker_exit() {
+  if "$DOCKER" info 2>&1 | grep -qi 'permission denied'; then
+    echo "install: Docker is running, but your user cannot use it. Add your user to the docker group:" >&2
+    echo "install:   sudo usermod -aG docker \"\$USER\"" >&2
+    echo "install: then sign in again (or run \`newgrp docker\`) and run this installer again." >&2
+  else
+    echo "install: Docker is installed but not running. Start it with \`sudo systemctl start docker\`, then run this installer again." >&2
+  fi
   exit 1
 }
 
@@ -243,9 +307,11 @@ ensure_docker() {
     exit 1
   fi
   if command -v "$DOCKER" >/dev/null 2>&1; then
+    [ "$PLATFORM" = darwin-arm64 ] || linux_docker_exit
     echo "install: Docker is installed but not running. Start it, then run this installer again." >&2
     exit 1
   fi
+  [ "$PLATFORM" = darwin-arm64 ] || docker_missing_exit
   tty_usable || docker_missing_exit
   say "      System runs its sandboxes in Docker, and Docker is not installed yet."
   while :; do
@@ -288,7 +354,7 @@ else
   ensure_docker
 fi
 
-say "[3/$STEPS] Installing System (about 1 GB, so this can take several minutes)…"
+say "[3/$STEPS] Installing System (about 3 GB to download and 25 GB of disk, so this can take a while)…"
 status=0
 if [ -n "${TRACK_REQUESTED:-}" ]; then
   "$PREFIX/bin/system" install --track "$TRACK" || status=$?

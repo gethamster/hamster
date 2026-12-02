@@ -219,8 +219,13 @@ is older than local joins: check live claim notes as
    first and work from it: it is what a delivery sandbox on the same thread follows. Its
    `decisions` and `method` bind the work. Its `lessons` are what earlier work learned that
    matches the thread, with their text: they need no accept and do not bind like decisions,
-   but know each one and apply it where it fits. `basis` and `revision` say how it was
-   chosen and at which revision. Read it again when you resume a session.
+   but know each one and apply it where it fits, and name the ones you applied on the
+   change's "Lessons applied" line ([thread writing](references/thread-writing.md#the-change-its-title-and-description)).
+   `basis` and `revision` say how it was chosen and at which revision. Read it again when
+   you resume a session.
+   When a command, build or test fails with an error you do not recognise, search the
+   lessons for its words before you debug it (`search knowledge?q=<the error's key
+   words>&type=lesson`): earlier work often hit the same error, and its lesson says the fix.
 2. `search knowledge/context` with the feature request as body. It returns the
    accepted decisions and method the feature must follow, the lessons to know with their
    text, pending replacements, open proposals, open questions and related work.
