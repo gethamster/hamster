@@ -28,7 +28,7 @@ catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
-COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals')
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
                'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID',
                'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
@@ -40,6 +40,7 @@ RECIPES = {
                 'apps/studio/deploy/identity/authorization.py'),
     'releases': ('Cargo.toml', 'Cargo.lock', 'LICENSE'),
     'signals': ('go.mod', 'go.sum', 'release.json', 'LICENSE'),
+    'postgres': ('scripts/native-host-amd64-assets.json',),
 }
 
 
@@ -124,6 +125,22 @@ def commands(component, source, cache, work, python, catalog=None):
     if component == 'signals':
         return [(source, ['go', 'build', '-p', '2', '-trimpath', '-ldflags=-s -w',
                           '-o', str(work / 'bin/signals'), './cmd/signals'])]
+    if component == 'postgres':
+        # The PostgreSQL release the Linux build pins, built with one relocatable prefix and
+        # only macOS system libraries: a Homebrew copy looks for its files under
+        # /opt/homebrew and fails on any Mac without Homebrew's postgresql@17.
+        asset = postgres_asset(source)
+        archive, tree, prefix = work / 'postgresql.tar.bz2', work / 'postgresql-source', work / 'postgres-prefix'
+        verify = ('import hashlib,sys; d=hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest(); '
+                  'sys.exit(0 if d == sys.argv[2] else "PostgreSQL source differs from its pin")')
+        return [(work, ['curl', '-fsSL', '--max-time', '900', '-o', str(archive), asset['url']]),
+                (work, [python, '-c', verify, str(archive), asset['sha256']]),
+                (work, ['mkdir', '-p', str(tree)]),
+                (work, ['tar', '-xjf', str(archive), '-C', str(tree), '--strip-components', '1']),
+                (tree, ['./configure', '--prefix=' + str(prefix), '--without-icu', '--without-readline',
+                        '--without-openssl', '--without-zstd', '--without-lz4', '--without-gssapi']),
+                (tree, ['make', '-j8']),
+                (tree, ['make', 'install'])]
     if component == 'agent':
         configured = execution(catalog)
         return [(source, ['apps/agent/scripts/package.sh', '--execution-profile', configured['profile'],
@@ -132,6 +149,13 @@ def commands(component, source, cache, work, python, catalog=None):
             '--output', str(work / 'packages'), '--target-dir', str(cache)])]
     return [(source, [python, 'apps/studio/deploy/identity/build-native.py', '--work-dir', str(work / 'identity'),
                       '--output', str(work / 'identity-payload')])]
+
+
+def postgres_asset(source):
+    asset = assembly.load(source / 'scripts/native-host-amd64-assets.json')['assets']['postgresql']
+    require(re.fullmatch(r'https://ftp\.postgresql\.org/pub/source/v[0-9.]+/postgresql-[0-9.]+\.tar\.bz2', asset['url'])
+            and re.fullmatch(r'[0-9a-f]{64}', asset['sha256']), 'Invalid PostgreSQL source pin')
+    return asset
 
 
 def copy_plain(source, destination):
@@ -220,6 +244,15 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
     elif component == 'signals':
         copy_plain(work / 'bin/signals', payload / 'bin/signals')
         owning = {'goBuildInfo': probe_command(['go', 'version', '-m', str(payload / 'bin/signals')], source, env)}
+    elif component == 'postgres':
+        prefix = work / 'postgres-prefix'
+        for name in ('bin', 'lib', 'share'):
+            copy_plain(prefix / name, payload / name)
+        copy_plain(work / 'postgresql-source/COPYRIGHT', payload / 'COPYRIGHT')
+        linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
+        require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
+        asset = postgres_asset(source)
+        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked}
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))
         require(len(archives) == 1, 'Expected exactly one owning Agent archive')
