@@ -516,20 +516,25 @@ fn native_tool_definitions(
         Collaboration,
         "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required. A thread's deliveries are messages to its delivery sandbox: delivered means the delivery sandbox received the message. Pushed or completed work shows in the thread's status."
     );
-    tool!(
-        crate::knowledge_files::Progress,
-        "team_progress",
-        "team.progress",
-        Collaboration,
-        "Record a concise progress update on this shared thread. Share only project work, never private conversation content."
-    );
-    tool!(
-        crate::knowledge_files::Question,
-        "team_question",
-        "team.question",
-        Collaboration,
-        "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 600 characters) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
-    );
+    // Progress and durable questions belong to a thread's own delivery: Studio grants them only
+    // in thread work, so Chief is not offered them. Chief posts on a thread with comment_thread
+    // (Foundry, 2026-12-02: Chief's team_progress on a thread it opened was refused).
+    if crate::minion::thread_minion() {
+        tool!(
+            crate::knowledge_files::Progress,
+            "team_progress",
+            "team.progress",
+            Collaboration,
+            "Record a concise progress update on this shared thread. Share only project work, never private conversation content."
+        );
+        tool!(
+            crate::knowledge_files::Question,
+            "team_question",
+            "team.question",
+            Collaboration,
+            "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 600 characters) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
+        );
+    }
     tool!(
         crate::knowledge_files::Input,
         "knowledge_files",
@@ -838,5 +843,42 @@ mod dream_tests {
         assert!(dream_admitted("vocabulary.dream_snapshot", &vocabulary));
         assert!(!dream_admitted("memory.dream_snapshot", &vocabulary));
         assert!(!dream_admitted("goals.list", &vocabulary));
+    }
+}
+
+#[cfg(test)]
+mod chief_catalog_tests {
+    use super::*;
+
+    /// Foundry, 2026-12-02: Chief called team_progress on a thread it had just opened and
+    /// Studio refused it, since only a thread's own delivery holds `team.progress`. Chief's
+    /// offline catalog offers no thread-only tool; it posts on a thread with comment_thread.
+    #[test]
+    fn chief_is_not_offered_thread_only_tools() {
+        assert!(!crate::minion::thread_minion());
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let groups = Capabilities::new([
+            ToolGroup::Orientation,
+            ToolGroup::Organization,
+            ToolGroup::Artifacts,
+            ToolGroup::Research,
+            ToolGroup::Collaboration,
+        ]);
+        let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
+        else {
+            panic!("Chief's catalog is a map of tools");
+        };
+        assert!(tools.contains_key("comment_thread"));
+        assert!(tools.contains_key("team_status"));
+        for thread_only in ["team_progress", "team_question", "team_complete"] {
+            assert!(!tools.contains_key(thread_only), "{thread_only}");
+        }
     }
 }

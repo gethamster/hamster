@@ -14,6 +14,8 @@ mod delivery;
 mod listing_scale_smoke;
 #[cfg(test)]
 mod orientation_smoke;
+#[cfg(test)]
+mod project_scope_smoke;
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -116,39 +118,62 @@ const ORIENTATION_LIMIT: usize = 100;
 /// How many threads, newest first, one permission check covers.
 const ORIENTATION_WINDOW: i64 = 500;
 
-/// The 100 most recently updated threads the actor may read. Threads are read newest first
-/// along `resources_authorized_listing`, a window at a time, and each window is checked in one
-/// `authz_permitted_resources` call. Checking each thread with `authz_permission_valid` took
-/// about 20 ms a thread on Foundry, 2026-11-26: a 703-thread organization's list ran past the
-/// 30 s callback limit.
+/// The 100 most recently updated threads the actor may read under this request's scope.
+/// Threads are read newest first along `resources_authorized_listing`, a window at a time,
+/// and each window is checked in one `filter_visible` call. Checking each thread with
+/// `authz_permission_valid` took about 20 ms a thread on Foundry, 2026-11-26: a 703-thread
+/// organization's list ran past the 30 s callback limit.
 async fn orientation_threads(state: &AppState, context: &ExecutionContext) -> AppResult<Vec<Uuid>> {
+    let Some(project) = listing_scope(state)? else {
+        return Ok(Vec::new());
+    };
     let mut visible = Vec::new();
     let mut after: Option<(chrono::DateTime<chrono::Utc>, Uuid)> = None;
     loop {
-        let window: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("SELECT r.id,r.updated_at FROM resources r WHERE r.org_id=$1 AND r.kind='thread' AND EXISTS(SELECT 1 FROM workspace_threads t WHERE t.id=r.id) AND ($2::timestamptz IS NULL OR r.updated_at<$2 OR (r.updated_at=$2 AND r.id>$3)) ORDER BY r.updated_at DESC,r.id LIMIT $4")
+        let window: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("SELECT r.id,r.updated_at FROM resources r WHERE r.org_id=$1 AND r.kind='thread' AND ($5::uuid IS NULL OR r.project_id=$5) AND EXISTS(SELECT 1 FROM workspace_threads t WHERE t.id=r.id) AND ($2::timestamptz IS NULL OR r.updated_at<$2 OR (r.updated_at=$2 AND r.id>$3)) ORDER BY r.updated_at DESC,r.id LIMIT $4")
             .bind(context.organization_id)
             .bind(after.map(|(at, _)| at))
             .bind(after.map(|(_, id)| id))
             .bind(ORIENTATION_WINDOW)
+            .bind(project)
             .fetch_all(&state.pool)
             .await?;
         let ids: Vec<Uuid> = window.iter().map(|(id, _)| *id).collect();
-        let permitted: std::collections::HashSet<Uuid> =
-            sqlx::query_scalar("SELECT id FROM authz_permitted_resources($1,$2,$3,'read') id")
-                .bind(context.organization_id)
-                .bind(context.actor_id)
-                .bind(&ids)
-                .fetch_all(&state.pool)
-                .await?
-                .into_iter()
-                .collect();
-        visible.extend(ids.into_iter().filter(|id| permitted.contains(id)));
+        visible.extend(readable(state, context, ids).await?);
         if visible.len() >= ORIENTATION_LIMIT || (window.len() as i64) < ORIENTATION_WINDOW {
             visible.truncate(ORIENTATION_LIMIT);
             return Ok(visible);
         }
         after = window.last().map(|(id, at)| (*at, *id));
     }
+}
+
+/// The project a listing is confined to: `Some(None)` for none, `None` when this request's
+/// scope admits nothing. A Chief ask over an agent connection runs within that connection's
+/// project, and every record its result names is checked again under that scope before the
+/// result is returned (`sources::capture`). A listing across projects named threads of other
+/// projects and refused the whole call (Foundry, 2026-12-02).
+fn listing_scope(state: &AppState) -> AppResult<Option<Option<Uuid>>> {
+    match state.authz.read_query_scope() {
+        Ok(scope) => Ok(Some(scope.project)),
+        Err(AppError::Forbidden) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `ids` the actor may read under this request's scope, in order.
+async fn readable(
+    state: &AppState,
+    context: &ExecutionContext,
+    ids: Vec<Uuid>,
+) -> AppResult<Vec<Uuid>> {
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    state
+        .authz
+        .filter_visible(context.actor_id, context.organization_id, ids, "read")
+        .await
 }
 
 pub async fn execute(
@@ -436,9 +461,12 @@ pub(crate) async fn thread_ids(
     let Some(patterns) = patterns else {
         return orientation_threads(state, context).await;
     };
-    Ok(sqlx::query_scalar(
+    let Some(project) = listing_scope(state)? else {
+        return Ok(Vec::new());
+    };
+    let ids = sqlx::query_scalar(
         "SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id \
-         WHERE r.org_id=$1 AND r.kind='thread' \
+         WHERE r.org_id=$1 AND r.kind='thread' AND ($5::uuid IS NULL OR r.project_id=$5) \
          AND lower(t.title || ' ' || coalesce(t.brief,'')) LIKE ALL ($3::text[]) \
          AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) \
          ORDER BY r.updated_at DESC, r.id LIMIT $4",
@@ -452,8 +480,10 @@ pub(crate) async fn thread_ids(
             .collect::<Vec<_>>(),
     )
     .bind(SEARCH_THREADS)
+    .bind(project)
     .fetch_all(&state.pool)
-    .await?)
+    .await?;
+    readable(state, context, ids).await
 }
 
 async fn threads_for(
