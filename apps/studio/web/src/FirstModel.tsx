@@ -20,10 +20,15 @@ export function useFirstModelChoice(userId: string, canManageInstance: boolean) 
   useEffect(() => {
     if (!checkModel) { setNeeded(undefined); return; }
     const controller = new AbortController();
+    const deadline = setTimeout(() => {
+      controller.abort();
+      setNeeded(false);
+    }, 15_000);
     loadModelSettings(controller.signal)
       .then(settings => { if (!controller.signal.aborted) setNeeded(needsModelChoice(settings)); })
-      .catch(() => { if (!controller.signal.aborted) setNeeded(false); });
-    return () => controller.abort();
+      .catch(() => { if (!controller.signal.aborted) setNeeded(false); })
+      .finally(() => clearTimeout(deadline));
+    return () => { clearTimeout(deadline); controller.abort(); };
   }, [userId, checkModel]);
   return { needed: checkModel ? needed : false, finish: () => setNeeded(false) };
 }
