@@ -1996,15 +1996,8 @@ impl Ask {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let mut thread = self.thread.clone();
-            let posted = post_ask(
-                install,
-                &self.conversation,
-                &thread,
-                text,
-                images,
-                project_cue,
-            )
-            .await;
+            let posted =
+                post_ask(install, &self.conversation, &thread, text, images, project_cue).await;
             if let Err(error) = posted {
                 if super::slack::api::lost_thread(&error) {
                     // The parent is gone, so Slack would have made a channel root. That
