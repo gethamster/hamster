@@ -46,6 +46,9 @@ struct Options {
     state: PathBuf,
     openshell: Option<PathBuf>,
     images: Option<PathBuf>,
+    /// The sandbox access artifact; when it can load owner images itself, the thread
+    /// image is left for its first sandbox to load.
+    access: Option<PathBuf>,
     gateway_port: u16,
     access_port: u16,
     studio_port: u16,
@@ -55,6 +58,7 @@ fn options(args: &[String]) -> Result<Options> {
     let mut state = None;
     let mut openshell = None;
     let mut images = None;
+    let mut access = None;
     let (mut gateway_port, mut access_port, mut studio_port) = (None, None, None);
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -65,6 +69,7 @@ fn options(args: &[String]) -> Result<Options> {
             "--state" => state = Some(PathBuf::from(value)),
             "--openshell" => openshell = Some(PathBuf::from(value)),
             "--images" => images = Some(PathBuf::from(value)),
+            "--access" => access = Some(PathBuf::from(value)),
             "--gateway-port" => gateway_port = Some(value.parse()?),
             "--access-port" => access_port = Some(value.parse()?),
             "--studio-port" => studio_port = Some(value.parse()?),
@@ -77,6 +82,7 @@ fn options(args: &[String]) -> Result<Options> {
         state,
         openshell,
         images,
+        access,
         gateway_port: gateway_port.context("--gateway-port is required")?,
         access_port: access_port.context("--access-port is required")?,
         studio_port: studio_port.context("--studio-port is required")?,
@@ -265,12 +271,48 @@ fn identity(state: &Path, file: &str) -> Result<system_identity::ServiceClient> 
     }
 }
 
+/// Whether the installed sandbox access loads owner images on first use. An older build
+/// does not know `--capabilities` and exits without listing it.
+fn access_loads_images(access: &Path) -> bool {
+    Command::new(access.join("bin/system-sandbox-access"))
+        .arg("--capabilities")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line == "local-images")
+        })
+}
+
+/// Whether Docker keeps images in the containerd store, where a loaded image is known
+/// by its manifest digest rather than its configuration ID.
+fn containerd_store(cli: &Path) -> Result<bool> {
+    Ok(docker(
+        cli,
+        &[
+            "info",
+            "--format",
+            "{{range .DriverStatus}}{{index . 1}} {{end}}",
+        ],
+    )?
+    .contains("io.containerd.snapshotter"))
+}
+
 /// Loaded owner images: `images.json` maps `thread-minion` and `team-workspace`
 /// to a saved image tar, its image ID and, optionally, the manifest digest of
 /// the saved image. Docker's classic image store names a loaded image by its
 /// image ID; the containerd image store (the default for new Docker Engine
-/// installs) names it by its manifest digest. Returns the name this Docker uses.
-fn load_images(cli: &Path, images: &Path) -> Result<(String, String)> {
+/// installs) names it by its manifest digest. Returns the names this Docker uses
+/// for the thread and workspace images, and the thread image's archive when it is
+/// left unloaded for its first sandbox (`lazy_thread`).
+fn load_images(
+    cli: &Path,
+    images: &Path,
+    lazy_thread: bool,
+) -> Result<(String, String, Option<PathBuf>)> {
     let index: Value = serde_json::from_slice(&fs::read(images.join("images.json"))?)
         .context("invalid sandbox image index")?;
     let digest = |value: &Value| {
@@ -280,6 +322,7 @@ fn load_images(cli: &Path, images: &Path) -> Result<(String, String)> {
             .map(str::to_owned)
     };
     let mut ids = Vec::new();
+    let mut thread_archive = None;
     for name in ["thread-minion", "team-workspace"] {
         let entry = &index[name];
         let accepted: Vec<String> = [digest(&entry["id"]), digest(&entry["manifest"])]
@@ -293,14 +336,26 @@ fn load_images(cli: &Path, images: &Path) -> Result<(String, String)> {
                     .is_ok_and(|found| &found == *id)
             })
         };
+        let tar = images.join(
+            entry["file"]
+                .as_str()
+                .with_context(|| format!("{name} image file missing"))?,
+        );
         let found = match present(cli) {
             Some(id) => id.clone(),
+            None if lazy_thread && name == "thread-minion" => {
+                // Docker names the image by its manifest digest in the containerd
+                // store, by its configuration ID otherwise.
+                let reference = match containerd_store(cli)? {
+                    true => digest(&entry["manifest"]),
+                    false => digest(&entry["id"]),
+                }
+                .with_context(|| format!("{name} image reference missing"))?;
+                thread_archive = Some(tar);
+                reference
+            }
             None => {
-                let tar = entry["file"]
-                    .as_str()
-                    .with_context(|| format!("{name} image file missing"))?;
                 eprintln!("Loading the {name} sandbox image into Docker…");
-                let tar = images.join(tar);
                 docker(cli, &["load", "--quiet", "--input", &tar.to_string_lossy()])?;
                 present(cli)
                     .with_context(|| format!("{name} image identity differs after load"))?
@@ -309,7 +364,7 @@ fn load_images(cli: &Path, images: &Path) -> Result<(String, String)> {
         };
         ids.push(found);
     }
-    Ok((ids[0].clone(), ids[1].clone()))
+    Ok((ids[0].clone(), ids[1].clone(), thread_archive))
 }
 
 fn openssl(args: &[&str]) -> Result<()> {
@@ -412,9 +467,10 @@ fn prepare(options: &Options) -> Result<Value> {
         "openshell-driver-docker must sit beside {}",
         gateway.display()
     );
-    let (thread_image, workspace_image) = load_images(
+    let (thread_image, workspace_image, thread_archive) = load_images(
         &cli,
         options.images.as_deref().context("--images is required")?,
+        options.access.as_deref().is_some_and(access_loads_images),
     )?;
     let tls = root.join("tls");
     pki(&gateway, &tls)?;
@@ -498,7 +554,7 @@ enable_bind_mounts = false
     }
     let access_state = root.join("access-state");
     private_dir(&access_state)?;
-    let access = json!({
+    let mut access = json!({
         "deployment_profile": "local",
         "provider_execution_scope": "process",
         "instance_id": TENANT,
@@ -524,6 +580,11 @@ enable_bind_mounts = false
         "admin_client_cert_file": tls.join("operator/tls.crt"),
         "admin_client_key_file": tls.join("operator/tls.key"),
     });
+    if let Some(archive) = &thread_archive {
+        // About 7.5 GB in Docker that only deliveries need: the first one loads it.
+        access["local_images"] = json!({"docker_cli": cli, "docker_socket": socket,
+            "archives": {&thread_image: archive}});
+    }
     private_file(
         &root.join("access.json"),
         &serde_json::to_vec_pretty(&access)?,

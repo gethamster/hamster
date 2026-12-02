@@ -65,7 +65,15 @@ missing = sorted(required - set(status["services"]))
 if waiting or missing:
     raise SystemExit(f"clean-machine-eval: FAIL: not ready {waiting}, missing {missing}")
 ' || exit 1
-images=$(python3 -I -c "import json,sys;print(' '.join(v for k,v in json.load(open(sys.argv[1])).items() if k.endswith('_image')))" "$STATE/config/sandbox/prepared.json")
+# The delivery thread image may be left for the first delivery to load (access.json's
+# local_images); then its archive must exist instead.
+images=$(python3 -I -c "
+import json, sys
+prepared, access = (json.load(open(path)) for path in sys.argv[1:3])
+lazy = (access.get('local_images') or {}).get('archives', {})
+print(' '.join(v for k, v in prepared.items() if k.endswith('_image') and v not in lazy))
+for archive in lazy.values(): open(archive, 'rb').close()
+" "$STATE/config/sandbox/prepared.json" "$STATE/config/sandbox/access.json") || fail "a delivery image archive is missing"
 for image in $images; do docker image inspect "$image" >/dev/null || fail "sandbox image $image is not in Docker"; done
 
 # 5. What it cost: time, download and disk.

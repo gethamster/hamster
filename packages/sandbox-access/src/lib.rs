@@ -10,6 +10,7 @@ mod hosted_vertex;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;
+pub mod local_image;
 pub mod network_profile;
 mod own_origin;
 mod owner_workloads;
