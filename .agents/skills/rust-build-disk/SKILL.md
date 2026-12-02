@@ -46,9 +46,7 @@ worktree added 1.0 GB for Studio instead of 2.6 GB and took as long.
 
 So the number of live checkouts is the bound. Most of a checkout's size comes
 from test builds, not from `cargo dev`: one worktree held 17 GB of Studio output,
-of which `cargo dev` needs about 2.6 GB. The
-[team note on what a cargo dev slot costs](https://foundry.tryhamster.dev/#knowledge&doc=f25d0e5f-19b3-4d75-af10-eeef12dafa77)
-has the measurements.
+of which `cargo dev` needs about 2.6 GB.
 
 ## Retire build output with its checkout
 

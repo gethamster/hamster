@@ -1,8 +1,8 @@
 # System repository
 
-Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
-from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`af753ffd490afca72052f6072f8e2eec50eea928` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md),
+copied here from the team's private oss-delivery repository at the revision in
+[lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -19,7 +19,7 @@ These notes and nested contributor files add repository facts and affected
 commands, not extra process gates. Product authorization and data boundaries
 remain part of correct behavior. Runtime-agent instructions describe agents
 running inside the product and do not override this contributor workflow.
-Update shared guidance in oss-delivery, then sync the pinned copy; do not fork
+Maintainers update shared guidance in oss-delivery, then sync the pinned copy; do not fork
 its managed files locally.
 
 ## Repository scope
@@ -58,7 +58,7 @@ not every contributor edit.
 
 Use the affected component’s existing check commands; `scripts/check.sh` is the
 aggregate local check. Foundry is the canonical Git upstream
-([push setup](apps/cli/README.md#local-development)), and Dagger/Releases
+([maintainers' push setup](apps/cli/README.md#local-development)), and Dagger/Releases
 own build and release execution. GitHub remains a supported customer Source
 provider; GitHub Actions is not the contributor build path. Do not run all components locally for an unrelated bounded fix or
 guidance-only change. Preserve required CI and use its results without duplicate
@@ -93,7 +93,7 @@ when adding or changing what agents can do through the System MCP. A new capabil
 route on a noun path under the five verbs, not a new tool.
 [network-egress](.agents/skills/network-egress/SKILL.md) is repository-local: apply it
 whenever a change reaches a new host at runtime or while building images, so the
-matching oss-sre egress change ships for Standalone and hosted tenants.
+matching oss-sre (private) egress change ships for Standalone and hosted tenants.
 [interface-compatibility](.agents/skills/interface-compatibility/SKILL.md) is repository-local: apply it
 whenever a change alters what one released component sends to or accepts from another. Add first and
 remove one release later: `contracts/interfaces.json` never raises a `min` and a `max` in one change,
@@ -130,7 +130,8 @@ skill and hooks in `apps/studio/agent-kit/` and keep them generic; test them wit
 `python3 -I apps/studio/agent-kit/scripts/hooks_test.py`.
 
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
-change, and use the affected local checks. Follow the user's authorized workflow
+change, and use the affected local checks. Without Foundry access, stop there and follow
+[CONTRIBUTING.md](CONTRIBUTING.md). Follow the user's authorized workflow
 and enforced repository protections. Commit to canonical `main` through Foundry's
 existing accepted-main operation. Let Foundry build the changed inputs once and
 deploy its retained artifacts to the requested tenant or configured contributor
