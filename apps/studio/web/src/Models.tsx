@@ -34,7 +34,8 @@ const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
 
-export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean}) {
+/** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. */
+export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void}) {
   const [settings,setSettings] = useState<ModelSettings>();
   const [selectedScope,setScope] = useState<ProviderScope>('personal');
   const scope = fixedScope ?? selectedScope;
@@ -76,7 +77,10 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {
       setDrafts(current=>({...current,[key(scope,role)]:selected}));
       // The reasoning levels on offer follow the Discovery model, which this may have changed.
       const fresh=await loadModelSettings().catch(()=>undefined);
-      if(fresh)setSettings(current=>current?{...current,reasoning:fresh.reasoning,reasoningOptions:fresh.reasoningOptions}:current);
+      if(fresh){
+        setSettings(current=>current?{...current,reasoning:fresh.reasoning,reasoningOptions:fresh.reasoningOptions}:current);
+        onSaved?.(fresh);
+      }
     } catch(failure) {
       setError(userMessage(failure));
       setDrafts(current=>({...current,[key(scope,role)]:previous}));

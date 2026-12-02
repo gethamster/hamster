@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
 import { SettingsNote, SettingsSection } from './components/SettingsSection';
@@ -41,6 +41,9 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
   const [header, setHeader] = useState<ProvidersHeader | null>(null);
   const connected = !!settings?.connections.some(usableModelConnection);
   const chosen = chiefModelChosen(settings);
+  // The model list makes this page taller than most windows: bring Done into view once it applies.
+  const done = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (chosen) done.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [chosen]);
 
   return <PageContent width="standard">
     <PageHeader title="Choose Chief’s model" />
@@ -51,11 +54,11 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
         <Providers scope="instance" embedded onHeaderChange={setHeader} />
       </SettingsSection>
       {connected && <SettingsSection label="2. Choose Chief’s model" description="Pick the provider and model. The default model applies to Chief and to delivery unless you set them apart.">
-        <Models scope="instance" embedded onOpenProviders={() => undefined} />
+        <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} />
       </SettingsSection>}
       <div className="grid gap-2">
         <div className="flex flex-wrap gap-2">
-          <Button disabled={!chosen} onClick={onDone}>Done</Button>
+          <Button ref={done} disabled={!chosen} onClick={onDone}>Done</Button>
           <Button variant="ghost" onClick={() => { skipModelChoice(userId); onDone(); }}>Skip for now</Button>
         </div>
         <SettingsNote>{LATER}</SettingsNote>
