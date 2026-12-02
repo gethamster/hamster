@@ -944,7 +944,10 @@ GitHub, repositories or a coding subscription, and does not block other requests
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) once the person says yes to the
 offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription`, `repositories`, or `signalsHandoff` when an incident on the person's Signals hand-off started no work or opened its issue's next thread), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source` (`read incidents` for `signalsHandoff`), and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
-through a webhook: set it with `update webhook`, or the person adds it in {productName} settings.
+through a webhook: ask the person to paste the webhook URL and secret or Authorization value (if
+it uses one) directly in chat, then call `update webhook?url=<url>` (with that value as body, or
+no body if none is needed) and run the test round trip; mention {productName} Settings → Agents →
+Webhook only as a last-resort fallback if they prefer not to paste it in chat.
 
 If the host supports neither, explain once that background updates are unavailable.
 Do not repeat the offer or invent a webhook, schedule or monitoring capability.
@@ -1142,17 +1145,25 @@ This connection's notification profile: All, Balanced, or None. It is this conne
 
 This connection's own event webhook: the same one Settings > Agents shows. You can change
 only your own connection's webhook.
+When setting up a webhook, ask the person to paste the webhook URL and secret or Authorization
+value (if the receiver uses one) directly into the chat first, then save it immediately with
+`update webhook?url=<url>` (passing that value as body, or omitting the body if none is needed)
+and run the test round trip (`create updates/tests?key=<key>`). Mention {productName} Settings →
+Agents → Webhook only as a last-resort fallback if they prefer not to paste it in chat, never as
+the primary instruction.
 What this connection is told is set with `notifications`.
 `profile=all|balanced|none` on `update webhook` saves that level in the same call. Left out, the saved profile stays. No saved profile is All. `read webhook` returns `profile`. What each level sends is in `notifications`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `webhook` | none | Where events go (host only), which events, whether they come in batches (`batch`), `profile` (saved, or `all` when none is saved), and the latest delivery and its error. What each level sends is in `notifications`. |
-| update | `webhook?url=<url>[&events=<event>,<event>][&batch=on\|off][&profile=all\|balanced\|none]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated`, `thread.activity` and `setup.updated` (all but `setup.updated` by default). `batch=off` sends one event per call; left out, the webhook keeps its setting, on by default. `profile` saves this connection's level in the same call; left out, the saved profile stays. A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
+| update | `webhook?url=<url>[&events=<event>,<event>][&batch=on\|off][&profile=all\|balanced\|none]` | optional: the receiver's secret or Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated`, `thread.activity` and `setup.updated` (all but `setup.updated` by default). `batch=off` sends one event per call; left out, the webhook keeps its setting, on by default. `profile` saves this connection's level in the same call; left out, the saved profile stays. A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
 | update | `webhook/removal` | none | Stops the webhook. |
 
-The body here is the Authorization value, sent with every event as given (for example
-`Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
+The body here is the receiver's secret or Authorization value, sent with every event as given
+(for example `Bearer <key>`, a bare key, or a `whsec_…` signing secret for a Grok automation);
+omit the body when the receiver requires none. It is not Markdown. Percent-encode `&`, `#` and `%`
+in the URL.
 
 Events that come within a few seconds of each other arrive together: {productName} waits until no
 new event has come for 8 seconds, or at most 20 seconds after the first. One event alone is
@@ -1176,7 +1187,12 @@ messages from the instance's Slack app. Until the person has a destination or de
 `read help`, and `read updates` carry `suggestion`: a directive prompt that starts setting up updates
 directly with the `choices` this client can use (never framed as an open choice like "Choose whether you
 want..." or "Where should updates reach you?", and without asking for pre-confirmation when one
-destination applies), with a brief passive "say no" or "skip" opt-out. Once it is set up
+destination applies), with a brief passive "say no" or "skip" opt-out. For webhook setup, ask the
+person to paste the webhook URL and secret or Authorization value (if the receiver uses one)
+directly into the chat first, then call `update webhook?url=<url>` (with that value as body, or no
+body if none is needed) and run the test round trip (`create updates/tests?key=<key>`); mention
+{productName} Settings → Agents → Webhook only as a last-resort fallback if they prefer not to
+paste it in chat, never as the primary instruction. Once it is set up
 or declined, no client offers it again. During initial onboarding, handle only this updates setup step in
 that turn and wait for the person's answer before introducing code setup or local coding agents.
 
