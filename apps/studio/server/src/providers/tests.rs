@@ -1006,7 +1006,8 @@ async fn stuck_revocation(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
     // Still attached: it waits, and the revocation inside its request's window is not tried.
-    assert_eq!(revocations::finish(&state, delete).await?, 0);
+    let mut backoff = revocations::Backoff::default();
+    assert_eq!(revocations::finish(&state, delete, &mut backoff).await?, 0);
     assert_eq!(state_of(stuck).await?, "revoking");
     assert_eq!(
         *asked.lock().unwrap(),
@@ -1014,14 +1015,26 @@ async fn stuck_revocation(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &stuck.simple().to_string()
         )]
     );
+    // A refused revocation backs off: the next pass does not ask again at once.
+    let first = asked.lock().unwrap().clone();
+    asked.lock().unwrap().clear();
+    assert_eq!(revocations::finish(&state, delete, &mut backoff).await?, 0);
+    assert!(asked.lock().unwrap().is_empty());
+    *asked.lock().unwrap() = first;
     // The owner detached it: the gateway deletes it and the revoke is finished.
     *answer.lock().unwrap() = None;
-    assert_eq!(revocations::finish(&state, delete).await?, 1);
+    assert_eq!(
+        revocations::finish(&state, delete, &mut revocations::Backoff::default()).await?,
+        1
+    );
     assert_eq!(state_of(stuck).await?, "revoked");
     assert_eq!(state_of(fresh).await?, "revoking");
     // Nothing is left to try.
     asked.lock().unwrap().clear();
-    assert_eq!(revocations::finish(&state, delete).await?, 0);
+    assert_eq!(
+        revocations::finish(&state, delete, &mut revocations::Backoff::default()).await?,
+        0
+    );
     assert!(asked.lock().unwrap().is_empty());
     Ok(())
 }
