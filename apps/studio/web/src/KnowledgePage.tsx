@@ -3,6 +3,7 @@ import { useMemo, useEffect, useState, useRef } from "react";
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiSession, request, post, operationId, isTransientError } from "./api";
 import { ListPanel } from "./components/ListPanel";
+import { BusyLabel } from "./components/BusyLabel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
@@ -264,7 +265,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
             {list.hasNextPage && <Button className="knowledge-load-more mx-auto my-5 flex" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
               const outcome = failedReadOutcome(failure, { shown: true, started: true });
               if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:load-more" });
-            })}>{list.isFetchingNextPage ? "Loading…" : "Load more"}</Button>}
+            })}><BusyLabel busy={list.isFetchingNextPage} busyLabel="Loading…">Load more</BusyLabel></Button>}
           </>}
         </>}
       </ListPanel>

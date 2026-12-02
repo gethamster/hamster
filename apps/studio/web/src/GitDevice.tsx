@@ -6,6 +6,7 @@ import { PageShell } from './components/PageShell';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
+import { BusyLabel } from './components/BusyLabel';
 import { userMessage } from './api-errors.mjs';
 import type { GitConsent } from './AgentConsent';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -134,7 +135,7 @@ export function GitDeviceForm({ view, busy, error, onDecide }: {
       : 'Git can clone every project where you have Git access. It cannot push.'}</p>
     <p>Continue only if you started Git on that machine yourself. You can revoke this credential at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     <div className="flex flex-wrap gap-2">
-      <Button type="button" disabled={busy} onClick={() => onDecide(true)}>{busy ? 'Allowing…' : 'Allow Git access'}</Button>
+      <Button type="button" disabled={busy} onClick={() => onDecide(true)}><BusyLabel busy={busy} busyLabel="Allowing…">Allow Git access</BusyLabel></Button>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false)}>Deny</Button>
     </div>
   </>;
