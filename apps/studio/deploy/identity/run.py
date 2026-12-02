@@ -30,8 +30,8 @@ import urllib.request
 # The Docker runtime pins this exact build; the registry that serves it is the operator's.
 IMAGE_DIGEST = "sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
 IMAGE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$")
-VERSION = "4.20.0-system.2"
-REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
+VERSION = "4.20.0-system.3"
+REVISION = "bd0b1718c110e4262b4f78d43b8192f242525787"
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 API_URL = None
 PUBLIC_ISSUER = None

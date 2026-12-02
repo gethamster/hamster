@@ -8,12 +8,15 @@ identity database is separate from Studio's database even when both use the same
 PostgreSQL server. Existing native credential rows remain preserved for explicit
 migration; the installer no longer creates a competing native password store.
 
-The pinned provider is Zitadel 4.20.0-system.2, source commit
-`f8e3005f65c55763697e6c7138773ca324a135c7` in
+The pinned provider is Zitadel 4.20.0-system.3, source commit
+`bd0b1718c110e4262b4f78d43b8192f242525787` in
 [the System provider fork](https://github.com/gethamster/oss-zitadel).
 It retains upstream 4.20.0, accepts EdDSA API access tokens, and supports
 discoverable passkey challenges through the Session API so selecting a passkey
-authenticates the account in one browser confirmation. Issuer, expiry, signature
+authenticates the account in one browser confirmation. Password-change notifications
+carry no action link, the email template hides its button when a message has no link,
+and an instance still storing the previous default email template gets the current one
+(a setup step). Issuer, expiry, signature
 and API authorization checks remain enforced. The AGPL-3.0 license and corresponding source remain available.
 The container image is pinned in
 [run.py](run.py). The installer never resets databases, replaces master keys,
