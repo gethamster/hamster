@@ -99,8 +99,7 @@ and keeps their data on disk. Studio conversations that still belong to the old
 `branch-agent` host, and their Run history, are no longer served after that
 update.
 
-Bare `system install` is not the getting-started path for the current
-architecture. No automatic runtime-ownership conversion is implemented by
+No automatic runtime-ownership conversion is implemented by
 selecting `native`, changing a version, or restarting. Preserve the exact selected catalog, platform, service
 identities, data, credentials, and unfinished operations when maintaining an
 existing installation.
