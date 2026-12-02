@@ -865,6 +865,101 @@ async fn the_dependency_is_found_by_its_commit_when_no_name_matches() {
     assert_eq!(fake.count("checkout:tools"), 0, "{calls:?}");
 }
 
+/// A session that cloned a project repository by hand: Git has no login for that address.
+fn blocked_without_checkout(repository: &str) -> Result<Report, String> {
+    Report::parse(&format!(
+        r#"{{"status":"blocked","blocked":"git clone of {repository} failed: could not read Username.",
+            "checkout":"{repository}"}}"#
+    ))
+}
+
+#[tokio::test]
+async fn a_session_that_needs_another_project_repository_gets_its_checkout() {
+    // Foundry, 29 November 2026: thread e39655f4 had oss-sre and oss-website checked out
+    // and ran `git clone https://…/oss-openshell-kata.git` by hand. Only a checkout carries
+    // the repository's Git login, so Git stopped with "could not read Username" and the
+    // session reported a missing Docker credential. The same build fetched that repository
+    // through its checkout six minutes later on another thread.
+    const KATA: &str = "https://foundry.tryhamster.dev/git/tessera/oss-openshell-kata.git";
+    let fake = five_repositories(["web", "api", "openshell", "oss-openshell-kata", "kata"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![blocked_without_checkout(KATA), delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // The exact repository, not one whose name only contains it or is contained in it.
+    assert_eq!(fake.count("checkout:"), 1, "{calls:?}");
+    assert_eq!(fake.count("checkout:oss-openshell-kata"), 1, "{calls:?}");
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .unwrap();
+    assert!(
+        steer.contains("/sandbox/repos/oss-openshell-kata"),
+        "{steer}"
+    );
+    assert!(steer.contains("by hand"), "{steer}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:") && call.contains("tessera/oss-openshell-kata")),
+        "{calls:?}"
+    );
+
+    // A name works as well as an address.
+    let fake = five_repositories(["web", "api", "docs", "infra", "tools"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![blocked_without_checkout("tessera/infra"), delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("checkout:infra"), 1, "{:?}", fake.calls());
+
+    // A repository the project does not have: continue without it once, then ask.
+    let fake = five_repositories(["web", "api", "docs", "infra", "tools"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![
+            blocked_without_checkout(KATA),
+            blocked_without_checkout(KATA),
+        ]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("checkout:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 1, "told to continue once, then asked");
+    let steer = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("steer:"))
+        .unwrap();
+    assert!(steer.contains("Continue without it"), "{steer}");
+
+    // A checkout that Source refuses is the owner's question.
+    let fake = Fake {
+        refused: vec!["oss-openshell-kata"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-openshell-kata"])
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![blocked_without_checkout(KATA)]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert!(
+        result["context"]
+            .as_str()
+            .unwrap()
+            .contains("tessera/oss-openshell-kata could not be checked out"),
+        "{result}"
+    );
+}
+
 #[tokio::test]
 async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out() {
     let fake = Fake {
