@@ -24,12 +24,15 @@ test('an installation default skips model choice without a provider connection',
   assert.equal(needsModelChoice(settings({ installationDefault })), false)
 })
 
-for (const role of ['system', 'discovery']) {
-  test(`an installation default does not skip model choice with a stale instance ${role} default`, () => {
-    const defaults = [{ scope: 'instance', role, connectionId: 'revoked', modelId: 'm' }]
-    assert.equal(needsModelChoice(settings({ defaults, installationDefault })), true)
-  })
-}
+test('a stale instance Default blocks the installation fallback', () => {
+  const defaults = [{ scope: 'instance', role: 'system', connectionId: 'revoked', modelId: 'm' }]
+  assert.equal(needsModelChoice(settings({ defaults, installationDefault })), true)
+})
+
+test('a stale instance Discovery choice alone allows the installation fallback', () => {
+  const defaults = [{ scope: 'instance', role: 'discovery', connectionId: 'revoked', modelId: 'm' }]
+  assert.equal(needsModelChoice(settings({ defaults, installationDefault })), false)
+})
 
 test('Chief has a model once the instance names one on a usable connection', () => {
   assert.equal(chiefModelChosen(settings({ connections: [connection()] })), false)
