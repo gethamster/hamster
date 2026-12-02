@@ -22,6 +22,17 @@ class SourceBuildTests(unittest.TestCase):
                     build.stage_walgit_tools(Path(temporary))
                 copy.assert_not_called()
 
+    def test_only_walgit_wrappers_turn_off_multi_pack_reuse(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "bin").mkdir()
+            for tool in ("walgit-server", "git"):
+                (root / "bin" / tool).write_text("binary")
+                build.wrap_tool(root, tool, git=True, single_pack_reuse=tool == "walgit-server")
+            override = "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pack.allowPackReuse GIT_CONFIG_VALUE_0=single"
+            self.assertIn(override, (root / "bin/walgit-server").read_text().splitlines())
+            self.assertNotIn("GIT_CONFIG_COUNT", (root / "bin/git").read_text())
+
     def test_agent_build_uses_selected_model_and_context(self):
         execution = {'profile':'local','sandboxBackend':'process','modelProvider':'openai',
                      'modelId':'qualified-model','contextWindowTokens':65536}

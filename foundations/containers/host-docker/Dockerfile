@@ -14,5 +14,9 @@ COPY --from=walgit /usr/local/bin/walgit-server /usr/local/bin/walgit-server
 COPY --from=rustfs /usr/bin/rustfs /usr/local/bin/rustfs
 COPY distribution/runtime/children.sh /usr/local/lib/system/children.sh
 COPY --chmod=755 foundations/containers/host-docker/entrypoint.sh /usr/local/bin/system-foundations
+# walgit sets pack.allowPackReuse=multi per repository; trixie's Git 2.47 then serves
+# broken packs after pack maintenance replaces packs. Environment config wins over
+# repository config and reaches the git that walgit-server starts.
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pack.allowPackReuse GIT_CONFIG_VALUE_0=single
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/system-foundations"]
