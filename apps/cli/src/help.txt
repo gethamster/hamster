@@ -12,6 +12,7 @@ Complete System installation:
                  [--product-telemetry <yes|no>]
   system telemetry <status|enable|disable> [--scope <standalone|local>] [--state-dir <directory>]
   system <start|stop|status> [--scope <standalone|local>] [--state-dir <directory>]
+  system signals <on|off> [--scope <standalone|local>] [--state-dir <directory>]
 
 The retained portable installer defaults to native process packaging and its
 complete hybrid catalog, including the older Discovery/Run/bridge services.
@@ -20,6 +21,8 @@ Docker and cloud select their existing catalog adapters.
 Start, stop and status use the installation's recorded profile. Existing Docker
 installations retain their profile. Credentials and data stay outside Git;
 the default state is ~/.local/share/hamster-system/local. See docs/install.md.
+Signals telemetry (ClickHouse, ClickStack and MongoDB, about 1 GB of memory) is
+off on a new local install; `system signals on` starts it and `off` stops it.
 
 Staged native services (not a complete System installation):
   system native prepare <profile.json> --state-dir <directory>

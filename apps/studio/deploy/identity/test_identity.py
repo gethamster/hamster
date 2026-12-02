@@ -63,7 +63,10 @@ class IdentityInstaller(unittest.TestCase):
             self.assertEqual(planned["status"],"planned")
             self.assertEqual(planned["image"],"registry.example/identity/zitadel@"+boot.IMAGE_DIGEST)
             self.assertFalse(state.exists())
-            with patch("sys.argv",args), patch.dict(os.environ,{"SYSTEM_DEV_ZITADEL_REPOSITORY":""}), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")):
+            with patch("sys.argv",args), patch.dict(os.environ,{"SYSTEM_DEV_ZITADEL_REPOSITORY":""}), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")), redirect_stdout(io.StringIO()) as output:
+                boot.main()
+            self.assertEqual(json.loads(output.getvalue())["image"],boot.DEFAULT_IMAGE_REPOSITORY+"@"+boot.IMAGE_DIGEST)
+            with patch("sys.argv",args), patch.dict(os.environ,{"SYSTEM_DEV_ZITADEL_REPOSITORY":"Not A Repository"}), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")):
                 with self.assertRaisesRegex(ValueError,"SYSTEM_DEV_ZITADEL_REPOSITORY"):
                     boot.main()
 
