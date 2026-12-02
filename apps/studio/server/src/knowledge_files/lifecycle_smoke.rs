@@ -1829,10 +1829,10 @@ async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<Uuid> {
     w.publish(
         &w.a,
         "paged-appendices",
-        ["a", "b"]
-            .map(|name| {
+        ["decisions/appendix.md", "decisions/legal-hold/appendix.md"]
+            .map(|path| {
                 json!({
-                    "id": id(), "path": format!("supplements/{name}.md"), "content": large
+                    "id": id(), "path": path, "content": large
                 })
             })
             .to_vec(),
