@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import { chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice } from './first-model.mjs'
 
 const connection = (overrides = {}) => ({ id: 'c1', state: 'active', selected: true, usable: true, scope: 'instance', ...overrides })
-const settings = (overrides = {}) => ({ canManageInstance: true, connections: [], defaults: [], ...overrides })
+const settings = (overrides = {}) => ({
+  canManageInstance: true, connections: [], defaults: [], installationDefault: null, ...overrides,
+})
+const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' }
 
 test('an administrator without a usable model is asked to choose one', () => {
   assert.equal(needsModelChoice(settings()), true)
@@ -15,6 +18,20 @@ test('an administrator without a usable model is asked to choose one', () => {
 test('members and missing settings are never asked', () => {
   assert.equal(needsModelChoice(settings({ canManageInstance: false })), false)
   assert.equal(needsModelChoice(undefined), false)
+})
+
+test('an installation default skips model choice without a provider connection', () => {
+  assert.equal(needsModelChoice(settings({ installationDefault })), false)
+})
+
+test('a stale instance Default blocks the installation fallback', () => {
+  const defaults = [{ scope: 'instance', role: 'system', connectionId: 'revoked', modelId: 'm' }]
+  assert.equal(needsModelChoice(settings({ defaults, installationDefault })), true)
+})
+
+test('a stale instance Discovery choice alone allows the installation fallback', () => {
+  const defaults = [{ scope: 'instance', role: 'discovery', connectionId: 'revoked', modelId: 'm' }]
+  assert.equal(needsModelChoice(settings({ defaults, installationDefault })), false)
 })
 
 test('Chief has a model once the instance names one on a usable connection', () => {
