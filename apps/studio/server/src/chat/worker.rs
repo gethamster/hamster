@@ -145,6 +145,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
         .await?;
     super::ambient::prune(pool).await?;
     super::prompts::prune(pool).await?;
+    super::project_routing::prune_clarifications(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
@@ -570,7 +571,7 @@ async fn route(
             return Ok(true);
         }
     }
-    let (message, unsure) = apply_named(state, message);
+    let (mut message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -645,36 +646,43 @@ async fn route(
             return Ok(false);
         }
     }
+    let pending_clarification = if ask.is_none() {
+        super::project_routing::find_pending_clarification(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+            &message.user,
+            message.direct && !message.in_thread,
+        )
+        .await?
+    } else {
+        None
+    };
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
-    // to the app; outside an ask thread it is not for the app.
+    // to the app; outside an ask thread it is only admitted when answering this speaker's own
+    // pending project clarification.
     let mut judged = false;
     if !message.direct && !message.mention && (ask.is_none() || !own) {
-        let Some(row) = &ask else {
-            return Ok(false);
-        };
-        let starter: String = row.get("starter");
-        if message.runs_no_turn()
-            || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
-                .await?
-        {
+        if let Some(row) = &ask {
+            let starter: String = row.get("starter");
+            if message.runs_no_turn()
+                || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
+                    .await?
+            {
+                return Ok(false);
+            }
+            judged = true;
+        } else if pending_clarification.is_none() {
             return Ok(false);
         }
-        judged = true;
     }
-    let Some(project) = install.project_id else {
-        tell(install, &message, &format!(
-            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Integrations.",
-            install.provider.label()
-        )).await?;
-        return Ok(true);
-    };
     let first = (message.mention || message.direct)
         && first_time(&state.pool, install.id, &message.user).await?;
-    let Some((link, grant)) =
-        linked(state, install, &message, project, Some(event_id), first).await?
-    else {
+    let Some(active) = active_link(state, install, &message, Some(event_id), first).await? else {
         return Ok(true);
     };
+    let link = active.link;
     if first {
         tell(install, &message, &intro(install.provider)).await?;
     }
@@ -685,7 +693,7 @@ async fn route(
         } else {
             "addressed_reply"
         };
-        join(&state.pool, install.id, &message, grant.actor_id, via).await?;
+        join(&state.pool, install.id, &message, active.actor_id, via).await?;
     }
     if message.text.is_empty() {
         tell(
@@ -696,21 +704,31 @@ async fn route(
         .await?;
         return Ok(true);
     }
+    // Replies under a prompt card, "what's pending", and open delivery questions already have an
+    // explicit target and do not need project routing.
+    let base_grant = member_base_grant(state, &active).await?;
     // A reply under a prompt answers it, as the member who replied (`prompts`).
-    if let Some(sentence) =
-        super::prompts::reply(state, install, &message, &grant, event_id).await?
+    if let Some(grant) = base_grant.as_ref()
+        && let Some(sentence) =
+            super::prompts::reply(state, install, &message, grant, event_id).await?
     {
-        say(install, &message, &sentence).await?;
+        if !sentence.is_empty() {
+            say(install, &message, &sentence).await?;
+        }
         return Ok(true);
     }
     // "What's pending", alone in a new direct message, gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
-    if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
+    if message.direct
+        && !message.in_thread
+        && super::prompts::asks_pending(&message.text)
+        && let Some(grant) = base_grant.as_ref()
+    {
         let super::prompts::Waiting {
             text,
             total,
             messages,
-        } = super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        } = super::prompts::waiting(state, install.id, &message.user, grant).await?;
         let open = super::prompts::summary_open(state.config.origin(), &messages);
         let button = (buttons(install) && !open.is_empty() && total > 0).then_some((
             concat!("Open in ", studio_core::product_name!()),
@@ -732,7 +750,10 @@ async fn route(
     // A reply while a delivery question is open answers that question, rather than starting
     // another ask. The delivery decides whether the answer can be taken.
     if let Some(row) = sqlx::query(
-        "SELECT resource_id AS delivery_id, open_question FROM intelligence_channel_threads WHERE connection_id=$1 AND origin_channel=$2 AND origin_thread=$3 AND open_question IS NOT NULL",
+        "SELECT t.resource_id AS delivery_id, t.open_question, r.project_id AS delivery_project \
+         FROM intelligence_channel_threads t \
+         LEFT JOIN resources r ON r.id = t.resource_id \
+         WHERE t.connection_id=$1 AND t.origin_channel=$2 AND t.origin_thread=$3 AND t.open_question IS NOT NULL",
     )
     .bind(install.id)
     .bind(&message.conversation)
@@ -742,6 +763,14 @@ async fn route(
     {
         let delivery: Uuid = row.get("delivery_id");
         let question: Uuid = row.get("open_question");
+        let delivery_project: Option<Uuid> = row.get("delivery_project");
+        let delivery_grant = match delivery_project {
+            Some(project) => grant_for_project(state, install, &message, &active, project).await?,
+            None => base_grant.clone(),
+        };
+        let Some(grant) = delivery_grant else {
+            return Ok(true);
+        };
         match run(
             state,
             &grant,
@@ -796,6 +825,103 @@ async fn route(
             return Ok(false);
         }
     }
+    // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
+    // replies stay pinned to that project without re-running Jev.
+    let pinned_project: Option<Uuid> = ask
+        .as_ref()
+        .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"));
+    let clarified_project = if pinned_project.is_none()
+        && let Some(pending) = pending_clarification
+    {
+        let readable = super::project_routing::readable_candidates(
+            state,
+            active.actor_id,
+            active.org_id,
+            Some(&pending.candidate_project_ids),
+        )
+        .await?;
+        match super::project_routing::match_clarification_reply(&message.text, &readable) {
+            Some((idx, updated_text)) => {
+                super::project_routing::clear_clarification(
+                    &state.pool,
+                    install.id,
+                    &pending.conversation_id,
+                    &pending.thread_id,
+                )
+                .await?;
+                message.text = updated_text.unwrap_or(pending.original_text);
+                Some(readable[idx].id)
+            }
+            None if !message.direct && !message.mention => return Ok(false),
+            None => {
+                super::project_routing::clear_clarification(
+                    &state.pool,
+                    install.id,
+                    &pending.conversation_id,
+                    &pending.thread_id,
+                )
+                .await?;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let project = if let Some(pinned) = pinned_project.or(clarified_project) {
+        pinned
+    } else {
+        match super::project_routing::resolve_for_message(
+            state,
+            install,
+            active.actor_id,
+            active.org_id,
+            &message,
+            event_id,
+        )
+        .await?
+        {
+            super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
+            super::project_routing::RouteOutcome::Clarify {
+                candidate_ids,
+                reply,
+                ..
+            } => {
+                super::project_routing::save_clarification(
+                    &state.pool,
+                    install.id,
+                    &message.conversation,
+                    &message.thread,
+                    &message.user,
+                    &message.text,
+                    &candidate_ids,
+                )
+                .await?;
+                say(install, &message, &reply).await?;
+                return Ok(true);
+            }
+            super::project_routing::RouteOutcome::ChannelAccessDenied => {
+                tell(
+                    install,
+                    &message,
+                    "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(true);
+            }
+            super::project_routing::RouteOutcome::NoReadableProject => {
+                tell(
+                    install,
+                    &message,
+                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
+    };
+    let Some(grant) = grant_for_project(state, install, &message, &active, project).await? else {
+        return Ok(true);
+    };
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
     // The speaker's own ask continues only while the conversation's audience is the one its
@@ -924,7 +1050,7 @@ async fn thread_ask(
     thread: &str,
     user: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install)
         .bind(conversation)
         .bind(thread)
@@ -1114,76 +1240,63 @@ async fn linked_for_list_comment(
     Ok(None)
 }
 
-/// The sender's link and grant on `project`. When there is no usable link, sends a new link
-/// offer privately and returns `None`.
-/// `event` is the message that needed the link, answered once the link is confirmed; `greet`
-/// puts the one-time introduction in the offer.
-pub(super) async fn linked(
+pub(super) struct ActiveLink {
+    pub(super) link: Uuid,
+    pub(super) actor_id: Uuid,
+    pub(super) org_id: Uuid,
+    pub(super) connection_id: Uuid,
+    pub(super) home_project_id: Uuid,
+}
+
+/// Resolves the sender's active chat link and live connection without moving or revoking
+/// `chat_links.connection_id`. When no live link exists, sends a one-time link offer privately
+/// and returns `None`.
+pub(super) async fn active_link(
     state: &AppState,
     install: &Install,
     message: &Message,
-    project: Uuid,
     event: Option<&str>,
     greet: bool,
-) -> AppResult<Option<(Uuid, Grant)>> {
-    let row = sqlx::query("SELECT id,actor_id,connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL")
-        .bind(install.id)
-        .bind(&message.user)
-        .fetch_optional(&state.pool)
-        .await?;
+) -> AppResult<Option<ActiveLink>> {
+    let row = sqlx::query(
+        "SELECT l.id, l.actor_id, l.connection_id, c.org_id, c.project_id, \
+                (c.revoked_at IS NULL AND c.expires_at > now()) AS live \
+         FROM chat_links l \
+         LEFT JOIN agent_connections c ON c.id = l.connection_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .bind(&message.user)
+    .fetch_optional(&state.pool)
+    .await?;
     if let Some(row) = row {
-        let (link, actor, connection): (Uuid, Uuid, Uuid) =
-            (row.get("id"), row.get("actor_id"), row.get("connection_id"));
-        match agent_access::home_grant(state, connection).await {
-            Ok(grant) if grant.project_id == project => return Ok(Some((link, grant))),
-            // The admin chose another project: the member's connection moves to it, if the
-            // member can read it.
-            Ok(_) => {
-                let provider = install.provider;
-                match agent_access::create_internal(
-                    state,
-                    actor,
-                    project,
-                    provider.as_str(),
-                    provider.label(),
-                )
-                .await
-                {
-                    Ok(grant) => {
-                        // Moves only from the connection read above; when another event moved
-                        // it first, this new connection is dropped and the event tried again.
-                        let moved = sqlx::query("UPDATE chat_links SET connection_id=$2 WHERE id=$1 AND connection_id=$3")
-                            .bind(link).bind(grant.id).bind(connection)
-                            .execute(&state.pool).await?.rows_affected() == 1;
-                        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL")
-                            .bind(if moved { connection } else { grant.id })
-                            .execute(&state.pool).await?;
-                        if !moved {
-                            return Err(AppError::Unavailable(
-                                "The link moved to the new project at the same time.".into(),
-                            ));
-                        }
-                        return Ok(Some((link, grant)));
-                    }
-                    Err(AppError::Forbidden | AppError::NotFound) => {
-                        tell(install, message, "You cannot read the project this app is set up for. Ask an admin of this instance for access.").await?;
-                        return Ok(None);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            // The connection ended (revoked, expired, or the member lost access): link again.
-            // ponytail: connections last 30 days, so a member links again monthly; renew
-            // silently if that proves a nuisance.
-            Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
-                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
-                    .bind(link)
-                    .execute(&state.pool)
-                    .await?;
-            }
-            Err(error) => return Err(error),
+        let link: Uuid = row.get("id");
+        let live: Option<bool> = row.get("live");
+        if live == Some(true) {
+            return Ok(Some(ActiveLink {
+                link,
+                actor_id: row.get("actor_id"),
+                org_id: row.get("org_id"),
+                connection_id: row.get("connection_id"),
+                home_project_id: row.get("project_id"),
+            }));
         }
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+            .bind(link)
+            .execute(&state.pool)
+            .await?;
     }
+    send_link_offer(state, install, message, event, greet).await?;
+    Ok(None)
+}
+
+async fn send_link_offer(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    event: Option<&str>,
+    greet: bool,
+) -> AppResult<()> {
     if let Some(url) = super::link::offer(state, install.id, &message.user, event).await? {
         let text = link_text(install.provider, greet, event.is_some());
         if buttons(install) {
@@ -1202,7 +1315,121 @@ pub(super) async fn linked(
             .await?;
         }
     }
-    Ok(None)
+    Ok(())
+}
+
+/// Returns a readable grant for `active` (preferring its home project, falling back to the first
+/// readable non-archived project in the org if the home project was archived or lost access).
+async fn member_base_grant(state: &AppState, active: &ActiveLink) -> AppResult<Option<Grant>> {
+    match agent_access::home_grant(state, active.connection_id).await {
+        Ok(grant) => return Ok(Some(grant)),
+        Err(AppError::Forbidden | AppError::NotFound) => {}
+        Err(AppError::Unauthorized) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let candidates =
+        super::project_routing::readable_candidates(state, active.actor_id, active.org_id, None)
+            .await?;
+    let Some(first) = candidates.first() else {
+        return Ok(None);
+    };
+    ensure_connection_covers_project(&state.pool, active, first.id).await?;
+    match agent_access::active_grant(state, active.connection_id, first.id).await {
+        Ok(grant) => Ok(Some(grant)),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn ensure_connection_covers_project(
+    pool: &sqlx::PgPool,
+    active: &ActiveLink,
+    project: Uuid,
+) -> AppResult<()> {
+    if active.home_project_id != project {
+        sqlx::query(
+            "INSERT INTO agent_connection_projects(connection_id, org_id, project_id) \
+             VALUES($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(active.connection_id)
+        .bind(active.org_id)
+        .bind(project)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Verifies server-side `read` permission on `project` for `active`, ensures `active.connection_id`
+/// covers `project` via `agent_connection_projects` (without moving or revoking the connection),
+/// and returns an `active_grant` scoped to `project`.
+pub(super) async fn grant_for_project(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    active: &ActiveLink,
+    project: Uuid,
+) -> AppResult<Option<Grant>> {
+    match state
+        .authz
+        .check(active.actor_id, active.org_id, project, "read")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            tell(
+                install,
+                message,
+                "You cannot read this project. Ask an admin of this instance for access.",
+            )
+            .await?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    ensure_connection_covers_project(&state.pool, active, project).await?;
+    match agent_access::active_grant(state, active.connection_id, project).await {
+        Ok(grant) => Ok(Some(grant)),
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            tell(
+                install,
+                message,
+                "You cannot read this project. Ask an admin of this instance for access.",
+            )
+            .await?;
+            Ok(None)
+        }
+        Err(AppError::Unauthorized) => {
+            sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+                .bind(active.link)
+                .execute(&state.pool)
+                .await?;
+            send_link_offer(state, install, message, None, false).await?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The sender's link and grant on `project`. When there is no usable link, sends a new link
+/// offer privately and returns `None`.
+/// `event` is the message that needed the link, answered once the link is confirmed; `greet`
+/// puts the one-time introduction in the offer.
+pub(super) async fn linked(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    project: Uuid,
+    event: Option<&str>,
+    greet: bool,
+) -> AppResult<Option<(Uuid, Grant)>> {
+    let Some(active) = active_link(state, install, message, event, greet).await? else {
+        return Ok(None);
+    };
+    let Some(grant) = grant_for_project(state, install, message, &active, project).await? else {
+        return Ok(None);
+    };
+    Ok(Some((active.link, grant)))
 }
 
 /// The private note that offers the one-time link.
@@ -1426,24 +1653,29 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             .await?;
         return Ok(true);
     }
-    let connection: Option<Uuid> = sqlx::query_scalar(
-        "SELECT connection_id FROM chat_links WHERE id=$1 AND revoked_at IS NULL",
+    let link_row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT l.connection_id, c.org_id \
+         FROM chat_links l \
+         JOIN agent_connections c ON c.id = l.connection_id \
+         WHERE l.id=$1 AND l.revoked_at IS NULL",
     )
     .bind(link)
     .fetch_optional(&state.pool)
     .await?;
-    let read = match connection {
-        Some(connection) => match agent_access::home_grant(state, connection).await {
-            Ok(grant) => run(
-                state,
-                &grant,
-                "chief.get",
-                json!({"invocationId": invocation}),
-            )
-            .await
-            .map(|result| (grant, result)),
-            Err(error) => Err(error),
-        },
+    let read = match link_row {
+        Some((connection, org_id)) => {
+            match agent_access::conversation_grant(state, connection, org_id, invocation).await {
+                Ok(grant) => run(
+                    state,
+                    &grant,
+                    "chief.get",
+                    json!({"invocationId": invocation}),
+                )
+                .await
+                .map(|result| (grant, result)),
+                Err(error) => Err(error),
+            }
+        }
         None => Err(AppError::Unauthorized),
     };
     let (grant, result) = match read {
@@ -1455,20 +1687,47 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         }
         Err(error) => return Err(error),
     };
+    let project_cue = if super::project_routing::multi_project_org(&state.pool, grant.org_id)
+        .await
+        .unwrap_or(false)
+    {
+        super::project_routing::project_name(&state.pool, grant.project_id)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     match result["status"].as_str() {
         Some("completed") => {
             remember_deliveries(state, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!("{}{}", answer(&result), media.text);
-            ask.post_once_with(state, &install, ask.state, "answered", &text, &media.images)
-                .await?
+            ask.post_once_with(
+                state,
+                &install,
+                ask.state,
+                "answered",
+                &text,
+                &media.images,
+                project_cue.as_deref(),
+            )
+            .await?
         }
         Some("failed") => {
             remember_deliveries(state, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!("{}{}", failed_ask(&result["error"]), media.text);
-            ask.post_once_with(state, &install, ask.state, "failed", &text, &media.images)
-                .await?;
+            ask.post_once_with(
+                state,
+                &install,
+                ask.state,
+                "failed",
+                &text,
+                &media.images,
+                project_cue.as_deref(),
+            )
+            .await?;
         }
         // The thread gets the questions once. One open request is asked there, and the
         // starter's reply answers it (`prompts`); several are answered in Studio.
@@ -1603,10 +1862,9 @@ async fn post_ask(
     thread: &str,
     text: &str,
     images: &[super::media::Image],
+    project_cue: Option<&str>,
 ) -> AppResult<()> {
-    if !images.is_empty()
-        && let Some(blocks) = super::slack::image_blocks(text, images)
-    {
+    if let Some(blocks) = super::slack::ask_reply_blocks(text, images, project_cue) {
         match super::slack::api::post_in_thread(&install.token, conversation, thread, text, blocks)
             .await
         {
@@ -1615,7 +1873,12 @@ async fn post_ask(
             Err(error) => return Err(error),
         }
     }
-    super::slack::api::post_in_thread(&install.token, conversation, thread, text, Vec::new()).await
+    let fallback = match project_cue.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(project) => format!("{text}\n\n_Project: {project}_"),
+        None => text.to_owned(),
+    };
+    super::slack::api::post_in_thread(&install.token, conversation, thread, &fallback, Vec::new())
+        .await
 }
 
 /// An open ask, as `next_answer` read it.
@@ -1643,11 +1906,13 @@ impl Ask {
         to: &str,
         text: &str,
     ) -> AppResult<()> {
-        self.post_once_with(state, install, from, to, text, &[])
+        self.post_once_with(state, install, from, to, text, &[], None)
             .await
     }
 
-    /// [`Ask::post_once`] with `images` shown inline below the text.
+    /// [`Ask::post_once`] with `images` shown inline below the text and an optional subtle
+    /// `project_cue` footer in multi-project organizations.
+    #[allow(clippy::too_many_arguments)]
     async fn post_once_with(
         &self,
         state: &AppState,
@@ -1656,11 +1921,13 @@ impl Ask {
         to: &str,
         text: &str,
         images: &[super::media::Image],
+        project_cue: Option<&str>,
     ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let mut thread = self.thread.clone();
-            let posted = post_ask(install, &self.conversation, &thread, text, images).await;
+            let posted =
+                post_ask(install, &self.conversation, &thread, text, images, project_cue).await;
             if let Err(error) = posted {
                 if super::slack::api::lost_thread(&error) {
                     // The parent is gone, so Slack would have made a channel root. That
@@ -1691,8 +1958,15 @@ impl Ask {
                                 return Ok(());
                             }
                             thread = new_ts;
-                            if let Err(error) =
-                                post_ask(install, &self.conversation, &thread, text, images).await
+                            if let Err(error) = post_ask(
+                                install,
+                                &self.conversation,
+                                &thread,
+                                text,
+                                images,
+                                project_cue,
+                            )
+                            .await
                             {
                                 sqlx::query(
                                     "UPDATE chat_asks SET state=$4, updated_at=now() \
@@ -2117,6 +2391,17 @@ pub(in crate::chat) mod tests {
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
             .bind(link).bind(install).bind(user).bind(member).bind(connection).execute(pool).await?;
         Ok((member, link))
+    }
+
+    pub(in crate::chat) async fn thread_ask_project(
+        pool: &sqlx::PgPool,
+        install: Uuid,
+        conversation: &str,
+        thread: &str,
+        user: &str,
+    ) -> anyhow::Result<Option<Uuid>> {
+        let row = super::thread_ask(pool, install, conversation, thread, user).await?;
+        Ok(row.and_then(|r| r.get::<Option<Uuid>, _>("ask_project_id")))
     }
 
     #[tokio::test]

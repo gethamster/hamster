@@ -458,6 +458,29 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
     Some(blocks)
 }
 
+/// Builds Block Kit blocks for a Chief ask reply: the markdown body, optional inline `images`,
+/// and an optional subtle `context` footer naming the project in multi-project organizations.
+/// Returns `None` when there are no images and no project cue, or when `text` exceeds Slack's
+/// `markdown` block limit (in which case callers post plain text with a subtle fallback cue).
+pub(crate) fn ask_reply_blocks(
+    text: &str,
+    images: &[super::media::Image],
+    project_cue: Option<&str>,
+) -> Option<Vec<Value>> {
+    let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
+    if (images.is_empty() && cue.is_none())
+        || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX
+    {
+        return None;
+    }
+    let mut blocks = vec![json!({"type": "markdown", "text": text})];
+    blocks.extend(images.iter().map(image_block));
+    if let Some(project) = cue {
+        blocks.push(context(format!("Project: {}", escaped(project))));
+    }
+    Some(blocks)
+}
+
 /// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
 /// Populates `image.title` with the image's caption (rendered by Slack in the muted line directly
 /// above the image preview) whenever non-empty, while always keeping Slack's required `alt_text`.
