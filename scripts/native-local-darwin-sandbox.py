@@ -115,7 +115,8 @@ def add_sandbox_services(result, platform):
                   if not (item.get("artifact") == "system-helper" and item.get("arguments", [""])[0] == "sandbox")]
     initialise.append({**helper, "service": "openshell-gateway",
                        "arguments": ["sandbox", "prepare", *ports, "--openshell", "{artifact:openshell}",
-                                     "--images", "{artifact:sandbox-images}"],
+                                     "--images", "{artifact:sandbox-images}",
+                                     "--access", "{artifact:local-sandbox-access}"],
                        "unlessExists": "config/sandbox/prepared.json"})
     initialise.append({**helper, "service": "studio",
                        "arguments": ["sandbox", "enroll", *ports],

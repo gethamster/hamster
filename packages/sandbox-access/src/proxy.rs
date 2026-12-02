@@ -331,6 +331,14 @@ pub async fn forward(
         // template the new sandbox is created from is the one decided here.
         if method == "CreateSandbox" {
             start_image = crate::start_image::decide(&runtime_app.config, template);
+            // A local install loads a large owner image only when its first sandbox
+            // is created; the lifecycle wait below covers the load.
+            if let (Some(images), Some(placement)) = (
+                &runtime_app.config.local_images,
+                runtime_app.config.placement(template),
+            ) {
+                images.ensure(placement.image).await?;
+            }
         }
         // CreateSandbox already holds the store mutation lock; locking it again would deadlock.
         match &compute_guard {
