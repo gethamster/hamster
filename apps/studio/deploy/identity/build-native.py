@@ -15,9 +15,9 @@ import subprocess
 import tarfile
 import urllib.request
 
-REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
-VERSION = "4.20.0-system.2"
-SOURCE_SHA256 = "18e08f6e2b07102ebe1647cd8a69f0f3339422a796dc242ffa69cb3c4279cd75"
+REVISION = "bd0b1718c110e4262b4f78d43b8192f242525787"
+VERSION = "4.20.0-system.3"
+SOURCE_SHA256 = "88d1859b959217ca3300dfdb4662e536aecbd3cee79034e9da7134e9dbcd4730"
 BEFORE = 'lc.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))'
 AFTER = 'lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))'
 # The listener of upstream's integration build (internal/net/start_port_integration.go)
