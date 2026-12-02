@@ -170,6 +170,33 @@ pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
         None,
     )
 }
+/// The codes the sandbox's network supervisor answers with when it will not put the model
+/// credential on a call (OpenShell's `reject_credential_resolution`).
+const SANDBOX_CREDENTIAL_REFUSALS: &[&str] = &[
+    "credential_unavailable",
+    "credential_endpoint_mismatch",
+    "credential_placement_mismatch",
+];
+
+/// The sandbox refused to put the model credential on the call: nothing reached the
+/// provider, and the same call fails the same way until the connection changes. Its answer
+/// is a 500 (a 403 for a mismatch), which Adam's harness reissues, and each reissue
+/// reserved another call until the conversation's allowance ran out, so the person read
+/// "used its model allowance" instead of what failed. The call stops here instead, with
+/// the refusal's code as its message, which Studio shows as model access being
+/// unavailable (`ModelRefusal::MODEL_ACCESS_UNAVAILABLE`).
+fn sandbox_credential_refusal(error: ModelError) -> ModelError {
+    let refused = matches!(
+        &error,
+        ModelError::ApiCall { status: 403 | 500, data: Some(data), .. }
+            if data["error"].as_str().is_some_and(|code| SANDBOX_CREDENTIAL_REFUSALS.contains(&code))
+    );
+    if !refused {
+        return error;
+    }
+    tracing::warn!(%error, "sandbox refused the model credential; the call stops");
+    self::error("credential_unavailable")
+}
 /// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
 /// not a refusal for the person.
 pub(crate) const RESERVATION_FAILED: &str = "Hamster could not start the model call. Start the work again. If it fails again, ask the people who run this Hamster installation.";
@@ -687,7 +714,8 @@ async fn metered_stream(
             .await
     } else {
         model.stream(request).await
-    };
+    }
+    .map_err(sandbox_credential_refusal);
     let inner = timing.open(inner)?;
     observation.headers();
     observation.outcome("cancelled");
@@ -719,7 +747,7 @@ async fn metered_stream(
             if part.is_none() {
                 state.observation.outcome("incomplete");
             }
-            let part = part?;
+            let part = part?.map_err(sandbox_credential_refusal);
             if part.is_err() {
                 state.observation.outcome("failed");
             }
@@ -887,6 +915,80 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn api_call(status: u16, body: Value) -> ModelError {
+        ModelError::ApiCall {
+            provider: "openrouter".into(),
+            status,
+            message: body["error"].as_str().unwrap_or_default().into(),
+            body: body.to_string(),
+            data: Some(body),
+            retryable: None,
+        }
+    }
+
+    /// The sandbox's credential refusal stops the call: it states that nothing reached the
+    /// provider and that the same call does not succeed now, so Adam's harness neither
+    /// retries nor reissues it, and no further call is reserved.
+    #[test]
+    fn a_sandbox_credential_refusal_stops_the_call_as_model_access_unavailable() {
+        for (status, code) in [
+            (500, "credential_unavailable"),
+            (403, "credential_endpoint_mismatch"),
+            (403, "credential_placement_mismatch"),
+        ] {
+            let refused = sandbox_credential_refusal(api_call(
+                status,
+                json!({"error": code, "message": "Credential placeholder could not be resolved"}),
+            ));
+            assert!(
+                matches!(
+                    &refused,
+                    ModelError::CallFailed {
+                        message,
+                        effect: adam_protocol::FailureEffect::None,
+                        retryable: false,
+                        ..
+                    } if message == "credential_unavailable"
+                ),
+                "{code}: {refused:?}"
+            );
+        }
+    }
+
+    /// Adam's harness stops the turn on it (no retry, no reissue, so no further reservation)
+    /// and the failed turn's message is the refusal's code, which Studio reads as model access
+    /// being unavailable.
+    #[test]
+    fn the_harness_stops_on_a_sandbox_credential_refusal_and_names_it() {
+        use adam_harness::error::HarnessError;
+        use adam_harness::model_call_error::{ModelCallRecovery, describe_model_call_failure};
+        let refused = HarnessError::Model(Arc::new(sandbox_credential_refusal(api_call(
+            500,
+            json!({"error": "credential_unavailable", "message": "Credential placeholder could not be resolved"}),
+        ))));
+        let failure = describe_model_call_failure(&refused);
+        assert_eq!(failure.recovery, ModelCallRecovery::Stop);
+        assert!(!failure.retryable);
+        assert!(adam_harness::semantic_errors::summarize_known_error(&refused).is_none());
+        assert_eq!(refused.error_message(), "credential_unavailable");
+    }
+
+    /// A provider's own error keeps its classification.
+    #[test]
+    fn a_provider_error_is_left_as_it_is() {
+        for (status, body) in [
+            (500, json!({"error": {"message": "upstream overloaded"}})),
+            (429, json!({"error": "credential_unavailable"})),
+            (500, json!({"error": "server_error"})),
+        ] {
+            assert!(matches!(
+                sandbox_credential_refusal(api_call(status, body)),
+                ModelError::ApiCall { .. }
+            ));
+        }
+    }
+
     #[test]
     fn a_signals_analysis_reasons_at_most_at_low_within_its_output() {
         let mut unstated = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
