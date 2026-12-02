@@ -18,6 +18,8 @@ use studio_core::PRODUCT_NAME;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::integrations::conversations::MESSAGE_MAX;
+
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
 /// an event that stops the process each time also ends here.
 const MAX_ATTEMPTS: i64 = 5;
@@ -442,7 +444,10 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
         Err(_) if starting && attempts < MAX_STARTING_ATTEMPTS => {
             ("queued", None, STARTING_RETRY_SECS)
         }
-        Err(_) if !starting && attempts < MAX_ATTEMPTS => ("queued", None, attempts * 15),
+        // A refused input is refused again on every try.
+        Err(error) if !starting && attempts < MAX_ATTEMPTS && retryable(error) => {
+            ("queued", None, attempts * 15)
+        }
         Err(error) => (
             "failed",
             Some(error.to_string().chars().take(200).collect::<String>()),
@@ -466,7 +471,57 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     {
         tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
     }
+    if next == "failed"
+        && let Err(failure) = &outcome
+        && let Err(error) = fail_message(state, install_id, &envelope, failure).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat message failure reply not sent");
+    }
     Ok(true)
+}
+
+/// Whether trying an event again can help: not when its input was refused.
+fn retryable(error: &AppError) -> bool {
+    !matches!(error, AppError::Invalid(_))
+}
+
+/// Tells the sender of a message that failed for good that nothing was done with it: in a
+/// direct message, at a mention, or in a thread that holds an ask. Other thread chatter the app
+/// was not asked about stays quiet.
+async fn fail_message(
+    state: &AppState,
+    install_id: Uuid,
+    envelope: &Value,
+    failure: &AppError,
+) -> AppResult<()> {
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(());
+    };
+    let Some(message) = install.provider.message(envelope, &install.app_user_id) else {
+        return Ok(());
+    };
+    let asked = message.direct
+        || message.mention
+        || sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)")
+            .bind(install.id)
+            .bind(&message.conversation)
+            .bind(&message.thread)
+            .fetch_one(&state.pool)
+            .await?;
+    if asked {
+        say(&install, &message, &failed_message(failure)).await?;
+    }
+    Ok(())
+}
+
+/// The reply to a message that failed for good: what happened and the one step to take.
+fn failed_message(failure: &AppError) -> String {
+    match failure {
+        AppError::Invalid(reason) => {
+            format!("Chief could not take this message. {reason}")
+        }
+        _ => "Chief could not take this message. Send it again in a few minutes.".to_owned(),
+    }
 }
 
 /// Acts on one event. `Ok(false)` when the app ignores it.
@@ -1035,10 +1090,25 @@ async fn chief_text(
     if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
         return Ok(format!("{context}\n{text}"));
     }
-    if let Some(context) = super::prompts::inbox_quotes(state, grant, &text).await? {
-        return Ok(format!("{context}\n{text}"));
+    let reads = super::prompts::inbox_matches(state, grant, &inbox_phrases(message)).await?;
+    Ok(with_inbox(text, reads))
+}
+
+/// The phrases a new ask looks up in the speaker's inbox: those quoted in the speaker's own
+/// words. Never the composed ask's, which quotes "Bot" and the speaker's name itself and so
+/// matches most of a big inbox.
+fn inbox_phrases(message: &Message) -> Vec<String> {
+    super::prompts::quoted_phrases(&message.text)
+}
+
+/// The ask `text` led by the inbox messages its speaker quoted, kept to what still fits in one
+/// conversation message (`prompts::inbox_context`).
+fn with_inbox(text: String, reads: Vec<Value>) -> String {
+    let room = MESSAGE_MAX.saturating_sub(text.len() + 1);
+    match super::prompts::inbox_context(reads, room) {
+        Some(context) => format!("{context}\n{text}"),
+        None => text,
     }
-    Ok(text)
 }
 
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
@@ -1926,8 +1996,15 @@ impl Ask {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let mut thread = self.thread.clone();
-            let posted =
-                post_ask(install, &self.conversation, &thread, text, images, project_cue).await;
+            let posted = post_ask(
+                install,
+                &self.conversation,
+                &thread,
+                text,
+                images,
+                project_cue,
+            )
+            .await;
             if let Err(error) = posted {
                 if super::slack::api::lost_thread(&error) {
                     // The parent is gone, so Slack would have made a channel root. That
@@ -2260,6 +2337,68 @@ pub(in crate::chat) mod tests {
             super::failed_ask(&liveness),
             "Chief could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
+    }
+
+    /// The 2 Dec Foundry ask: a 68-byte Slack thread reply, composed with Studio's own quotes
+    /// ("Bot" and the speaker's name), from a member whose inbox holds 24 messages naming "Bot"
+    /// (32,174 bytes). Chief refused it as over 32,000 bytes.
+    #[test]
+    fn a_thread_reply_from_a_big_inbox_stays_under_the_message_limit() {
+        let words = "ok so is the deploy for the platform project fine now or still stuck?";
+        let message = crate::chat::Message {
+            user: "U1".into(),
+            conversation: "C1".into(),
+            thread: "1.0".into(),
+            in_thread: true,
+            text: words.into(),
+            direct: false,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+        let composed = format!(
+            "I am Max Tuzzolino, writing in a chat thread with my team. The thread so far, oldest \
+             first; each line starts with the speaker's name, and \"Bot\" is you, the team \
+             assistant:\nMax Tuzzolino: is the deploy stuck?\nBot: Looking.\n(new) Max Tuzzolino: \
+             {words}\n\nAnswer my message, the line marked (new).\n\nStart your answer with \
+             \"Max Tuzzolino — \". Your answer is posted in a team chat thread."
+        );
+        let inbox: Vec<serde_json::Value> = (0..24)
+            .map(|i| {
+                json!({
+                    "messageId": format!("m{i:02}"),
+                    "from": {"name": "Bot"},
+                    "sentAt": format!("2026-12-02T{:02}:00:00Z", i),
+                    "body": format!("Bot update {i}: {}", "x".repeat(1_300)),
+                })
+            })
+            .collect();
+        let matching = |phrases: &[String]| -> Vec<serde_json::Value> {
+            inbox
+                .iter()
+                .filter(|m| {
+                    phrases.iter().any(|p| {
+                        crate::team_messages::body_matches_query(m["body"].as_str().unwrap(), p)
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        let sent = super::with_inbox(composed.clone(), matching(&super::inbox_phrases(&message)));
+        assert!(sent.len() <= super::MESSAGE_MAX, "{} bytes", sent.len());
+        assert_eq!(sent, composed, "Studio's own quotes look nothing up");
+        // A speaker who does quote a phrase that names the whole inbox still fits, newest first.
+        let quoting = crate::chat::Message {
+            text: format!("{words} what about \"Bot update\"?"),
+            ..message
+        };
+        let sent = super::with_inbox(composed.clone(), matching(&super::inbox_phrases(&quoting)));
+        assert!(sent.len() <= super::MESSAGE_MAX, "{} bytes", sent.len());
+        assert!(
+            sent.contains("m23") && !sent.contains("m00"),
+            "the oldest go first"
+        );
+        assert!(sent.ends_with(&composed));
     }
 
     #[test]
