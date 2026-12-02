@@ -29,3 +29,11 @@ export function mediaLinks(media: { id: string; kind: string; posterId?: string 
 export function captionFromFile(name: string | null | undefined): string;
 export const EVIDENCE_TYPES: string[];
 export function hasAttachedEvidence(check?: { attached?: number | null } | null): boolean;
+export type BlockedReasonSummary = {
+  collapsible: boolean;
+  summary: string;
+  full: string;
+  items: string[];
+  expandLabel: string;
+};
+export function summarizeBlockedReason(reason?: string | null): BlockedReasonSummary;
