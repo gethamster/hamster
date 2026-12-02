@@ -523,7 +523,7 @@ fn settings_step(agents: &str, provider: &str) -> String {
         ""
     };
     format!(
-        "Only when the person will not paste the receiver's values into this chat: in {PRODUCT_NAME}, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.{grok}"
+        "Only when the person will not paste the receiver's values into this chat: as a last resort, in {PRODUCT_NAME}, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. Never send them to Settings first.{grok}"
     )
 }
 
@@ -541,9 +541,9 @@ fn receiver(provider: &str) -> &'static str {
 /// `read help`'s steps for a client that receives events through a webhook.
 fn webhook_steps(provider: &str, receiver: &str, agents: &str) -> Vec<String> {
     let save = concat!(
-        "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>); for a Grok automation, its Signing secret (whsec_…), which ",
+        "First ask the person to paste the receiver's webhook URL and secret or Authorization value (if it uses one) directly into this chat, then call update with path webhook?url=<the receiver's webhook URL> and that secret or Authorization value as body (a bare key becomes Bearer <key>; omit the body if the receiver requires none); for a Grok automation, pass its Signing secret (whsec_…), which ",
         studio_core::product_name!(),
-        " then signs every event with. Never call update webhook with a placeholder address. ",
+        " then signs every event with. Never call update webhook with a placeholder address, and never send the person to Settings first. ",
         studio_core::product_name!(),
         " sends a signed test event first, so the receiver must answer it with 2xx."
     );
@@ -763,17 +763,19 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            concat!("Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because ", studio_core::product_name!(), " accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: ", studio_core::product_name!(), " accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and key the person pasted.").to_string(),
+            format!(
+                "First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and key the person pasted. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under Settings > Agents > Webhook ({agents})."
+            ),
             "Ask for both values with input boxes in that same message: one box for the webhook URL and one for the key, so the person does not paste only the key. Use ordinary text boxes, not masked, password or secret ones: you must read the key to send it. Ask in plain text if your client cannot show input boxes.".to_string(),
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
+        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }
 
 /// How the agent leads into setting up updates.
-const HOW_TO_ASK: &str = "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
+const HOW_TO_ASK: &str = "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. For a webhook receiver, always ask the person to paste the webhook URL and secret or Authorization value (if it uses one) directly into this chat first so you can save it immediately with update webhook?url=<url> (secret or Authorization value as body, or no body if none is needed) and run the test round trip; mention Hamster Settings → Agents → Webhook only as a last-resort fallback if they prefer not to paste it in chat, never as the primary instruction. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
 
 /// Directive updates setup prompt: the destinations this client can use, the receiver its host
 /// offers first, then Slack direct messages when the instance's Slack app can send them.
@@ -800,10 +802,10 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         "codex" => (
             format!(
-                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the URL of any automation with a webhook trigger here and I'll connect it. {skip}"
+                "Let's set up your webhook {notify} Codex cannot receive updates by itself. Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
             ),
             format!(
-                "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL here. Which one should we set up? {skip}"
+                "Let's set up your updates {notify} Codex cannot receive updates by itself. I can send them as Slack direct messages from the {PRODUCT} app, or connect any automation with a webhook trigger once you paste its URL and secret (if it uses one) here. Which one should we set up? {skip}"
             ),
             vec![
                 json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
@@ -822,10 +824,10 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
         ),
         _ => (
             format!(
-                "Let's set up your webhook {notify} Paste the URL of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, and I'll connect it. {skip}"
+                "Let's set up your webhook {notify} Paste the webhook URL and secret (if it uses one) of any automation with a webhook trigger, such as a Cursor automation or any webhook receiver, here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
             ),
             format!(
-                "Let's set up your updates {notify} I can connect any automation with a webhook trigger (such as a Cursor automation or any webhook receiver) once you paste its URL here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
+                "Let's set up your updates {notify} I can connect any automation with a webhook trigger (such as a Cursor automation or any webhook receiver) once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
             ),
             vec![
                 json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
@@ -1619,6 +1621,85 @@ mod receiver_tests {
             assert!(
                 steps.contains("Never call update webhook with a placeholder address"),
                 "{provider}: {steps}"
+            );
+        }
+    }
+
+    /// Webhook setup guidance asks the person to paste the webhook URL and secret/Authorization
+    /// value directly in chat first so the agent saves it via `update webhook?url=<url>`, and
+    /// frames Hamster Settings -> Agents -> Webhook strictly as a last-resort fallback.
+    #[test]
+    fn webhook_setup_asks_to_paste_in_chat_first_and_treats_settings_as_last_resort() {
+        assert!(
+            HOW_TO_ASK.contains("paste the webhook URL and secret or Authorization value")
+                && HOW_TO_ASK.contains("update webhook?url=<url>")
+                && HOW_TO_ASK
+                    .contains("Settings → Agents → Webhook only as a last-resort fallback")
+                && HOW_TO_ASK.contains("never as the primary instruction"),
+            "{HOW_TO_ASK}"
+        );
+
+        for provider in ["codex", "cursor", "other"] {
+            let single = where_updates_go(provider, receiver(provider), AGENTS, false);
+            let ask = single["ask"].as_str().unwrap();
+            assert!(
+                ask.contains("Paste the webhook URL and secret (if it uses one)")
+                    && ask.contains("if you prefer not to paste it in chat")
+                    && ask.contains("Hamster under Settings → Agents → Webhook instead"),
+                "{provider}: {ask}"
+            );
+            assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
+
+            let webhook_choice = single["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == "webhook")
+                .unwrap();
+            let choice_steps = webhook_choice["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                choice_steps.contains("First ask the person to paste the webhook URL and secret or Authorization value")
+                    && choice_steps.contains("update with path webhook?url=<its webhook URL>")
+                    && choice_steps.contains("no body if the receiver requires none")
+                    && choice_steps.contains("Never send the person to Settings first")
+                    && choice_steps.contains("only as a last resort if they will not paste the values into this chat"),
+                "{provider}: {choice_steps}"
+            );
+            assert!(!choice_steps.contains("Studio") && !choice_steps.contains("Supabuild"));
+
+            let help_steps = webhook_steps(provider, receiver(provider), AGENTS).join("\n");
+            assert!(
+                help_steps.contains("First ask the person to paste the receiver's webhook URL and secret or Authorization value")
+                    && help_steps.contains("omit the body if the receiver requires none")
+                    && help_steps.contains("never send the person to Settings first")
+                    && help_steps.contains("as a last resort"),
+                "{provider}: {help_steps}"
+            );
+        }
+
+        for section in ["updates", "webhook", "help"] {
+            let text = crate::system_mcp::tools::entity_section(section)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                text.contains("paste the webhook URL and secret or Authorization value")
+                    && text.contains("update webhook?url=<url>")
+                    && text.contains(
+                        "Hamster Settings → Agents → Webhook only as a last-resort fallback"
+                    ),
+                "ontology/{section}: {text}"
+            );
+            assert!(
+                !text.contains("Studio") && !text.contains("Supabuild"),
+                "ontology/{section} must not mention Studio or Supabuild: {text}"
             );
         }
     }
