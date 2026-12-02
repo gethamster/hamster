@@ -40,41 +40,51 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
 }
 
 function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;current?:SourceExportState;prefill:{kind:ExportKind;remote:string}|null;refresh:Refresh}) {
- const [form,setForm]=useState(!!prefill);const [removing,setRemoving]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [form,setForm]=useState(!!prefill);const [removing,setRemoving]=useState(false);const [confirmForceSync,setConfirmForceSync]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [notice,setNotice]=useState('');
  const [kind,setKind]=useState<ExportKind>(prefill?.kind??current?.kind??'github');const [remote,setRemote]=useState(prefill?.remote??current?.remote??'');const [token,setToken]=useState('');
  const errorId=useId();
  const showForm=form;
  async function connect(){
-  setBusy(true);setError('');
+  setBusy(true);setError('');setNotice('');
   const outcome=await runAction(async()=>{await request(path,{method:'PUT',body:JSON.stringify({kind,remote:remote.trim(),token})})},{onFormError:setError,onUncertain:setError});
   if(outcome==='ok'){setToken('');setForm(false);await refresh(failure=>reloadWarning('remote repository settings','source:export-reload',failure))}
   setBusy(false);
  }
  async function remove(){
-  setBusy(true);setError('');
+  setBusy(true);setError('');setNotice('');
   const outcome=await runAction(async()=>{await request(path,{method:'DELETE'})},{toastId:'source:export-remove',onUncertain:setError});
   if(outcome==='ok'){setRemoving(false);setRemote('');setKind('github');await refresh(failure=>reloadWarning('remote repository settings','source:export-reload',failure))}
   setBusy(false);
  }
- const exportError=current&&(current.state==='failed'||current.state==='diverged')?current.detail:null;
+ async function forceSync(){
+  setBusy(true);setError('');setNotice('');
+  const outcome=await runAction(async()=>{await request(`${path}/force-sync`,{method:'POST'})},{onFormError:setError,onUncertain:setError});
+  if(outcome==='ok'){setConfirmForceSync(false);setNotice(`Remote branch synced from ${PRODUCT_NAME}.`);await refresh(failure=>reloadWarning('remote repository settings','source:export-reload',failure))}
+  setBusy(false);
+ }
+ const isDiverged=current?.state==='diverged';
+ const exportError=current&&(current.state==='failed'||isDiverged)?current.detail:null;
  const prError=current?.pullRequestDetail??null;
- const openReplace=()=>{if(!current)return;setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)};
+ const openReplace=()=>{if(!current)return;setError('');setNotice('');setRemoving(false);setConfirmForceSync(false);setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)};
  const meta=current&&<>
   <span className="block">{kindLabel[current.kind]}: {current.remote}</span>
   {current.state==='pending'&&<span role="status" className="block">First push in progress…</span>}
   {current.state==='current'&&<span className="block">Up to date{current.pushedSha&&<> ({current.pushedSha.slice(0,7)})</>}</span>}
-  {current.state==='diverged'&&<span className="block text-destructive">Remote branch diverged</span>}
+  {isDiverged&&<span className="block text-destructive">Remote branch diverged</span>}
   {current.state==='failed'&&<span className="block text-destructive">Export failed</span>}
  </>;
- const actions=!current?<PanelAddAction label="Connect remote" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('')}}/>:!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={openReplace}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Disconnect</Button></>;
- return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not connected'} actions={actions}
-  panel={removing&&<ConfirmInline label="Disconnect remote" message={`${PRODUCT_NAME} stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Disconnect remote" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>}>
+ const actions=!current?<PanelAddAction label="Connect remote" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('');setNotice('')}}/>:!form&&!removing&&!confirmForceSync&&<><Button variant="ghost" size="sm" disabled={busy} onClick={openReplace}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setConfirmForceSync(false);setError('');setNotice('');setRemoving(true)}}>Disconnect</Button></>;
+ const panel=removing?<ConfirmInline label="Disconnect remote" message={`${PRODUCT_NAME} stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Disconnect remote" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>:confirmForceSync&&isDiverged&&current?<ConfirmInline label={`Force-sync ${name}`} message={`Overwrite the base branch of ${name} on ${kindLabel[current.kind]} with ${PRODUCT_NAME}'s current base branch? Commits that exist only on ${kindLabel[current.kind]} will be replaced.`} confirmLabel={busy?'Force-syncing…':`Force-sync from ${PRODUCT_NAME}`} busy={busy} onCancel={()=>{setConfirmForceSync(false);setError('')}} onConfirm={()=>void forceSync()}/>:null;
+ return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not connected'} actions={actions} panel={panel}>
   {!showForm&&(exportError||prError)&&<div role="alert" className="mt-2 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
    {exportError&&<div className="flex items-start gap-2">
     <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true"/>
-    <div className="min-w-0 space-y-0.5">
-     <p className="font-medium">{current?.state==='diverged'?'Remote branch diverged':'Repository export failed'}</p>
+    <div className="min-w-0 space-y-1.5">
+     <p className="font-medium">{isDiverged?'Remote branch diverged':'Repository export failed'}</p>
      <p className="text-destructive/90">{exportError}</p>
+     {isDiverged&&current&&!confirmForceSync&&<div className="pt-0.5">
+      <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={()=>{setError('');setNotice('');setRemoving(false);setConfirmForceSync(true)}}>Force-sync from {PRODUCT_NAME}</Button>
+     </div>}
     </div>
    </div>}
    {prError&&<div className="flex items-start gap-2">
@@ -85,7 +95,8 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
     </div>
    </div>}
   </div>}
-  {error&&!showForm&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  {notice&&!showForm&&<p role="status" className="mt-2 text-sm text-emerald-700 dark:text-emerald-400">{notice}</p>}
+  {error&&!showForm&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
   {showForm&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void connect()}}>
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" disabled={busy} value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>setRemote(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
