@@ -144,7 +144,15 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
                 .expect("isolated test fixture")
         )
     );
-    let mut canonical = before.as_object().expect("isolated test fixture").clone();
+    // The fingerprint covers the other fields with their keys sorted. Rebuild that order
+    // here: the workspace build turns on serde_json's preserve_order, where `remove`
+    // moves the last key into the removed one's place.
+    let mut canonical: std::collections::BTreeMap<String, Value> = before
+        .as_object()
+        .expect("isolated test fixture")
+        .clone()
+        .into_iter()
+        .collect();
     let fingerprint = canonical
         .remove("registration_sha256")
         .expect("isolated test fixture");
