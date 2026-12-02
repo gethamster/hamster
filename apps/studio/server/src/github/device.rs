@@ -386,12 +386,18 @@ async fn settle(
                 "The GitHub device authorization did not finish.",
             )
             .await;
+            let cause = match &progress {
+                Some(Progress::Expired) => "The GitHub code expired before approval.",
+                Some(Progress::Failed(cause)) => cause.as_str(),
+                _ => "GitHub did not finish connecting.",
+            };
             crate::system_mcp::setup::notify_github_failed(
                 state,
                 member,
                 scope,
                 purpose == Purpose::Link,
                 &detail,
+                cause,
                 Some(&delivery),
             )
             .await;
@@ -434,6 +440,7 @@ pub(super) async fn browser_failed(
     purpose: flows::FlowPurpose,
     member: Uuid,
     reason: &str,
+    cause: &str,
 ) -> String {
     let org = purpose.organization();
     let (detail, delivery) = loop {
@@ -464,12 +471,17 @@ pub(super) async fn browser_failed(
         break (detail, before);
     };
     let state = state.clone();
-    let delivery_detail = if matches!(purpose, flows::FlowPurpose::Unknown)
-        || (org.is_some() && delivery.is_none())
-    {
+    let uncertain =
+        matches!(purpose, flows::FlowPurpose::Unknown) || (org.is_some() && delivery.is_none());
+    let delivery_detail = if uncertain {
         uncertain_recovery()
     } else {
         detail.clone()
+    };
+    let summary_cause = if uncertain {
+        "GitHub authorization state changed.".to_owned()
+    } else {
+        cause.to_owned()
     };
     let personal = matches!(purpose, flows::FlowPurpose::Personal);
     tokio::spawn(async move {
@@ -479,6 +491,7 @@ pub(super) async fn browser_failed(
             org,
             personal,
             &delivery_detail,
+            &summary_cause,
             delivery.as_ref(),
         )
         .await;

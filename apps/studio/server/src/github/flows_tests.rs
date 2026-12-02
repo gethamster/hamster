@@ -368,6 +368,7 @@ async fn postgres_browser_failure_without_device_row_only_notifies_current_sourc
             FlowPurpose::Installation(fixture.org),
             fixture.member,
             "The GitHub browser step failed.",
+            "GitHub did not finish connecting.",
         )
         .await;
         let event = fixture.event().await?;
@@ -1656,7 +1657,7 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let event = fixture.event("member").await?;
         assert_eq!(event["step"], "github", "{event}");
         assert_eq!(event["ok"], true, "{event}");
-        assert_eq!(event["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{event}");
+        assert_eq!(event["summary"], "GitHub account writer is linked.", "{event}");
         assert_eq!(fixture.installations().await?, 0, "A personal link connects no installation");
 
         // A link over another account names the account it replaced.
@@ -1666,7 +1667,7 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let again = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
         fixture.browser_link(member, &again, "writer").await?;
         let event = fixture.event("member").await?;
-        assert_eq!(event["summary"], "GitHub account writer is linked, in place of reader. Read source for anything still missing.", "{event}");
+        assert_eq!(event["summary"], "GitHub account writer is linked, in place of reader.", "{event}");
 
         // An admin's own link is only a link too, and may use a device code. A Studio that
         // predates personal links claims only the handles its holder issued and redeems the
@@ -1689,7 +1690,7 @@ async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<
         let own = fixture.approve_and_wait(admin, &admin_token).await?;
         assert_eq!(own["githubLogin"], "writer", "{own}");
         assert!(own.get("githubPreviousLogin").is_none(), "{own}");
-        assert_eq!(fixture.event("admin").await?["summary"], "GitHub account writer is linked. Read source for anything still missing.");
+        assert_eq!(fixture.event("admin").await?["summary"], "GitHub account writer is linked.");
         // The member linked `writer` first, so their agent hears who else linked it.
         let told = fixture.event("member").await?;
         assert!(told["detail"].as_str().unwrap().starts_with("GitHub account writer, which this member linked, is now also linked by "), "{told}");
@@ -1760,7 +1761,7 @@ async fn postgres_a_renamed_login_is_not_another_account() -> anyhow::Result<()>
         assert_eq!(linked["githubLogin"], "writer", "{linked}");
         assert!(linked.get("githubPreviousLogin").is_none(), "{linked}");
         let event = fixture.event("admin").await?;
-        assert_eq!(event["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{event}");
+        assert_eq!(event["summary"], "GitHub account writer is linked.", "{event}");
         Ok(())
     }).await
 }
@@ -1795,7 +1796,7 @@ async fn postgres_a_settings_link_names_the_account_to_the_agent() -> anyhow::Re
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "the browser returns to Settings");
         let event = fixture.event("member").await?;
         assert_eq!(event["ok"], true, "{event}");
-        assert_eq!(event["summary"], "GitHub account reader is linked, in place of writer. Read source for anything still missing.", "{event}");
+        assert_eq!(event["summary"], "GitHub account reader is linked, in place of writer.", "{event}");
         assert_eq!(fixture.installations().await?, 0);
         Ok(())
     }).await
@@ -1877,18 +1878,18 @@ async fn postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it() -> 
         let started = browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
         fixture.browser_link(member, &started, "writer").await?;
         let own = fixture.event("member").await?;
-        assert_eq!(own["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{own}");
+        assert_eq!(own["summary"], "GitHub account writer is linked.", "{own}");
         let owner = fixture.event("admin").await?;
         assert_eq!(owner["step"], "github", "{owner}");
         assert_eq!(owner["ok"], true, "{owner}");
         assert_eq!(owner["detail"], "GitHub account writer, which this member linked, is now also linked by Jay.", "{owner}");
-        assert_eq!(owner["summary"], "GitHub account writer, which this member linked, is now also linked by Jay. Tell the person. If they did not approve it, they tell an admin of this instance.", "{owner}");
+        assert_eq!(owner["summary"], "Your GitHub account writer is now also linked by Jay. If you did not approve this, contact an admin of this instance.", "{owner}");
         fixture.quiet().await;
 
         // Jay links `writer` again: it is already his, so B is not told a second time.
         let again = browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
         fixture.browser_link(member, &again, "writer").await?;
-        assert_eq!(fixture.event("member").await?["summary"], "GitHub account writer is linked. Read source for anything still missing.");
+        assert_eq!(fixture.event("member").await?["summary"], "GitHub account writer is linked.");
         fixture.quiet().await;
 
         // Kim links her own `reader` again from Settings: nobody else holds it, nobody else hears.
@@ -1900,7 +1901,7 @@ async fn postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it() -> 
         let redirect = url::Url::parse(redirect["redirectUrl"].as_str().unwrap())?;
         let flow = redirect.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
         callback(State(state.clone()), user(), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None })).await;
-        assert_eq!(fixture.event("kim").await?["summary"], "GitHub account reader is linked. Read source for anything still missing.");
+        assert_eq!(fixture.event("kim").await?["summary"], "GitHub account reader is linked.");
         fixture.quiet().await;
         let kim_source = browser_terminal_tool(&state, &kim_token, "read", json!({"path": "source"})).await?;
         assert_eq!(kim_source["githubLogin"], "reader", "{kim_source}");
@@ -1969,7 +1970,7 @@ async fn postgres_an_install_tells_the_owner_of_the_account_it_links() -> anyhow
         let started = browser_terminal_tool(&state, &token, "update", json!({"path": "github/installations"})).await?;
         assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
         fixture.approve_and_wait(admin, &token).await?;
-        assert_eq!(fixture.event("admin").await?["summary"], "GitHub is connected. Read source for anything still missing.");
+        assert_eq!(fixture.event("admin").await?["summary"], "GitHub is connected.");
         let owner = fixture.event("member").await?;
         assert_eq!(owner["detail"], format!("GitHub account writer, which this member linked, is now also linked by {admin_name}."), "{owner}");
         assert!(fixture.installations().await? > 0, "the install connects as before");
@@ -2178,7 +2179,7 @@ async fn postgres_an_admin_links_their_own_github_where_sandbox_access_holds_the
         let event = fixture.event("admin").await?;
         assert_eq!(
             event["summary"],
-            "GitHub account writer is linked. Read source for anything still missing.",
+            "GitHub account writer is linked.",
             "{event}"
         );
         assert_eq!(

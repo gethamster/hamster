@@ -427,13 +427,16 @@ pub(super) async fn callback(
         ""
     };
     let notification_org = purpose.organization();
+    let mut replayed = false;
     let result = match complete(&state, &user, input).await {
         // The flow is single use, so a reload, a prefetch or a second tab after
-        // a successful connect finds it gone. Report the finished connection.
+        // a successful connect finds it gone. Report the finished connection without
+        // firing a duplicate `setup.updated` event.
         Err(AppError::LoginExpired)
             if !matches!(purpose, FlowPurpose::Personal)
                 && matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
         {
+            replayed = true;
             scope = "&githubScope=organization";
             Ok(Next::Done(None))
         }
@@ -480,12 +483,13 @@ pub(super) async fn callback(
             purpose,
             user.user_id,
             &format!("The GitHub browser step failed: {cause}"),
+            cause,
         )
         .await;
         // Browser guidance and notifications share the recovery owner; an unknown
         // callback's event is factual while the browser retains manual guidance.
         return (StatusCode::BAD_REQUEST, detail).into_response();
-    } else if location.contains("githubConnected=1") && !scope.is_empty() {
+    } else if !replayed && location.contains("githubConnected=1") && !scope.is_empty() {
         // Only an organization's installations connect GitHub for setup: a member
         // linking their own account connects no installation.
         let state = state.clone();

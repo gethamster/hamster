@@ -298,6 +298,13 @@ fn every_event_is_listed_for_webhook_delivery() {
             .contains(&json!(crate::system_mcp::setup::SIGNALS_HANDOFF)),
         "{setup}"
     );
+    let read_setup = setup["payloadSchema"]["properties"]["readWith"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        read_setup.contains("read source to see anything still missing"),
+        "setup.updated carries its agent hint in readWith, not summary: {read_setup}"
+    );
     // The public argument is the path's documentId; the read takes it as id.
     let offer = offer(DECISION_REQUESTED).unwrap();
     assert_eq!((offer.argument, offer.args_key), ("documentId", "id"));

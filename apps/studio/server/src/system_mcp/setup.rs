@@ -239,8 +239,7 @@ pub(crate) async fn notify_github_link(
     linked: &crate::github::LinkedAccount,
 ) {
     let detail = linked.sentence();
-    let summary = format!("{detail} {READ_SOURCE}");
-    notify_in_organization(state, member, None, "github", true, &detail, &summary, None).await;
+    notify_in_organization(state, member, None, "github", true, &detail, &detail, None).await;
 }
 
 /// Whoever approves a code becomes its member's account. Each other active member who
@@ -261,7 +260,7 @@ pub(crate) async fn notify_github_owners(
         }
     };
     let detail = linked.also_linked(&name);
-    let summary = format!("{detail} {TELL_THE_OWNER}");
+    let summary = owner_linked_summary(&linked.login, &name);
     for (owner, shared) in others {
         notify_in_organization(
             state,
@@ -277,28 +276,38 @@ pub(crate) async fn notify_github_owners(
     }
 }
 
-/// What the agent of a member whose GitHub account another member linked does.
-const TELL_THE_OWNER: &str =
-    "Tell the person. If they did not approve it, they tell an admin of this instance.";
+/// Plain-English notice for a member whose GitHub account another member also linked.
+fn owner_linked_summary(login: &str, by: &str) -> String {
+    format!(
+        "Your GitHub account {login} is now also linked by {by}. If you did not approve this, contact an admin of this instance."
+    )
+}
 
 /// A GitHub step did not finish. A member's own link says so as a link: it connects nothing.
+/// `detail` carries the full recovery context; `cause` is the plain-English reason shown to
+/// the person in `summary` without agent tool instructions.
 pub(crate) async fn notify_github_failed(
     state: &AppState,
     member: Uuid,
     org: Option<Uuid>,
     personal: bool,
     detail: &str,
+    cause: &str,
     current: Option<&crate::github::device::Notification>,
 ) {
-    let summary = if personal {
-        format!("The GitHub account was not linked: {detail}")
-    } else {
-        summary("github", false, detail)
-    };
+    let summary = github_failed_summary(personal, cause);
     notify_in_organization(
         state, member, org, "github", false, detail, &summary, current,
     )
     .await;
+}
+
+fn github_failed_summary(personal: bool, cause: &str) -> String {
+    if personal {
+        format!("The GitHub account was not linked: {cause}")
+    } else {
+        summary("github", false, cause)
+    }
 }
 
 async fn notify_in_organization(
@@ -367,19 +376,7 @@ async fn deliver(
         return;
     };
     let event = format!("evt_setup_{}", Uuid::new_v4().simple());
-    let body = json!({
-        "eventId": event,
-        "name": super::events::SETUP_UPDATED,
-        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        "data": {
-            "step": step,
-            "ok": ok,
-            "detail": detail,
-            "summary": summary,
-            "readWith": {"tool": "read", "arguments": {"path": if step == SIGNALS_HANDOFF { "incidents" } else { "source" }}},
-        }
-    })
-    .to_string();
+    let body = payload(&event, step, ok, detail, summary).to_string();
     let mut headers = Vec::new();
     if !studio {
         headers.push((super::events::SUBSCRIPTION_HEADER, ids[0].as_str()));
@@ -427,9 +424,25 @@ async fn deliver(
     }
 }
 
-const READ_SOURCE: &str = "Read source for anything still missing.";
+/// Builds the signed `setup.updated` webhook JSON envelope. `data.summary` is plain-English
+/// copy for the person; `data.readWith` holds the machine-readable MCP call for the agent.
+fn payload(event: &str, step: &str, ok: bool, detail: &str, summary: &str) -> Value {
+    json!({
+        "eventId": event,
+        "name": super::events::SETUP_UPDATED,
+        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "data": {
+            "step": step,
+            "ok": ok,
+            "detail": detail,
+            "summary": summary,
+            "readWith": {"tool": "read", "arguments": {"path": if step == SIGNALS_HANDOFF { "incidents" } else { "source" }}},
+        }
+    })
+}
 
 /// What the agent tells the person: the outcome in their words, not the step's code name.
+/// Plain human-readable English only — agent calls live in `readWith`, never in `summary`.
 fn summary(step: &str, ok: bool, detail: &str) -> String {
     let what = match step {
         "github" => "GitHub",
@@ -439,24 +452,163 @@ fn summary(step: &str, ok: bool, detail: &str) -> String {
         other => other,
     };
     match (ok, step) {
-        (true, "repositories") => format!("{what} are chosen: {detail}. {READ_SOURCE}"),
-        (true, _) => format!("{what} is connected. {READ_SOURCE}"),
+        (true, "repositories") if detail.trim().is_empty() => {
+            format!("{what} were updated.")
+        }
+        (true, "repositories") => format!("{what} are chosen: {detail}."),
+        (true, _) => format!("{what} is connected."),
         (false, _) => format!("{what} did not connect: {detail}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use axum::{Router, body::Bytes, http::StatusCode, routing::post};
+    use tokio::sync::oneshot;
+
+    const FORBIDDEN_JARGON: &[&str] = &[
+        "Read source",
+        "read source",
+        "Call update",
+        "call update",
+        "Tell the person",
+        "readWith",
+        "githubNextStep",
+        "Studio",
+        "Supabuild",
+    ];
+
+    fn assert_plain_english(text: &str) {
+        for forbidden in FORBIDDEN_JARGON {
+            assert!(
+                !text.contains(forbidden),
+                "user-facing setup.updated summary must not contain {forbidden:?}: {text}"
+            );
+        }
+    }
+
     #[test]
-    fn summary_tells_the_person_the_outcome() {
+    fn summary_tells_the_person_the_outcome_in_plain_english() {
+        let github = super::summary("github", true, "connected");
+        assert_eq!(github, "GitHub is connected.");
+
+        let subscription = super::summary("codingSubscription", true, "connected");
+        assert_eq!(subscription, "Your coding subscription is connected.");
+
+        let repos = super::summary("repositories", true, "acme/web");
+        assert_eq!(repos, "The project's repositories are chosen: acme/web.");
+
+        let empty_repos = super::summary("repositories", true, "");
+        assert_eq!(empty_repos, "The project's repositories were updated.");
+
+        let handoff = super::summary(SIGNALS_HANDOFF, false, "No work started.");
+        assert_eq!(handoff, "No work started.");
+
+        let failed = super::summary("github", false, "Install the App first.");
+        assert_eq!(failed, "GitHub did not connect: Install the App first.");
+
+        let personal_failed =
+            super::github_failed_summary(true, "GitHub did not finish linking the account.");
         assert_eq!(
-            super::summary("codingSubscription", true, "connected"),
-            "Your coding subscription is connected. Read source for anything still missing."
+            personal_failed,
+            "The GitHub account was not linked: GitHub did not finish linking the account."
         );
-        assert!(
-            super::summary("github", false, "Install the App first.")
-                .starts_with("GitHub did not connect: Install")
+
+        let owner_notice = super::owner_linked_summary("writer", "Jay");
+        assert_eq!(
+            owner_notice,
+            "Your GitHub account writer is now also linked by Jay. If you did not approve this, contact an admin of this instance."
         );
-        assert!(super::summary("repositories", true, "acme/web").contains("acme/web"));
+
+        for text in [
+            github,
+            subscription,
+            repos,
+            empty_repos,
+            handoff,
+            failed,
+            personal_failed,
+            owner_notice,
+        ] {
+            assert_plain_english(&text);
+        }
+    }
+
+    #[test]
+    fn payload_keeps_summary_plain_and_agent_hint_in_read_with() {
+        let github = super::summary("github", true, "connected");
+        let envelope = super::payload("evt_setup_test", "github", true, "connected", &github);
+        assert_eq!(envelope["name"], "setup.updated");
+        assert_eq!(envelope["data"]["step"], "github");
+        assert_eq!(envelope["data"]["ok"], true);
+        assert_eq!(envelope["data"]["summary"], "GitHub is connected.");
+        assert_eq!(
+            envelope["data"]["readWith"],
+            json!({"tool": "read", "arguments": {"path": "source"}})
+        );
+        assert_plain_english(envelope["data"]["summary"].as_str().unwrap());
+
+        let handoff = super::payload(
+            "evt_setup_handoff",
+            SIGNALS_HANDOFF,
+            false,
+            "No work started.",
+            "No work started.",
+        );
+        assert_eq!(
+            handoff["data"]["readWith"],
+            json!({"tool": "read", "arguments": {"path": "incidents"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn live_http_webhook_delivery_emits_plain_english_setup_updated_payload() {
+        let (tx, rx) = oneshot::channel::<Value>();
+        let tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let app = Router::new().route(
+            "/webhook",
+            post(move |body: Bytes| {
+                let tx = tx.clone();
+                async move {
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&body)
+                        && let Some(sender) = tx.lock().await.take()
+                    {
+                        let _ = sender.send(parsed);
+                    }
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let secret = Secret::parse("whsec_MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIz").unwrap();
+        let url = format!("http://{addr}/webhook");
+        let event = "evt_setup_livecheck";
+        let summary_text = super::summary("github", true, "connected");
+        let body = super::payload(event, "github", true, "connected", &summary_text).to_string();
+
+        let delivery = Sender::loopback()
+            .deliver_if(&url, event, &secret, &[], body.as_bytes(), &|| async {
+                Ok(true)
+            })
+            .await;
+        assert!(matches!(delivery, Some(Delivery::Delivered)));
+
+        let received = rx.await.expect("webhook receiver got setup.updated");
+        assert_eq!(received["name"], "setup.updated");
+        assert_eq!(received["data"]["step"], "github");
+        assert_eq!(received["data"]["ok"], true);
+        assert_eq!(received["data"]["summary"], "GitHub is connected.");
+        assert_eq!(
+            received["data"]["readWith"],
+            json!({"tool": "read", "arguments": {"path": "source"}})
+        );
+        assert_plain_english(received["data"]["summary"].as_str().unwrap());
+        server.abort();
     }
 }
