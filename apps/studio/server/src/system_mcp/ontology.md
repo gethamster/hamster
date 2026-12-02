@@ -944,8 +944,14 @@ GitHub, repositories or a coding subscription, and does not block other requests
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) once the person says yes to the
 offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription`, `repositories`, or `signalsHandoff` when an incident on the person's Signals hand-off started no work or opened its issue's next thread), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source` (`read incidents` for `signalsHandoff`), and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
-through a webhook: ask the person to paste the webhook URL and secret or Authorization value (if
-it uses one) directly in chat, then call `update webhook?url=<url>` (with that value as body, or
+through a webhook: when you are Grok Bot, create a new `{productName} updates` webhook routine
+yourself (the person only confirms the card), write the new routine's secret to a file on your box
+and pass it directly as the body to `update webhook?url=<url>` (never ask the person to paste the
+secret in chat for a new routine, and never rotate the secret on an existing routine that already
+has senders; if the create result omits the URL, ask only for the webhook URL from the routine's
+sidebar), then run the test round trip. When reusing an existing Grok Bot routine or setting up any
+other webhook receiver, ask the person to paste the webhook URL and secret or Authorization value
+(if it uses one) directly in chat, then call `update webhook?url=<url>` (with that value as body, or
 no body if none is needed) and run the test round trip; mention {productName} Settings → Agents →
 Webhook only as a last-resort fallback if they prefer not to paste it in chat.
 
@@ -1145,12 +1151,18 @@ This connection's notification profile: All, Balanced, or None. It is this conne
 
 This connection's own event webhook: the same one Settings > Agents shows. You can change
 only your own connection's webhook.
-When setting up a webhook, ask the person to paste the webhook URL and secret or Authorization
-value (if the receiver uses one) directly into the chat first, then save it immediately with
-`update webhook?url=<url>` (passing that value as body, or omitting the body if none is needed)
-and run the test round trip (`create updates/tests?key=<key>`). Mention {productName} Settings →
-Agents → Webhook only as a last-resort fallback if they prefer not to paste it in chat, never as
-the primary instruction.
+When setting up a webhook as Grok Bot, create a new `{productName} updates` webhook routine
+yourself (the person only confirms the card), write the new routine's secret to a file on your box
+and pass it directly as the body to `update webhook?url=<url>` (never ask the person to paste the
+secret in chat for a new routine, and never rotate the secret on an existing routine that already
+has senders; if the create result omits the URL, ask only for the webhook URL from the routine's
+sidebar), then run the test round trip (`create updates/tests?key=<key>`). When reusing an existing
+Grok Bot routine or setting up any other webhook receiver, ask the person to paste the webhook URL
+and secret or Authorization value (if the receiver uses one) directly into the chat first, then save
+it immediately with `update webhook?url=<url>` (passing that value as body, or omitting the body if
+none is needed) and run the test round trip (`create updates/tests?key=<key>`). Mention
+{productName} Settings → Agents → Webhook only as a last-resort fallback if they prefer not to paste
+it in chat, never as the primary instruction.
 What this connection is told is set with `notifications`.
 `profile=all|balanced|none` on `update webhook` saves that level in the same call. Left out, the saved profile stays. No saved profile is All. `read webhook` returns `profile`. What each level sends is in `notifications`.
 
@@ -1187,12 +1199,19 @@ messages from the instance's Slack app. Until the person has a destination or de
 `read help`, and `read updates` carry `suggestion`: a directive prompt that starts setting up updates
 directly with the `choices` this client can use (never framed as an open choice like "Choose whether you
 want..." or "Where should updates reach you?", and without asking for pre-confirmation when one
-destination applies), with a brief passive "say no" or "skip" opt-out. For webhook setup, ask the
-person to paste the webhook URL and secret or Authorization value (if the receiver uses one)
-directly into the chat first, then call `update webhook?url=<url>` (with that value as body, or no
-body if none is needed) and run the test round trip (`create updates/tests?key=<key>`); mention
-{productName} Settings → Agents → Webhook only as a last-resort fallback if they prefer not to
-paste it in chat, never as the primary instruction. Once it is set up
+destination applies), with a brief passive "say no" or "skip" opt-out. For webhook setup as Grok
+Bot, create a new `{productName} updates` webhook routine yourself (the person only confirms the
+card), write the new routine's secret to a file on your box and pass it directly as the body to
+`update webhook?url=<url>` (never ask the person to paste the secret in chat for a new routine, and
+never rotate the secret on an existing routine that already has senders; if the create result omits
+the URL, ask only for the webhook URL from the routine's sidebar), then run the test round trip
+(`create updates/tests?key=<key>`). When reusing an existing Grok Bot routine or setting up any
+other webhook, ask the person to paste the webhook URL and secret or Authorization value (if the
+receiver uses one) directly into the chat first, then call `update webhook?url=<url>` (with that
+value as body, or no body if none is needed) and run the test round trip
+(`create updates/tests?key=<key>`); mention {productName} Settings → Agents → Webhook only as a
+last-resort fallback if they prefer not to paste it in chat, never as the primary instruction. Once
+it is set up
 or declined, no client offers it again. During initial onboarding, handle only this updates setup step in
 that turn and wait for the person's answer before introducing code setup or local coding agents.
 

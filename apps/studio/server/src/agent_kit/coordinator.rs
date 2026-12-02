@@ -119,7 +119,11 @@ fn steps(kit: &Kit) -> Value {
                 "Ask the person once to put these in order of where coding should run: order.default. Save the order they give with create memory?key=<key>, its body Coding runs: <their order in their words>. When they skip it, use order.default and say they can change it any time by asking you."
             ),
             step("Offer updates", None,
-                "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. Thread updates are how you follow a coding agent's progress without polling."
+                concat!(
+                    "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), follow suggestion directly without asking for pre-confirmation (if they say no or skip, follow suggestion.onNo to record the decline; if suggestion.choices also offers Slack, let them pick). For a webhook routine, create a new \"",
+                    studio_core::product_name!(),
+                    " updates\" webhook routine yourself with the instructions from suggestion (they only confirm the card), write the new routine's secret to a file on your box and pass it directly as the body to update webhook?url=<url> (never ask them to paste the secret in chat for a new routine, and never rotate the secret on an existing routine that already has senders — if reusing an existing routine, ask for its URL and key instead; if the create result omits the webhook URL, ask only for the webhook URL from the routine's sidebar), and finish with the test round trip (create updates/tests?key=<key>). Thread updates are how you follow a coding agent's progress without polling."
+                )
             ),
             step("Report", None, &format!(
                 "Tell the person in one message: the coordinator skill (kit {version}) is in Grok Bot, which coding agent is set up on their computer, the order you saved, and that you never write code or merge: a coding agent builds it and they approve the change in Hamster OSS."
