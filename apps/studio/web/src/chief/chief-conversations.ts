@@ -51,7 +51,7 @@ export function useEndedQuestions(conversationId: string | null, active: boolean
     setQuestions([]);
     if (!active || !conversationId) return;
     const abort = new AbortController();
-    request<{ endedQuestions?: EndedQuestion[] }>(`/api/v1/conversations/${conversationId}/ended-questions`, { signal: abort.signal })
+    request<{ endedQuestions?: EndedQuestion[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/ended-questions`, { signal: abort.signal })
       .then(result => setQuestions(result.endedQuestions ?? []))
       .catch(() => { if (!abort.signal.aborted) setQuestions([]); });
     return () => abort.abort();
@@ -61,5 +61,5 @@ export function useEndedQuestions(conversationId: string | null, active: boolean
 
 /** Dismisses an ended question: it can no longer be answered. */
 export function dismissQuestion(conversationId: string, requestId: string) {
-  return post(`/api/v1/conversations/${conversationId}/inputs/${encodeURIComponent(requestId)}/dismissal`, {});
+  return post(`/api/v1/conversations/${encodeURIComponent(conversationId)}/inputs/${encodeURIComponent(requestId)}/dismissal`, {});
 }

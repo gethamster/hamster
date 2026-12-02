@@ -199,9 +199,9 @@ try {
   assert.equal(await page.evaluate(() => sessionStorage.getItem('studio:recovery-user:operation:chief-message:old')), null);
   await input.press('Enter');
   await waitFor(() => requests.length === 3);
-  // Leave Chief and come back while the send is pending.
+  // Leave Chief and come back to the same conversation while the send is pending.
   await page.getByRole('button', { name: 'Threads', exact: true }).click();
-  await page.getByRole('button', { name: 'Chief', exact: true }).click();
+  await page.evaluate(() => { window.location.hash = '#system&conversation=old'; });
   assert.equal(await input.isDisabled(), true);
   requests[2].acknowledge();
   await page.waitForFunction(() => !document.querySelector('#system-message')?.disabled);
