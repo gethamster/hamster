@@ -203,35 +203,41 @@ pub(super) async fn for_scope(
             Ok(None)
         };
     }
-    let row=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
-        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&mut *conn).await?;
-    let Some(row) = row else { return Ok(None) };
+    let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
+        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_all(&mut *conn).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let tenant = tenant()?;
     let allowed = crate::providers::selected_on(
         &mut *conn,
         context.organization_id,
         private.then_some(context.actor_id),
     )
     .await?;
-    let name: String = row.get("provider_name");
+    // Saved rows are not updated when their provider is disconnected, replaced or
+    // deselected. A removed or changed provider never blocks the work: an unusable row
+    // gives way to the next choice (the person's, then the instance's; this work's, then
+    // Default's), and with none left the installation default serves.
+    let Some(row) = rows.into_iter().find(|row| {
+        let name: String = row.get("provider_name");
+        let usable = row.get::<String, _>("tenant_id") == tenant
+            && row.get::<String, _>("state") == "active"
+            && row.get::<bool, _>("selected")
+            && allowed.get(&row.get::<String, _>("slot")) == Some(&name)
+            && model_for_library(
+                &row.get::<String, _>("library_id"),
+                &row.get::<String, _>("model_id"),
+            );
+        if !usable {
+            tracing::info!(connection_id = %row.get::<Uuid, _>("connection_id"), role = %row.get::<String, _>("role"), "saved model choice unavailable; using the next choice");
+        }
+        usable
+    }) else {
+        return Ok(None);
+    };
     let library: String = row.get("library_id");
     let model: String = row.get("model_id");
-    if row.get::<String, _>("tenant_id") != tenant()?
-        || row.get::<String, _>("state") != "active"
-        || !row.get::<bool, _>("selected")
-        || allowed.get(&row.get::<String, _>("slot")) != Some(&name)
-        || !model_for_library(&library, &model)
-    {
-        // Saved rows are not updated when their provider is switched or revoked, so a stale
-        // Discovery row leaves Chief on Default, what it ran on before Discovery applied to
-        // it. Default's own row still refuses.
-        if role == "discovery" && row.get::<String, _>("role") == "discovery" {
-            tracing::debug!(connection_id = %row.get::<Uuid, _>("connection_id"), "Discovery model row unavailable; using Default");
-            return Box::pin(for_scope(conn, context, private, "system")).await;
-        }
-        return Err(AppError::Unavailable(
-            "The selected model provider is unavailable. Update Models in Settings.".into(),
-        ));
-    }
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Err(reason.error());
     }
