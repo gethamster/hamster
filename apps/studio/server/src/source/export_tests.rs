@@ -135,6 +135,148 @@ fn each_host_kind_has_its_token_user() {
     assert_eq!(Kind::parse("svn"), None);
 }
 
+#[test]
+fn cache_root_prefers_explicit_then_data_dir_then_walgit_sibling_then_temp() {
+    use std::{ffi::OsString, path::PathBuf};
+
+    let tmp = PathBuf::from("/tmp/system-tmp");
+    assert_eq!(
+        export_cache::resolve_cache_root(
+            Some(OsString::from("/mnt/custom-cache")),
+            Some(OsString::from("/var/lib/studio")),
+            Some(OsString::from("/data/cache")),
+            tmp.clone(),
+        ),
+        PathBuf::from("/mnt/custom-cache")
+    );
+    assert_eq!(
+        export_cache::resolve_cache_root(
+            Some(OsString::from("")),
+            Some(OsString::from("/var/lib/studio")),
+            Some(OsString::from("/data/cache")),
+            tmp.clone(),
+        ),
+        PathBuf::from("/var/lib/studio/source-export-cache")
+    );
+    assert_eq!(
+        export_cache::resolve_cache_root(
+            None,
+            None,
+            Some(OsString::from("/data/cache")),
+            tmp.clone(),
+        ),
+        PathBuf::from("/data/source-export-cache")
+    );
+    assert_eq!(
+        export_cache::resolve_cache_root(None, None, Some(OsString::from("/walgit")), tmp.clone()),
+        PathBuf::from("/walgit/source-export-cache")
+    );
+    assert_eq!(
+        export_cache::resolve_cache_root(None, None, None, tmp),
+        PathBuf::from("/tmp/system-tmp/studio-source-export-cache")
+    );
+}
+
+#[test]
+fn parse_byte_size_handles_plain_and_suffixed_units() {
+    assert_eq!(export_cache::parse_byte_size("0"), Some(0));
+    assert_eq!(export_cache::parse_byte_size("1024"), Some(1024));
+    assert_eq!(export_cache::parse_byte_size(" 512KiB "), Some(512 * 1024));
+    assert_eq!(export_cache::parse_byte_size("10kb"), Some(10_000));
+    assert_eq!(
+        export_cache::parse_byte_size("64MiB"),
+        Some(64 * 1024 * 1024)
+    );
+    assert_eq!(
+        export_cache::parse_byte_size("2GiB"),
+        Some(2 * 1024 * 1024 * 1024)
+    );
+    assert_eq!(
+        export_cache::parse_byte_size("2G"),
+        Some(2 * 1024 * 1024 * 1024)
+    );
+    assert_eq!(export_cache::parse_byte_size("2GB"), Some(2_000_000_000));
+    assert_eq!(export_cache::parse_byte_size(""), None);
+    assert_eq!(export_cache::parse_byte_size("abc"), None);
+    assert_eq!(export_cache::parse_byte_size("-10"), None);
+    assert_eq!(export_cache::parse_byte_size("10TB"), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sweep_evicts_idle_and_lru_skips_busy_and_ignores_symlinks() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("cache");
+    let external = tmp.path().join("external");
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(&external)?;
+    std::fs::write(external.join("keep.bin"), vec![0xABu8; 256 * 1024])?;
+
+    let write_repo = |id: Uuid, last_used: u64, payload_len: usize| -> anyhow::Result<()> {
+        let dir = export_cache::repo_dir(&root, id);
+        std::fs::create_dir_all(dir.join("objects"))?;
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n")?;
+        std::fs::write(dir.join("objects/blob.bin"), vec![0xCDu8; payload_len])?;
+        std::fs::write(
+            dir.join(export_cache::LAST_USED_FILE),
+            format!("{last_used}\n"),
+        )?;
+        Ok(())
+    };
+
+    let now = 1_800_000_000u64;
+    let idle_ttl = Duration::from_secs(3600);
+    let repo_idle = Uuid::new_v4();
+    let repo_busy = Uuid::new_v4();
+    let repo_lru = Uuid::new_v4();
+    let repo_fresh = Uuid::new_v4();
+    let symlink_uuid = Uuid::new_v4();
+
+    write_repo(repo_idle, now - 7200, 100 * 1024)?; // stale (> 3600s) -> idle-evicted
+    write_repo(repo_busy, now - 500, 100 * 1024)?; // oldest active, locked -> skipped
+    write_repo(repo_lru, now - 300, 100 * 1024)?; // next oldest -> LRU-evicted
+    write_repo(repo_fresh, now - 10, 100 * 1024)?; // newest -> retained
+
+    // Symlink inside repo_fresh must NOT inflate its size with external's 256 KiB.
+    symlink(
+        &external,
+        export_cache::repo_dir(&root, repo_fresh).join("ext-link"),
+    )?;
+    // Top-level symlink with UUID name and non-UUID directory must be untouched.
+    symlink(&external, export_cache::repo_dir(&root, symlink_uuid))?;
+    std::fs::create_dir_all(root.join("not-a-uuid"))?;
+    std::fs::write(root.join("not-a-uuid/keep.txt"), "keep")?;
+
+    assert!(
+        export_cache::dir_size_bytes(&export_cache::repo_dir(&root, repo_fresh)) < 150 * 1024,
+        "dir_size_bytes must not follow symlinks"
+    );
+
+    // Hold the per-repo mutex for `repo_busy` to simulate an active export push.
+    let busy_guard = export_cache::lock(repo_busy).await;
+
+    // Cap at 220 KiB: after idle eviction (~300 KiB left), sweep must skip busy_repo
+    // and evict repo_lru (~200 KiB left <= 220 KiB), leaving repo_busy and repo_fresh.
+    let stats = export_cache::sweep_root(&root, now, 220 * 1024, idle_ttl).await;
+    drop(busy_guard);
+
+    assert_eq!(stats.scanned_repos, 4);
+    assert_eq!(stats.evicted_idle, 1);
+    assert_eq!(stats.evicted_lru, 1);
+    assert_eq!(stats.skipped_busy, 1);
+    assert!(stats.remaining_bytes <= 220 * 1024);
+
+    assert!(!export_cache::repo_dir(&root, repo_idle).exists());
+    assert!(export_cache::repo_dir(&root, repo_busy).exists());
+    assert!(!export_cache::repo_dir(&root, repo_lru).exists());
+    assert!(export_cache::repo_dir(&root, repo_fresh).exists());
+    assert!(external.join("keep.bin").exists());
+    assert!(root.join("not-a-uuid/keep.txt").exists());
+    Ok(())
+}
+
 #[cfg(unix)]
 mod db_tests {
     use super::*;
@@ -868,6 +1010,391 @@ mod db_tests {
 
             worker_handle2.abort();
             let _ = worker_handle2.await;
+            server_handle.abort();
+            Ok(())
+        })
+        .await
+    }
+
+    /// Live Postgres 17 + loopback Git HTTP validation for the bounded export bare cache:
+    /// 1. Default cache path resolves under `STUDIO_DATA_DIR/source-export-cache` (not `/tmp`),
+    ///    while `STUDIO_SOURCE_EXPORT_CACHE_DIR` overrides it.
+    /// 2. Periodic `git gc --prune=now` runs on schedule, reclaims loose & unreferenced objects,
+    ///    leaks no credentials into `.git/config`, and subsequent incremental fetches succeed.
+    /// 3. Idle-TTL eviction removes stale repos and leaves recently-used repos intact.
+    /// 4. Total size cap evicts LRU repos down below the cap while skipping any repo holding
+    ///    its in-flight mutex, and a later export of an evicted repo transparently re-creates
+    ///    its cache and succeeds.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn bounded_export_cache_live_gc_eviction_and_reinit() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests::{member, state_for};
+        studio_db::test_util::isolated("bounded_export_cache_live", |pool| async move {
+            let tmp = tempfile::tempdir()?;
+            let git_root = tmp.path().join("git");
+            let data_dir = tmp.path().join("studio-data");
+            let override_dir = tmp.path().join("explicit-override-cache");
+            std::fs::create_dir_all(&data_dir)?;
+
+            let gcloud = tmp.path().join("fake-gcloud.sh");
+            std::fs::write(&gcloud, "#!/bin/sh\nprintf 'test-export-secret-token'\n")?;
+            std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755))?;
+
+            // 1. Verify default cache path under STUDIO_DATA_DIR (not /tmp), and explicit override.
+            unsafe {
+                std::env::set_var("STUDIO_DEV_SOURCE_EXPORT", "loopback");
+                std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "our-git-test-token");
+                std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &gcloud);
+                std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-test");
+                std::env::remove_var("STUDIO_PROJECT_SECRETS_SECRET");
+                std::env::remove_var("STUDIO_SOURCE_EXPORT_CACHE_DIR");
+                std::env::set_var("STUDIO_DATA_DIR", &data_dir);
+                std::env::set_var("STUDIO_SOURCE_EXPORT_CACHE_GC_EVERY", "2");
+                std::env::set_var("STUDIO_SOURCE_EXPORT_CACHE_GC_INTERVAL_SECS", "86400");
+            }
+            let expected_default = data_dir.join("source-export-cache");
+            assert_eq!(
+                export_cache::cache_root(),
+                expected_default,
+                "default export cache root must resolve under STUDIO_DATA_DIR, not temp_dir"
+            );
+            unsafe {
+                std::env::set_var("STUDIO_SOURCE_EXPORT_CACHE_DIR", &override_dir);
+            }
+            assert_eq!(
+                export_cache::cache_root(),
+                override_dir,
+                "explicit STUDIO_SOURCE_EXPORT_CACHE_DIR must override STUDIO_DATA_DIR"
+            );
+            // Switch back to STUDIO_DATA_DIR default for the live end-to-end run!
+            unsafe {
+                std::env::remove_var("STUDIO_SOURCE_EXPORT_CACHE_DIR");
+            }
+            let cache_root = export_cache::cache_root();
+            assert_eq!(cache_root, expected_default);
+            println!(
+                "[METRIC] default_cache_root={} (under STUDIO_DATA_DIR, not temp_dir)",
+                cache_root.display()
+            );
+
+            // Helper to initialize a bare Our Git + remote pair with incompressible payload.
+            let init_pair = |name: &str, blobs: u32| -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
+                let ours_bare = git_root.join(format!("ours/{name}.git"));
+                let remote_bare = git_root.join(format!("remote/{name}.git"));
+                let work = tmp.path().join(format!("work-{name}"));
+                std::fs::create_dir_all(&ours_bare)?;
+                std::fs::create_dir_all(&remote_bare)?;
+                std::fs::create_dir_all(&work)?;
+                run_git(&ours_bare, &["init", "--bare", "-b", "main"]);
+                run_git(&remote_bare, &["init", "--bare", "-b", "main"]);
+                run_git(&ours_bare, &["config", "http.receivepack", "true"]);
+                run_git(&remote_bare, &["config", "http.receivepack", "true"]);
+                run_git(&work, &["init", "-b", "main"]);
+                for i in 0..blobs {
+                    let mut payload = Vec::with_capacity(64 * 1024);
+                    let mut x = (i + 1)
+                        .wrapping_mul(2654435761)
+                        ^ (name.as_bytes()[0] as u32).wrapping_mul(0x9e3779b9);
+                    for _ in 0..(16 * 1024) {
+                        x ^= x << 13;
+                        x ^= x >> 17;
+                        x ^= x << 5;
+                        payload.extend_from_slice(&x.to_le_bytes());
+                    }
+                    std::fs::write(work.join(format!("blob_{i:02}.bin")), &payload)?;
+                    run_git(&work, &["add", "."]);
+                    run_git(&work, &["commit", "-m", &format!("{name} commit {i}")]);
+                }
+                run_git(&work, &["remote", "add", "ours", ours_bare.to_str().unwrap()]);
+                run_git(&work, &["push", "ours", "main"]);
+                Ok((ours_bare, remote_bare, work))
+            };
+
+            let (_ours_a, remote_a, work_a) = init_pair("alpha", 6)?;
+            let (_ours_b, remote_b, work_b) = init_pair("beta", 6)?;
+            let (_ours_c, _remote_c, _work_c) = init_pair("gamma", 6)?;
+            let (_ours_d, _remote_d, _work_d) = init_pair("delta", 6)?;
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let origin = format!("http://127.0.0.1:{}", addr.port());
+            let srv = LoopbackServer {
+                git_root: git_root.clone(),
+                origin: origin.clone(),
+                host: Arc::new(Mutex::new(MockHost::default())),
+            };
+            let app = Router::new().fallback(any(git_http)).with_state(srv);
+            let server_handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let state = state_for(pool.clone()).await?;
+            let admin = member(&state, "Admin").await?;
+            let (org, project, owner) = (admin.org_id, admin.project_id, admin.actor_id);
+
+            let repo_a = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/alpha",
+                &format!("{origin}/ours/alpha.git"),
+                &format!("{origin}/remote/alpha.git"),
+            )
+            .await?;
+            let repo_b = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/beta",
+                &format!("{origin}/ours/beta.git"),
+                &format!("{origin}/remote/beta.git"),
+            )
+            .await?;
+            let repo_c = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/gamma",
+                &format!("{origin}/ours/gamma.git"),
+                &format!("{origin}/remote/gamma.git"),
+            )
+            .await?;
+            let repo_d = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/delta",
+                &format!("{origin}/ours/delta.git"),
+                &format!("{origin}/remote/delta.git"),
+            )
+            .await?;
+
+            // Initial sync of all 4 repositories into the STUDIO_DATA_DIR bare cache.
+            for _ in 0..4 {
+                reconcile(&state).await?;
+            }
+            for (id, remote_bare, work) in [
+                (repo_a, &remote_a, &work_a),
+                (repo_b, &remote_b, &work_b),
+            ] {
+                assert_eq!(
+                    run_git(remote_bare, &["rev-parse", "refs/heads/main"]),
+                    run_git(work, &["rev-parse", "HEAD"]),
+                    "initial push for {id} should land"
+                );
+            }
+            for id in [repo_a, repo_b, repo_c, repo_d] {
+                assert!(
+                    export_cache::repo_dir(&cache_root, id).join("HEAD").is_file(),
+                    "bare cache for {id} must exist under STUDIO_DATA_DIR"
+                );
+            }
+
+            // 2. Periodic git gc / prune validation on repo_a:
+            // Inject unreachable loose objects (simulating discarded PR force-fetches) into
+            // repo_a's bare cache, then trigger a 2nd export push (GC_EVERY=2).
+            let cache_a = export_cache::repo_dir(&cache_root, repo_a);
+            for i in 0..12u32 {
+                let mut junk = Vec::with_capacity(64 * 1024);
+                let mut x = (i + 77).wrapping_mul(2654435761);
+                for _ in 0..(16 * 1024) {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    junk.extend_from_slice(&x.to_le_bytes());
+                }
+                let mut child = StdCommand::new("git")
+                    .current_dir(&cache_a)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .args(["hash-object", "-w", "--stdin"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(&junk)?;
+                let out = child.wait_with_output()?;
+                assert!(out.status.success());
+            }
+
+            let count_loose = |dir: &FsPath| -> u64 {
+                run_git(dir, &["count-objects", "-v"])
+                    .lines()
+                    .find_map(|line| line.strip_prefix("count: "))
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            };
+            let loose_before_gc = count_loose(&cache_a);
+            let bytes_before_gc = export_cache::dir_size_bytes(&cache_a);
+            assert!(
+                loose_before_gc >= 12,
+                "expected >= 12 loose objects before gc, got {loose_before_gc}"
+            );
+
+            // Record a new commit on alpha and run reconcile -> 2nd use triggers git gc --prune=now.
+            std::fs::write(work_a.join("after-gc-trigger.txt"), "gc trigger\n")?;
+            run_git(&work_a, &["add", "."]);
+            run_git(&work_a, &["commit", "-m", "feat: trigger periodic gc"]);
+            let alpha_gc_sha = run_git(&work_a, &["rev-parse", "HEAD"]);
+            let alpha_gc_tree = run_git(&work_a, &["rev-parse", "HEAD^{tree}"]);
+            run_git(&work_a, &["push", "ours", "main"]);
+            revisions::record(
+                &pool,
+                project,
+                &revisions::Observation {
+                    provider: Provider::OurGit,
+                    repository_id: repo_a.to_string(),
+                    branch_ref: "refs/heads/main".into(),
+                    commit_sha: alpha_gc_sha.clone(),
+                    tree_sha: alpha_gc_tree,
+                    approval_reference: "our_git:bound-gc-trigger".into(),
+                    merged_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            reconcile(&state).await?;
+            assert_eq!(
+                run_git(&remote_a, &["rev-parse", "refs/heads/main"]),
+                alpha_gc_sha
+            );
+
+            let loose_after_gc = count_loose(&cache_a);
+            let bytes_after_gc = export_cache::dir_size_bytes(&cache_a);
+            println!(
+                "[METRIC] git_gc loose_before={loose_before_gc} loose_after={loose_after_gc} bytes_before={bytes_before_gc} bytes_after={bytes_after_gc} reclaimed_bytes={}",
+                bytes_before_gc.saturating_sub(bytes_after_gc)
+            );
+            assert_eq!(
+                loose_after_gc, 0,
+                "git gc --prune=now should pack/prune all unreachable loose objects"
+            );
+            assert!(
+                bytes_after_gc < bytes_before_gc,
+                "git gc --prune=now should reclaim unreachable object bytes ({bytes_before_gc} -> {bytes_after_gc})"
+            );
+            let cache_a_config = std::fs::read_to_string(cache_a.join("config"))?;
+            assert!(!cache_a_config.contains("test-export-secret-token"));
+            assert!(!cache_a_config.contains("our-git-test-token"));
+            assert!(!cache_a_config.contains("http://"));
+
+            // Verify a subsequent incremental fetch after gc still succeeds.
+            std::fs::write(work_a.join("post-gc.txt"), "post gc incremental\n")?;
+            run_git(&work_a, &["add", "."]);
+            run_git(&work_a, &["commit", "-m", "feat: post gc fetch"]);
+            let alpha_post_gc_sha = run_git(&work_a, &["rev-parse", "HEAD"]);
+            let alpha_post_gc_tree = run_git(&work_a, &["rev-parse", "HEAD^{tree}"]);
+            run_git(&work_a, &["push", "ours", "main"]);
+            revisions::record(
+                &pool,
+                project,
+                &revisions::Observation {
+                    provider: Provider::OurGit,
+                    repository_id: repo_a.to_string(),
+                    branch_ref: "refs/heads/main".into(),
+                    commit_sha: alpha_post_gc_sha.clone(),
+                    tree_sha: alpha_post_gc_tree,
+                    approval_reference: "our_git:bound-post-gc".into(),
+                    merged_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            reconcile(&state).await?;
+            assert_eq!(
+                run_git(&remote_a, &["rev-parse", "refs/heads/main"]),
+                alpha_post_gc_sha
+            );
+
+            // 3 & 4. Idle-TTL eviction + LRU size cap + busy-repo skip + transparent re-init.
+            // Assign controlled last-used timestamps across the 4 cached repos:
+            //   repo_d: 10 days old (idle-evicted)
+            //   repo_c: 2 hours old, HELD BY IN-FLIGHT MUTEX (skipped!)
+            //   repo_b: 1 hour old (LRU-evicted to meet size cap)
+            //   repo_a: 5 seconds old (kept)
+            let now = export_cache::now_unix_secs();
+            let set_used = |id: Uuid, ts: u64| -> anyhow::Result<()> {
+                std::fs::write(
+                    export_cache::repo_dir(&cache_root, id).join(export_cache::LAST_USED_FILE),
+                    format!("{ts}\n"),
+                )?;
+                Ok(())
+            };
+            set_used(repo_d, now - 10 * 86_400)?;
+            set_used(repo_c, now - 7_200)?;
+            set_used(repo_b, now - 3_600)?;
+            set_used(repo_a, now - 5)?;
+
+            let size_a = export_cache::dir_size_bytes(&export_cache::repo_dir(&cache_root, repo_a));
+            let size_c = export_cache::dir_size_bytes(&export_cache::repo_dir(&cache_root, repo_c));
+            // Cap slightly above (size_a + size_c) so repo_b must be LRU-evicted while repo_c
+            // is held busy, bringing total cache size <= cap.
+            let cap_bytes = size_a + size_c + 32 * 1024;
+            let total_before_sweep = export_cache::dir_size_bytes(&cache_root);
+
+            let busy_guard = export_cache::lock(repo_c).await;
+            let sweep_start = Instant::now();
+            let stats = export_cache::sweep_root(
+                &cache_root,
+                now,
+                cap_bytes,
+                Duration::from_secs(7 * 86_400),
+            )
+            .await;
+            let sweep_ms = sweep_start.elapsed().as_millis();
+            drop(busy_guard);
+
+            let total_after_sweep = export_cache::dir_size_bytes(&cache_root);
+            println!(
+                "[METRIC] sweep_eviction latency_ms={sweep_ms} before_bytes={total_before_sweep} after_bytes={total_after_sweep} cap_bytes={cap_bytes} evicted_idle={} evicted_lru={} skipped_busy={}",
+                stats.evicted_idle, stats.evicted_lru, stats.skipped_busy
+            );
+            assert_eq!(stats.evicted_idle, 1, "stale repo_d should be idle-evicted");
+            assert_eq!(stats.skipped_busy, 1, "locked repo_c must be skipped");
+            assert_eq!(stats.evicted_lru, 1, "older repo_b should be LRU-evicted");
+            assert!(
+                total_after_sweep <= cap_bytes,
+                "remaining cache size ({total_after_sweep}) must be <= cap ({cap_bytes})"
+            );
+            assert!(!export_cache::repo_dir(&cache_root, repo_d).exists());
+            assert!(export_cache::repo_dir(&cache_root, repo_c).exists());
+            assert!(!export_cache::repo_dir(&cache_root, repo_b).exists());
+            assert!(export_cache::repo_dir(&cache_root, repo_a).exists());
+
+            // 5. Transparent re-initialization after eviction: push a new commit on evicted repo_b.
+            std::fs::write(work_b.join("reinit.txt"), "re-created after LRU eviction\n")?;
+            run_git(&work_b, &["add", "."]);
+            run_git(&work_b, &["commit", "-m", "feat: export after eviction"]);
+            let beta_reinit_sha = run_git(&work_b, &["rev-parse", "HEAD"]);
+            let beta_reinit_tree = run_git(&work_b, &["rev-parse", "HEAD^{tree}"]);
+            run_git(&work_b, &["push", "ours", "main"]);
+            revisions::record(
+                &pool,
+                project,
+                &revisions::Observation {
+                    provider: Provider::OurGit,
+                    repository_id: repo_b.to_string(),
+                    branch_ref: "refs/heads/main".into(),
+                    commit_sha: beta_reinit_sha.clone(),
+                    tree_sha: beta_reinit_tree,
+                    approval_reference: "our_git:bound-reinit".into(),
+                    merged_at: chrono::Utc::now(),
+                },
+            )
+            .await?;
+            reconcile(&state).await?;
+            assert_eq!(
+                run_git(&remote_b, &["rev-parse", "refs/heads/main"]),
+                beta_reinit_sha,
+                "evicted repo_b must transparently re-initialize its bare cache and push"
+            );
+            assert!(
+                export_cache::repo_dir(&cache_root, repo_b).join("HEAD").is_file(),
+                "evicted repo_b cache should be recreated cleanly on next export"
+            );
+
             server_handle.abort();
             Ok(())
         })
