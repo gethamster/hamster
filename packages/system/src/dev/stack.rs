@@ -25,6 +25,21 @@ use std::{
 /// The local model profile for Chief and the environment images it compiles.
 pub(super) const MODEL: &str = "gemini-4-hydrogen";
 
+/// How a machine reaches the internet, which a child needs to download anything. A
+/// Docker-capable delivery sandbox has no DNS: its programs reach allowed hosts only
+/// through HTTP(S)_PROXY, so without these `npm ci` fails with EAI_AGAIN. The CA
+/// files are the ones a TLS-terminating proxy names.
+const NETWORK_ENVIRONMENT: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+];
+
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
 pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -41,7 +56,10 @@ pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         "RUST_LOG",
         "SDKROOT",
         "RUST_MIN_STACK",
-    ] {
+    ]
+    .into_iter()
+    .chain(NETWORK_ENVIRONMENT)
+    {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
