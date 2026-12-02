@@ -167,6 +167,7 @@ pub(super) async fn reject_as(
     )
     .await?;
     tx.commit().await?;
+    crate::source::export::wake();
     retire(state, &binding, thread, &head).await;
     let change = our_git::submission(state, org, project, record, false).await?;
     Ok(access.apply(change))
@@ -232,6 +233,7 @@ async fn reject_raised(
             )
             .await?;
             tx.commit().await?;
+            crate::source::export::wake();
         }
         "rejected" => drop(tx),
         "approved" => {

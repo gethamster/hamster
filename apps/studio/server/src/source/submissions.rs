@@ -396,6 +396,7 @@ pub(super) async fn submit_as(
         }
     };
     tx.commit().await?;
+    super::export::wake();
     if let Some(old_head) = replaced_head {
         super::changes::our_git::patch::replaced(state, repository_id, &old_head).await;
     }
@@ -513,6 +514,7 @@ pub(super) async fn approve_as(
     )
     .await?;
     tx.commit().await?;
+    super::export::wake();
     Ok(json!({"id":id}))
 }
 
@@ -529,6 +531,7 @@ pub(super) async fn hold_raised(
 ) -> AppResult<()> {
     sqlx::query("UPDATE source_submissions s SET state='held',file_stats=CASE WHEN cardinality($4::text[])>0 THEN COALESCE(s.file_stats,'{}'::jsonb)||jsonb_build_object('conflicts',to_jsonb($4::text[])) ELSE s.file_stats END,updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
         .bind(id).bind(project).bind(org).bind(paths).execute(&state.pool).await?;
+    super::export::wake();
     Ok(())
 }
 
@@ -544,6 +547,9 @@ pub(super) async fn release_raised(
 ) -> AppResult<Option<String>> {
     let released = sqlx::query_scalar("UPDATE source_submissions s SET state=CASE WHEN s.approved_by IS NULL THEN 'pending' ELSE 'approved' END,merge_sha=NULL,file_stats=s.file_stats-'conflicts',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='held' AND s.source_branch IS NOT NULL RETURNING s.state")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?;
+    if released.is_some() {
+        super::export::wake();
+    }
     Ok(released)
 }
 

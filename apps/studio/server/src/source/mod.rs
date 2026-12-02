@@ -3,7 +3,8 @@
 pub(crate) mod agent;
 mod config;
 mod create;
-mod export;
+pub(crate) mod export;
+mod export_cache;
 mod export_errors;
 mod export_hosts;
 mod export_pulls;
