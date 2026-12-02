@@ -465,6 +465,14 @@ enum Attempt {
     /// a fresh call. The error carries no HTTP status: Adam's harness retries a 5xx, and
     /// each retry would start the wait again.
     Unavailable(ModelError),
+    /// The broker answered 429: the provider, or the team's share of the broker, rate
+    /// limited the call, with the wait the provider asked for. Nothing ran. Waited out
+    /// with [`crate::model_rate_limit`].
+    RateLimited {
+        limiter: crate::model_rate_limit::Limiter,
+        asked: Option<Duration>,
+        error: ModelError,
+    },
     Failed(ModelError),
 }
 
@@ -524,6 +532,14 @@ pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
 /// the call. Any other status passes through as the broker gave it: a 502 for a provider
 /// error (a 429, an overload) stays retryable.
 fn broker_error(error: ModelError, connected: bool) -> Attempt {
+    if let Some((limiter, asked)) = rate_limited(&error) {
+        tracing::warn!(%error, ?limiter, retry_after_ms = asked.map(|d| d.as_millis() as u64), "hosted model call rate limited");
+        return Attempt::RateLimited {
+            limiter,
+            asked,
+            error,
+        };
+    }
     let outcome_unknown = match &error {
         ModelError::ApiCall {
             status: 502,
@@ -544,6 +560,32 @@ fn broker_error(error: ModelError, connected: bool) -> Attempt {
         Attempt::Failed(error)
     }
 }
+
+/// A 429 from the broker: its own (typed `model_broker_error`, the team's share is full) or
+/// the provider's (typed [`PROVIDER_RATE_LIMITED`], with `retryAfterMs` when the provider
+/// gave a wait). A broker from before the typed 429 answers a provider's 429 with a plain
+/// 502, which stays a provider error the harness retries.
+fn rate_limited(
+    error: &ModelError,
+) -> Option<(crate::model_rate_limit::Limiter, Option<Duration>)> {
+    use crate::model_rate_limit::Limiter;
+    let ModelError::ApiCall {
+        status: 429, data, ..
+    } = error
+    else {
+        return None;
+    };
+    let error = data.as_ref().map(|data| &data["error"]);
+    let limiter = match error.and_then(|error| error["type"].as_str()) {
+        Some(PROVIDER_RATE_LIMITED) => Limiter::Provider,
+        _ => Limiter::Broker,
+    };
+    let asked = error
+        .and_then(|error| error["retryAfterMs"].as_u64())
+        .map(Duration::from_millis);
+    Some((limiter, asked))
+}
+pub(crate) use system_model_federation::PROVIDER_RATE_LIMITED;
 
 /// A hosted call whose reply did not arrive: the provider may have received it, and may
 /// have billed it. The error states that effect, `unknown`, in Adam's failure type. It
@@ -583,9 +625,23 @@ fn continuation_error() -> ModelError {
 }
 
 /// Retries an attempt while it reports Studio unavailable, with the pauses and the total
-/// budget of [`UNAVAILABLE`].
+/// budget of [`UNAVAILABLE`], and while it is rate limited, with the waits of
+/// [`crate::model_rate_limit`].
 async fn wait_out_unavailability<T, F, Fut>(
     abort: Option<&CancelToken>,
+    attempt: F,
+) -> ModelResult<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, Attempt>>,
+{
+    wait_out(abort, crate::model_rate_limit::unit, attempt).await
+}
+
+/// [`wait_out_unavailability`] with the random numbers of the rate-limit waits given.
+async fn wait_out<T, F, Fut>(
+    abort: Option<&CancelToken>,
+    mut unit: impl FnMut() -> f64,
     mut attempt: F,
 ) -> ModelResult<T>
 where
@@ -593,16 +649,36 @@ where
     Fut: Future<Output = Result<T, Attempt>>,
 {
     let mut backoff = Backoff::start(UNAVAILABLE);
+    let mut limited = crate::model_rate_limit::RateLimitWait::default();
     loop {
-        let error = match attempt().await {
+        let delay = match attempt().await {
             Ok(value) => return Ok(value),
             Err(Attempt::Failed(error)) => return Err(error),
-            Err(Attempt::Unavailable(error)) => error,
+            Err(Attempt::Unavailable(error)) => {
+                let Some(delay) = backoff.next_delay() else {
+                    return Err(error);
+                };
+                tracing::warn!(%error, retry_in_ms = delay.as_millis() as u64, "hosted model call waiting for Studio");
+                delay
+            }
+            Err(Attempt::RateLimited {
+                limiter,
+                asked,
+                error,
+            }) => {
+                let Some(delay) = limited.next(asked, unit()) else {
+                    tracing::warn!(%error, ?limiter, "hosted model call still rate limited; the wait is used up");
+                    return Err(crate::model_rate_limit::exhausted(limiter, asked));
+                };
+                tracing::warn!(
+                    ?limiter,
+                    retry_in_ms = delay.as_millis() as u64,
+                    asked_ms = asked.map(|d| d.as_millis() as u64),
+                    "hosted model call waiting out a rate limit"
+                );
+                delay
+            }
         };
-        let Some(delay) = backoff.next_delay() else {
-            return Err(error);
-        };
-        tracing::warn!(%error, retry_in_ms = delay.as_millis() as u64, "hosted model call waiting for Studio");
         match abort {
             Some(abort) => tokio::select! {
                 biased;
@@ -699,7 +775,8 @@ pub(crate) async fn coding_stream(
     )
     .await
     .map_err(|attempt| match attempt {
-        Attempt::Unavailable(_) => CodingFailure::Unavailable,
+        // A rate limit, like an outage, ran nothing: the session waits and sends again.
+        Attempt::Unavailable(_) | Attempt::RateLimited { .. } => CodingFailure::Unavailable,
         Attempt::Failed(error) => CodingFailure::Failed(error),
     })
 }
@@ -2032,6 +2109,125 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             }
         }
     }
+    /// A 429 burst as OpenRouter sent it on Foundry, replayed through the broker's typed
+    /// 429: once with `Retry-After` (3 s), twice without, then a success. The call waits
+    /// 3 s as asked, then draws below 4 s and 8 s (here, with the draw fixed at one half,
+    /// 2 s and 4 s), and succeeds on the fourth send. A provider that never stops limiting
+    /// fails the call within the budget as rate limited, and the harness neither retries
+    /// nor reissues it.
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_burst_waits_as_asked_then_backs_off_and_succeeds() {
+        use crate::model_rate_limit::BUDGET;
+        use adam::model::LanguageModel;
+        use adam_harness::model_call_error::{ModelCallRecovery, describe_model_call_failure};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let limited = |wait_ms: Option<u64>| {
+            let mut error = json!({"message":"The model provider is rate limiting calls.","type":PROVIDER_RATE_LIMITED});
+            let mut response = ResponseTemplate::new(429);
+            if let Some(wait_ms) = wait_ms {
+                error["retryAfterMs"] = wait_ms.into();
+                response =
+                    response.insert_header("retry-after", (wait_ms / 1000).to_string().as_str());
+            }
+            response.set_body_json(json!({ "error": error }))
+        };
+        let send = |broker: String| async move {
+            let model = OpenAiChatModel::new(
+                "particle-ai/particle-1",
+                ModelAuth::Source(Arc::new(PermitSource("opaque-real-call-permit".into()))),
+            )
+            .with_provider("openrouter.chat", "openrouter")
+            .with_base_url(format!("{broker}/openrouter/v1"))
+            .with_http_client(reqwest::Client::new());
+            model
+                .stream(ModelRequest::default())
+                .await
+                .map(|_| ())
+                .map_err(|error| broker_error(error, true))
+        };
+
+        let broker = MockServer::start().await;
+        for wait_ms in [Some(3_000), None, None] {
+            Mock::given(path("/openrouter/v1/chat/completions"))
+                .respond_with(limited(wait_ms))
+                .up_to_n_times(1)
+                .mount(&broker)
+                .await;
+        }
+        Mock::given(path("/openrouter/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "data: {\"id\":\"gen-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                "text/event-stream",
+            ))
+            .mount(&broker)
+            .await;
+        let sends = std::cell::RefCell::new(Vec::new());
+        let started = tokio::time::Instant::now();
+        let served = wait_out(
+            None,
+            || 0.5,
+            || {
+                sends.borrow_mut().push(started.elapsed());
+                send(broker.uri())
+            },
+        )
+        .await;
+        assert!(served.is_ok(), "{:?}", served.err());
+        assert_eq!(
+            *sends.borrow(),
+            [0, 3_000, 5_000, 9_000].map(Duration::from_millis),
+            "sends at"
+        );
+
+        // A provider that keeps limiting, without a hint: the call fails within the budget,
+        // as rate limited, and is not sent again by the harness.
+        let broker = MockServer::start().await;
+        Mock::given(path("/openrouter/v1/chat/completions"))
+            .respond_with(limited(None))
+            .mount(&broker)
+            .await;
+        let started = tokio::time::Instant::now();
+        let sends = std::cell::Cell::new(0);
+        let error = wait_out(
+            None,
+            || 0.999,
+            || {
+                sends.set(sends.get() + 1);
+                send(broker.uri())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() <= BUDGET, "{:?}", started.elapsed());
+        assert_eq!(
+            sends.get(),
+            7,
+            "2+4+8+16+32+45 s of waits, then the seventh fails"
+        );
+        assert!(error.to_string().contains("rate limiting"), "{error}");
+        let error = HarnessError::from(error);
+        assert_eq!(
+            classify_model_call_error(&error),
+            ModelCallErrorClass::Terminal
+        );
+        assert_eq!(
+            describe_model_call_failure(&error).recovery,
+            ModelCallRecovery::Stop
+        );
+
+        // A wait longer than the budget is not waited: the call fails at once and says so.
+        let broker = MockServer::start().await;
+        Mock::given(path("/openrouter/v1/chat/completions"))
+            .respond_with(limited(Some(600_000)))
+            .expect(1)
+            .mount(&broker)
+            .await;
+        let error = wait_out(None, || 0.5, || send(broker.uri()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("600 seconds"), "{error}");
+        broker.verify().await;
+    }
     /// On the direct transport the broker's own bodies reach Adam's provider client. Only
     /// its unknown upstream outcome stops a retry of the same call; a provider error stays
     /// retryable.
@@ -2667,7 +2863,11 @@ pub(crate) mod stream_fixture {
                     &connected,
                 )
                 .await
-                .map_err(|(Attempt::Failed(error) | Attempt::Unavailable(error))| error)
+                .map_err(
+                    |(Attempt::Failed(error)
+                     | Attempt::Unavailable(error)
+                     | Attempt::RateLimited { error, .. })| error,
+                )
             })
         }
     }

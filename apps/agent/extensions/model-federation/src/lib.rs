@@ -21,6 +21,13 @@ use zeroize::Zeroizing;
 /// within a build. They deploy separately, so a test pins the wire value.
 pub const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 
+/// The error type of the model broker's 429 when the provider rate limited a call (its
+/// 429, or a 503 with `Retry-After`). The provider did not run the call, so it settles
+/// `failed` and a new call may be sent after the wait. The body's `error.retryAfterMs`
+/// carries the provider's `Retry-After` when it sent one; the native client waits it out
+/// with bounded backoff (see `docs/model-broker-contract.md`). Both sides import this value.
+pub const PROVIDER_RATE_LIMITED: &str = "model_provider_rate_limited";
+
 pub type Result<T> = std::result::Result<T, Error>;
 /// Deliberately contains no remote diagnostics or credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
