@@ -566,6 +566,28 @@ fn install(options: &mut InstallOptions, state: &Path) -> Result<Catalog> {
     }
     Ok(catalog)
 }
+/// A reinstall keeps its catalog; bring it to the selected track's current release.
+/// The installation already runs, so a failed update is reported, not fatal.
+fn refreshed(mut status: Value, options: &InstallOptions) -> Value {
+    eprintln!("Checking for a newer release...");
+    match crate::host_update::refresh_install(options, &options.state) {
+        Ok(Some(update)) => {
+            match update["reason"].as_str().filter(|_| update["status"] == "held") {
+                Some(reason) => eprintln!("The update to the current release waits: {reason}"),
+                None => eprintln!("System is on the current release of its track."),
+            }
+            status["update"] = update;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!(
+                "System is running, but it did not update to the current release: {error:#}. Run `system update` to try again."
+            );
+            status["update"] = json!({"status":"failed","reason":format!("{error:#}")});
+        }
+    }
+    status
+}
 /// Installation profile routing is owned by the root CLI; native paths never invoke Docker.
 pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     ensure!(
@@ -573,18 +595,18 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         "unsupported native lifecycle action"
     );
     let state = paths::state(&options.state, action == "install")?;
-    let _lease = if action == "status" {
-        None
-    } else {
-        let lease = crate::host_update::MaintenanceLease::acquire(&state)?;
-        updates::admit_lifecycle(action, &state)?;
-        Some(lease)
-    };
-    let mut options = options.clone();
     let retained_install = action == "install"
         && options.track.is_none()
         && matches!(&options.source, ReleaseSource::Github(version) if version == "latest")
         && state.join("installation.json").is_file();
+    let _lease = if action == "status" {
+        None
+    } else {
+        let lease = crate::host_update::MaintenanceLease::acquire(&state)?;
+        updates::admit_lifecycle(action, retained_install, &state)?;
+        Some(lease)
+    };
+    let mut options = options.clone();
     let catalog = if action == "install" && !retained_install {
         install(&mut options, &state)?
     } else {
@@ -615,9 +637,10 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
             let mut options = options.clone();
             options.state = state;
             provision::reconcile(&catalog, &options)?;
-            if cfg!(target_os = "macos") {
-                drop(_lease);
-                crate::host_update::register_install(&options, &options.state)?;
+            drop(_lease);
+            crate::host_update::register_install(&options, &options.state)?;
+            if retained_install {
+                return Ok(refreshed(status, &options));
             }
             Ok(status)
         }
