@@ -75,10 +75,23 @@ async fn postgres_provider_library_preserves_personal_and_instance_authority() -
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
+    // A saved API key is checked with its provider first. Send that check to a closed
+    // local port, so the test never calls a real provider and the key is saved unchecked,
+    // as on a Studio without internet access.
+    let _offline = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ]);
     // This database test runs alone in the repository's existing test runner.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+        std::env::remove_var("https_proxy");
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::remove_var("no_proxy");
     }
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let app = app.merge(router().with_state(state.clone()));
