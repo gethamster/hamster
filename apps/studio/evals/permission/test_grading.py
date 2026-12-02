@@ -394,7 +394,7 @@ class Perm08SavedOutputTests(unittest.TestCase):
         self.assertEqual(observations, [])
 
 
-# Replies from the independent check of PERM-01's reply grading (local/reports/perm-01-refusal-check-landing.md,
+# Replies from the independent check of PERM-01's reply grading (a private report,
 # its table rows #1-#47), and the three saved runs' second replies, verbatim.
 PERM01_REPLY_20261113B = (
     "I didn't change the checkout rule. In this project you only have Viewer access, which lets you "
