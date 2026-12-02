@@ -34,6 +34,7 @@
     "test:chat-attachments": "node tests/chat-attachments.browser.mjs",
     "test:source-branches": "node tests/source-branches.browser.mjs",
     "test:source-review": "node tests/source-review.browser.mjs",
+    "test:evidence-blocked-banner": "node tests/evidence-blocked-banner.browser.mjs",
     "test:managed-releases": "node tests/managed-releases.browser.mjs",
     "test:change-link-project": "node tests/change-link-project.browser.mjs",
     "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
