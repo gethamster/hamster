@@ -54,6 +54,22 @@ def compose(catalog, platform="darwin-arm64"):
             "a complete native catalog with Studio, identity and the system helper is required")
     require(profile["artifacts"]["system-helper"].get("platform", PLATFORMS[platform]) == PLATFORMS[platform],
             f"the catalog does not target {platform}")
+    sandbox = "{state}/config/sandbox"
+    # The sandbox services arrive once; a catalog that has them keeps them as they are.
+    if not {"openshell-gateway", "sandbox-access"} <= set(services):
+        add_sandbox_services(result, platform)
+    # Chief's own pieces are added to catalogs that already had sandbox access too.
+    add_owner(result, sandbox, platform)
+    add_knowledge_store(result)
+    result["profile"]["services"]["studio"]["environment"].setdefault(
+        "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
+    return result
+
+
+def add_sandbox_services(result, platform):
+    """OpenShell, local sandbox access, their images and the prepare and enroll steps."""
+    profile = result["profile"]
+    services = profile["services"]
     used = {port for service in services.values() for port in service.get("ports", {}).values()}
     require(GATEWAY_PORT not in used and ACCESS_PORT not in used, "sandbox ports are already assigned")
     # A local build enrolls with a local provisioner credential; the standalone
@@ -87,10 +103,6 @@ def compose(catalog, platform="darwin-arm64"):
     studio = services["studio"]["environment"]
     studio["STUDIO_SANDBOX_ACCESS_URL"] = "http://127.0.0.1:{port:sandbox-access/http}"
     studio["STUDIO_SANDBOX_ACCESS_TENANT"] = "local"
-    if platform.startswith("linux"):
-        # Chief's calls on a member's or the instance's own provider are admitted against
-        # a bounded per-conversation policy; without one Studio refuses every model call.
-        studio.setdefault("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
     ports = ["--gateway-port", "{port:openshell-gateway/http}", "--access-port", "{port:sandbox-access/http}",
              "--studio-port", "{port:studio/http}", "--state", "{state}"]
     helper = {"artifact": "system-helper", "executable": "bin/system",
@@ -106,31 +118,36 @@ def compose(catalog, platform="darwin-arm64"):
                        "arguments": ["sandbox", "enroll", *ports],
                        "unlessExists": "config/sandbox/enrolled.json"})
     result["initialise"] = initialise
-    if platform.startswith("linux"):
-        add_owner(result, sandbox)
-        add_knowledge_store(result)
     result["readiness"]["openshell-gateway"] = {"tcpPort": "http"}
     result["readiness"]["sandbox-access"] = {"http": "http://127.0.0.1:{port:sandbox-access/http}/ready"}
     order = [name for name in result["order"] if name not in ("openshell-gateway", "sandbox-access")]
     position = order.index("studio")
     result["order"] = order[:position] + ["openshell-gateway", "sandbox-access"] + order[position:]
-    return result
 
 
-def add_owner(result, sandbox):
+def add_owner(result, sandbox, platform):
     """The sandbox owner: the only component that starts Chief's workspace and threads.
 
     Studio queues a placement; the owner (``system-agent minion-owner``, from the agent
     artifact) starts it through sandbox access, as on Standalone. Its execution grant is
-    Studio's own organization grant. The Linux sandbox images carry their own agent.
+    Studio's own organization grant. The images carry no agent: the owner delivers one.
+    A Linux agent package carries that in-sandbox agent itself (``sandbox/agent.json``,
+    built from its own executable); a Mac package cannot, so the Mac catalog gains a
+    ``sandbox-agent`` component holding the Linux arm64 bundle.
     """
     services = result["profile"]["services"]
     agent = services["agent"]
     executable = agent.get("runtimeExecutable")
     require(executable and executable.endswith("/bin/system-agent"), "the agent service names no system-agent runtime")
+    if "sandbox-owner" in services:
+        return
     used = {port for service in services.values() for port in service.get("ports", {}).values()}
     require(OWNER_PORT not in used, "the sandbox owner port is already assigned")
     state = "data/sandbox-owner"
+    delivered = []
+    if platform.startswith("darwin"):
+        result["profile"]["artifacts"].setdefault("sandbox-agent", placeholder(platform))
+        delivered = ["--sandbox-agent", "{artifact:sandbox-agent}"]
     services["sandbox-owner"] = {
         "artifact": agent["artifact"], "role": "service", "executable": executable,
         "arguments": ["minion-owner", "--runtime", "{state}/" + state,
@@ -139,7 +156,8 @@ def add_owner(result, sandbox):
                       "--workspace-policy", sandbox + "/policies/team-workspace.yaml",
                       "--retain-replaced-workspaces", "true", "--step-up-runtimes", "docker",
                       "--system-url", "http://127.0.0.1:{port:studio/http}",
-                      "--ingress-listen", "127.0.0.1:{port:http}", "--ingress-url", "http://127.0.0.1:{port:http}/"],
+                      "--ingress-listen", "127.0.0.1:{port:http}", "--ingress-url", "http://127.0.0.1:{port:http}/",
+                      *delivered],
         "environment": {"SYSTEM_SERVICE_IDENTITY_FILE": "{state}/config/studio-identity/sandbox-owner-identity.json",
                         **({"LD_LIBRARY_PATH": agent["environment"]["LD_LIBRARY_PATH"]}
                            if "LD_LIBRARY_PATH" in agent.get("environment", {}) else {})},
@@ -164,20 +182,24 @@ def add_knowledge_store(result):
     """
     services = result["profile"]["services"]
     rustfs = services["rustfs"]["environment"]
-    require("minio-client" in result["profile"]["artifacts"], "the knowledge bucket needs the minio-client artifact")
+    # Run the MinIO client the installation already uses for its Our Git bucket: the
+    # minio-client artifact on Linux, the walgit artifact's own copy on the Mac.
+    bucket_step = next((item for item in result.get("initialise", []) if item.get("executable") == "bin/mc"), None)
+    require(bucket_step is not None, "the knowledge bucket needs the catalog's MinIO client step")
+    mc_artifact = bucket_step.get("artifact") or services[bucket_step["service"]]["artifact"]
     services["studio"]["environment"].update({
         "SYSTEM_KNOWLEDGE_S3_ENDPOINT": "http://127.0.0.1:{port:rustfs/http}",
         "SYSTEM_KNOWLEDGE_S3_BUCKET": KNOWLEDGE_BUCKET,
         "SYSTEM_KNOWLEDGE_S3_ACCESS_KEY": rustfs["RUSTFS_ACCESS_KEY"],
         "SYSTEM_KNOWLEDGE_S3_SECRET_KEY": rustfs["RUSTFS_SECRET_KEY"],
     })
-    client = {"artifact": "minio-client", "executable": "bin/mc", "service": "studio",
+    client = {"artifact": mc_artifact, "executable": "bin/mc", "service": "studio",
               "environment": {"MC_HOST_LOCAL": "http://" + rustfs["RUSTFS_ACCESS_KEY"] + ":" + rustfs["RUSTFS_SECRET_KEY"]
                               + "@127.0.0.1:{port:rustfs/http}"},
               # No step writes this marker, so both run on every start.
               "unlessExists": "data/knowledge-bucket-checked"}
     steps = [item for item in result["initialise"]
-             if not (item.get("artifact") == "minio-client" and "LOCAL/" + KNOWLEDGE_BUCKET in item.get("arguments", []))]
+             if not (item.get("executable") == "bin/mc" and "LOCAL/" + KNOWLEDGE_BUCKET in item.get("arguments", []))]
     steps.append({**client, "arguments": ["--config-dir", "{state}/config/mc", "mb", "--ignore-existing", "LOCAL/" + KNOWLEDGE_BUCKET]})
     steps.append({**client, "arguments": ["--config-dir", "{state}/config/mc", "version", "enable", "LOCAL/" + KNOWLEDGE_BUCKET]})
     result["initialise"] = steps

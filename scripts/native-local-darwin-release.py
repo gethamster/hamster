@@ -253,13 +253,14 @@ def assemble(release):
     base = release.path("baseline", "mac")
     current = read_json(base / "catalog.json")
     services = current["profile"]["services"]
-    # The overlay adds the sandbox services once; later releases keep them.
-    if {"openshell-gateway", "sandbox-access"} <= set(services):
-        candidate = current
-    else:
-        missing = [name for name in SANDBOX_COMPONENTS if name not in release.components]
-        require(not missing, f"the sandbox overlay needs built payloads for {missing}")
-        candidate = overlay.compose(current)
+    # The overlay adds the sandbox services once and keeps them; it also adds Chief's
+    # pieces (sandbox owner, knowledge store, model policy) to a catalog without them.
+    needed = [] if {"openshell-gateway", "sandbox-access"} <= set(services) else list(SANDBOX_COMPONENTS)
+    if "sandbox-agent" not in current["profile"]["artifacts"]:
+        needed.append("sandbox-agent")
+    missing = [name for name in needed if name not in release.components]
+    require(not missing, f"the sandbox overlay needs built payloads for {missing}")
+    candidate = overlay.compose(current)
     if 'studio' in release.components and (release.repository / 'packages/dependency-preparation').exists():
         require((release.payloads / 'studio/studio/lib/dependency-preparation/installation.json').is_file(),
                 'Candidate Studio payload lacks its preparation installation resources')
@@ -324,9 +325,11 @@ def linux(release):
     catalog = read_json(base / "catalog.json")
     version = release.version("system-helper") if "system-helper" in release.components else release.system_version
     overrides_value = {"system-helper": {"version": version}}
-    # Like the Mac, the Linux catalog gains local sandbox access once; later releases keep it.
-    if not {"openshell-gateway", "sandbox-access"} <= set(catalog["profile"]["services"]):
-        catalog = overlay.compose(catalog, "linux-x86_64")
+    # Like the Mac, the Linux catalog gains local sandbox access once; later releases keep
+    # it. Composing again adds only Chief's pieces that a catalog still lacks.
+    first = not {"openshell-gateway", "sandbox-access"} <= set(catalog["profile"]["services"])
+    catalog = overlay.compose(catalog, "linux-x86_64")
+    if first:
         overrides_value.update(linux_sandbox(release, catalog, output))
     catalog["profile"]["artifacts"]["system-helper"] = {
         "archive": archive, "bytes": (output / archive).stat().st_size,
