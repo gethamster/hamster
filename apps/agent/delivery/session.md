@@ -109,6 +109,20 @@ with the dependency in the report, as the lockfile has it:
 System then looks for the commit in the project's other repositories, checks out
 the one that has it and tells you where it is. Do not look for it another way.
 
+The project's repositories reach this sandbox only as checkouts under
+`/sandbox/repos`, and each checkout has its own Git login. A `git clone` or
+`git ls-remote` of a project repository's address made by hand has no login, in
+every sandbox, with Docker or without: Git stops with `could not read Username`.
+That is not a missing credential to report. When the work needs a project
+repository that has no checkout here, report blocked and name it, by its address
+or as `owner/name`:
+
+```json
+{"status":"blocked","blocked":"<why the work needs it>","checkout":"<the repository's address>"}
+```
+
+System checks it out beside the others and tells you where it is.
+
 Some downloads stay unreachable: a Git dependency no project repository has (System
 then tells you to continue without it), or a file an install script downloads (a
 GitHub Release binary, a browser). Do not stop for these. If only an install

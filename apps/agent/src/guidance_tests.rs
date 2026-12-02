@@ -347,6 +347,17 @@ fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
 }
 
 #[test]
+fn a_hand_made_clone_of_a_project_repository_is_asked_for_as_a_checkout() {
+    // Foundry, 29 November 2026: thread e39655f4 cloned a project repository by hand, Git
+    // stopped with "could not read Username", and the session reported a credential gap in
+    // Docker sandboxes. The guide names that error and the report field that gets the
+    // checkout (`delivery_run::requested_checkout`).
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("could not read Username"));
+    assert!(guide.contains(r#""checkout":"<the repository's address>""#));
+}
+
+#[test]
 fn an_unreachable_dependency_download_does_not_stop_the_work() {
     // A hosted team, 17 November 2026: a GitHub dependency and an install script's GitHub
     // Release download were unreachable; the session reported blocked and the thread
