@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { EmptyList } from "./components/EmptyList";
+import { BusyLabel } from "./components/BusyLabel";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { Button } from "./components/ui/button";
 import { TableTitle, TableTitleText } from "./components/ui/table";
@@ -28,7 +29,7 @@ export function SignalMore({ hasMore, loadingMore, moreError, next }: {
   if (!hasMore) return null;
   return <div className="signal-more">
     <Button size="sm" variant="outline" disabled={loadingMore} onClick={() => void next()}>
-      {loadingMore ? "Loading…" : moreError ? "Retry" : "Load more"}
+      <BusyLabel busy={loadingMore} busyLabel="Loading…">{moreError ? "Retry" : "Load more"}</BusyLabel>
     </Button>
   </div>;
 }

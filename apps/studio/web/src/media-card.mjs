@@ -42,6 +42,8 @@ export function mediaTile(item) {
       kind: item.kind,
       name: side && !caption.toLowerCase().startsWith(side.toLowerCase()) ? `${side} · ${caption}` : caption,
       src: mediaUrl(item.id, false),
+      ...(item.kind === 'image' && item.width > 0 && item.height > 0
+        ? { width: item.width, height: item.height } : {}),
       ...(item.kind !== 'image' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
     },
   };

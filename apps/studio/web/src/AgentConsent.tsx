@@ -8,6 +8,7 @@ import { ProjectChecks } from './components/ProjectChecks';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
+import { BusyLabel } from './components/BusyLabel';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
@@ -288,7 +289,7 @@ export function GitConsentForm({ view, git, busy, error, onDecide, onSwitchAccou
       : 'Git can clone every project where you have Git access. It cannot push.'}</p>
     <p>Continue only if you just ran Git on that machine. You can revoke this credential at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     <div className="flex flex-wrap gap-2">
-      <Button type="button" disabled={busy} onClick={() => onDecide(true)}>{busy ? 'Allowing…' : 'Allow Git access'}</Button>
+      <Button type="button" disabled={busy} onClick={() => onDecide(true)}><BusyLabel busy={busy} busyLabel="Allowing…">Allow Git access</BusyLabel></Button>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false)}>Cancel</Button>
     </div>
   </>;

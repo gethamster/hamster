@@ -19,7 +19,7 @@ export type ThreadMedia = {
   by?: string | null;
   at: string;
 };
-export type MediaTileImage = { key: string; kind: "image" | "video" | "html"; name: string; src: string; poster?: string };
+export type MediaTileImage = { key: string; kind: "image" | "video" | "html"; name: string; src: string; poster?: string; width?: number; height?: number };
 export type MediaCardModel = { key: string; label: string | null; by: string | null; count: number; rows: MediaTileImage[][] };
 export const GROUP_WINDOW_MS: number;
 export function videoPreviewSrc(src: string, poster?: string | null): string;
