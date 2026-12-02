@@ -113,6 +113,8 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         files["scripts/hooks.py"]
     );
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
+    assert!(files.contains_key("skills/hamster-oss/references/pre-raise-review.md"));
+    assert!(files.contains_key("claude/plugin/skills/hamster-oss/references/pre-raise-review.md"));
     // The coordinator skill ships in the kit for Grok Bot, not in the Claude Code plugin.
     assert!(files.contains_key("skills/hamster-oss-coordinator/SKILL.md"));
     assert!(!files.contains_key("claude/plugin/skills/hamster-oss-coordinator/SKILL.md"));
