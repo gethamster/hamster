@@ -238,10 +238,10 @@ def stage_walgit_tools(root):
     copy_plain(git_exec, root / "libexec/git-core", owner=Path("/usr"))
     copy_plain(Path("/usr/share/git-core/templates"), root / "share/git-core/templates")
     for tool in ("walgit", "walgit-server", "git", "git-lfs", "sort", "comm"):
-        wrap_tool(root,tool,git=True)
+        wrap_tool(root,tool,git=True,single_pack_reuse=tool in ("walgit", "walgit-server"))
 
 
-def wrap_tool(root,tool,*,git=False):
+def wrap_tool(root,tool,*,git=False,single_pack_reuse=False):
     producer.require(producer.NAME.fullmatch(tool),"Unsafe runtime tool name")
     binary = root / "bin" / tool
     native = root / "libexec/system-native" / tool
@@ -250,6 +250,11 @@ def wrap_tool(root,tool,*,git=False):
     lines=['#!/bin/sh','here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
            'export LD_LIBRARY_PATH="$here/../lib"']
     if git: lines.extend(['export GIT_EXEC_PATH="$here/../libexec/git-core"','export GIT_TEMPLATE_DIR="$here/../share/git-core/templates"'])
+    # Walgit sets pack.allowPackReuse=multi per repository; Git 2.47 then serves broken
+    # packs after pack maintenance replaces packs. Environment config wins over repository
+    # config and reaches the git walgit starts. Only walgit's own wrappers set it, so a
+    # caller's GIT_CONFIG_* for the bundled git stays its own.
+    if single_pack_reuse: lines.append('export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pack.allowPackReuse GIT_CONFIG_VALUE_0=single')
     lines.append('exec "$here/../libexec/system-native/'+tool+'" "$@"')
     binary.write_text('\n'.join(lines)+'\n')
     binary.chmod(0o755)
