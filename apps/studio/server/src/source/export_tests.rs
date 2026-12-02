@@ -259,10 +259,11 @@ async fn sweep_evicts_idle_and_lru_skips_busy_and_ignores_symlinks() -> anyhow::
 
     // Cap at 220 KiB: after idle eviction (~300 KiB left), sweep must skip busy_repo
     // and evict repo_lru (~200 KiB left <= 220 KiB), leaving repo_busy and repo_fresh.
-    let stats = export_cache::sweep_root(&root, now, 220 * 1024, idle_ttl).await;
+    let stats = export_cache::sweep_root(&root, now, 220 * 1024, idle_ttl, None).await;
     drop(busy_guard);
 
     assert_eq!(stats.scanned_repos, 4);
+    assert_eq!(stats.evicted_orphan, 0);
     assert_eq!(stats.evicted_idle, 1);
     assert_eq!(stats.evicted_lru, 1);
     assert_eq!(stats.skipped_busy, 1);
@@ -274,6 +275,65 @@ async fn sweep_evicts_idle_and_lru_skips_busy_and_ignores_symlinks() -> anyhow::
     assert!(export_cache::repo_dir(&root, repo_fresh).exists());
     assert!(external.join("keep.bin").exists());
     assert!(root.join("not-a-uuid/keep.txt").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sweep_orphan_pruning_respects_active_set_skips_busy_and_runs_before_lru()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("cache");
+    std::fs::create_dir_all(&root)?;
+
+    let write_repo = |id: Uuid, last_used: u64, payload_len: usize| -> anyhow::Result<()> {
+        let dir = export_cache::repo_dir(&root, id);
+        std::fs::create_dir_all(dir.join("objects"))?;
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n")?;
+        std::fs::write(dir.join("objects/blob.bin"), vec![0xCDu8; payload_len])?;
+        std::fs::write(
+            dir.join(export_cache::LAST_USED_FILE),
+            format!("{last_used}\n"),
+        )?;
+        Ok(())
+    };
+
+    let now = 1_800_000_000u64;
+    let idle_ttl = Duration::from_secs(7 * 86_400);
+    let repo_active = Uuid::new_v4();
+    let repo_orphan = Uuid::new_v4();
+    let repo_orphan_busy = Uuid::new_v4();
+
+    // All three are fresh (last used 10s ago); orphan pruning must evict immediately
+    // without waiting for the 7-day idle TTL, and must free space BEFORE LRU cap checks.
+    write_repo(repo_active, now - 10, 100 * 1024)?;
+    write_repo(repo_orphan, now - 10, 100 * 1024)?;
+    write_repo(repo_orphan_busy, now - 10, 100 * 1024)?;
+
+    // When active_repositories is None (e.g. DB query failed), no fresh repo is evicted.
+    let noop = export_cache::sweep_root(&root, now, 1024 * 1024, idle_ttl, None).await;
+    assert_eq!(noop.evicted_orphan, 0);
+    assert!(export_cache::repo_dir(&root, repo_active).exists());
+    assert!(export_cache::repo_dir(&root, repo_orphan).exists());
+    assert!(export_cache::repo_dir(&root, repo_orphan_busy).exists());
+
+    // Hold the per-repo lock on repo_orphan_busy to simulate an in-flight push.
+    // Set max_bytes = 220 KiB so if orphan pruning ran AFTER LRU, repo_active might
+    // be evicted; because orphan pruning runs FIRST, repo_orphan is freed and
+    // remaining (~200 KiB) fits under the cap, keeping repo_active untouched.
+    let busy_guard = export_cache::lock(repo_orphan_busy).await;
+    let active: std::collections::HashSet<Uuid> = [repo_active].into_iter().collect();
+    let stats = export_cache::sweep_root(&root, now, 220 * 1024, idle_ttl, Some(&active)).await;
+    drop(busy_guard);
+
+    assert_eq!(stats.scanned_repos, 3);
+    assert_eq!(stats.evicted_orphan, 1);
+    assert_eq!(stats.skipped_busy, 1);
+    assert_eq!(stats.evicted_idle, 0);
+    assert_eq!(stats.evicted_lru, 0);
+    assert!(export_cache::repo_dir(&root, repo_active).exists());
+    assert!(!export_cache::repo_dir(&root, repo_orphan).exists());
+    assert!(export_cache::repo_dir(&root, repo_orphan_busy).exists());
     Ok(())
 }
 
@@ -1411,6 +1471,7 @@ mod db_tests {
                 now,
                 cap_bytes,
                 Duration::from_secs(7 * 86_400),
+                None,
             )
             .await;
             let sweep_ms = sweep_start.elapsed().as_millis();
@@ -1466,6 +1527,289 @@ mod db_tests {
             );
 
             server_handle.abort();
+            Ok(())
+        })
+        .await
+    }
+
+    /// Real PostgreSQL 17 integration test proving:
+    /// 1. Eager bare-cache removal (0s wait) on:
+    ///    - export target disconnect (`export::remove_in`),
+    ///    - Our Git repo deselection (`selection::select_in`),
+    ///    - project switch to GitHub (`source::github::save_with`),
+    ///    - Our Git provider revocation (`providers::mutations::mark_revoked`).
+    /// 2. DB-backed orphan pruning (`export_cache::sweep_root_with_pool`) immediately evicts
+    ///    caches whose target is gone, deselected, revoked, or belongs to an archived project,
+    ///    while skipping locked in-flight repos and keeping active repos untouched.
+    /// 3. Transient DB query failures skip orphan pruning cleanly without wiping live caches.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_eager_bare_cache_cleanup_and_orphan_sweep() -> anyhow::Result<()> {
+        use crate::{
+            github::app::GitHubApp,
+            source::{
+                github::save_with as save_github_selection,
+                selection::{Selection, select_in as select_our_git},
+            },
+            system_mcp::events::tests::{member, state_for},
+        };
+        studio_db::test_util::isolated("eager_bare_cache_orphan_sweep", |pool| async move {
+            let tmp = tempfile::tempdir()?;
+            let cache_root = tmp.path().join("export-cache");
+            std::fs::create_dir_all(&cache_root)?;
+
+            unsafe {
+                std::env::set_var("STUDIO_SOURCE_EXPORT_CACHE_DIR", &cache_root);
+                std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "test");
+            }
+
+            let state = state_for(pool.clone()).await?;
+            let admin = member(&state, "Admin").await?;
+            let (org, project, owner) = (admin.org_id, admin.project_id, admin.actor_id);
+            let admin_user = CurrentUser {
+                user_id: owner,
+                session_id: Uuid::new_v4(),
+            };
+
+            let now = export_cache::now_unix_secs();
+            let seed_cache = |id: Uuid| -> anyhow::Result<PathBuf> {
+                let dir = export_cache::repo_dir(&cache_root, id);
+                std::fs::create_dir_all(dir.join("objects"))?;
+                std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n")?;
+                std::fs::write(dir.join("objects/pack.bin"), vec![0xABu8; 32 * 1024])?;
+                std::fs::write(
+                    dir.join(export_cache::LAST_USED_FILE),
+                    format!("{now}\n"),
+                )?;
+                Ok(dir)
+            };
+
+            // 1a. Eager cleanup on export target disconnect (`export::remove_in`).
+            let repo_disconnect = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/disconnect",
+                "http://127.0.0.1:9/ours/disconnect.git",
+                "http://127.0.0.1:9/remote/disconnect.git",
+            )
+            .await?;
+            let dir_disconnect = seed_cache(repo_disconnect)?;
+            assert!(dir_disconnect.exists());
+            remove_in(&state, admin_user.clone(), org, project, repo_disconnect).await?;
+            assert!(
+                !dir_disconnect.exists(),
+                "disconnecting an export target must eagerly remove its bare cache"
+            );
+
+            // 1b. Eager cleanup on Our Git repo deselection (`selection::select_in`).
+            let repo_keep = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/keep",
+                "http://127.0.0.1:9/ours/keep.git",
+                "http://127.0.0.1:9/remote/keep.git",
+            )
+            .await?;
+            let repo_deselect = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/deselect",
+                "http://127.0.0.1:9/ours/deselect.git",
+                "http://127.0.0.1:9/remote/deselect.git",
+            )
+            .await?;
+            let dir_keep = seed_cache(repo_keep)?;
+            let dir_deselect = seed_cache(repo_deselect)?;
+            let _ = select_our_git(
+                &state,
+                admin_user.clone(),
+                org,
+                project,
+                Selection::replace(vec![repo_keep]),
+            )
+            .await?;
+            assert!(
+                !dir_deselect.exists(),
+                "deselecting an Our Git repo must eagerly remove its bare cache"
+            );
+            assert!(
+                dir_keep.exists(),
+                "still-selected Our Git repo must retain its bare cache"
+            );
+
+            // 1c. Eager cleanup when switching project from Our Git to GitHub.
+            let github_app = GitHubApp::fixture("http://127.0.0.1:1");
+            save_github_selection(&state, &github_app, owner, org, project, Vec::new()).await?;
+            assert!(
+                !dir_keep.exists(),
+                "switching project to GitHub must eagerly remove deselected Our Git bare caches"
+            );
+
+            // 1d. Eager cleanup when an Our Git provider connection is revoked.
+            let repo_revoke = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/revoke",
+                "http://127.0.0.1:9/ours/revoke.git",
+                "http://127.0.0.1:9/remote/revoke.git",
+            )
+            .await?;
+            let dir_revoke = seed_cache(repo_revoke)?;
+            let revoking_row = sqlx::query(
+                "UPDATE provider_connections SET state='revoking',revision=revision+1 WHERE id=$1 RETURNING *",
+            )
+            .bind(repo_revoke)
+            .fetch_one(&pool)
+            .await?;
+            crate::providers::test_mark_revoked(&state, &admin_user, &revoking_row, false).await?;
+            assert!(
+                !dir_revoke.exists(),
+                "revoking an Our Git provider connection must eagerly remove its bare cache"
+            );
+
+            // 2. DB-backed orphan sweep against real Postgres 17.
+            let repo_active = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/active",
+                "http://127.0.0.1:9/ours/active.git",
+                "http://127.0.0.1:9/remote/active.git",
+            )
+            .await?;
+            let repo_no_target = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/no-target",
+                "http://127.0.0.1:9/ours/no-target.git",
+                "http://127.0.0.1:9/remote/no-target.git",
+            )
+            .await?;
+            sqlx::query("DELETE FROM source_export_targets WHERE repository_id=$1")
+                .bind(repo_no_target)
+                .execute(&pool)
+                .await?;
+
+            let repo_oob_deselected = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/oob-deselected",
+                "http://127.0.0.1:9/ours/oob-deselected.git",
+                "http://127.0.0.1:9/remote/oob-deselected.git",
+            )
+            .await?;
+            sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
+                .bind(repo_oob_deselected)
+                .execute(&pool)
+                .await?;
+
+            let repo_oob_revoked = insert_repo(
+                &pool,
+                org,
+                project,
+                owner,
+                "team/oob-revoked",
+                "http://127.0.0.1:9/ours/oob-revoked.git",
+                "http://127.0.0.1:9/remote/oob-revoked.git",
+            )
+            .await?;
+            sqlx::query("UPDATE provider_connections SET state='revoked' WHERE id=$1")
+                .bind(repo_oob_revoked)
+                .execute(&pool)
+                .await?;
+
+            // Create a second project, attach an active export target, then archive it.
+            let archived_project = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Archived Project',$3)",
+            )
+            .bind(archived_project)
+            .bind(org)
+            .bind(format!("archived-{}", archived_project.simple()))
+            .execute(&pool)
+            .await?;
+            let repo_archived = insert_repo(
+                &pool,
+                org,
+                archived_project,
+                owner,
+                "team/archived",
+                "http://127.0.0.1:9/ours/archived.git",
+                "http://127.0.0.1:9/remote/archived.git",
+            )
+            .await?;
+            sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+                .bind(archived_project)
+                .execute(&pool)
+                .await?;
+
+            let repo_orphan_busy = Uuid::new_v4();
+
+            let dir_active = seed_cache(repo_active)?;
+            let dir_no_target = seed_cache(repo_no_target)?;
+            let dir_oob_deselected = seed_cache(repo_oob_deselected)?;
+            let dir_oob_revoked = seed_cache(repo_oob_revoked)?;
+            let dir_archived = seed_cache(repo_archived)?;
+            let dir_orphan_busy = seed_cache(repo_orphan_busy)?;
+
+            let busy_guard = export_cache::lock(repo_orphan_busy).await;
+            let stats = export_cache::sweep_root_with_pool(
+                &cache_root,
+                now,
+                1024 * 1024 * 1024,
+                Duration::from_secs(7 * 86_400),
+                Some(&pool),
+            )
+            .await;
+            drop(busy_guard);
+
+            assert_eq!(stats.scanned_repos, 6);
+            assert_eq!(stats.evicted_orphan, 4);
+            assert_eq!(stats.skipped_busy, 1);
+            assert_eq!(stats.evicted_idle, 0);
+            assert_eq!(stats.evicted_lru, 0);
+
+            assert!(dir_active.exists(), "active target cache must remain");
+            assert!(dir_orphan_busy.exists(), "locked in-flight orphan must be skipped");
+            assert!(!dir_no_target.exists(), "targetless repo must be pruned");
+            assert!(!dir_oob_deselected.exists(), "deselected repo must be pruned");
+            assert!(!dir_oob_revoked.exists(), "revoked repo must be pruned");
+            assert!(!dir_archived.exists(), "archived project repo must be pruned");
+
+            // 3. Fail-safe on DB lookup error: a closed pool must skip orphan pruning
+            //    without wiping live (or even unlocked orphan) caches.
+            let broken_pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")?;
+            broken_pool.close().await;
+            let err_stats = export_cache::sweep_root_with_pool(
+                &cache_root,
+                now,
+                1024 * 1024 * 1024,
+                Duration::from_secs(7 * 86_400),
+                Some(&broken_pool),
+            )
+            .await;
+            assert_eq!(err_stats.evicted_orphan, 0);
+            assert!(dir_active.exists(), "DB error must never wipe active cache");
+            assert!(
+                dir_orphan_busy.exists(),
+                "DB error must skip orphan pruning completely"
+            );
+
             Ok(())
         })
         .await

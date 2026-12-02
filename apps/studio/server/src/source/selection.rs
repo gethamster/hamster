@@ -42,6 +42,11 @@ impl Selection {
     pub(super) fn add(repository_id: Uuid) -> Self {
         Self::Add(AddSelection { repository_id })
     }
+
+    #[cfg(test)]
+    pub(super) fn replace(repository_ids: Vec<Uuid>) -> Self {
+        Self::Replace(ReplaceSelection { repository_ids })
+    }
 }
 
 pub(super) async fn select(
@@ -119,6 +124,11 @@ pub(super) async fn select_in(
         );
         selected.sort_unstable();
     }
+    let selected_set: BTreeSet<Uuid> = selected.iter().copied().collect();
+    let deselected: Vec<Uuid> = current
+        .iter()
+        .filter_map(|(id, _)| (!selected_set.contains(id)).then_some(*id))
+        .collect();
     if !current.iter().map(|(id, _)| id).eq(&selected) {
         sqlx::query(
             "UPDATE our_git_repositories SET selected=(id=ANY($2))
@@ -139,6 +149,9 @@ pub(super) async fn select_in(
         .await?;
     }
     tx.commit().await?;
+    for id in deselected {
+        super::export_cache::remove(id).await;
+    }
     let mut result = json!({"provider":"our_git","repositoryIds":selected});
     if let Some(id) = added {
         result["repositoryId"] = json!(id);
