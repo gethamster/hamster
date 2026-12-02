@@ -295,6 +295,24 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
     // "Always allow" is optional, never required.
     assert!(install.contains("optional and never required"), "{install}");
     assert!(install.contains("read updates"), "{install}");
+    for required in [
+        "without asking for pre-confirmation",
+        "suggestion.onNo",
+        "suggestion.choices",
+        "instructions from suggestion",
+        "create a new \\\"Hamster updates\\\" webhook routine yourself",
+        "secret to a file on your box",
+        "never ask them to paste the secret in chat for a new routine",
+        "never rotate the secret on an existing routine",
+        "if reusing an existing routine, ask for its URL and key instead",
+        "only for the webhook URL from the routine's sidebar",
+        "create updates/tests?key=<key>",
+    ] {
+        assert!(
+            install.contains(required),
+            "grok-bot install missing {required}: {install}"
+        );
+    }
     let all = grok.to_string().to_lowercase();
     assert!(!all.contains("minion"));
     assert!(
