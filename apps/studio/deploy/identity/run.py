@@ -27,8 +27,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# The Docker runtime pins this exact build; the registry that serves it is the operator's.
-IMAGE_DIGEST = "sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
+# The Docker runtime pins this exact build. The public repository serves it to anyone,
+# including a delivery sandbox with no registry credentials; SYSTEM_DEV_ZITADEL_REPOSITORY
+# names another repository that serves the same digest.
+DEFAULT_IMAGE_REPOSITORY = "ghcr.io/gethamster/zitadel"
+IMAGE_DIGEST = "sha256:b4d26fd8917094311f84826c3a0e61aed1ed2b3c9c53ece8325944d013c29682"
 IMAGE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$")
 VERSION = "4.20.0-system.3"
 REVISION = "bd0b1718c110e4262b4f78d43b8192f242525787"
@@ -45,8 +48,8 @@ def reconcile_password_policy(issuer: str, token: str) -> None:
 
 
 def image() -> str:
-    """The pinned Zitadel image in the repository SYSTEM_DEV_ZITADEL_REPOSITORY names."""
-    repository = os.environ.get("SYSTEM_DEV_ZITADEL_REPOSITORY", "")
+    """The pinned Zitadel image, from SYSTEM_DEV_ZITADEL_REPOSITORY or the public repository."""
+    repository = os.environ.get("SYSTEM_DEV_ZITADEL_REPOSITORY") or DEFAULT_IMAGE_REPOSITORY
     if not IMAGE_REPOSITORY.match(repository):
         raise ValueError("SYSTEM_DEV_ZITADEL_REPOSITORY must name the registry repository that "
                          "serves the pinned Zitadel image (see .env.example)")

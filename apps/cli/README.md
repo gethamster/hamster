@@ -4,18 +4,19 @@
 
 ## Local development
 
-`cargo dev` needs three settings for the cloud you develop against: the Vertex AI
-project for Chief and delivery sandboxes (`GOOGLE_CLOUD_PROJECT`), a role-less
-service account that enrolls the local workspace (`SUPABUILD_SANDBOX_PROVISIONER`),
-and the registry repository that serves the pinned Zitadel image
-(`SYSTEM_DEV_ZITADEL_REPOSITORY`). Put them in `~/.config/supabuild/dev.env`, which
+`cargo dev` needs two settings for the cloud you develop against: the Vertex AI
+project for Chief and delivery sandboxes (`GOOGLE_CLOUD_PROJECT`) and a role-less
+service account that enrolls the local workspace (`SUPABUILD_SANDBOX_PROVISIONER`).
+It pulls the pinned Zitadel image from the public `ghcr.io/gethamster/zitadel`;
+`SYSTEM_DEV_ZITADEL_REPOSITORY` names another repository that serves the same digest.
+Put them in `~/.config/supabuild/dev.env`, which
 every checkout reads, or in a checkout's `.env`; `.env.example` lists them. A
 missing setting stops `cargo dev` before it builds anything and names the setting.
 Hamster team members copy the team's ready file from the private operations
 repository (`dev/dev.env`) and join the developer group it names.
 
 Your account needs Vertex AI access in that project, permission to impersonate the
-provisioner, and read access to the registry. Then sign in:
+provisioner. Then sign in:
 
 ```sh
 gcloud auth login
