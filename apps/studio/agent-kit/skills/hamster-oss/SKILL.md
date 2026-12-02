@@ -350,7 +350,9 @@ lists documents in `published`, put each on the thread with
    on another host for a repository the project keeps in Our Git. When the push says
    Authentication failed, run the kit's doctor and follow its `git` next step. When it
    says the person cannot push here, tell them they need Write Git on the project.
-2. **Raise it as a change on the thread:**
+2. **Review the diff before raising** ([pre-raise review](references/pre-raise-review.md)):
+   run a fresh-context subagent review on `git diff` (max 2 fix rounds) for real bugs, out-of-scope edits, and security/edge cases; push any fixes before raising.
+3. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
    both the change's title (`title`) and its description (the body), written
@@ -378,7 +380,7 @@ lists documents in `published`, put each on the thread with
    conflicting files, and that merge, with the conflicts resolved, is the next step.
    Record the change's link in the work file's `change:` line and give it to the
    developer; a person with Merge Git approves it.
-3. **Validate and attach evidence to the change** ([media](references/media.md#evidence-on-the-change-at-close-out)):
+4. **Validate and attach evidence to the change** ([media](references/media.md#evidence-on-the-change-at-close-out)):
    - **Any visible UI change (including copy or labels):** attach a before/after
      screenshot pair and the final state with
      `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>` (reusing
@@ -428,14 +430,14 @@ lists documents in `published`, put each on the thread with
      live-checking the local half), state explicitly what was not live-checked and why
      under `Not checked here:` instead of substituting unit-test screenshots.
    Run `npm run build` in apps/studio/web before you raise a change that touches that directory. `node --test` does not replace this build.
-4. **Save any lessons** still marked unsaved.
-5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
+5. **Save any lessons** still marked unsaved.
+6. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
-6. A short result note is optional ([notes](references/notes.md#result)); the change
+7. A short result note is optional ([notes](references/notes.md#result)); the change
    on the thread already shows what came of the work. Publish it with the thread.
-7. With a claim instead of a thread, release or refresh it
+8. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Close the thread out when needed** as [thread writing](references/thread-writing.md#close-out)
+9. **Close the thread out when needed** as [thread writing](references/thread-writing.md#close-out)
    says, when this session's work on it ends:
    - A record thread with at least one raised change automatically reads **Done** once all
      of its changes are merged or rejected, no proposal or question is open, and no newer
@@ -448,4 +450,4 @@ lists documents in `published`, put each on the thread with
      otherwise it stays In progress and reads Idle after 24 quiet hours (its creator is told
      once when it goes idle). When the instance refuses the path (an older instance), skip
      this step. Joining the thread again reopens it.
-9. Tick the close-out items. Give the developer the links.
+10. Tick the close-out items. Give the developer the links.
