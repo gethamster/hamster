@@ -14,7 +14,7 @@ metadata:
 
 # Network egress
 
-oss-sre is private. Without access, name the new host and why in your pull request.
+oss-sre is private. Outside contributors name the new host and why in their pull request.
 
 Sandboxes and build sandboxes have no general internet access. Each host they may
 reach is listed in oss-sre or in System's own sandbox policies, and the lists ship

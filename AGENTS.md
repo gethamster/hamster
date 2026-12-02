@@ -103,6 +103,7 @@ and a `speaks` rises only after its provider's `max` is published.
 
 Inside a Hamster OSS delivery sandbox or Chief's workspace, ignore this section and the
 hamster-oss skill: the instance already runs this loop there.
+Outside contributors ignore them too and follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 A developer's own agent session (Claude Code, Codex or another client) on an oss-system
 branch applies [hamster-oss](.agents/skills/hamster-oss/SKILL.md). It is the agent
@@ -130,8 +131,7 @@ skill and hooks in `apps/studio/agent-kit/` and keep them generic; test them wit
 `python3 -I apps/studio/agent-kit/scripts/hooks_test.py`.
 
 For contributor changes, fetch canonical `origin/main`, make the smallest complete
-change, and use the affected local checks. Without Foundry access, stop there and follow
-[CONTRIBUTING.md](CONTRIBUTING.md). Follow the user's authorized workflow
+change, and use the affected local checks. Follow the user's authorized workflow
 and enforced repository protections. Commit to canonical `main` through Foundry's
 existing accepted-main operation. Let Foundry build the changed inputs once and
 deploy its retained artifacts to the requested tenant or configured contributor
