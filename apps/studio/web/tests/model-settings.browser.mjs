@@ -65,6 +65,53 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 
 try {
+  {
+    const modelRead = Promise.withResolvers();
+    const newAdmin = route => reply(route, {
+      user: { id: 'new-admin', name: 'Local test' }, csrfToken: 'fixture', canManageInstance: true,
+      organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [],
+    });
+    const firstRead = async route => {
+      await modelRead.promise;
+      await reply(route, { ...complete, canManageInstance: true, installationDefault: null });
+    };
+    await page.route('**/auth/session', newAdmin);
+    await page.route('**/api/v1/models/settings', firstRead);
+    await page.goto(server.resolvedUrls.local[0]);
+    try {
+      await page.getByRole('status').filter({ hasText: 'Loading setup…' }).waitFor({ state: 'attached' });
+      assert.equal(await page.getByRole('textbox', { name: 'Name', exact: true }).count(), 0);
+    } finally { modelRead.resolve(); }
+    await page.getByRole('heading', { name: 'Choose Chief’s model' }).waitFor();
+    await page.unroute('**/api/v1/models/settings', firstRead);
+
+    const heldRead = Promise.withResolvers();
+    const lateAnswer = Promise.withResolvers();
+    const holdRead = async route => {
+      heldRead.resolve();
+      await lateAnswer.promise;
+      await reply(route, { ...complete, canManageInstance: true, installationDefault: null });
+    };
+    await page.route('**/api/v1/models/settings', holdRead);
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.reload();
+    await heldRead.promise;
+    const name = page.getByRole('textbox', { name: 'Name', exact: true });
+    await page.clock.fastForward(14_999);
+    assert.equal(await name.count(), 0);
+    const aborted = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/v1/models/settings'));
+    await page.clock.fastForward(1);
+    await name.fill('Fieldwork');
+    lateAnswer.resolve();
+    await aborted;
+    await page.clock.runFor(32);
+    assert.equal(await name.inputValue(), 'Fieldwork');
+    assert.equal(await page.getByRole('heading', { name: 'Choose Chief’s model' }).count(), 0);
+    await page.clock.resume();
+    await page.unroute('**/api/v1/models/settings', holdRead);
+    await page.unroute('**/auth/session', newAdmin);
+  }
   const modelScope = async scope => {
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
     const group = dialog.getByRole('region', { name: scope === 'instance' ? 'Instance settings' : 'Personal', exact: true });
