@@ -28,7 +28,7 @@ catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
-COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres', 'sandbox-agent')
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres', 'sandbox-agent', 'local-sandbox-access')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
                'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID',
                'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
@@ -42,6 +42,7 @@ RECIPES = {
     'signals': ('go.mod', 'go.sum', 'release.json', 'LICENSE'),
     'postgres': ('scripts/native-host-amd64-assets.json',),
     'sandbox-agent': ('apps/agent/scripts/sandbox_bundle.py',),
+    'local-sandbox-access': ('packages/sandbox-access/Cargo.toml', 'packages/sandbox-access/Cargo.lock', 'LICENSE'),
 }
 
 
@@ -123,6 +124,9 @@ def commands(component, source, cache, work, python, catalog=None):
         return [(source, [*cargo, '--bin', 'system'])]
     if component == 'releases':
         return [(source, [*cargo, '--bin', 'releases'])]
+    if component == 'local-sandbox-access':
+        # It reads the sandbox policies the system helper writes, so it ships with them.
+        return [(source, [*cargo, '--manifest-path', 'packages/sandbox-access/Cargo.toml', '--bin', 'system-sandbox-access'])]
     if component == 'signals':
         return [(source, ['go', 'build', '-p', '2', '-trimpath', '-ldflags=-s -w',
                           '-o', str(work / 'bin/signals'), './cmd/signals'])]
@@ -271,7 +275,7 @@ def verify_helper(payload, version, source, work, env, probe_command):
 
 def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
     owning = {}
-    if component in ('studio', 'system-helper', 'releases', 'signals'):
+    if component in ('studio', 'system-helper', 'releases', 'signals', 'local-sandbox-access'):
         copy_plain(source / 'LICENSE', payload / 'LICENSE')
     if component == 'studio':
         copy_plain(cache / 'release/studio', payload / 'studio/bin/studio')
@@ -282,6 +286,8 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
             copy_plain(cache / 'release' / name, payload / 'bin' / name)
     elif component == 'releases':
         copy_plain(cache / 'release/releases', payload / 'bin/releases')
+    elif component == 'local-sandbox-access':
+        copy_plain(cache / 'release/system-sandbox-access', payload / 'bin/system-sandbox-access')
     elif component == 'signals':
         copy_plain(work / 'bin/signals', payload / 'bin/signals')
         owning = {'goBuildInfo': probe_command(['go', 'version', '-m', str(payload / 'bin/signals')], source, env)}
@@ -396,7 +402,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         env['GIT_SHA'] = commit
         env.update(adam_source(work, preparation_sources))
     tool_commands = {'python':[python,'--version']}
-    if component in ('studio', 'system-helper', 'agent', 'releases'): tool_commands['rustc'] = ['rustc','--version']
+    if component in ('studio', 'system-helper', 'agent', 'releases', 'local-sandbox-access'): tool_commands['rustc'] = ['rustc','--version']
     if component == 'signals': tool_commands['go'] = ['go','version']
     if component in ('studio','zitadel'): tool_commands.update(node=['node','--version'], npm=['npm','--version'])
     if component == 'zitadel': tool_commands.update(go=['go','version'], pnpm=['pnpm','--version'])

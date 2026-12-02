@@ -216,8 +216,9 @@ def baseline(release):
 
 def receipts(release):
     """Owning build receipts for each changed Mac payload, as native-local-darwin.py expects them."""
-    tree = subprocess.check_output(["git", "-C", str(release.repository), "rev-parse", release.commit + "^{tree}"],
-                                   text=True).strip()
+    def tree(commit):
+        return subprocess.check_output(["git", "-C", str(release.repository), "rev-parse", commit + "^{tree}"],
+                                       text=True).strip()
     written = {}
     for name, component in sorted(release.components.items()):
         payload = release.payloads / name
@@ -229,7 +230,8 @@ def receipts(release):
                                   "sha256": sha(asset), "bytes": Path(asset).stat().st_size}
                                  for role, asset in sorted(component["release_assets"].items())]
         else:
-            receipt["inputs"] = [{"sourceCommit": release.commit, "sourceTree": tree}]
+            # A component built from an earlier commit names that commit and its tree.
+            receipt["inputs"] = [{"sourceCommit": release.source(name), "sourceTree": tree(release.source(name))}]
         path = release.path("receipts", name + ".json")
         write_json(path, receipt)
         written[name] = str(path)
