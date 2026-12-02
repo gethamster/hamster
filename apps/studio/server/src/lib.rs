@@ -30,6 +30,7 @@ pub mod provider_models;
 pub mod providers;
 pub mod proxy_child;
 mod release_health;
+pub(crate) mod repeated_warning;
 pub mod signal_discovery;
 pub mod source;
 pub mod system_mcp;
