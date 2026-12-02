@@ -846,8 +846,12 @@ async fn bring_up_to_date_in(
     .await?
     {
         Pushed::Decided => return Ok(Brought::only(Merge::Current)),
-        Pushed::Frozen(old) => Some(old),
+        Pushed::Frozen(old) => {
+            crate::source::export::wake();
+            Some(old)
+        }
         Pushed::Emptied(old) => {
+            crate::source::export::wake();
             // Nothing is left to review, so nothing is kept or announced.
             super::patch::replaced(state, repository, &old).await;
             return Ok(Brought::only(outcome));

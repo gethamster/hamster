@@ -282,6 +282,9 @@ pub(super) async fn approve(
     }
     let id: Uuid = row.get("id");
     tx.commit().await?;
+    if inserted.is_some() {
+        super::export::wake();
+    }
     Ok(Json(
         json!({"revisionId":id,"commitSha":commit,"treeSha":tree}),
     ))

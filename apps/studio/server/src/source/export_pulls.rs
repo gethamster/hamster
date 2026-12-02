@@ -4,8 +4,8 @@
 //! mirrored branch after merge or rejection. It reads nothing back.
 use super::{
     change_title,
-    export::{Kind, QUICK, TRANSFER, development, fetch_ours, git, parse_remote, pinned, with_pin},
-    export_errors,
+    export::{Kind, QUICK, TRANSFER, development, git, parse_remote, pinned, with_pin},
+    export_cache, export_errors,
     export_hosts::{self as hosts, Pull},
 };
 use crate::{
@@ -50,11 +50,16 @@ impl From<AppError> for AttemptError {
     }
 }
 
-/// Do one piece of pull request work: the newest submission for `(repository, thread, source_branch)`
-/// decides whether its pull request must be open at that commit, or closed with its mirrored
-/// branch deleted. A failure is retried after one minute, then two, up to about an hour.
-/// ponytail: one pull request per pass; add workers if many changes wait.
-pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
+pub(super) struct ClaimedPull {
+    repository: Uuid,
+    thread: Uuid,
+    source_branch: String,
+    lease: chrono::DateTime<chrono::Utc>,
+}
+
+/// Claim one due pull request export row using an atomic `INSERT ... ON CONFLICT DO UPDATE`
+/// lease so concurrent workers never claim the same `(repository_id, thread_id, source_branch)`.
+pub(super) async fn claim(state: &AppState) -> AppResult<Option<ClaimedPull>> {
     let claimed = sqlx::query(
         "WITH latest AS (
            SELECT DISTINCT ON (s.repository_id,s.thread_id,COALESCE(s.source_branch,''))
@@ -105,13 +110,22 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     )
     .fetch_optional(&state.pool)
     .await?;
-    let Some(claimed) = claimed else {
-        return Ok(());
-    };
-    let repository: Uuid = claimed.get("repository_id");
-    let thread: Uuid = claimed.get("thread_id");
-    let source_branch: String = claimed.get("source_branch");
-    let lease: chrono::DateTime<chrono::Utc> = claimed.get("claimed_until");
+    Ok(claimed.map(|row| ClaimedPull {
+        repository: row.get("repository_id"),
+        thread: row.get("thread_id"),
+        source_branch: row.get("source_branch"),
+        lease: row.get("claimed_until"),
+    }))
+}
+
+/// Execute one previously claimed pull request export and release its lease.
+pub(super) async fn execute(state: &AppState, claimed: ClaimedPull) -> AppResult<()> {
+    let ClaimedPull {
+        repository,
+        thread,
+        source_branch,
+        lease,
+    } = claimed;
     let done = attempt(state, repository, thread, &source_branch).await;
 
     let (failed, open, number, url, head, set_remote_branch, clear_remote_branch, last_error) =
@@ -176,6 +190,17 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     .await?;
 
     done.map(|_| ()).map_err(|err| err.error)
+}
+
+/// Do one piece of pull request work: the newest submission for `(repository, thread, source_branch)`
+/// decides whether its pull request must be open at that commit, or closed with its mirrored
+/// branch deleted. A failure is retried after one minute, then two, up to about an hour.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
+    let Some(claimed) = claim(state).await? else {
+        return Ok(());
+    };
+    execute(state, claimed).await
 }
 
 /// What was done; `None` when nothing is needed any more.
@@ -256,6 +281,7 @@ async fn attempt(
             let our_remote: Option<String> = row.get("our_remote");
             let our_remote = our_remote.ok_or(AppError::Forbidden)?;
             push(
+                repository,
                 &our_remote,
                 &our_ref,
                 &remote_branch,
@@ -284,10 +310,18 @@ async fn attempt(
         let description: Option<String> = row.get("description");
         let evidence_count: i64 = row.get("evidence_count");
         let origin = state.config.origin();
-        let change_url =
-            crate::system_mcp::links::change(origin, project_id, &format!("submission:{submission_id}"));
+        let change_url = crate::system_mcp::links::change(
+            origin,
+            project_id,
+            &format!("submission:{submission_id}"),
+        );
         let thread_url = crate::system_mcp::links::thread(origin, &thread.to_string());
-        let body = pr_body(description.as_deref(), &change_url, &thread_url, evidence_count);
+        let body = pr_body(
+            description.as_deref(),
+            &change_url,
+            &thread_url,
+            evidence_count,
+        );
 
         // A re-submission updates the pull request Hamster already opened.
         if let (true, Some(number)) = (
@@ -295,10 +329,10 @@ async fn attempt(
             row.get::<Option<String>, _>("number"),
         ) {
             let url = row.get("url");
-            let updated = call(hosts::update(kind, &remote, &number, &title, &body)
-                .map_err(with_branch)?)
-            .await
-            .map_err(with_branch)?;
+            let updated =
+                call(hosts::update(kind, &remote, &number, &title, &body).map_err(with_branch)?)
+                    .await
+                    .map_err(with_branch)?;
             if updated.status.is_success() {
                 return Ok(Some(Done::Open {
                     pull: Pull { number, url },
@@ -355,9 +389,8 @@ async fn attempt(
     let stored_remote_branch: Option<String> = row.get("remote_branch");
     // For rows created before `remote_branch` existed, only delivery sandbox rows (`source_branch == ""`)
     // have a deterministic legacy branch `threads/<thread>` that Hamster created.
-    let branch_to_delete = stored_remote_branch.or_else(|| {
-        (is_open && source_branch.is_empty()).then(|| format!("threads/{thread}"))
-    });
+    let branch_to_delete = stored_remote_branch
+        .or_else(|| (is_open && source_branch.is_empty()).then(|| format!("threads/{thread}")));
 
     if !is_open && branch_to_delete.is_none() {
         return Ok(None);
@@ -514,9 +547,11 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// Put the submitted commit on the mirrored branch on the other host. The branch is
-/// Hamster's own copy, so a new submission replaces it.
+/// Hamster's own copy, so a new submission replaces it. Uses the repository's persistent
+/// bare Git cache under its per-repository mutex for incremental fetches.
 #[allow(clippy::too_many_arguments)]
 async fn push(
+    repository: Uuid,
     our_remote: &str,
     our_ref: &str,
     remote_branch: &str,
@@ -527,11 +562,11 @@ async fn push(
     development: bool,
 ) -> AppResult<()> {
     let pin = pinned(remote, development).await?;
-    let directory = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
-    fetch_ours(directory.path(), our_remote, our_ref).await?;
+    let cache = export_cache::lock(repository).await;
+    export_cache::fetch_into_cache(&cache, our_remote, our_ref, "refs/heads/export-pull").await?;
     let target = format!("refs/heads/{remote_branch}");
     let pushed = git(
-        directory.path(),
+        cache.path(),
         &kind.authorization(token),
         TRANSFER,
         &with_pin(
@@ -577,7 +612,9 @@ async fn delete_remote_branch(
     .code
         != 0
     {
-        return Err(AppError::Unavailable(export_errors::classify_git_delete("")));
+        return Err(AppError::Unavailable(export_errors::classify_git_delete(
+            "",
+        )));
     }
     let target = format!(":refs/heads/{remote_branch}");
     let deleted = git(

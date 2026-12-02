@@ -263,6 +263,10 @@ pub(super) async fn apply(
         tracing::info!(%id, "Another merge worker recorded this approved change first");
         return Ok(());
     }
+    let should_wake_export = matches!(
+        write,
+        Write::Merged { .. } | Write::Landed | Write::Hold(_)
+    );
     match write {
         Write::Keep(merge) => keep(&mut tx, id, &merge).await?,
         Write::Hold(paths) => hold(&mut tx, id, &paths).await?,
@@ -298,6 +302,9 @@ pub(super) async fn apply(
         }
     }
     tx.commit().await?;
+    if should_wake_export {
+        super::export::wake();
+    }
     Ok(())
 }
 async fn keep(

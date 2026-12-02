@@ -76,6 +76,9 @@ pub(super) async fn record(
     }
     let id = row.get("id");
     tx.commit().await?;
+    if matches!(observed.provider, Provider::OurGit) {
+        super::export::wake();
+    }
     Ok(id)
 }
 
