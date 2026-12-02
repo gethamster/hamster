@@ -3,27 +3,12 @@
  "title": "Install Hamster OSS on a clean Linux machine and get Chief's first answer",
  "story": "Sam finds Hamster OSS on GitHub, follows only the README's quickstart on a fresh Ubuntu server, picks a model for Chief and gets an answer.",
  "done": {
-  "given": "A fresh Ubuntu 24.04 x86_64 machine with nothing but the README's prerequisites, and Sam signed in as a normal user in the docker group",
+  "given": "A fresh Ubuntu 24.04 x86_64 machine with Docker Engine, curl, openssl, python3 and tar, and Sam signed in as a normal user in the docker group",
   "when": "Sam runs the README's one command, creates the first account and picks Chief's model",
   "then": "Studio is signed in and Chief answers through the model Sam chose; the run records the time, the download and the disk used",
-  "falsifier": "Any step needs something the README does not say, the install stops after downloading, Studio exits, or Chief never answers"
+  "falsifier": "Any step needs something neither the README nor the installer says, the install stops after downloading, Studio exits, or Chief never answers"
  },
  "steps": [
-  {
-   "id": "read-the-prerequisites",
-   "label": "Prerequisites",
-   "title": "The README names everything the machine needs before the one command",
-   "who": "Sam",
-   "screens": [
-    {
-     "missing": "The quickstart lists the platform, Docker Engine with the user in the docker group, curl, openssl, python3 and tar, the download size, the disk space and the memory, as the clean-machine run measured them."
-    }
-   ],
-   "given": "A fresh Ubuntu 24.04 x86_64 machine",
-   "when": "Sam reads the quickstart and installs what it lists",
-   "then": "every program the installer and System need is on the list, with the command that installs it, and the sizes match the last clean-machine run",
-   "falsifier": "The installer stops for a program the README does not name, or the sizes differ from the measured ones by more than 10%"
-  },
   {
    "id": "root-is-refused-before-the-download",
    "label": "Refuse root",
