@@ -66,3 +66,70 @@ export const EVIDENCE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/g
 export function hasAttachedEvidence(check) {
   return (check?.attached ?? 0) > 0;
 }
+
+const SINGLE_REASON_LIMIT = 240;
+const SINGLE_REASON_PREVIEW = 220;
+const COMMON_ABBREVIATIONS = /\b(?:e\.g|i\.e|vs|etc|cf|Mr|Mrs|Ms|Dr)\.$/i;
+
+/** Split a blocked-evidence reason into sentence items without breaking on file names, versions, or common abbreviations. */
+function splitSentences(text) {
+  const items = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+    const rest = text.slice(i + 1);
+    const spaceMatch = rest.match(/^\s+(?=[A-Z0-9“"'(`])/);
+    if (!spaceMatch) continue;
+    const candidate = text.slice(start, i + 1).trim();
+    if (ch === '.' && COMMON_ABBREVIATIONS.test(candidate)) continue;
+    if (candidate) items.push(candidate);
+    start = i + 1 + spaceMatch[0].length;
+    i = start - 1;
+  }
+  const tail = text.slice(start).trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+/** Trim `text` to at most `limit` characters on a word boundary when possible, appending an ellipsis. */
+function trimAtWord(text, limit) {
+  if (text.length <= limit) return text;
+  const slice = text.slice(0, limit);
+  const boundary = slice.search(/\s+\S*$/);
+  const head = (boundary > 0 ? slice.slice(0, boundary) : slice).trimEnd();
+  return `${head}…`;
+}
+
+/**
+ * Prepare a blocked-evidence reason for inline summary vs. expandable detail display.
+ * Short single-sentence reasons stay inline; multi-sentence or overly long reasons collapse
+ * to the first sentence (or a word-boundary preview) with an expand label.
+ */
+export function summarizeBlockedReason(reason) {
+  const full = String(reason ?? '').replace(/\s+/g, ' ').trim();
+  if (!full) {
+    const fallback = 'the description says why.';
+    return { collapsible: false, summary: fallback, full: fallback, items: [fallback], expandLabel: '' };
+  }
+  const items = splitSentences(full);
+  if (items.length > 1) {
+    return {
+      collapsible: true,
+      summary: items[0].length > SINGLE_REASON_LIMIT ? trimAtWord(items[0], SINGLE_REASON_PREVIEW) : items[0],
+      full,
+      items,
+      expandLabel: `Show all ${items.length} items`,
+    };
+  }
+  if (full.length > SINGLE_REASON_LIMIT) {
+    return {
+      collapsible: true,
+      summary: trimAtWord(full, SINGLE_REASON_PREVIEW),
+      full,
+      items: [full],
+      expandLabel: 'Show details',
+    };
+  }
+  return { collapsible: false, summary: full, full, items: [full], expandLabel: '' };
+}

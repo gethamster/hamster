@@ -100,6 +100,9 @@ const TEST_MARKERS: &[&str] = &[
 ];
 /// The description line that states why a live check could not run.
 const STATED_REASON: &str = "not checked here:";
+/// Defensive upper bound for a stated reason so pathological inputs cannot bloat responses
+/// while normal multi-sentence reasons stay intact.
+const MAX_STATED_REASON_CHARS: usize = 4_000;
 /// How many example files the check names.
 const NAMED: usize = 3;
 
@@ -171,19 +174,37 @@ impl Needs {
     }
 }
 
+/// Truncate `text` to at most `max_chars` characters at a word boundary when possible,
+/// appending `…` so callers never silently slice mid-word.
+fn truncate_reason(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let limit = max_chars.saturating_sub(1);
+    let prefix: String = text.chars().take(limit).collect();
+    let trimmed = match prefix.rfind(char::is_whitespace) {
+        Some(idx) if idx > 0 => prefix[..idx].trim_end(),
+        _ => prefix.trim_end(),
+    };
+    format!("{trimmed}…")
+}
+
 /// The reason the description states for a live check that could not run, if it states one.
 pub(crate) fn stated_reason(description: Option<&str>) -> Option<String> {
     let description = description?;
-    let lower = description.to_lowercase();
+    let lower = description.to_ascii_lowercase();
     let at = lower.find(STATED_REASON)?;
-    // Lowercasing keeps ASCII offsets, and the marker is ASCII.
+    // ASCII lowercasing preserves byte offsets, and the marker is ASCII.
     let rest = description.get(at + STATED_REASON.len()..)?;
     let reason = rest.lines().next().unwrap_or_default().trim();
     let reason = match reason.is_empty() {
         true => rest.trim().lines().next().unwrap_or_default().trim(),
         false => reason,
     };
-    (!reason.is_empty()).then(|| reason.chars().take(300).collect())
+    (!reason.is_empty()).then(|| truncate_reason(reason, MAX_STATED_REASON_CHARS))
 }
 
 fn named(paths: &[String]) -> String {
@@ -416,6 +437,48 @@ mod tests {
         assert_eq!(check["state"], "blocked");
         assert_eq!(check["reason"], "the stack needs a Slack workspace.");
         assert!(check.get("missing").is_none());
+    }
+
+    #[test]
+    fn long_multi_sentence_stated_reason_is_preserved_in_full() {
+        let paths = ["apps/web/src/Page.tsx"];
+        let reason = "Screenshots of passing and failing verdict checks on a real change were not produced because there is no live Studio stack; run Studio with the verdict service and real change verdicts to capture them. The controller-to-Studio journey was not run end to end because the judging runner is separate and there is no live Studio stack; configure the service and read credential, pass OSS_VERDICT_CHANGE, and exercise a delivery. Postgres change lookup and Studio approval and merge were not run because there is no Postgres stack; run the ignored service tests and Studio approval-and-merge database test against a database. Two CLI process-stop tests failed in this sandbox on both this branch and unchanged base; investigate and rerun those tests on another host.";
+        assert!(reason.chars().count() > 300);
+        let text = format!("Summary.\n\nNot checked here: {reason}");
+        let check = assess("c", &paths, 0, Some(&text));
+        assert_eq!(check["state"], "blocked");
+        assert_eq!(check["reason"], reason);
+    }
+
+    #[test]
+    fn pathologically_long_stated_reason_truncates_cleanly_at_word_boundary() {
+        let sentence = "The external staging environment is unreachable from this sandbox. ";
+        let long_reason = sentence.repeat(80);
+        assert!(long_reason.chars().count() > MAX_STATED_REASON_CHARS);
+        let text = format!("Summary.\n\nNot checked here: {long_reason}");
+        let extracted = stated_reason(Some(&text)).expect("reason extracted");
+        assert!(extracted.chars().count() <= MAX_STATED_REASON_CHARS);
+        assert!(extracted.ends_with('…'));
+        assert!(!extracted.ends_with(" …"));
+        // Truncated at a word boundary, not mid-word.
+        let without_ellipsis = extracted.strip_suffix('…').unwrap();
+        assert!(
+            long_reason
+                .trim()
+                .get(without_ellipsis.len()..)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace)),
+            "expected truncation at word boundary, got tail: {:?}",
+            &without_ellipsis[without_ellipsis.len().saturating_sub(30)..]
+        );
+    }
+
+    #[test]
+    fn non_ascii_before_stated_reason_preserves_extraction() {
+        let text = "İstanbul — updated notice.\n\nNot checked here: requires live Slack bot token.";
+        assert_eq!(
+            stated_reason(Some(text)).as_deref(),
+            Some("requires live Slack bot token.")
+        );
     }
 
     #[test]
