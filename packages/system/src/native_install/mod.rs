@@ -16,6 +16,7 @@ mod deferred;
 pub(crate) mod host;
 mod provision;
 mod runtime;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod tiny;
@@ -572,7 +573,10 @@ fn refreshed(mut status: Value, options: &InstallOptions) -> Value {
     eprintln!("Checking for a newer release...");
     match crate::host_update::refresh_install(options, &options.state) {
         Ok(Some(update)) => {
-            match update["reason"].as_str().filter(|_| update["status"] == "held") {
+            match update["reason"]
+                .as_str()
+                .filter(|_| update["status"] == "held")
+            {
                 Some(reason) => eprintln!("The update to the current release waits: {reason}"),
                 None => eprintln!("System is on the current release of its track."),
             }
@@ -591,7 +595,15 @@ fn refreshed(mut status: Value, options: &InstallOptions) -> Value {
 /// Installation profile routing is owned by the root CLI; native paths never invoke Docker.
 pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     ensure!(
-        ["install", "start", "stop", "status"].contains(&action),
+        [
+            "install",
+            "start",
+            "stop",
+            "status",
+            "signals-on",
+            "signals-off"
+        ]
+        .contains(&action),
         "unsupported native lifecycle action"
     );
     let state = paths::state(&options.state, action == "install")?;
@@ -608,7 +620,9 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     };
     let mut options = options.clone();
     let catalog = if action == "install" && !retained_install {
-        install(&mut options, &state)?
+        let catalog = install(&mut options, &state)?;
+        telemetry::choose_for_new_install(&state, &options.scope)?;
+        catalog
     } else {
         let receipt = read_receipt(&state, &options.scope)?;
         let offset = recorded_offset(&receipt)?;
@@ -646,6 +660,8 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
         }
         "stop" => runtime::stop(&catalog, &state),
         "status" => runtime::status(&catalog, &state),
+        "signals-on" => telemetry::switch(&catalog, &state, true),
+        "signals-off" => telemetry::switch(&catalog, &state, false),
         _ => bail!("unsupported action"),
     }
 }
