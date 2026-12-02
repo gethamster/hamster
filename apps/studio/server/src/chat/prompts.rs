@@ -2836,6 +2836,19 @@ async fn load_card_messages(
 
 /// A linked member's reply in a thread. Returns the sentence to post when it was about a prompt,
 /// or `None` when the reply goes on as before.
+/// Resolves the project that owns `prompt.target` (a resource or Chief conversation), if any.
+async fn target_project(pool: &sqlx::PgPool, target: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE( \
+             (SELECT project_id FROM resources WHERE id = $1), \
+             (SELECT project_id FROM agent_conversations WHERE id = $1) \
+         )",
+    )
+    .bind(target)
+    .fetch_one(pool)
+    .await?)
+}
+
 pub(crate) async fn reply(
     state: &AppState,
     install: &Install,
@@ -2853,6 +2866,23 @@ pub(crate) async fn reply(
         &message.thread,
     )
     .await?;
+    let scoped_grant = match &prompt {
+        Some(p) if p.state == "open" && p.user == message.user => {
+            if let Some(prompt_project) = target_project(&state.pool, p.target).await?
+                && prompt_project != grant.project_id
+            {
+                match worker::linked(state, install, message, prompt_project, None, false).await? {
+                    Some((_, g)) => g,
+                    // `worker::linked` already told the user (access refusal or relink offer).
+                    None => return Ok(Some(String::new())),
+                }
+            } else {
+                grant.clone()
+            }
+        }
+        _ => grant.clone(),
+    };
+    let grant = &scoped_grant;
     let outcome = match correlate(prompt.as_ref(), &message.user) {
         Correlated::None => return Ok(None),
         Correlated::Settled => {
@@ -3414,10 +3444,40 @@ pub(crate) async fn click(
         .await?;
         return Ok(true);
     };
-    let Some(project) = install.project_id else {
-        return Ok(false);
+    let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
+        return Ok(true);
     };
-    let Some((_, grant)) = worker::linked(state, install, &message, project, None, false).await?
+    let target_proj = target_project(&state.pool, prompt.target).await?;
+    let project = match target_proj {
+        Some(project) => project,
+        None => {
+            let candidates = super::project_routing::readable_candidates(
+                state,
+                active.actor_id,
+                active.org_id,
+                None,
+            )
+            .await?;
+            if candidates.iter().any(|c| c.id == active.home_project_id) {
+                active.home_project_id
+            } else if let Some(default_id) = install.project_id
+                && candidates.iter().any(|c| c.id == default_id)
+            {
+                default_id
+            } else if let Some(first) = candidates.first() {
+                first.id
+            } else {
+                worker::tell(
+                    install,
+                    &message,
+                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
+    };
+    let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
         return Ok(true);
     };

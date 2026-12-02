@@ -206,6 +206,7 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         .as_ref()
         .is_some_and(|v| v.should_engage && v.mode == "react");
     let cite = decided.cite.clone();
+    let resolved_project = decided.project.or(burst.project);
     // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
     // and a burst recorded twice posts once.
     let Some(id) = record(&state.pool, &burst, decided).await? else {
@@ -235,7 +236,7 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     }
     if let (true, Some(cite)) = (reply, cite.clone()) {
-        post(state, &burst, id, &cite).await?;
+        post(state, &burst, resolved_project, id, &cite).await?;
     } else if let (true, Some(cite)) = (react, cite) {
         react_to_last(state, &burst, id, &cite).await?;
     }
@@ -391,6 +392,8 @@ struct Decided {
     failure: Option<String>,
     /// The decision provider and model asked, or that the burst's settings named.
     provider: Option<(String, String)>,
+    /// The project resolved for this burst (overrides `burst.project` when recorded).
+    project: Option<Uuid>,
 }
 
 impl Decided {
@@ -407,6 +410,7 @@ impl Decided {
             detail,
             failure: None,
             provider: None,
+            project: None,
         }
     }
 }
@@ -460,8 +464,25 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             };
         }
     }
-    let Some(project) = burst.project else {
-        return Decided::vetoed("no_project", json!({}));
+    let project = match super::project_routing::resolve_for_ambient(
+        state,
+        burst.install,
+        burst.org,
+        burst.project,
+        &burst.conversation,
+        &burst.burst_text,
+    )
+    .await
+    {
+        Ok(Some(project)) => project,
+        Ok(None) => return Decided::vetoed("no_project", json!({})),
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient project routing failed");
+            match burst.project {
+                Some(project) => project,
+                None => return Decided::vetoed("no_project", json!({})),
+            }
+        }
     };
     let candidates = match retrieve(state, burst.org, project, &burst.burst_text).await {
         Ok(c) => c,
@@ -469,6 +490,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
             tracing::warn!(install = %burst.install, %error, "ambient retrieval failed");
             return Decided {
                 failure: Some(format!("retrieval: {error}").chars().take(500).collect()),
+                project: Some(project),
                 ..Decided::vetoed("retrieval_failed", json!({}))
             };
         }
@@ -479,7 +501,10 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         .map(|c| json!({"ref":c.label,"source":c.source.as_str(),"id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
         .collect();
     if candidates.is_empty() {
-        return Decided::vetoed("no_candidate", json!({"scope":scope}));
+        return Decided {
+            project: Some(project),
+            ..Decided::vetoed("no_candidate", json!({"scope":scope}))
+        };
     }
     let mut conversation = burst.lines.join("\n");
     if conversation.len() > STATE_MAX_CHARS {
@@ -506,6 +531,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail: json!({"scope": scope, "candidates": listed}),
                 failure: Some(f.message.chars().take(500).collect()),
                 provider: f.provider.zip(f.model),
+                project: Some(project),
             };
         }
     };
@@ -553,6 +579,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail,
                 failure: None,
                 provider: who,
+                project: Some(project),
             }
         }
         Err(error) => {
@@ -567,6 +594,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 detail,
                 failure: Some(error.chars().take(500).collect()),
                 provider: who,
+                project: Some(project),
             }
         }
     }
@@ -614,7 +642,7 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
     .bind(&d.detail)
     .bind(&excerpt)
     .bind(&d.failure)
-    .bind(burst.project)
+    .bind(d.project.or(burst.project))
     .bind(d.cost_usd)
     .execute(pool)
     .await?
@@ -626,8 +654,14 @@ async fn record(pool: &sqlx::PgPool, burst: &Burst, d: Decided) -> AppResult<Opt
 
 /// Posts the note in the conversation's thread and records it on the decision. A failed post
 /// is recorded too and not retried: silence is the safe outcome.
-async fn post(state: &AppState, burst: &Burst, decision: Uuid, cite: &Candidate) -> AppResult<()> {
-    let Some(project) = burst.project else {
+async fn post(
+    state: &AppState,
+    burst: &Burst,
+    project: Option<Uuid>,
+    decision: Uuid,
+    cite: &Candidate,
+) -> AppResult<()> {
+    let Some(project) = project else {
         return Ok(());
     };
     let url = link(cite, state.config.origin().trim_end_matches('/'), project);
@@ -1173,5 +1207,180 @@ mod tests {
             note(&issue, "U"),
             "This may be related to the Signals issue \"Billing webhook retries\" (http_errors issue (checkout-api, production), last seen 2026-11-22). U"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_ambient_post_uses_resolved_project_when_default_is_null_or_different()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, routing::post as axum_post};
+        use std::sync::{Arc, Mutex};
+
+        let posted_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = posted_texts.clone();
+        let app = Router::new().route(
+            "/chat.postMessage",
+            axum_post(move |body: String| {
+                let sink = sink.clone();
+                async move {
+                    sink.lock().unwrap().push(body);
+                    Json(json!({"ok": true, "channel": "C_PLAT", "ts": "100.1"}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!("ambient-post-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let cli = dir.join("gcloud");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-ambient-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
+        }
+
+        let result = studio_db::test_util::isolated("ambient_resolved_project", |pool| {
+            let posted_texts = posted_texts.clone();
+            async move {
+                let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+                let (org, install_id) = crate::chat::worker::tests::install(&pool).await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+                    .bind(install_id)
+                    .bind(&token_ref)
+                    .execute(&pool)
+                    .await?;
+                let project_a = Uuid::new_v4();
+                let project_b = Uuid::new_v4();
+                for (pid, name, slug) in [
+                    (project_a, "System", "system"),
+                    (project_b, "Platform", "platform"),
+                ] {
+                    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                        .bind(pid)
+                        .bind(org)
+                        .bind(name)
+                        .bind(slug)
+                        .execute(&pool)
+                        .await?;
+                }
+                let cite = Candidate {
+                    source: Source::Knowledge,
+                    label: "K1".into(),
+                    id: "doc-plat-1".into(),
+                    title: "Egress proxy guide".into(),
+                    kind: "decision".into(),
+                    standing: "accepted".into(),
+                    status: String::new(),
+                    snippet: "Allowlists live in oss-sre.".into(),
+                    score: 4.0,
+                };
+
+                // Case 1: burst.project is None (chat_installs.project_id IS NULL), resolved = project_b.
+                let burst_null = Burst {
+                    install: install_id,
+                    org,
+                    project: None,
+                    conversation: "C_PLAT".into(),
+                    thread: "1.1".into(),
+                    last_event: "ev-null".into(),
+                    last_message: "1.1".into(),
+                    lines: vec!["Ana: egress proxy?".into()],
+                    burst_text: "egress proxy?".into(),
+                };
+                let dec1 = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,project_id) \
+                     VALUES($1,$2,'C_PLAT','1.1','ev-null','ambient_engagement','decided',true,'reply',false,$3)",
+                )
+                .bind(dec1)
+                .bind(install_id)
+                .bind(project_b)
+                .execute(&pool)
+                .await?;
+                super::post(&state, &burst_null, Some(project_b), dec1, &cite).await?;
+                let posted1: bool =
+                    sqlx::query_scalar("SELECT posted FROM chat_decisions WHERE id=$1")
+                        .bind(dec1)
+                        .fetch_one(&pool)
+                        .await?;
+                assert!(posted1, "ambient post must not drop when burst.project is None");
+
+                // Case 2: burst.project is project_a, resolved = project_b -> link must use project_b.
+                let burst_diff = Burst {
+                    project: Some(project_a),
+                    last_event: "ev-diff".into(),
+                    ..burst_null
+                };
+                let dec2 = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,project_id) \
+                     VALUES($1,$2,'C_PLAT','1.1','ev-diff','ambient_engagement','decided',true,'reply',false,$3)",
+                )
+                .bind(dec2)
+                .bind(install_id)
+                .bind(project_b)
+                .execute(&pool)
+                .await?;
+                super::post(&state, &burst_diff, Some(project_b), dec2, &cite).await?;
+
+                let bodies = posted_texts.lock().unwrap().clone();
+                assert_eq!(bodies.len(), 2, "Slack must receive both ambient replies");
+                for (dec_id, label) in [(dec1, "null default"), (dec2, "different default")] {
+                    let (posted, recorded_text): (bool, Option<String>) = sqlx::query_as(
+                        "SELECT posted, detail->'post'->>'text' FROM chat_decisions WHERE id=$1",
+                    )
+                    .bind(dec_id)
+                    .fetch_one(&pool)
+                    .await?;
+                    assert!(posted, "ambient reply ({label}) must be marked posted");
+                    let text = recorded_text.expect("recorded post text");
+                    assert!(
+                        text.contains(&format!("project={project_b}")),
+                        "ambient link ({label}) must point to resolved project {project_b}, got: {text}"
+                    );
+                    assert!(
+                        !text.contains(&format!("project={project_a}")),
+                        "ambient link ({label}) must not leak legacy default project {project_a}, got: {text}"
+                    );
+                }
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
     }
 }

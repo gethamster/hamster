@@ -380,7 +380,7 @@ async fn acted_on(
 
 /// Whether an unaddressed channel message continues something the app is in: a reply under a
 /// thread-list parent (it becomes a comment), or a reply in a thread that holds an ask.
-async fn follows_up(
+pub(crate) async fn follows_up(
     pool: &sqlx::PgPool,
     install: Uuid,
     message: &super::Message,
@@ -398,7 +398,8 @@ async fn follows_up(
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3) \
+             OR EXISTS(SELECT 1 FROM chat_project_clarifications WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND expires_at>now())",
     )
     .bind(install)
     .bind(&message.conversation)

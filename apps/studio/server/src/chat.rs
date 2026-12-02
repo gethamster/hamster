@@ -59,6 +59,7 @@ pub mod link;
 pub mod media;
 pub mod mine;
 pub mod notice;
+pub mod project_routing;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
