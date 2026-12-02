@@ -10,18 +10,24 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
-    let output = Command::new("git")
+/// A fixture `git` in `root` with its own identity, so it never depends on the
+/// machine's Git configuration.
+fn fixture_git(root: &FsPath) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
-        .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Source fixture")
         .env("GIT_AUTHOR_EMAIL", "source@localhost")
         .env("GIT_COMMITTER_NAME", "Source fixture")
-        .env("GIT_COMMITTER_EMAIL", "source@localhost")
-        .output()?;
+        .env("GIT_COMMITTER_EMAIL", "source@localhost");
+    command
+}
+
+pub(super) fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
+    let output = fixture_git(root).args(args).output()?;
     anyhow::ensure!(
         output.status.success(),
         "fixture Git operation failed: {args:?}"
@@ -179,9 +185,7 @@ async fn held_updates_in_place(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let first_change_id = first["changeId"].as_str().unwrap().to_owned();
 
     // 2. Merge main into the thread branch, resolve the conflict, and resubmit.
-    let merge_exit = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
+    let merge_exit = fixture_git(&repo)
         .args(["merge", "--no-commit", "main"])
         .status()?;
     assert!(!merge_exit.success(), "expected merge conflict on main");
