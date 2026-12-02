@@ -896,12 +896,12 @@ mod tests {
             .find("Offer this on the first read of this conversation")
             .expect("setup or repair offer");
         assert!(waiting_at < offer_at, "{text}");
+        let cadence = root["suggestion"]["howToAsk"]
+            .as_str()
+            .expect("offer cadence")
+            .to_lowercase();
         assert!(
-            root["suggestion"]["howToAsk"]
-                .as_str()
-                .expect("offer cadence")
-                .to_lowercase()
-                .contains("ask once"),
+            cadence.contains(" once") && cadence.contains("do not repeat"),
             "{root}"
         );
     }
