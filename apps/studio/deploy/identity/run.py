@@ -31,7 +31,7 @@ import urllib.request
 # including a delivery sandbox with no registry credentials; SYSTEM_DEV_ZITADEL_REPOSITORY
 # names another repository that serves the same digest.
 DEFAULT_IMAGE_REPOSITORY = "ghcr.io/gethamster/zitadel"
-IMAGE_DIGEST = "sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
+IMAGE_DIGEST = "sha256:b4d26fd8917094311f84826c3a0e61aed1ed2b3c9c53ece8325944d013c29682"
 IMAGE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$")
 VERSION = "4.20.0-system.3"
 REVISION = "bd0b1718c110e4262b4f78d43b8192f242525787"
