@@ -480,6 +480,72 @@ mod db_tests {
             let targets = crate::source::export::targets(&mut *pool.acquire().await?, admin.project_id).await?;
             assert!(targets[0]["pullRequestDetail"].is_null(), "error cleared after recovery");
 
+            // 7. Existing regression checks: delivery sandbox submission (source_branch IS NULL)
+            //    on the same thread mirrors to threads/<thread>, closes, and cleans up its branch.
+            let sandbox_branch = format!("threads/{thread_id}");
+            run_git(&work, &["checkout", "main"]);
+            run_git(&work, &["checkout", "-b", &sandbox_branch]);
+            std::fs::write(work.join("sandbox.txt"), "sandbox\n")?;
+            run_git(&work, &["add", "."]);
+            run_git(&work, &["commit", "-m", "feat: sandbox delivery"]);
+            let sandbox_sha = run_git(&work, &["rev-parse", "HEAD"]);
+            run_git(&work, &["push", "ours", &sandbox_branch]);
+
+            let sandbox_sub = Uuid::new_v4();
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,description) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,NULL,'Delivery sandbox summary.')")
+                .bind(sandbox_sub).bind(admin.project_id).bind(thread_id).bind(repo_id)
+                .bind(&base_sha).bind(&sandbox_sha).bind(&tree).bind(admin.actor_id)
+                .execute(&pool).await?;
+            reconcile(&state).await?;
+            assert!(run_git(&remote_bare, &["show-ref"]).contains(&format!("refs/heads/{sandbox_branch}")), "sandbox branch pushed");
+            {
+                let h = host_state.lock().unwrap();
+                assert_eq!(h.pulls.len(), 3, "delivery sandbox submission opened its own PR");
+                let sandbox_pr = h.pulls.iter().find(|p| p["head"]["ref"] == sandbox_branch).expect("sandbox PR");
+                assert!(sandbox_pr["body"].as_str().unwrap().contains("Delivery sandbox summary."));
+            }
+            sqlx::query("UPDATE source_submissions SET state='rejected' WHERE id=$1")
+                .bind(sandbox_sub).execute(&pool).await?;
+            reconcile(&state).await?;
+            assert!(!run_git(&remote_bare, &["show-ref"]).contains(&format!("refs/heads/{sandbox_branch}")), "sandbox remote branch cleaned up on rejection");
+
+            // 8. Existing regression checks: base-branch fast-forward push + diverged detection.
+            run_git(&work, &["checkout", "main"]);
+            std::fs::write(work.join("ff.txt"), "fast-forward\n")?;
+            run_git(&work, &["add", "."]);
+            run_git(&work, &["commit", "-m", "chore: ff main"]);
+            let ff_sha = run_git(&work, &["rev-parse", "HEAD"]);
+            run_git(&work, &["push", "ours", "main"]);
+            sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at,observed_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'test:ff',now(),now())")
+                .bind(Uuid::new_v4()).bind(admin.project_id).bind(repo_id.to_string()).bind(&ff_sha).bind(&tree)
+                .execute(&pool).await?;
+            crate::source::export::reconcile(&state).await?;
+            assert_eq!(run_git(&remote_bare, &["rev-parse", "refs/heads/main"]), ff_sha, "base branch fast-forwarded");
+
+            // Create an out-of-band commit on remote main AND a different commit on Our Git main -> diverged!
+            let remote_work = tmp.path().join("remote-work");
+            std::fs::create_dir_all(&remote_work)?;
+            run_git(&remote_work, &["clone", remote_bare.to_str().unwrap(), "."]);
+            std::fs::write(remote_work.join("remote-only.txt"), "diverged\n")?;
+            run_git(&remote_work, &["add", "."]);
+            run_git(&remote_work, &["commit", "-m", "remote-only commit"]);
+            let remote_only_sha = run_git(&remote_work, &["rev-parse", "HEAD"]);
+            run_git(&remote_work, &["push", "origin", "main"]);
+
+            std::fs::write(work.join("ours-only.txt"), "ours\n")?;
+            run_git(&work, &["add", "."]);
+            run_git(&work, &["commit", "-m", "ours-only commit"]);
+            let ours_only_sha = run_git(&work, &["rev-parse", "HEAD"]);
+            run_git(&work, &["push", "ours", "main"]);
+            sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at,observed_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'test:div',now(),now() + interval '1 second')")
+                .bind(Uuid::new_v4()).bind(admin.project_id).bind(repo_id.to_string()).bind(&ours_only_sha).bind(&tree)
+                .execute(&pool).await?;
+            crate::source::export::reconcile(&state).await?;
+            assert_eq!(run_git(&remote_bare, &["rev-parse", "refs/heads/main"]), remote_only_sha, "diverged remote main must never be force-pushed");
+            let targets = crate::source::export::targets(&mut *pool.acquire().await?, admin.project_id).await?;
+            assert_eq!(targets[0]["state"], "diverged");
+            assert!(targets[0]["detail"].as_str().unwrap().contains("Our Git does not have"));
+
             server_task.abort();
             Ok(())
         })
