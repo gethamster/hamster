@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTarget, captionFromFile, changeTarget, evidenceRows, hasAttachedEvidence, mediaLinks, takenAt } from './evidence.mjs';
+import { buildTarget, captionFromFile, changeTarget, evidenceRows, hasAttachedEvidence, mediaLinks, summarizeBlockedReason, takenAt } from './evidence.mjs';
 
 const submission = '3f2a1c9e-1b2c-4d5e-8f90-0123456789ab';
 const entry = (id, attachment = {}) => ({ media: { id, kind: 'image', caption: id }, attachment: { id: `a-${id}`, side: null, pair: null, headSha: null, ...attachment } });
@@ -53,4 +53,56 @@ test('hasAttachedEvidence is true only when at least one item is attached', () =
   assert.equal(hasAttachedEvidence({ attached: undefined }), false);
   assert.equal(hasAttachedEvidence(null), false);
   assert.equal(hasAttachedEvidence({ attached: 1 }), true);
+});
+
+test('summarizeBlockedReason keeps short single-sentence reasons inline', () => {
+  const short = 'Live Slack delivery requires a workspace bot token not available in this sandbox.';
+  const result = summarizeBlockedReason(short);
+  assert.equal(result.collapsible, false);
+  assert.equal(result.summary, short);
+  assert.equal(result.full, short);
+  assert.deepEqual(result.items, [short]);
+});
+
+test('summarizeBlockedReason collapses multi-sentence reasons to the first sentence with item count', () => {
+  const full = [
+    'Screenshots of passing and failing verdict checks on a real change were not produced because there is no live Studio stack; run Studio with the verdict service and real change verdicts to capture them.',
+    'The controller-to-Studio journey was not run end to end because the judging runner is separate and there is no live Studio stack.',
+    'Postgres change lookup and Studio approval and merge were not run because there is no Postgres stack.',
+  ].join(' ');
+  const result = summarizeBlockedReason(full);
+  assert.equal(result.collapsible, true);
+  assert.equal(result.items.length, 3);
+  assert.equal(result.summary, result.items[0]);
+  assert.equal(result.expandLabel, 'Show all 3 items');
+  assert.equal(result.full, full);
+});
+
+test('summarizeBlockedReason does not falsely split abbreviations or file names', () => {
+  const reason = 'Live check skipped for e.g. Studio routes in src/changes.rs because no external token is configured.';
+  const result = summarizeBlockedReason(reason);
+  assert.equal(result.collapsible, false);
+  assert.deepEqual(result.items, [reason]);
+});
+
+test('summarizeBlockedReason collapses a single very long sentence at a word boundary', () => {
+  const longSentence = 'The staging cluster required for this verification cannot be reached from this local sandbox because outbound traffic to the private cluster endpoint is restricted by network policy and requires an operator VPN session that is unavailable here';
+  assert.ok(longSentence.length > 240);
+  const result = summarizeBlockedReason(longSentence);
+  assert.equal(result.collapsible, true);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.expandLabel, 'Show details');
+  assert.ok(result.summary.endsWith('…'));
+  assert.ok(result.summary.length <= 221);
+  // Ensure the word before the ellipsis was not sliced mid-word.
+  const withoutEllipsis = result.summary.slice(0, -1);
+  assert.equal(longSentence[withoutEllipsis.length], ' ');
+});
+
+test('summarizeBlockedReason falls back cleanly when reason is missing or blank', () => {
+  for (const blank of [undefined, null, '', '   ']) {
+    const result = summarizeBlockedReason(blank);
+    assert.equal(result.collapsible, false);
+    assert.equal(result.summary, 'the description says why.');
+  }
 });
