@@ -62,6 +62,19 @@ fn checked_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Remove group and other write from an update folder this user owns, so a folder an older
+/// updater created under a group-writable umask passes `checked_directory`.
+///
+/// Only a real directory owned by the current user is touched; anything else is left for
+/// `checked_directory` to refuse, so no folder that others own or replaced is ever trusted.
+fn repair_directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() && metadata.uid() == current_uid() && metadata.mode() & 0o022 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(metadata.mode() & 0o755))?;
+    }
+    Ok(())
+}
+
 /// Stage the helper selected by a signature-verified catalog without replacing a global CLI.
 ///
 /// The caller must authenticate the selected catalog through the shared update engine before
@@ -116,6 +129,7 @@ pub(super) fn stage_selected(state: &Path, catalog: &Value) -> Result<Option<Pat
         parent.clone(),
     ] {
         if directory.exists() {
+            repair_directory(&directory)?;
             checked_directory(&directory)?;
         }
     }
@@ -187,7 +201,9 @@ pub(super) fn cleanup(state: &Path, retained: &BTreeSet<String>) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
+    repair_directory(&state.join("updates"))?;
     checked_directory(&state.join("updates"))?;
+    repair_directory(&root)?;
     checked_directory(&root)?;
     let mut obsolete = Vec::new();
     for entry in fs::read_dir(&root)? {
@@ -201,6 +217,7 @@ pub(super) fn cleanup(state: &Path, retained: &BTreeSet<String>) -> Result<()> {
             "unknown managed launcher entry; cleanup held"
         );
         let directory = paths::under(&root, &name)?;
+        repair_directory(&directory)?;
         checked_directory(&directory)?;
         let entries = fs::read_dir(&directory)?.collect::<std::io::Result<Vec<_>>>()?;
         ensure!(
