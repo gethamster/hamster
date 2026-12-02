@@ -76,22 +76,6 @@ turn on:
 
 ## Quickstart
 
-### What you need
-
-- **macOS on Apple silicon**, or **Linux on x86_64** with kernel 6.2 or later and
-  Landlock enabled (Ubuntu 24.04, Debian 13, Fedora 39 or later). The sandboxes
-  need Landlock, so the installer stops on an older kernel, in WSL and in most
-  container-based virtual machines. Linux on arm64 is not built yet.
-- **Docker.** On a Mac, Docker Desktop or OrbStack, running. On Linux, Docker
-  Engine, with your user in the `docker` group:
-  ```sh
-  sudo usermod -aG docker "$USER"   # then sign out and in again
-  ```
-- **curl, openssl, python3 and tar.** On Ubuntu or Debian:
-  `sudo apt-get install -y curl openssl python3 tar ca-certificates`.
-- **Space and memory:** about 3.2 GB to download, 25 GB of free disk (System
-  itself and its sandbox images in Docker) and 16 GB of memory.
-
 Run the installer as your normal user, not as root or with `sudo`: it refuses
 root, because its database does.
 
