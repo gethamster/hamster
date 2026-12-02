@@ -141,6 +141,7 @@ impl FixtureConfig {
             owner_image_repository: None,
             tenant_issuer_transport_origin_template: None,
             tenant_issuer_transport_namespaces: None,
+            local_images: None,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
