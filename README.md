@@ -89,8 +89,11 @@ turn on:
   ```
 - **curl, openssl, python3 and tar.** On Ubuntu or Debian:
   `sudo apt-get install -y curl openssl python3 tar ca-certificates`.
-- **Space and memory:** about 3.2 GB to download, 25 GB of free disk (System
-  itself and its sandbox images in Docker) and 16 GB of memory.
+- **Space and memory:** about 3.1 GB to download (1.5 GB on a Mac) and 25 GB of
+  free disk: a fresh Linux install uses 21 GB, most of it the delivery sandbox
+  image in Docker. At least 8 GB of memory: Hamster uses about 2 GB idle and
+  3 GB while Chief answers, and a delivery sandbox adds what its build needs.
+  16 GB is recommended for deliveries that build large projects.
 
 Run the installer as your normal user, not as root or with `sudo`: it refuses
 root, because its database does.
