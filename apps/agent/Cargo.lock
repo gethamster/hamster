@@ -5576,6 +5576,7 @@ dependencies = [
  "mailparse",
  "native-tls",
  "opentelemetry",
+ "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prost",
  "rcgen",
@@ -5588,6 +5589,7 @@ dependencies = [
  "sha2 0.10.9",
  "system-identity",
  "system-model-federation",
+ "system-otlp-export",
  "system-sandbox-network-profile",
  "system-sandbox-placement-policy",
  "system-service-lifecycle",
@@ -5661,6 +5663,16 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "system-otlp-export"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
