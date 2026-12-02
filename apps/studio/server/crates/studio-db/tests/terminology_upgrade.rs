@@ -88,12 +88,13 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
             INSERT INTO audit_events(org_id,actor_id,resource_id,action,data)
               VALUES('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000004','thread.start_image',jsonb_build_object('source','snapshot','image','registry.invalid/old-snapshot@sha256:'||repeat('a',64)));
         "#).execute(&pool).await?;
-        let before = retained_snapshot_records(&pool).await?;
+        let columns = previous_columns(&pool).await?;
+        let before = retained_snapshot_records(&pool, &columns).await?;
         let receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations ORDER BY version").fetch_all(&pool).await?;
         studio_db::migrate(&pool).await?;
         studio_db::migrate(&pool).await?;
         studio_db::prepare(&pool, studio_db::MigrateMode::Verify).await?;
-        assert_eq!(retained_snapshot_records(&pool).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
+        assert_eq!(retained_snapshot_records(&pool, &columns).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
         let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NOT NULL").fetch_one(&pool).await?;
         assert_eq!(archived, 0, "the upgrade archives no retained project");
         let suspended: i64 = sqlx::query_scalar("SELECT count(*) FROM memberships WHERE suspended_at IS NOT NULL").fetch_one(&pool).await?;
@@ -105,24 +106,12 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
         let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM project_dependency_preparations").fetch_one(&pool).await?;
         assert_eq!(requests, 0, "historical pending snapshot attempts cannot become executable preparation requests");
         sqlx::query("INSERT INTO project_dependency_preparations(project_id,repository_id,platform,workspace,ecosystem,fingerprint,source_commit,request,build_id) VALUES('00000000-0000-4000-8000-000000000003','43','linux/arm64','.','rust',repeat('f',64),repeat('d',40),'{}','new-preparation')").execute(&pool).await?;
-        assert_eq!(retained_snapshot_records(&pool).await?, before, "new preparation uses existing project/repository identities without replacing historical evidence");
+        assert_eq!(retained_snapshot_records(&pool, &columns).await?, before, "new preparation uses existing project/repository identities without replacing historical evidence");
         anyhow::Ok(())
     }.await;
     schema.drop().await?;
     outcome
 }
-
-/// Columns later migrations added to a compared table. The modeled previous schema lacks
-/// them, so they are left out of the row JSON; each is asserted separately where it matters.
-const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[
-    ("projects", "archived_at"),
-    ("projects", "preview_links"),
-    ("team_work", "ended_by"),
-    ("memberships", "suspended_at"),
-    ("users", "preferred_coding_agent"),
-    ("team_work", "coding_agent"),
-    ("agent_conversations", "coding_agent"),
-];
 
 /// Columns the upgrade changes or removes on purpose, left out of the row JSON; a changed one
 /// is asserted separately. 0183 drops the thread type: a thread is a thread.
@@ -131,7 +120,27 @@ const CHANGED_BY_UPGRADE: &[(&str, &str)] = &[
     ("workspace_threads", "thread_kind"),
 ];
 
-async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(String, String)>> {
+/// Each table's columns in the modeled previous schema. Later migrations add columns; the
+/// comparison reads only these, so an added column never counts as a change to retained data.
+async fn previous_columns(
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<std::collections::HashMap<String, Vec<String>>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT table_name::text, column_name::text FROM information_schema.columns WHERE table_schema=current_schema()",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut columns = std::collections::HashMap::<String, Vec<String>>::new();
+    for (table, column) in rows {
+        columns.entry(table).or_default().push(column);
+    }
+    Ok(columns)
+}
+
+async fn retained_snapshot_records(
+    pool: &sqlx::PgPool,
+    previous: &std::collections::HashMap<String, Vec<String>>,
+) -> anyhow::Result<Vec<(String, String)>> {
     let mut records = Vec::new();
     for table in [
         "users",
@@ -151,17 +160,25 @@ async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(S
         "conversation_events",
         "audit_events",
     ] {
-        // The identifiers are a fixed allowlist; row JSON compares every stored field.
-        let added: Vec<&str> = ADDED_AFTER_PREVIOUS_SCHEMA
+        // The identifiers are a fixed allowlist; row JSON compares every field the previous
+        // schema stored, except the ones the upgrade changes on purpose.
+        let changed: Vec<&str> = CHANGED_BY_UPGRADE
             .iter()
-            .chain(CHANGED_BY_UPGRADE)
             .filter(|(owner, _)| *owner == table)
             .map(|(_, column)| *column)
             .collect();
+        let compared: Vec<&str> = previous
+            .get(table)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|column| !changed.contains(column))
+            .collect();
+        let row = "(SELECT jsonb_object_agg(key,value) FROM jsonb_each(to_jsonb(record)) WHERE key = ANY($1))::text";
         let rows: Vec<String> = sqlx::query_scalar(&format!(
-            "SELECT (to_jsonb(record) - $1::text[])::text FROM {table} AS record ORDER BY (to_jsonb(record) - $1::text[])::text"
+            "SELECT {row} FROM {table} AS record ORDER BY {row}"
         ))
-        .bind(added)
+        .bind(compared)
         .fetch_all(pool)
         .await?;
         records.extend(rows.into_iter().map(|row| (table.to_owned(), row)));
