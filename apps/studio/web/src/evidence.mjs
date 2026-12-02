@@ -69,8 +69,10 @@ export function hasAttachedEvidence(check) {
 
 const SINGLE_REASON_LIMIT = 240;
 const SINGLE_REASON_PREVIEW = 220;
-const COMMON_ABBREVIATIONS = /\b(?:e\.g|i\.e|vs|etc|cf|al|No|Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|Fig|Ref)\.$/i;
-const DOTTED_INITIALISM = /(?:^|[^A-Za-z0-9])(?:[A-Za-z]\.){2,}$/;
+const LOWER_ABBREVIATIONS = /\b(?:e\.g|i\.e|vs|etc|cf|al)\.$/i;
+const TITLE_ABBREVIATIONS = /\b(?:No|Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|Fig|Ref)\.$/;
+const DOTTED_INITIALISM = /(?:^|[^A-Za-z0-9])(?:[A-Z]\.){2,}$/;
+const LIST_MARKER_END = /(?:^|[:—–-]\s*)\d+\.$/;
 const BULLET_PREFIX = /^[-*•–—]\s+/;
 const LIST_ITEM_PREFIX = /^(?:[-*•–—]\s+|\d+[.)]\s+)/;
 
@@ -82,7 +84,6 @@ function splitLineList(raw) {
   const looksLikeItems = allListPrefixed || lines.every((line, index) => (
     index === 0
     || LIST_ITEM_PREFIX.test(line)
-    || /^[A-Z0-9“"'(`]/.test(line)
     || /[.!?;:]$/.test(lines[index - 1])
   ));
   if (!looksLikeItems) return null;
@@ -144,9 +145,10 @@ function splitSentences(text) {
     if (!boundaryMatch) continue;
     const beforeClose = text.slice(start, i + 1).trim();
     if (ch === '.' && (
-      COMMON_ABBREVIATIONS.test(beforeClose)
+      LOWER_ABBREVIATIONS.test(beforeClose)
+      || TITLE_ABBREVIATIONS.test(beforeClose)
       || DOTTED_INITIALISM.test(beforeClose)
-      || /^\d+\.$/.test(beforeClose)
+      || LIST_MARKER_END.test(beforeClose)
     )) continue;
     const end = i + 1 + boundaryMatch[0].length - boundaryMatch[1].length;
     const candidate = text.slice(start, end).trim();

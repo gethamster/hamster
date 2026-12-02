@@ -205,4 +205,23 @@ test('summarizeBlockedReason splits semicolon, bulleted, numbered, and newline l
   const wrappedResult = summarizeBlockedReason(wrappedProse);
   assert.equal(wrappedResult.collapsible, false);
   assert.deepEqual(wrappedResult.items, ['Live Slack delivery requires a workspace bot token not available in this sandbox.']);
+
+  const wrappedProperNoun = 'Live check skipped because there is no live\nStudio stack in this sandbox.';
+  const wrappedProperResult = summarizeBlockedReason(wrappedProperNoun);
+  assert.equal(wrappedProperResult.collapsible, false);
+  assert.deepEqual(wrappedProperResult.items, ['Live check skipped because there is no live Studio stack in this sandbox.']);
+
+  // Lowercase words like `ref.` or `no.` at the end of a sentence still split.
+  const lowercaseRef = summarizeBlockedReason('Could not resolve the branch ref. Live smoke was not run.');
+  assert.equal(lowercaseRef.collapsible, true);
+  assert.deepEqual(lowercaseRef.items, ['Could not resolve the branch ref.', 'Live smoke was not run.']);
+
+  const lowercaseNo = summarizeBlockedReason('The live check answered no. Studio was unreachable.');
+  assert.equal(lowercaseNo.collapsible, true);
+  assert.deepEqual(lowercaseNo.items, ['The live check answered no.', 'Studio was unreachable.']);
+
+  // Colon-introduced numbered items do not split right after `1.`.
+  const introNumbered = summarizeBlockedReason('Live check skipped: 1. No live stack. 2. DB tests skipped.');
+  assert.equal(introNumbered.collapsible, true);
+  assert.deepEqual(introNumbered.items, ['Live check skipped: 1. No live stack.', '2. DB tests skipped.']);
 });
