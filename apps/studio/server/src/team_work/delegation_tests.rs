@@ -438,7 +438,11 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await
     };
     let before = threads(pool.clone()).await?;
-    let pending = delegate_as(&state, &author, request.clone()).await;
+    // The same request overlaps the approver's thread, so it would pause on that thread;
+    // the member says the work is separate, which reaches the scope's acceptance.
+    let mut separate = request.clone();
+    separate["separate"] = json!(true);
+    let pending = delegate_as(&state, &author, separate.clone()).await;
     let Err(AppError::Conflict(message)) = pending else {
         anyhow::bail!("expected a pending-acceptance conflict, got {pending:?}");
     };
@@ -457,7 +461,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .status;
     assert_eq!(status, Some(okf::Status::Proposed));
     // Retrying neither accepts nor duplicates it.
-    let again = delegate_as(&state, &author, request.clone()).await;
+    let again = delegate_as(&state, &author, separate).await;
     assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
     let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(still.revision, proposed.revision);
