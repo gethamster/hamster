@@ -2,7 +2,8 @@
 # Clean-machine eval: the README quickstart, exactly as written, on a fresh Linux host.
 #
 # Run it on a fresh Ubuntu x86_64 machine (a VM, not Docker-in-Docker) as a normal
-# user with sudo, after installing only what the README's "What you need" lists.
+# user with sudo, after installing only Docker Engine (with the user in the docker
+# group), curl, openssl, python3 and tar: what the installer asks for.
 # It is the terminal half of the `just-run` journey
 # (apps/studio/web/src/flows/31-just-run.json); the browser half (first account,
 # Chief's model, Chief's answer) follows that journey's steps with agent-browser.
