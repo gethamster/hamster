@@ -56,9 +56,9 @@ pub fn integration() -> adam::Export {
         file.take(512).read_to_string(&mut token)?;
         let token = token.trim();
         anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
-        let processor = otlp_http_proto_span_processor(
+        let processor = span_processor(
             format!("{}/v1/traces", endpoint.trim_end_matches('/')),
-            [("Authorization".into(), format!("Bearer {token}"))],
+            format!("Bearer {token}"),
         )?;
         Ok(otel_integration(
             "signals",
@@ -79,6 +79,41 @@ pub fn integration() -> adam::Export {
         Ok(provider) => provider,
         Err(_) => adam::instrumentation::disable_instrumentation(),
     }
+}
+
+/// The batching span processor for scoped Signals ingestion. Inside the serving runtime it
+/// exports with the shared OTLP client, which trusts a private origin's CA when
+/// `OTEL_EXPORTER_OTLP_CERTIFICATE` names one; outside a runtime (a compile step that records
+/// no spans) it keeps the Adam default.
+fn span_processor(
+    url: String,
+    authorization: String,
+) -> anyhow::Result<Arc<dyn opentelemetry_sdk::trace::SpanProcessor>> {
+    use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Ok(otlp_http_proto_span_processor(
+            url,
+            [("Authorization".into(), authorization)],
+        )?);
+    }
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_http_client(system_otlp_export::client_from_env()?)
+        .with_endpoint(url)
+        .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+        .with_headers(std::collections::HashMap::from([(
+            "Authorization".to_string(),
+            authorization,
+        )]))
+        .with_timeout(adam_tracing::exporters::DEFAULT_OTLP_EXPORT_TIMEOUT)
+        .build()?;
+    Ok(Arc::new(
+        opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor::builder(
+            exporter,
+            opentelemetry_sdk::runtime::Tokio,
+        )
+        .build(),
+    ))
 }
 
 pub(crate) mod inference;

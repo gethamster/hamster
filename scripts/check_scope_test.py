@@ -100,6 +100,8 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(network, {'agent_runtime', 'sandbox_access'})
         federation, _ = jobs(['apps/agent/extensions/model-federation/Cargo.lock'])
         self.assertEqual(federation, {'agent_runtime', 'model_broker'})
+        export, _ = jobs(['apps/agent/extensions/otlp-export/src/lib.rs'])
+        self.assertEqual(export, {'agent_runtime', 'model_broker', 'studio_runtime', 'studio_database', 'system_runtime'})
 
     def test_profiles_sandbox_access_compiles_in_also_run_it(self):
         for path in check_scope.SANDBOX_ACCESS_PROFILES:

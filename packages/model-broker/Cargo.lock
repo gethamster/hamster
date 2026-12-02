@@ -1382,6 +1382,7 @@ dependencies = [
  "sha2",
  "subtle",
  "system-model-federation",
+ "system-otlp-export",
  "system-service-lifecycle",
  "tempfile",
  "tokio",
@@ -1408,6 +1409,16 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "system-otlp-export"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

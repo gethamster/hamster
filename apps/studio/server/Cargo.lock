@@ -4301,6 +4301,7 @@ dependencies = [
  "subtle",
  "system-github-authority",
  "system-identity",
+ "system-otlp-export",
  "system-product-inventory",
  "system-provider-library",
  "system-sandbox-access",
@@ -4488,6 +4489,16 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "system-otlp-export"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
