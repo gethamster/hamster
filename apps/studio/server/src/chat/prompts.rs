@@ -1968,15 +1968,24 @@ async fn digest_reply_context(
     Ok((!reads.is_empty()).then(|| digest_context(&reads)))
 }
 
-/// Messages in the member's inbox, in any state, that a quoted phrase names.
-pub(crate) async fn inbox_quotes(
+/// Most bytes of inbox quotes a new ask carries, well under the conversation's message limit
+/// (`conversations::MESSAGE_MAX`), so the speaker's words and the thread still fit.
+pub(crate) const INBOX_CONTEXT_MAX: usize = 8_000;
+
+const INBOX_CONTEXT_LEAD: &str = "Context: the person quoted a line. These are messages in their inbox, in any state, \
+     whose words match, newest first. They stay as they are until the person asks you to reply or mark \
+     one seen.\n";
+const INBOX_CONTEXT_TAIL: &str = "\n\nThe person's message:";
+
+/// Messages in the member's inbox, in any state, that one of `phrases` names, each once.
+pub(crate) async fn inbox_matches(
     state: &AppState,
     grant: &Grant,
-    text: &str,
-) -> AppResult<Option<String>> {
+    phrases: &[String],
+) -> AppResult<Vec<Value>> {
     let mut reads = Vec::new();
-    for phrase in quoted_phrases(text) {
-        let listed = worker::run(state, grant, "messages.list", inbox_lookup_args(&phrase)).await?;
+    for phrase in phrases {
+        let listed = worker::run(state, grant, "messages.list", inbox_lookup_args(phrase)).await?;
         let Some(messages) = listed["messages"].as_array() else {
             continue;
         };
@@ -1990,14 +1999,51 @@ pub(crate) async fn inbox_quotes(
             reads.push(message.clone());
         }
     }
-    Ok((!reads.is_empty()).then(|| {
-        format!(
-            "Context: the person quoted a line. These are messages in their inbox, in any state, \
-             whose words match. They stay as they are until the person asks you to reply or mark \
-             one seen.\n{}\n\nThe person's message:",
-            quoted_message_lines(&reads)
-        )
-    }))
+    Ok(reads)
+}
+
+/// The inbox quotes as context of at most `budget` bytes: newest first, the oldest dropped
+/// first, and the newest one's text shortened when even it alone does not fit. `None` when
+/// nothing matched or nothing fits.
+pub(crate) fn inbox_context(mut reads: Vec<Value>, budget: usize) -> Option<String> {
+    let budget = budget.min(INBOX_CONTEXT_MAX);
+    let frame = INBOX_CONTEXT_LEAD.len() + INBOX_CONTEXT_TAIL.len();
+    let room = budget.checked_sub(frame)?;
+    // ISO 8601 times sort as text; a message without one sorts last.
+    reads.sort_by(|a, b| b["sentAt"].as_str().cmp(&a["sentAt"].as_str()));
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for read in reads {
+        let line = quoted_message_lines(std::slice::from_ref(&read));
+        let joiner = if kept.is_empty() { 0 } else { 2 };
+        if used + joiner + line.len() <= room {
+            used += joiner + line.len();
+            kept.push(read);
+        } else if kept.is_empty() {
+            kept.push(shortened(read, line.len() - room));
+            break;
+        } else {
+            break;
+        }
+    }
+    let lines = quoted_message_lines(&kept);
+    (!kept.is_empty() && lines.len() <= room)
+        .then(|| format!("{INBOX_CONTEXT_LEAD}{lines}{INBOX_CONTEXT_TAIL}"))
+}
+
+/// `read` with its body shorter by at least `over` bytes (plus room for the mark and for the
+/// quote marks its new lines get), cut at a character boundary.
+fn shortened(mut read: Value, over: usize) -> Value {
+    const MARK: &str = " …";
+    let body = read["body"].as_str().unwrap_or_default();
+    let newlines = body.matches('\n').count() * 2;
+    let keep = body.len().saturating_sub(over + MARK.len() + newlines);
+    let keep = (0..=keep)
+        .rev()
+        .find(|i| body.is_char_boundary(*i))
+        .unwrap_or(0);
+    read["body"] = Value::String(format!("{}{MARK}", &body[..keep]));
+    read
 }
 
 /// Who `read` replies to, when the member can read that message. Unreadable, the line stays bare.

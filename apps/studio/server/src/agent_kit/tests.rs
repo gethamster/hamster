@@ -115,6 +115,14 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
     assert!(files.contains_key("skills/hamster-oss/references/pre-raise-review.md"));
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/references/pre-raise-review.md"));
+    let thread_writing =
+        std::str::from_utf8(&files["skills/hamster-oss/references/thread-writing.md"])
+            .expect("thread-writing.md utf8");
+    assert!(
+        thread_writing.contains("Never put private or local client tracker IDs")
+            && thread_writing.contains("Shared team tracker IDs"),
+        "thread-writing.md must state the local vs. shared tracker ID rule"
+    );
     // The coordinator skill ships in the kit for Grok Bot, not in the Claude Code plugin.
     assert!(files.contains_key("skills/hamster-oss-coordinator/SKILL.md"));
     assert!(!files.contains_key("claude/plugin/skills/hamster-oss-coordinator/SKILL.md"));
@@ -269,6 +277,8 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
         "Review before anything is raised",
         "Never merge",
         "not a worker yet",
+        "Never put private or local client tracker IDs",
+        "Shared team tracker IDs",
     ] {
         assert!(text.contains(words), "{words}");
     }
