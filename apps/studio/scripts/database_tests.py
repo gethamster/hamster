@@ -8,6 +8,10 @@ executed with --exact in a fresh process, in order.
 
 Selection: every ignored test in the studio-db crate, and every ignored test whose name
 contains postgres_ elsewhere in the workspace.
+
+Each test thread gets the stack Studio's runtime threads have (`THREAD_STACK_SIZE` in
+server/src/cli.rs, 8 MiB). Rust's default for a test thread is 2 MiB, which an unoptimised
+System MCP call can overflow although Studio itself does not.
 """
 
 import json
@@ -18,6 +22,7 @@ import time
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[1] / "server"
+STUDIO_THREAD_STACK = str(8 << 20)
 
 
 def binaries():
@@ -56,7 +61,9 @@ def main():
             started = time.monotonic()
             result = subprocess.run(
                 [executable, "--exact", test, "--ignored", "--test-threads=1"],
-                cwd=directory, env={**os.environ, "CARGO_MANIFEST_DIR": str(directory)},
+                cwd=directory,
+                env={"RUST_MIN_STACK": STUDIO_THREAD_STACK, **os.environ,
+                     "CARGO_MANIFEST_DIR": str(directory)},
                 text=True, capture_output=True)
             outcome = "ok" if result.returncode == 0 else "FAILED"
             print(f"test {target}::{test} ... {outcome} ({time.monotonic() - started:.1f}s)",
