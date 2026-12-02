@@ -247,7 +247,8 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
     elif component == 'postgres':
         prefix = work / 'postgres-prefix'
         for name in ('bin', 'lib', 'share'):
-            copy_plain(prefix / name, payload / name)
+            # Library version links (libpq.dylib -> libpq.5.dylib) become plain copies.
+            shutil.copytree(prefix / name, payload / name, symlinks=False)
         copy_plain(work / 'postgresql-source/COPYRIGHT', payload / 'COPYRIGHT')
         linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
         require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
