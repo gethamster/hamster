@@ -221,7 +221,11 @@ async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_is_a_fresh_top_lev
         assert_eq!(edited.len(), 1, "{edited:?}");
         assert_eq!(edited[0]["ts"], card.as_str());
         let shown = edited[0]["blocks"].to_string();
-        assert!(shown.contains("Ana sent you 3 messages.") && shown.contains("Replied"), "{shown}");
+        // A settled card keeps the messages it carried and adds its outcome.
+        for body in ["the link test passes now", "missing", "can you check the settings page too?", "Replied"] {
+            assert!(shown.contains(body), "{body} missing from {shown}");
+        }
+        assert!(!shown.contains("one more thing"), "{shown}");
         // The follow-up card settles independently and shows its own outcome once.
         sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Seen\"}}' WHERE state='open' AND kind='message' AND message_ts=$1")
             .bind(&follow_card).execute(&pool).await?;
@@ -230,7 +234,10 @@ async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_is_a_fresh_top_lev
         assert_eq!(edited.len(), 2, "{edited:?}");
         assert_eq!(edited[1]["ts"], follow_card.as_str());
         let shown = edited[1]["blocks"].to_string();
-        assert!(shown.contains("Ana sent you 2 messages.") && shown.contains("Seen"), "{shown}");
+        for body in ["one more thing", "please hold the merge", "Seen"] {
+            assert!(shown.contains(body), "{body} missing from {shown}");
+        }
+        assert!(!shown.contains("the link test passes now"), "{shown}");
         Ok(())
     })
     .await
