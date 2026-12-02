@@ -1,6 +1,9 @@
 //! The pull request calls of each Git host: find, open and close. Each host needs only
 //! its REST API and the export target's access token; no app is installed on it.
-use super::export::{Kind, vetted};
+use super::{
+    export::{Kind, vetted},
+    export_errors,
+};
 use crate::error::{AppError, AppResult};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -10,12 +13,24 @@ use std::time::Duration;
 #[path = "export_hosts_tests.rs"]
 mod tests;
 
+/// Maximum bytes of an error response body kept for diagnostic classification.
+const ERROR_TEXT_LIMIT: usize = 4096;
+
 /// One request to a Git host's API.
 #[derive(Debug, PartialEq)]
 pub(super) struct Call {
     pub(super) method: Method,
     pub(super) url: String,
     pub(super) body: Option<Value>,
+}
+
+/// One response from a Git host's API. `text` is bounded and only used for internal
+/// error classification; it is never echoed to users.
+#[derive(Debug)]
+pub(super) struct Response {
+    pub(super) status: reqwest::StatusCode,
+    pub(super) json: Value,
+    pub(super) text: String,
 }
 
 /// A pull request as its host names it.
@@ -27,7 +42,13 @@ pub(super) struct Pull {
 }
 
 fn unsupported() -> AppError {
-    AppError::Invalid("Studio cannot open pull requests on this Git host.".into())
+    AppError::Invalid(
+        concat!(
+            studio_core::product_name!(),
+            " cannot open pull requests on this Git host."
+        )
+        .into(),
+    )
 }
 
 fn encoded(text: &str) -> String {
@@ -179,6 +200,39 @@ pub(super) fn open(
     })
 }
 
+/// Update an existing mirrored pull request's title and description after a re-submission.
+pub(super) fn update(
+    kind: Kind,
+    remote: &url::Url,
+    number: &str,
+    title: &str,
+    text: &str,
+) -> AppResult<Call> {
+    let api = repository(kind, remote)?;
+    let (method, url, body) = match kind {
+        Kind::Github | Kind::Gitea => (
+            Method::PATCH,
+            format!("{api}/pulls/{number}"),
+            json!({"title":title,"body":text}),
+        ),
+        Kind::Gitlab => (
+            Method::PUT,
+            format!("{api}/merge_requests/{number}"),
+            json!({"title":title,"description":text}),
+        ),
+        Kind::Bitbucket => (
+            Method::PUT,
+            format!("{api}/pullrequests/{number}"),
+            json!({"title":title,"description":text}),
+        ),
+    };
+    Ok(Call {
+        method,
+        url,
+        body: Some(body),
+    })
+}
+
 /// Close a pull request without merging it.
 pub(super) fn close(kind: Kind, remote: &url::Url, number: &str) -> AppResult<Call> {
     let api = repository(kind, remote)?;
@@ -224,15 +278,23 @@ pub(super) fn merged(
     ])
 }
 
-/// Send one call with the target's token; the status and the JSON body, if any. Studio
-/// connects only to a checked public address and follows no redirect.
+/// Send one call with the target's token; the status, JSON body, and bounded text.
+/// Hamster connects only to a checked public address and follows no redirect.
 pub(super) async fn send(
     kind: Kind,
     token: &str,
     call: Call,
     development: bool,
-) -> AppResult<(reqwest::StatusCode, Value)> {
-    let failure = || AppError::Unavailable("The Git host did not answer.".into());
+) -> AppResult<Response> {
+    let failure = || {
+        AppError::Unavailable(
+            concat!(
+                studio_core::product_name!(),
+                " could not reach the remote Git host API. Check the repository address and network access."
+            )
+            .into(),
+        )
+    };
     let url = url::Url::parse(&call.url).map_err(|_| unsupported())?;
     let mut client = reqwest::Client::builder()
         .user_agent(concat!("hamster-source/", env!("CARGO_PKG_VERSION")))
@@ -260,18 +322,28 @@ pub(super) async fn send(
     if let Some(body) = &call.body {
         request = request.json(body);
     }
-    let mut response = request.send().await.map_err(|_| failure())?;
+    let mut response = request
+        .send()
+        .await
+        .map_err(|error| export_errors::classify_transport_error(&error))?;
     let status = response.status();
     // The host is not trusted: read at most 1 MiB of its answer.
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| failure())? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| export_errors::classify_transport_error(&error))?
+    {
         bytes.extend_from_slice(&chunk);
         if bytes.len() > 1 << 20 {
             return Err(failure());
         }
     }
-    Ok((
+    let text_len = bytes.len().min(ERROR_TEXT_LIMIT);
+    let text = String::from_utf8_lossy(&bytes[..text_len]).into_owned();
+    Ok(Response {
         status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    ))
+        json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        text,
+    })
 }

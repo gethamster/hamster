@@ -2,6 +2,7 @@
 //! branch: Studio pushes it there after each merge, fast-forward only, and never
 //! reads a change back. The host's access token stays in the project secret store.
 use super::{
+    export_errors,
     git::{hardened, our_git_token},
     our_git::merge_tip,
 };
@@ -31,11 +32,15 @@ use uuid::Uuid;
 #[path = "export_tests.rs"]
 mod tests;
 
-const DIVERGED: &str = "The branch on the other Git host has commits that Our Git does not have. Remove those commits there, or connect an empty repository.";
-const FAILED: &str =
-    "Studio could not push to the other Git host. Check its address and access token in Settings.";
-const PULLS_FAILING: &str = "Studio could not open or update a pull request on the other Git host. Check that the access token can write pull requests. Studio tries again.";
-const UNREADABLE: &str = "Studio could not read this repository with this access token. Check the address and that the token can write to the repository.";
+/// Maximum bytes of `git` stderr inspected for error classification.
+const STDERR_LIMIT: usize = 8192;
+
+#[derive(Debug)]
+pub(super) struct GitOutput {
+    pub(super) code: i32,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -162,8 +167,15 @@ fn allowed(ip: IpAddr, development: bool) -> bool {
 /// Every address the host has must be public. For a host name, the one checked address
 /// to connect to, so a second lookup cannot change it; an address needs none.
 pub(super) async fn vetted(url: &url::Url, development: bool) -> AppResult<Option<SocketAddr>> {
-    let refused =
-        || AppError::Invalid("Studio cannot reach this address. Use a public Git host.".into());
+    let refused = || {
+        AppError::Invalid(
+            concat!(
+                studio_core::product_name!(),
+                " cannot reach this address. Use a public Git host."
+            )
+            .into(),
+        )
+    };
     let port = url.port_or_known_default().ok_or_else(refused)?;
     let literal = |ip: IpAddr| allowed(ip, development).then_some(None).ok_or_else(refused);
     let host = match url.host().ok_or_else(refused)? {
@@ -213,14 +225,15 @@ pub(super) fn with_pin<'a>(pin: &'a Option<String>, args: &[&'a str]) -> Vec<&'a
 pub(super) const QUICK: Duration = Duration::from_secs(30);
 pub(super) const TRANSFER: Duration = Duration::from_secs(600);
 
-/// One `git` command in `directory`; its exit code and standard output. Error text
-/// from Git is dropped, so no credential or host detail reaches a log or a person.
+/// One `git` command in `directory`; its exit code, stdout, and bounded stderr.
+/// Raw stderr is only used for internal classification in `export_errors` and is never
+/// stored or shown to users.
 pub(super) async fn git(
     directory: &std::path::Path,
     authorization: &str,
     limit: Duration,
     args: &[&str],
-) -> AppResult<(i32, String)> {
+) -> AppResult<GitOutput> {
     let output = tokio::time::timeout(
         // ponytail: ten minutes for a fetch or a push; raise it if large repositories time out.
         limit,
@@ -236,23 +249,33 @@ pub(super) async fn git(
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .output(),
     )
     .await
-    .map_err(|_| AppError::Unavailable("The Git operation timed out.".into()))?
+    .map_err(|_| {
+        AppError::Unavailable(
+            concat!(
+                studio_core::product_name!(),
+                " timed out while talking to the remote Git host. Try again in a few minutes."
+            )
+            .into(),
+        )
+    })?
     .map_err(|error| AppError::Internal(error.into()))?;
-    Ok((
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    ))
+    let stderr_len = output.stderr.len().min(STDERR_LIMIT);
+    Ok(GitOutput {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr[..stderr_len]).into_owned(),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Pushed {
     Current(String),
     Diverged,
-    Failed,
+    Failed(String),
 }
 
 /// Fetch all of one Our Git branch into a new repository in `directory`, as
@@ -269,18 +292,23 @@ pub(super) async fn fetch_ours(
         vec!["init", "--bare", "--quiet"],
         vec!["fetch", "--quiet", "--no-tags", our_remote, &source],
     ] {
-        if git(directory, &ours, TRANSFER, &args).await?.0 != 0 {
+        if git(directory, &ours, TRANSFER, &args).await?.code != 0 {
             return Err(AppError::Unavailable(
-                "Our Git could not be read. Studio retries the export.".into(),
+                concat!(
+                    "Our Git could not be read. ",
+                    studio_core::product_name!(),
+                    " retries the export."
+                )
+                .into(),
             ));
         }
     }
-    let (_, tip) = git(directory, &ours, QUICK, &["rev-parse", "refs/heads/export"]).await?;
-    Ok(tip.trim().to_owned())
+    let output = git(directory, &ours, QUICK, &["rev-parse", "refs/heads/export"]).await?;
+    Ok(output.stdout.trim().to_owned())
 }
 
 /// Push the base branch to the other host without force. The other host's branch is
-/// read first: a host Studio cannot read fails at once, and a branch that already has
+/// read first: a host Hamster cannot read fails at once, and a branch that already has
 /// the Our Git tip needs no fetch.
 async fn push(
     our_remote: &str,
@@ -294,22 +322,25 @@ async fn push(
     let theirs = kind.authorization(token);
     let directory = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
     let target = format!("refs/heads/{branch}");
-    let (code, listed) = git(
+    let listed = git(
         directory.path(),
         &theirs,
         QUICK,
         &with_pin(&pin, &["ls-remote", remote.as_str(), &target]),
     )
     .await?;
-    if code != 0 {
-        return Ok(Pushed::Failed);
+    if listed.code != 0 {
+        return Ok(Pushed::Failed(export_errors::classify_git_push(
+            &listed.stderr,
+            "",
+        )));
     }
     let tip = merge_tip(our_remote, branch).await?;
-    if listed.split_whitespace().next() == Some(tip.as_str()) {
+    if listed.stdout.split_whitespace().next() == Some(tip.as_str()) {
         return Ok(Pushed::Current(tip));
     }
     let tip = fetch_ours(directory.path(), our_remote, &target).await?;
-    let (code, output) = git(
+    let pushed = git(
         directory.path(),
         &theirs,
         TRANSFER,
@@ -324,12 +355,12 @@ async fn push(
         ),
     )
     .await?;
-    Ok(outcome(code, &output, tip))
+    Ok(outcome(pushed.code, &pushed.stdout, &pushed.stderr, tip))
 }
 
 /// Git reports a branch it would not fast-forward as `[rejected]`; a host that
 /// refuses the push itself reports `[remote rejected]`, which is a failure.
-fn outcome(code: i32, porcelain: &str, tip: String) -> Pushed {
+fn outcome(code: i32, porcelain: &str, stderr: &str, tip: String) -> Pushed {
     if code == 0 {
         Pushed::Current(tip)
     } else if porcelain
@@ -338,20 +369,23 @@ fn outcome(code: i32, porcelain: &str, tip: String) -> Pushed {
     {
         Pushed::Diverged
     } else {
-        Pushed::Failed
+        Pushed::Failed(export_errors::classify_git_push(stderr, porcelain))
     }
 }
 
 fn projection(row: &sqlx::postgres::PgRow) -> Value {
     let state: String = row.get("state");
+    let last_error: Option<String> = row.get("last_error");
     let detail = match state.as_str() {
-        "diverged" => Some(DIVERGED),
-        "failed" => Some(FAILED),
+        "diverged" => Some(last_error.unwrap_or_else(|| export_errors::DIVERGED.into())),
+        "failed" => Some(last_error.unwrap_or_else(export_errors::push_failed)),
         _ => None,
     };
     // The base branch can be current while pull requests fail, for example with a
     // token that may push but not write pull requests.
-    let pulls = (row.get::<i64, _>("pulls_failing") > 0).then_some(PULLS_FAILING);
+    let pull_error: Option<String> = row.get("pull_error");
+    let pulls = (row.get::<i64, _>("pulls_failing") > 0)
+        .then(|| pull_error.unwrap_or_else(export_errors::pull_failed));
     json!({
         "repositoryId": row.get::<Uuid, _>("repository_id"),
         "kind": row.get::<String, _>("kind"),
@@ -364,9 +398,13 @@ fn projection(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
-const COLUMNS: &str = "repository_id,kind,remote,state,pushed_sha,updated_at,
+const COLUMNS: &str = "repository_id,kind,remote,state,last_error,pushed_sha,updated_at,
     (SELECT count(*) FROM source_export_pulls x
-     WHERE x.repository_id=source_export_targets.repository_id AND x.failures>0) AS pulls_failing";
+     WHERE x.repository_id=source_export_targets.repository_id AND x.failures>0) AS pulls_failing,
+    (SELECT x.last_error FROM source_export_pulls x
+     WHERE x.repository_id=source_export_targets.repository_id
+       AND x.failures>0 AND x.last_error IS NOT NULL
+     ORDER BY x.attempted_at DESC NULLS LAST LIMIT 1) AS pull_error";
 
 /// The project's export targets, for Source status. No credential is in them.
 pub(super) async fn targets(tx: &mut sqlx::PgConnection, project: Uuid) -> AppResult<Vec<Value>> {
@@ -466,15 +504,17 @@ pub(super) async fn save_in(
     let remote = parse_remote(remote, development)?;
     let pin = pinned(&remote, development).await?;
     let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
-    let (code, _) = git(
+    let checked = git(
         scratch.path(),
         &kind.authorization(token),
         QUICK,
         &with_pin(&pin, &["ls-remote", "--heads", remote.as_str()]),
     )
     .await?;
-    if code != 0 {
-        return Err(AppError::Invalid(UNREADABLE.into()));
+    if checked.code != 0 {
+        return Err(AppError::Invalid(export_errors::classify_git_read(
+            &checked.stderr,
+        )));
     }
     // A repository that is not this project's fails before any token is stored.
     repository(&mut *state.pool.acquire().await?, org, project, id).await?;
@@ -530,11 +570,20 @@ async fn store(
     .bind(remote.as_str())
     .execute(&mut *tx)
     .await?;
+    // A new token for the same remote clears pull request backoff and stale errors so
+    // previously failing pull requests retry right away.
+    sqlx::query(
+        "UPDATE source_export_pulls SET failures=0,last_error=NULL,attempted_at=NULL,updated_at=now()
+         WHERE repository_id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query(&format!(
         "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by)
          VALUES($1,$2,$3,$4,$5,$6)
          ON CONFLICT(repository_id) DO UPDATE SET kind=excluded.kind,remote=excluded.remote,
-           secret_reference=excluded.secret_reference,state='pending',pushed_sha=NULL,
+           secret_reference=excluded.secret_reference,state='pending',last_error=NULL,pushed_sha=NULL,
            revision_sha=NULL,attempted_at=NULL,failures=0,claimed_until=NULL,updated_at=now()
          RETURNING {COLUMNS}"
     ))
@@ -663,15 +712,23 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     .await?;
     let Some(row) = row else { return Ok(()) };
     let pushed = attempt(&row, development(state)).await;
-    let (state_name, tip) = match &pushed {
-        Ok(Pushed::Current(tip)) => ("current", Some(tip.as_str())),
-        Ok(Pushed::Diverged) => ("diverged", None),
-        Ok(Pushed::Failed) | Err(_) => ("failed", None),
+    let (state_name, tip, last_error) = match &pushed {
+        Ok(Pushed::Current(tip)) => ("current", Some(tip.as_str()), None),
+        Ok(Pushed::Diverged) => ("diverged", None, Some(export_errors::DIVERGED.to_owned())),
+        Ok(Pushed::Failed(detail)) => ("failed", None, Some(detail.clone())),
+        Err(error) => (
+            "failed",
+            None,
+            Some(export_errors::classify_app_error(
+                error,
+                export_errors::push_failed,
+            )),
+        ),
     };
     // Only a completed push records the revision, so a failure is tried again. A target
     // that was replaced during the push keeps its new, pending state.
     sqlx::query(
-        "UPDATE source_export_targets SET state=$2,attempted_at=now(),updated_at=now(),
+        "UPDATE source_export_targets SET state=$2,last_error=$6,attempted_at=now(),updated_at=now(),
            claimed_until=NULL,failures=CASE WHEN $2='failed' THEN failures+1 ELSE 0 END,
            pushed_sha=COALESCE($3,pushed_sha),
            revision_sha=CASE WHEN $3 IS NULL THEN revision_sha ELSE $4 END
@@ -682,6 +739,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     .bind(tip)
     .bind(row.get::<Option<String>, _>("commit_sha"))
     .bind(row.get::<String, _>("secret_reference"))
+    .bind(last_error)
     .execute(&state.pool)
     .await?;
     pushed.map(|_| ())

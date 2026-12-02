@@ -100,6 +100,38 @@ fn pull_request_calls_match_each_host() {
         merged(Kind::Gitea, &gitea, "7", "Merged.").unwrap().len(),
         2
     );
+    assert_eq!(
+        update(Kind::Github, &github, "7", "New title", "New body").unwrap(),
+        Call {
+            method: Method::PATCH,
+            url: "https://api.github.com/repos/team/app/pulls/7".into(),
+            body: Some(json!({"title":"New title","body":"New body"})),
+        }
+    );
+    assert_eq!(
+        update(Kind::Gitlab, &gitlab, "7", "New title", "New body").unwrap(),
+        Call {
+            method: Method::PUT,
+            url: "https://gitlab.com/api/v4/projects/team%2Fapp/merge_requests/7".into(),
+            body: Some(json!({"title":"New title","description":"New body"})),
+        }
+    );
+    assert_eq!(
+        update(Kind::Bitbucket, &bitbucket, "7", "New title", "New body").unwrap(),
+        Call {
+            method: Method::PUT,
+            url: "https://api.bitbucket.org/2.0/repositories/team/app/pullrequests/7".into(),
+            body: Some(json!({"title":"New title","description":"New body"})),
+        }
+    );
+    assert_eq!(
+        update(Kind::Gitea, &gitea, "7", "New title", "New body").unwrap(),
+        Call {
+            method: Method::PATCH,
+            url: "https://git.example.com/api/v1/repos/team/app/pulls/7".into(),
+            body: Some(json!({"title":"New title","body":"New body"})),
+        }
+    );
 }
 
 /// A host's answer gives the pull request of the branch; a page address that is not on

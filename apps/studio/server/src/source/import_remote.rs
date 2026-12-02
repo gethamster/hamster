@@ -35,14 +35,14 @@ impl Import {
         let authorization = self.kind.authorization(&self.token);
         let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
         let reference = format!("refs/heads/{branch}");
-        let (code, listed) = git(
+        let listed = git(
             scratch.path(),
             &authorization,
             QUICK,
             &with_pin(&pin, &["ls-remote", remote.as_str(), &reference]),
         )
         .await?;
-        if code != 0 || listed.trim().is_empty() {
+        if listed.code != 0 || listed.stdout.trim().is_empty() {
             return Err(AppError::Invalid(format!(
                 "Studio could not read branch {branch} of this repository with this access token. Check the address, the branch name and the token."
             )));
@@ -77,26 +77,27 @@ impl Source {
             self.remote.as_str(),
             &reference,
         ];
-        let (code, _) = git(
+        let fetched = git(
             directory,
             &self.authorization,
             TRANSFER,
             &with_pin(&self.pin, &fetch),
         )
         .await?;
-        if code != 0 {
+        if fetched.code != 0 {
             return Err(failure());
         }
-        match git(
+        let rev = git(
             directory,
             &self.authorization,
             QUICK,
             &["rev-parse", "refs/heads/import"],
         )
-        .await?
-        {
-            (0, tip) => Ok(tip.trim().to_owned()),
-            _ => Err(failure()),
+        .await?;
+        if rev.code == 0 {
+            Ok(rev.stdout.trim().to_owned())
+        } else {
+            Err(failure())
         }
     }
 }
@@ -104,11 +105,12 @@ impl Source {
 /// Push the copied branch to Our Git with Studio's merge credential.
 pub(super) async fn push(directory: &std::path::Path, args: &[&str]) -> AppResult<()> {
     let ours = format!("Bearer {}", super::git::our_git_token()?);
-    match git(directory, &ours, TRANSFER, args).await? {
-        (0, _) => Ok(()),
-        _ => Err(AppError::Unavailable(
+    if git(directory, &ours, TRANSFER, args).await?.code == 0 {
+        Ok(())
+    } else {
+        Err(AppError::Unavailable(
             "Our Git did not take the copy of the repository. Import it again with a new name."
                 .into(),
-        )),
+        ))
     }
 }
