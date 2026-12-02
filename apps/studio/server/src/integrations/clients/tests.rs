@@ -636,3 +636,81 @@ async fn customer_diagnosis_fails_before_mutation_on_an_old_signals_server() {
     assert_eq!(mutations.load(std::sync::atomic::Ordering::SeqCst), 0);
     server.abort();
 }
+
+#[tokio::test]
+async fn a_project_reads_only_the_platform_traces_that_name_it() {
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = observed.clone();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server =
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(move |request: axum::extract::Request| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().unwrap().push(request.uri().to_string());
+                // A Signals that ignored the filter: every project's rows come back.
+                Json(json!({"items":[
+                    {"trace_id":"first","scope":"system","attributed_project_id":first},
+                    {"trace_id":"second","scope":"inference","attributed_project_id":second},
+                    {"trace_id":"unnamed","scope":"system"}
+                ]}))
+            }
+        })).await.unwrap();
+        });
+    for (project, own) in [(first, "first"), (second, "second")] {
+        let client = instance_clients(&origin, project);
+        for scope in ["system", "inference"] {
+            let traces = client
+                .signals_read_query(
+                    &project.to_string(),
+                    "workspace",
+                    &["v1", "telemetry", "traces"],
+                    &[("scope", scope)],
+                )
+                .await
+                .unwrap();
+            assert_eq!(traces["items"].as_array().unwrap().len(), 1, "{scope}");
+            assert_eq!(traces["items"][0]["trace_id"], own);
+        }
+        let sent = observed.lock().unwrap().last().unwrap().clone();
+        assert!(sent.contains("project_id=system-operations"), "{sent}");
+        assert!(
+            sent.contains(&format!("attributed_project={project}")),
+            "{sent}"
+        );
+        // Platform metrics are counted for the whole instance: none of them is shown.
+        let metrics = client
+            .signals_read_query(
+                &project.to_string(),
+                "workspace",
+                &["v1", "telemetry", "metrics"],
+                &[("scope", "system")],
+            )
+            .await
+            .unwrap();
+        assert_eq!(metrics["items"], json!([]));
+    }
+    let sent = observed.lock().unwrap().len();
+    // A project of another tenant reads no platform telemetry of this instance.
+    let mut foreign = instance_clients(&origin, first);
+    let keyed = serde_json::from_value(json!({
+        "organizationId":Uuid::from_u128(2),"tenantId":"other-tenant","signalsToken":"keyed-token"
+    }))
+    .unwrap();
+    foreign.credentials.insert(first.to_string(), keyed);
+    assert!(matches!(
+        foreign
+            .signals_read_query(
+                &first.to_string(),
+                "other-tenant",
+                &["v1", "telemetry", "traces"],
+                &[("scope", "system")],
+            )
+            .await,
+        Err(super::AppError::Invalid(message)) if message == super::signals_scope::PRODUCT_ONLY
+    ));
+    assert_eq!(observed.lock().unwrap().len(), sent);
+    server.abort();
+}
