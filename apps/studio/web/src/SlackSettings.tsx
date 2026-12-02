@@ -39,13 +39,36 @@ const external = (href: string, label: string, variant: 'default' | 'outline' | 
 
 type ProjectChannelDraft = { mode: ProjectThreadListMode; channel: string };
 
-function encodeProjectChoice(draft: ProjectChannelDraft): string {
-  if (draft.mode === 'off') return 'off';
-  if (draft.mode === 'channel' && draft.channel) return `channel:${draft.channel}`;
-  return 'default';
+const MISSING_CHANNEL_LABEL = 'Saved channel the app is not in';
+
+function formatChannelLabel(option: { id: string; name: string }): string {
+  const name = option.name.trim();
+  if (!name || name === MISSING_CHANNEL_LABEL || name.startsWith('#')) return name;
+  return `#${name}`;
 }
 
-function decodeProjectChoice(value: string): ProjectChannelDraft {
+/** Normalizes a project override against the active default channel so a choice matching the default stores as inherit. */
+function normalizeProjectDraft(draft: ProjectChannelDraft | undefined, defaultChannel: string): ProjectChannelDraft {
+  if (!draft || draft.mode === 'default') return { mode: 'default', channel: '' };
+  if (draft.mode === 'off') return defaultChannel === '' ? { mode: 'default', channel: '' } : draft;
+  if (draft.mode === 'channel' && draft.channel) {
+    return draft.channel === defaultChannel ? { mode: 'default', channel: '' } : draft;
+  }
+  return { mode: 'default', channel: '' };
+}
+
+/** Encodes a project's effective choice as a deduplicated plain channel value (`'off'` or `'channel:<id>'`). */
+function encodeEffectiveProjectChoice(draft: ProjectChannelDraft | undefined, defaultChannel: string): string {
+  const normalized = normalizeProjectDraft(draft, defaultChannel);
+  if (normalized.mode === 'off') return 'off';
+  if (normalized.mode === 'channel' && normalized.channel) return `channel:${normalized.channel}`;
+  return defaultChannel ? `channel:${defaultChannel}` : 'off';
+}
+
+/** Decodes a plain channel `<select>` value back into an override (or inherit when it matches `defaultChannel`). */
+function decodeEffectiveProjectChoice(value: string, defaultChannel: string): ProjectChannelDraft {
+  const defaultValue = defaultChannel ? `channel:${defaultChannel}` : 'off';
+  if (value === defaultValue) return { mode: 'default', channel: '' };
   if (value === 'off') return { mode: 'off', channel: '' };
   if (value.startsWith('channel:')) return { mode: 'channel', channel: value.slice('channel:'.length) };
   return { mode: 'default', channel: '' };
@@ -64,10 +87,12 @@ function sameProjectOverrides(
   a: Record<string, ProjectChannelDraft>,
   b: Record<string, ProjectChannelDraft>,
   projects: { id: string }[],
+  defaultA: string,
+  defaultB: string,
 ): boolean {
   for (const project of projects) {
-    const left = a[project.id] ?? { mode: 'default', channel: '' };
-    const right = b[project.id] ?? { mode: 'default', channel: '' };
+    const left = normalizeProjectDraft(a[project.id], defaultA);
+    const right = normalizeProjectDraft(b[project.id], defaultB);
     if (left.mode !== right.mode || left.channel !== right.channel) return false;
   }
   return true;
@@ -145,7 +170,16 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
         if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
         // A choice the admin has not saved stays put. Refresh still replaces the saved channel.
         if (!keepDraft || channelRef.current === previousSaved) setChannel(nextSaved);
-        if (!keepDraft || sameProjectOverrides(projectDraftsRef.current, previousSavedProjects, projectsRef.current)) {
+        if (
+          !keepDraft ||
+          sameProjectOverrides(
+            projectDraftsRef.current,
+            previousSavedProjects,
+            projectsRef.current,
+            previousSaved,
+            previousSaved,
+          )
+        ) {
           setProjectDrafts(nextSavedProjects);
         }
       })
@@ -171,7 +205,7 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
     const overridesPayload = showProjectOverrides
       ? projects
           .map(project => {
-            const draft = projectDrafts[project.id] ?? { mode: 'default' as const, channel: '' };
+            const draft = normalizeProjectDraft(projectDrafts[project.id], next);
             return {
               projectId: project.id,
               mode: draft.mode,
@@ -208,24 +242,25 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
   }
   for (const id of referencedIds) {
     if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
-    extras.push({ id, name: names.current.get(id) || 'Saved channel the app is not in' });
+    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
   }
+  const allChannels = [...extras, ...listed];
   const invite = appName && appName !== 'the app'
     ? <code className="text-xs">/invite @{appName}</code>
     : '/invite';
-  const unchanged = channel === saved && (!showProjectOverrides || sameProjectOverrides(projectDrafts, savedProjects, projects));
-  const anyDraftChannel = channel !== '' || (showProjectOverrides && Object.values(projectDrafts).some(entry => entry.mode === 'channel' && entry.channel !== ''));
+  const unchanged = channel === saved && (!showProjectOverrides || sameProjectOverrides(projectDrafts, savedProjects, projects, channel, saved));
+  const anyDraftChannel = channel !== '' || (showProjectOverrides && projects.some(project => {
+    const normalized = normalizeProjectDraft(projectDrafts[project.id], channel);
+    return normalized.mode === 'channel' && normalized.channel !== '';
+  }));
   const needsProject = !hasProject && anyDraftChannel;
-  const overrideCount = projects.filter(project => {
-    const draft = projectDrafts[project.id];
-    return draft && draft.mode !== 'default';
-  }).length;
-  return <div className="grid">
+  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
+  return <form className="grid" aria-label="Two-way sync channel" onSubmit={save}>
     <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
       {multiProject
-        ? 'All projects sync to this private channel by default. A reply under a message is a comment. Only private channels the app is already in are listed.'
-        : 'Threads and this private channel stay in sync both ways. A reply under a message is a comment. Only private channels the app is already in are listed.'}
-      {!hasProject && <span className="mt-1 block">Choose a project above before turning on two-way sync.</span>}
+        ? 'All projects sync to this private channel by default. Replies in Slack become thread comments. Only private channels the app is already in are listed.'
+        : 'Threads and this private channel stay in sync both ways. Replies in Slack become thread comments. Only private channels the app is already in are listed.'}
+      {!hasProject && <span className="mt-1 block">Choose a default project below before turning on two-way sync.</span>}
       {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
       {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
       {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -234,38 +269,38 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
       {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
         Invite the app to a private channel with {invite}, then Refresh.
       </span>}
-    </>} control={<form className="flex flex-wrap items-center gap-2" aria-label="Two-way sync channel" onSubmit={save}>
+    </>} control={<div className="flex flex-wrap items-center gap-2">
       <select id="slack-thread-list" value={channel} disabled={busy || (!hasProject && !saved)} onChange={event => setChannel(event.target.value)}
         className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
         <option value="">Off</option>
-        {extras.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-        {listed.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
       </select>
       <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
-      <Button size="sm" type="submit" variant="outline" disabled={busy || unchanged || needsProject}>Save</Button>
-    </form>} />
-    {showProjectOverrides && hasProject && <div className="px-4 pb-3.5">
+    </div>} />
+    {showProjectOverrides && (hasProject || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
       <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
         className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
         {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        <span>Per-project channels</span>
-        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-[11px] font-normal text-foreground">{overrideCount === 1 ? '1 override' : `${overrideCount} overrides`}</span>}
+        <span>Route specific projects to different channels</span>
+        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-[11px] font-normal text-foreground">{overrideCount} custom</span>}
       </button>
-      {overridesOpen && <div className="mt-2.5 divide-y rounded-lg border bg-surface-control/40" role="region" aria-label="Per-project channels">
+      {overridesOpen && <div className="mt-2.5 divide-y rounded-lg border bg-surface-control/40" role="region" aria-label="Route specific projects to different channels">
         {projects.map(project => {
-          const draft = projectDrafts[project.id] ?? { mode: 'default', channel: '' };
+          const draft = projectDrafts[project.id];
           const meta = projectMeta[project.id];
-          const savedMatch = savedProjects[project.id]?.mode === draft.mode && savedProjects[project.id]?.channel === draft.channel;
+          const savedMatch =
+            encodeEffectiveProjectChoice(draft, channel) ===
+            encodeEffectiveProjectChoice(savedProjects[project.id], saved);
           return <div key={project.id} className="grid gap-1 px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor={`slack-thread-list-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
               <select
                 id={`slack-thread-list-project-${project.id}`}
                 aria-label={`${project.name} channel`}
-                value={encodeProjectChoice(draft)}
+                value={encodeEffectiveProjectChoice(draft, channel)}
                 disabled={busy}
                 onChange={event => {
-                  const nextDraft = decodeProjectChoice(event.target.value);
+                  const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
                   setProjectDrafts(current => {
                     const copy = { ...current };
                     if (nextDraft.mode === 'default') delete copy[project.id];
@@ -275,10 +310,8 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
                 }}
                 className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
               >
-                <option value="default">Default channel</option>
                 <option value="off">Off</option>
-                {extras.map(option => <option key={option.id} value={`channel:${option.id}`}>{option.name}</option>)}
-                {listed.map(option => <option key={option.id} value={`channel:${option.id}`}>{option.name}</option>)}
+                {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
               </select>
             </div>
             {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
@@ -289,7 +322,10 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
         })}
       </div>}
     </div>}
-  </div>;
+    <div className="flex justify-end border-t px-(--card-inset) py-3">
+      <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
+    </div>
+  </form>;
 }
 
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
@@ -543,13 +579,16 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       {pendingRow}
     </DividedList>
     <DividedList as="div" card>
-      <SettingsRow label="Project" description={install.projectId ? 'Where Slack asks run.' : <span role="alert" className="text-destructive">Choose a project. Slack answers no one until you do.</span>}
-        control={<fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0"><ProjectPicker variant="field" projects={projects} value={install.projectId ?? ''}
+      <ThreadListChannel orgId={orgId} appName={appName} hasProject={!!install.projectId} projects={projects} busy={busy} act={act} />
+    </DividedList>
+    <DividedList as="div" card>
+      <div className="px-(--card-inset) py-2.5 text-sm font-medium">Mentions &amp; DMs</div>
+      <SettingsRow label="Default project" description={install.projectId ? 'Project Chief uses when someone @mentions Hamster or DMs it in Slack.' : <span role="alert" className="text-destructive">Choose a project. Slack answers no one until you do.</span>}
+        control={<fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0"><ProjectPicker variant="field" ariaLabel="Default project" projects={projects} value={install.projectId ?? ''}
           onChange={id => void act(async () => {
             const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
             if (mounted.current) setSettings(saved);
           }, 'slack:project')} /></fieldset>} />
-      <ThreadListChannel orgId={orgId} appName={appName} hasProject={!!install.projectId} projects={projects} busy={busy} act={act} />
     </DividedList>
   </div>);
 }
