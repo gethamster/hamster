@@ -271,11 +271,6 @@ fn identity(state: &Path, file: &str) -> Result<system_identity::ServiceClient> 
     }
 }
 
-/// Loaded owner images: `images.json` maps `thread-minion` and `team-workspace`
-/// to a saved image tar, its image ID and, optionally, the manifest digest of
-/// the saved image. Docker's classic image store names a loaded image by its
-/// image ID; the containerd image store (the default for new Docker Engine
-/// installs) names it by its manifest digest. Returns the name this Docker uses.
 /// Whether the installed sandbox access loads owner images on first use. An older build
 /// does not know `--capabilities` and exits without listing it.
 fn access_loads_images(access: &Path) -> bool {
@@ -306,8 +301,13 @@ fn containerd_store(cli: &Path) -> Result<bool> {
     .contains("io.containerd.snapshotter"))
 }
 
-/// The thread and workspace image references, and the archive of the thread image when
-/// it is left unloaded for its first sandbox (`lazy_thread`).
+/// Loaded owner images: `images.json` maps `thread-minion` and `team-workspace`
+/// to a saved image tar, its image ID and, optionally, the manifest digest of
+/// the saved image. Docker's classic image store names a loaded image by its
+/// image ID; the containerd image store (the default for new Docker Engine
+/// installs) names it by its manifest digest. Returns the names this Docker uses
+/// for the thread and workspace images, and the thread image's archive when it is
+/// left unloaded for its first sandbox (`lazy_thread`).
 fn load_images(
     cli: &Path,
     images: &Path,
