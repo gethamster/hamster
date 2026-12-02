@@ -155,5 +155,10 @@ USER 10001:10001
 # only where STUDIO_PROXY_LISTEN is set.
 ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web STUDIO_OUR_GIT_PROGRAM=/usr/local/bin/walgit \
     STUDIO_PROXY_PROGRAM=/usr/sbin/nginx
+# Our Git sets pack.allowPackReuse=multi in each repository it serves. With trixie's Git
+# 2.47 that mode serves broken packs after pack maintenance replaces packs ("did not
+# receive expected object"), and the serving cache stays broken. Environment config wins
+# over repository config, and Studio passes its environment to the Our Git child.
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pack.allowPackReuse GIT_CONFIG_VALUE_0=single
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/studio"]
