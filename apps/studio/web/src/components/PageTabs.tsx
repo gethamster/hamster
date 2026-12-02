@@ -60,7 +60,7 @@ export function PageTabs<T extends string>({
   }, [scrolling, value]);
   if (variant === "tabs") {
     const actionBar = actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>;
-    const panelClasses = cn(fill ? `-mx-2 flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-2 [&[hidden]]:hidden${renderHeader ? "" : " mt-4"}` : `grid gap-5${renderHeader && !settings ? "" : " pt-5"}`, panelClassName);
+    const panelClasses = cn(fill ? `-mx-2 flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-2${renderHeader ? "" : " mt-4"}` : `grid gap-5${renderHeader && !settings ? "" : " pt-5"}`, "[&[inert]]:hidden [&[hidden]]:hidden", panelClassName);
     const toolbarClasses = cn("shrink-0", renderHeader ? !fill && "mb-5 grid gap-5" : "pt-5");
     if (items.length < 2) {
       const only = items.find(item => item.value === value);
