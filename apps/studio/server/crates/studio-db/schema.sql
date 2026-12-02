@@ -3415,6 +3415,19 @@ CREATE TABLE public.slack_thread_list_media (
 );
 
 --
+-- Name: slack_thread_list_project_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_thread_list_project_channels (
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    channel_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_thread_list_project_channels_channel_id_check CHECK (((channel_id IS NULL) OR ((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))))
+);
+
+--
 -- Name: slack_thread_list_rows; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6415,6 +6428,13 @@ ALTER TABLE ONLY public.slack_thread_list_media
     ADD CONSTRAINT slack_thread_list_media_pkey PRIMARY KEY (id);
 
 --
+-- Name: slack_thread_list_project_channels slack_thread_list_project_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_project_channels
+    ADD CONSTRAINT slack_thread_list_project_channels_pkey PRIMARY KEY (install_id, project_id);
+
+--
 -- Name: slack_thread_list_rows slack_thread_list_rows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7641,6 +7661,12 @@ CREATE INDEX slack_thread_list_media_message_idx ON public.slack_thread_list_med
 --
 
 CREATE UNIQUE INDEX slack_thread_list_media_msg_uniq ON public.slack_thread_list_media USING btree (install_id, resource_id, media_id, channel_id, message_ts) WHERE ((message_ts IS NOT NULL) AND (slack_file_id IS NULL));
+
+--
+-- Name: slack_thread_list_project_channels_install_channel_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX slack_thread_list_project_channels_install_channel_idx ON public.slack_thread_list_project_channels USING btree (install_id, channel_id) WHERE (channel_id IS NOT NULL);
 
 --
 -- Name: source_change_landings_updated_idx; Type: INDEX; Schema: public; Owner: -
@@ -10176,6 +10202,20 @@ ALTER TABLE ONLY public.slack_thread_list_events
 
 ALTER TABLE ONLY public.slack_thread_list_media
     ADD CONSTRAINT slack_thread_list_media_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_thread_list_project_channels slack_thread_list_project_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_project_channels
+    ADD CONSTRAINT slack_thread_list_project_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_thread_list_project_channels slack_thread_list_project_channels_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_project_channels
+    ADD CONSTRAINT slack_thread_list_project_channels_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: slack_thread_list_rows slack_thread_list_rows_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

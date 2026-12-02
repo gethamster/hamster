@@ -29,6 +29,15 @@ export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, p
 export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
   request<{ cooldownMinutes: number }>(`/api/v1/admin/organizations/${org}/chat/decisions/cooldown`, { method: 'PUT', body: JSON.stringify({ cooldownMinutes }) });
 
+export type ProjectThreadListMode = 'default' | 'channel' | 'off';
+export type ProjectThreadListChannel = {
+  projectId: string;
+  mode: ProjectThreadListMode;
+  channel: string | null;
+  problem?: string;
+  unlinked?: number;
+};
+
 /** The private channel used as the thread list, and the private channels the app is in. */
 export type ChatThreadList = {
   channel: string | null;
@@ -36,13 +45,27 @@ export type ChatThreadList = {
   optionsError?: string;
   /** Why the list cannot post in the selected channel. */
   problem?: string;
-  /** People in the channel with no Studio link. Bots are not counted. */
+  /** People in the channel with no Hamster link. Bots are not counted. */
   unlinked?: number;
+  /** Optional per-project overrides (specific private channel or Off). */
+  projectChannels?: ProjectThreadListChannel[];
 };
 export const loadChatThreadList = (org: string, signal?: AbortSignal) =>
   request<ChatThreadList>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { signal });
-export const saveChatThreadList = (org: string, channel: string | null) =>
-  request<{ channel: string | null }>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { method: 'PUT', body: JSON.stringify({ channel }) });
+export const saveChatThreadList = (
+  org: string,
+  channel: string | null,
+  projectChannels?: { projectId: string; mode: ProjectThreadListMode; channel: string | null }[],
+) =>
+  request<{ channel: string | null; projectChannels?: ProjectThreadListChannel[] }>(
+    `/api/v1/admin/organizations/${org}/chat/slack/thread-list`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(
+        projectChannels !== undefined ? { channel, projectChannels } : { channel },
+      ),
+    },
+  );
 
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>

@@ -46,8 +46,13 @@ async function run(theme) {
     }
     if (path === threadListPath && method === 'GET') return reply(route, threadList);
     if (path === threadListPath && method === 'PUT') {
-      threadList = { ...threadList, channel: route.request().postDataJSON().channel };
-      return reply(route, { channel: threadList.channel });
+      const payload = route.request().postDataJSON();
+      threadList = {
+        ...threadList,
+        channel: payload.channel,
+        projectChannels: payload.projectChannels ?? threadList.projectChannels ?? [],
+      };
+      return reply(route, { channel: threadList.channel, projectChannels: threadList.projectChannels });
     }
     if (path === `${settingsPath}/decisions`) return reply(route, { decisions: [], next: null, summary: { posted: 0, postedLabelled: 0, helpful: 0, precision: null, silent: 0, silentLabelled: 0, shouldHavePosted: 0 } });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
@@ -251,13 +256,45 @@ async function run(theme) {
     await refreshedAfterOff;
     assert.equal(await slack.getByText('Stale problem banner').count(), 0, 'saving refreshes thread-list state and clears stale problem');
     assert.equal(await threadListSave.isDisabled(), true, 'Save disables again after saving');
-    threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }], unlinked: 1 };
+    threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }, { id: 'C2', name: 'platform-threads' }], unlinked: 1, projectChannels: [] };
     await threadListControl.selectOption('C1');
     const refreshedAfterOn = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListSave.click();
     await refreshedAfterOn;
     await slack.getByText(/1 person in this channel is not linked/).waitFor();
     assert.equal(await threadListSave.isDisabled(), true, 'Save disables after saving a channel');
+
+    // Per-project channel overrides: expand, set one project to a dedicated private channel and one to Off, save, and verify.
+    const perProjectToggle = slack.getByRole('button', { name: /Per-project channels/ });
+    await perProjectToggle.click();
+    const perProjectRegion = slack.getByRole('region', { name: 'Per-project channels', exact: true });
+    await perProjectRegion.waitFor();
+    const exampleProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Example project channel', exact: true });
+    const otherProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Other project channel', exact: true });
+    assert.equal(await exampleProjectSelect.inputValue(), 'default');
+    assert.equal(await otherProjectSelect.inputValue(), 'default');
+    await otherProjectSelect.selectOption('channel:C2');
+    assert.equal(await threadListSave.isDisabled(), false, 'Save enables when a per-project override changes');
+    await shot('per-project-overrides');
+    const refreshedAfterOverride = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
+    await threadListSave.click();
+    await refreshedAfterOverride;
+    assert.deepEqual(writes.at(-1), {
+      path: threadListPath,
+      method: 'PUT',
+      body: {
+        channel: 'C1',
+        projectChannels: [{ projectId: 'project-2', mode: 'channel', channel: 'C2' }],
+      },
+    });
+    assert.equal(await slack.getByText('1 override', { exact: true }).count(), 1, 'override count badge shows 1 override');
+    assert.equal(await threadListSave.isDisabled(), true, 'Save disables after saving overrides');
+    // Reset overrides back to default before subsequent assertions.
+    await otherProjectSelect.selectOption('default');
+    const refreshedAfterReset = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
+    await threadListSave.click();
+    await refreshedAfterReset;
+    assert.equal(await slack.getByText('1 override', { exact: true }).count(), 0);
 
     // Without a project chosen, two-way sync shows a clear note and prevents saving.
     install = { ...installed, projectId: null };

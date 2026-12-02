@@ -224,19 +224,30 @@ async fn list_comment(
     event_id: &str,
     resource: Uuid,
 ) -> AppResult<bool> {
-    let Some(project) = install.project_id else {
+    let thread_project: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.project_id FROM resources r \
+         JOIN chat_installs i ON i.id=$2 AND i.org_id=r.org_id \
+         WHERE r.id=$1",
+    )
+    .bind(resource)
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let Some(project) = thread_project.or(install.project_id) else {
         tell(
             install,
             message,
             &format!(
-                "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+                "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Agents.",
                 install.provider.label()
             ),
         )
         .await?;
         return Ok(true);
     };
-    let Some((_, grant)) = linked(state, install, message, project, Some(event_id), false).await?
+    let Some((_, grant)) =
+        linked_for_list_comment(state, install, message, project, event_id).await?
     else {
         return Ok(true);
     };
@@ -535,14 +546,15 @@ async fn route(
         )
         .await?
         {
-            let current = matches!(place, super::thread_list::ParentPlace::Current(_));
-            let listed =
-                super::thread_list::is_list_channel(&state.pool, install.id, &message.conversation)
-                    .await?;
-            if current && listed {
-                let super::thread_list::ParentPlace::Current(resource) = place else {
-                    return Ok(true);
-                };
+            if let super::thread_list::ParentPlace::Current(resource) = place
+                && super::thread_list::is_list_channel_for_thread(
+                    &state.pool,
+                    install.id,
+                    resource,
+                    &message.conversation,
+                )
+                .await?
+            {
                 return list_comment(state, install, &message, event_id, resource).await;
             }
             // The list moved or was turned off. Say so once, in private, and do not
@@ -1028,6 +1040,78 @@ fn answer_in_studio(state: &AppState) -> String {
         "The agent is waiting for your answers in Hamster. Answer there to continue: {}",
         state.config.origin().trim_end_matches('/')
     )
+}
+
+/// Resolves a member's active chat link for a thread-list reply without moving or revoking
+/// `chat_links.connection_id` (which owns the member's DM notification subscriptions). Evaluates
+/// read permission against the thread's own `project`.
+async fn linked_for_list_comment(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    project: Uuid,
+    event_id: &str,
+) -> AppResult<Option<(Uuid, Grant)>> {
+    let row = sqlx::query(
+        "SELECT l.id, l.actor_id, c.org_id, l.connection_id, c.client_id \
+         FROM chat_links l \
+         JOIN agent_connections c ON c.id = l.connection_id \
+         WHERE l.install_id = $1 AND l.external_user_id = $2 \
+           AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > now()",
+    )
+    .bind(install.id)
+    .bind(&message.user)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(row) = row {
+        let link: Uuid = row.get("id");
+        let actor_id: Uuid = row.get("actor_id");
+        let org_id: Uuid = row.get("org_id");
+        let connection_id: Uuid = row.get("connection_id");
+        let client_id: String = row.get("client_id");
+        match state.authz.check(actor_id, org_id, project, "read").await {
+            Ok(()) => {
+                return Ok(Some((
+                    link,
+                    Grant {
+                        id: connection_id,
+                        actor_id,
+                        org_id,
+                        project_id: project,
+                        client_id,
+                    },
+                )));
+            }
+            Err(AppError::Forbidden | AppError::NotFound) => {
+                tell(
+                    install,
+                    message,
+                    "You cannot read the project this thread belongs to. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(url) = super::link::offer(state, install.id, &message.user, Some(event_id)).await? {
+        let text = link_text(install.provider, false, true);
+        if buttons(install) {
+            let button = super::Button::Link {
+                label: "Link my account",
+                url: &url,
+            };
+            tell_button(install, message, &text, button).await?;
+        } else {
+            tell(
+                install,
+                message,
+                &format!("{text} [Link my account]({url})"),
+            )
+            .await?;
+        }
+    }
+    Ok(None)
 }
 
 /// The sender's link and grant on `project`. When there is no usable link, sends a new link
