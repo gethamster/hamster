@@ -49,8 +49,7 @@ sandboxes. It is described in [the CLI guide](apps/cli/README.md#local-developme
 > that enrolls the local workspace, and a registry that serves our build of the
 > Zitadel identity service. `.env.example` lists them.
 >
-> <!-- TODO(Max): publish a cloud-free local stack (a model API key or subscription instead of Vertex AI, and a public identity image), then replace this note. -->
-> Until that lands, use the component checks above, or install a released
+> Until that changes, use the component checks above, or install a released
 > Hamster OSS with the [quickstart](README.md#quickstart) to try a change in the
 > product.
 
