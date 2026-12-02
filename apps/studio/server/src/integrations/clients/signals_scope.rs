@@ -5,23 +5,74 @@ use serde_json::Value;
 pub(crate) const PLATFORM_SCOPES: [&str; 4] = ["system", "inference", "delivery", "product"];
 /// The one source a project on shared Signals can filter by: its own Product telemetry.
 pub(crate) const PRODUCT_SCOPES: [&str; 1] = ["product"];
+/// The instance's own telemetry: a project on shared Signals reads only the spans of it that
+/// name the project.
+const PLATFORM_ONLY: [&str; 3] = ["system", "inference", "delivery"];
 /// Why a shared-Signals read with another source is refused. It is not a missing permission:
 /// the project holds no other telemetry, whoever asks.
 pub(crate) const PRODUCT_ONLY: &str =
     "This project's Signals hold only its Product telemetry. Choose All sources or Product.";
+/// Why a platform source is refused for a record other than telemetry.
+pub(crate) const PLATFORM_TELEMETRY_ONLY: &str = "System, Inference and Delivery show this project's traces, metrics and errors only. Choose All sources or Product.";
 
-pub(super) fn query<'a>(query: &[(&'a str, &'a str)]) -> AppResult<Vec<(&'a str, &'a str)>> {
-    if query
-        .iter()
-        .any(|(key, value)| *key == "scope" && *value != "product")
-    {
-        return Err(AppError::Invalid(PRODUCT_ONLY.into()));
+/// A shared-Signals read: the project's own Product telemetry, or its share of the instance's
+/// platform telemetry.
+pub(super) enum Shared<'a> {
+    Product(Vec<(&'a str, &'a str)>),
+    Platform(Vec<(&'a str, &'a str)>),
+}
+
+/// `platform` says whether this instance's platform telemetry is readable for the project.
+pub(super) fn query<'a>(query: &[(&'a str, &'a str)], platform: bool) -> AppResult<Shared<'a>> {
+    match query.iter().find(|(key, _)| *key == "scope") {
+        None => {
+            let mut scoped = query.to_vec();
+            scoped.push(("scope", "product"));
+            Ok(Shared::Product(scoped))
+        }
+        Some((_, "product")) => Ok(Shared::Product(query.to_vec())),
+        Some((_, scope)) if platform && PLATFORM_ONLY.contains(scope) => {
+            Ok(Shared::Platform(query.to_vec()))
+        }
+        Some(_) => Err(AppError::Invalid(PRODUCT_ONLY.into())),
     }
-    let mut scoped = query.to_vec();
-    if !scoped.iter().any(|(key, _)| *key == "scope") {
-        scoped.push(("scope", "product"));
+}
+
+/// What a platform-telemetry read answers before it reaches Signals: `None` sends a trace read
+/// to Signals; metrics and errors are counted for the whole instance and name no project, so
+/// they answer empty; any other record is refused.
+pub(super) fn platform_request(segments: &[&str]) -> AppResult<Option<Value>> {
+    match segments {
+        ["v1", "telemetry", "traces"] | ["v1", "telemetry", "traces", _] => Ok(None),
+        ["v1", "telemetry", "metrics" | "errors"] => {
+            Ok(Some(serde_json::json!({"items": [], "next_cursor": null})))
+        }
+        ["v1", "telemetry", "metrics", "series"] => Ok(Some(
+            serde_json::json!({"series": [], "attributes": [], "step_seconds": 60}),
+        )),
+        _ => Err(AppError::Invalid(PLATFORM_TELEMETRY_ONLY.into())),
     }
-    Ok(scoped)
+}
+
+/// Keeps a platform trace read to the spans that name this Studio project. Signals filters by
+/// the same attribute; a row without it, or naming another project, is still dropped.
+pub(super) fn platform_response(
+    mut data: Value,
+    segments: &[&str],
+    studio: &str,
+) -> AppResult<Value> {
+    let named = |row: &Value| {
+        row["attributed_project_id"] == studio
+            && row["scope"]
+                .as_str()
+                .is_some_and(|scope| PLATFORM_ONLY.contains(&scope))
+    };
+    match segments {
+        ["v1", "telemetry", "traces"] => keep(&mut data, "items", named),
+        ["v1", "telemetry", "traces", _] => keep(&mut data, "spans", named),
+        _ => return Err(AppError::Forbidden),
+    }
+    Ok(data)
 }
 
 /// Signals authorizes a read by its tenant only, so this is the one place that keeps a
@@ -177,16 +228,46 @@ mod tests {
 
     #[test]
     fn product_filters_refuse_internal_scope_and_preserve_environment() {
-        assert_eq!(
-            query(&[("environment", "prod")]).unwrap(),
-            vec![("environment", "prod"), ("scope", "product")]
-        );
+        assert!(matches!(
+            query(&[("environment", "prod")], true).unwrap(),
+            Shared::Product(scoped) if scoped == vec![("environment", "prod"), ("scope", "product")]
+        ));
         for scope in ["system", "inference", "delivery", ""] {
             assert!(matches!(
-                query(&[("scope", scope)]),
+                query(&[("scope", scope)], false),
                 Err(AppError::Invalid(message)) if message == PRODUCT_ONLY
             ));
         }
+        for scope in ["system", "inference", "delivery"] {
+            assert!(matches!(
+                query(&[("scope", scope)], true),
+                Ok(Shared::Platform(_))
+            ));
+        }
+        assert!(query(&[("scope", "")], true).is_err());
+    }
+
+    #[test]
+    fn platform_traces_keep_only_spans_that_name_this_project() {
+        let rows = json!([
+            {"trace_id":"own","scope":"system","attributed_project_id":"p"},
+            {"trace_id":"other","scope":"system","attributed_project_id":"other"},
+            {"trace_id":"unnamed","scope":"inference"},
+            {"trace_id":"product","scope":"product","attributed_project_id":"p"}
+        ]);
+        for (segments, key) in [
+            (&["v1", "telemetry", "traces"][..], "items"),
+            (&["v1", "telemetry", "traces", "t"], "spans"),
+        ] {
+            let shown = platform_response(json!({key: rows.clone()}), segments, "p").unwrap();
+            assert_eq!(shown[key], json!([rows[0]]), "{segments:?}");
+        }
+        assert!(
+            platform_request(&["v1", "telemetry", "metrics"])
+                .unwrap()
+                .is_some()
+        );
+        assert!(platform_request(&["v1", "incidents"]).is_err());
     }
 
     #[test]

@@ -136,6 +136,60 @@ impl Clients {
         Ok(!self.uses_private_signals(project, tenant)?)
     }
 
+    /// The instance's own platform telemetry (System, Inference, Delivery) on shared Signals,
+    /// when this client reads a Studio project of the instance's organization and tenant:
+    /// Signals' address and the instance's operator token.
+    fn platform_signals(&self, tenant: &str) -> Option<(url::Url, &str)> {
+        self.signals_project?;
+        let grant = self
+            .credentials
+            .get(studio_core::project_bindings::INSTANCE_SIGNALS)
+            .filter(|grant| grant.tenant_id == tenant)?;
+        let token = grant
+            .signals_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())?;
+        Some((self.signals.clone()?, token))
+    }
+
+    /// Whether this Studio project can read its share of the instance's platform telemetry.
+    pub(crate) fn reads_platform(&self, tenant: &str) -> bool {
+        self.platform_signals(tenant).is_some()
+    }
+
+    /// This Studio project's share of the instance's platform telemetry: the traces whose spans
+    /// name the project, read from the instance's own Signals project.
+    async fn platform_read(
+        &self,
+        tenant: &str,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<Value> {
+        if let Some(answer) = signals_scope::platform_request(segments)? {
+            return Ok(answer);
+        }
+        let studio = self.signals_project.ok_or(AppError::Forbidden)?.to_string();
+        let (base, token) = self.platform_signals(tenant).ok_or(AppError::Forbidden)?;
+        let data = json_response(
+            self.http
+                .get(endpoint(&base, segments)?)
+                .bearer_auth(token)
+                .header("X-Tenant-ID", tenant)
+                .query(&[
+                    (
+                        "project_id",
+                        studio_core::project_bindings::INSTANCE_SIGNALS,
+                    ),
+                    ("attributed_project", studio.as_str()),
+                ])
+                .query(query)
+                .send()
+                .await,
+        )
+        .await?;
+        signals_scope::platform_response(data, segments, &studio)
+    }
+
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
         if self.signals.is_none()
             && !self
@@ -431,7 +485,7 @@ impl Clients {
         }
         if query
             .iter()
-            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
+            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id" | "attributed_project"))
         {
             return Err(AppError::Invalid(
                 "Signals project scope comes from Studio.".into(),
@@ -442,7 +496,12 @@ impl Clients {
             Box::pin(self.signals_read(project, tenant, &["v1", "findings", id])).await?;
         }
         let query = if product {
-            signals_scope::query(query)?
+            match signals_scope::query(query, self.platform_signals(tenant).is_some())? {
+                signals_scope::Shared::Product(query) => query,
+                signals_scope::Shared::Platform(query) => {
+                    return self.platform_read(tenant, segments, &query).await;
+                }
+            }
         } else {
             query.to_vec()
         };

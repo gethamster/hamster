@@ -114,11 +114,12 @@ pub(crate) async fn sources_for(
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let clients = Clients::configured(org)?.within_signals_project(project);
-    let scopes: &[&str] = if clients.product_telemetry(&backend, &tenant)? {
-        &signals_scope::PRODUCT_SCOPES
-    } else {
-        &signals_scope::PLATFORM_SCOPES
-    };
+    let scopes: &[&str] =
+        if clients.product_telemetry(&backend, &tenant)? && !clients.reads_platform(&tenant) {
+            &signals_scope::PRODUCT_SCOPES
+        } else {
+            &signals_scope::PLATFORM_SCOPES
+        };
     let data = clients
         .signals_read(&backend, &tenant, &["v1", "telemetry", "sources"])
         .await?;
@@ -443,7 +444,9 @@ async fn investigate(
         .product_telemetry(&backend, &tenant)?
     {
         if query.get("scope").is_some_and(|value| value != "product") {
-            return Err(AppError::Invalid(signals_scope::PRODUCT_ONLY.into()));
+            return Err(AppError::Invalid(
+                "Only Product telemetry can be investigated here. Choose Product.".into(),
+            ));
         }
         query.insert("scope".into(), "product".into());
     }
