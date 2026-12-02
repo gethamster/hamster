@@ -981,6 +981,7 @@ mod db_tests {
             std::fs::write(work_fast.join("oob2.txt"), "second oob push\n")?;
             run_git(&work_fast, &["add", "."]);
             run_git(&work_fast, &["commit", "-m", "chore: oob against diverged remote"]);
+            let oob2_sha = run_git(&work_fast, &["rev-parse", "HEAD"]);
             run_git(&work_fast, &["push", "ours", "main"]);
 
             let div_wait = Instant::now();
@@ -1010,6 +1011,75 @@ mod db_tests {
 
             worker_handle2.abort();
             let _ = worker_handle2.await;
+
+            // ── 5. Wave 3: Admin-only force-sync diverged recovery ────────────────────────
+            // 5a) Non-admin user must receive Forbidden (403).
+            let non_admin = CurrentUser {
+                user_id: Uuid::new_v4(),
+                session_id: Uuid::new_v4(),
+            };
+            let forbidden = force_sync_in(&state, non_admin, org, project, repo_fast).await;
+            assert!(
+                matches!(forbidden, Err(AppError::Forbidden)),
+                "non-admin force-sync must be Forbidden, got {forbidden:?}"
+            );
+
+            // 5b) Branch protection blocking force-push returns a sanitized actionable error,
+            //     keeps state='diverged', and releases the claim lease.
+            run_git(&remote_fast, &["config", "receive.denyNonFastForwards", "true"]);
+            let admin_user = CurrentUser {
+                user_id: owner,
+                session_id: Uuid::new_v4(),
+            };
+            let blocked = force_sync_in(&state, admin_user.clone(), org, project, repo_fast).await;
+            let blocked_msg = match blocked {
+                Err(AppError::Invalid(msg)) => msg,
+                other => panic!("expected AppError::Invalid for protected branch, got {other:?}"),
+            };
+            assert!(
+                blocked_msg.to_ascii_lowercase().contains("protected"),
+                "expected protected-branch guidance, got: {blocked_msg}"
+            );
+            assert!(!blocked_msg.contains("Studio") && !blocked_msg.contains("Supabuild"));
+            assert!(!blocked_msg.contains("remote-test-token"));
+            let (st_after_block, claim_after_block): (String, Option<chrono::DateTime<chrono::Utc>>) =
+                sqlx::query_as(
+                    "SELECT state, claimed_until FROM source_export_targets WHERE repository_id=$1",
+                )
+                .bind(repo_fast)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(st_after_block, "diverged");
+            assert!(claim_after_block.is_none(), "failed force-sync must release claim");
+
+            // 5c) Removing branch protection lets admin force-sync recover to `current` with matching SHA,
+            //     and writes a `source.export.force_sync` audit event.
+            run_git(&remote_fast, &["config", "receive.denyNonFastForwards", "false"]);
+            let recovered = force_sync_in(&state, admin_user.clone(), org, project, repo_fast).await?;
+            assert_eq!(recovered["state"], "current");
+            assert_eq!(recovered["pushedSha"], oob2_sha);
+            assert_eq!(
+                run_git(&remote_fast, &["rev-parse", "refs/heads/main"]),
+                oob2_sha,
+                "remote base branch must match Our Git tip after admin force-sync"
+            );
+            let audit_data: Value = sqlx::query_scalar(
+                "SELECT data FROM audit_events WHERE org_id=$1 AND action='source.export.force_sync' ORDER BY id DESC LIMIT 1",
+            )
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(audit_data["repositoryId"], repo_fast.to_string());
+            assert_eq!(audit_data["pushedSha"], oob2_sha);
+            assert_eq!(audit_data["replacedRemoteSha"], remote_div_sha);
+
+            // 5d) Calling force-sync on a healthy `current` target is rejected with Conflict (409).
+            let already_current = force_sync_in(&state, admin_user, org, project, repo_fast).await;
+            assert!(
+                matches!(already_current, Err(AppError::Conflict(_))),
+                "force-sync on non-diverged target must return Conflict, got {already_current:?}"
+            );
+
             server_handle.abort();
             Ok(())
         })
