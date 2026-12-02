@@ -6,6 +6,7 @@ use crate::{
     AppState, agent_access,
     error::{AppError, AppResult},
     integrations::{clients::Clients, conversations, external_agents},
+    repeated_warning::Repeats,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -55,10 +56,28 @@ pub(super) fn configured() -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
     Ok(result)
 }
 
+/// The hand-off failures each project last logged: a failure that repeats every pass logs once.
+static FAILURES: Repeats<Uuid> = Repeats::new();
+
 /// Every project's incident hand-off: the operator's, then each one a member turned on in
 /// Settings > Telemetry (`signals_discovery_settings`). The operator's wins for a project.
+/// An operator's hand-off for an archived project does not run: its connection cannot sign in
+/// to an archived project, so the worker skips it and logs that once.
 pub(super) async fn grants(state: &AppState) -> AppResult<BTreeMap<Uuid, Uuid>> {
     let mut grants = configured().map_err(AppError::Internal)?;
+    let named: Vec<Uuid> = grants.keys().copied().collect();
+    let archived: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM projects WHERE id=ANY($1) AND archived_at IS NOT NULL")
+            .bind(&named)
+            .fetch_all(&state.pool)
+            .await?;
+    for project in archived {
+        grants.remove(&project);
+        if FAILURES.failed(project, "archived") {
+            tracing::warn!(%project,
+                "Signals Discovery skips an operator hand-off for an archived project. Remove the project from {CONFIG}.");
+        }
+    }
     let settings: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT s.project_id,s.grant_id FROM signals_discovery_settings s
          JOIN projects p ON p.id=s.project_id AND p.archived_at IS NULL",
@@ -94,15 +113,38 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
                 .for_each_concurrent(4, |(&project, &grant)| {
                     let state = &state;
                     async move {
-                        if let Err(error) = tick(state, project, grant, worker_started_at).await {
-                            tracing::warn!(%project, error_type = error_type(&error), %error,
-                                "Signals Discovery awaits reconciliation");
+                        match tick(state, project, grant, worker_started_at).await {
+                            Ok(()) => {
+                                if FAILURES.recovered(&project) {
+                                    tracing::info!(%project, "Signals Discovery runs again");
+                                }
+                            }
+                            Err(error) => {
+                                if FAILURES.failed(project, &error.to_string()) {
+                                    tracing::warn!(%project, %grant, error_type = error_type(&error), %error,
+                                        reason = failure_reason(&error),
+                                        "Signals Discovery awaits reconciliation; logged again when the error changes");
+                                }
+                            }
                         }
                     }
                 })
                 .await;
         }
     })))
+}
+
+/// What an operator or member does about a failure that repeats every pass.
+fn failure_reason(error: &AppError) -> &'static str {
+    match error {
+        AppError::Unauthorized => {
+            "The hand-off's connection no longer signs in: it expired or was revoked, its member \
+             was deactivated, or its project was archived. Turn the hand-off on again in \
+             Settings > Telemetry, or give the operator's hand-off a live connection."
+        }
+        AppError::Forbidden => "The hand-off's member can no longer read this project.",
+        _ => "Retried every pass.",
+    }
 }
 
 fn error_type(error: &AppError) -> &'static str {
