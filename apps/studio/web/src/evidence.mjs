@@ -72,7 +72,7 @@ const SINGLE_REASON_PREVIEW = 220;
 const LOWER_ABBREVIATIONS = /\b(?:e\.g|i\.e|vs|etc|cf|al)\.$/i;
 const TITLE_ABBREVIATIONS = /\b(?:No|Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|Fig|Ref)\.$/;
 const DOTTED_INITIALISM = /(?:^|[^A-Za-z0-9])(?:[A-Z]\.){2,}$/;
-const LIST_MARKER_END = /(?:^|[:—–-]\s*)\d+\.$/;
+const LIST_MARKER_END = /(?:^|(?:[:—–]|\s-)\s+)\d+\.$/;
 const BULLET_PREFIX = /^[-*•–—]\s+/;
 const LIST_ITEM_PREFIX = /^(?:[-*•–—]\s+|\d+[.)]\s+)/;
 

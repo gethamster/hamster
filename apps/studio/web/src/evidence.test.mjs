@@ -224,4 +224,24 @@ test('summarizeBlockedReason splits semicolon, bulleted, numbered, and newline l
   const introNumbered = summarizeBlockedReason('Live check skipped: 1. No live stack. 2. DB tests skipped.');
   assert.equal(introNumbered.collapsible, true);
   assert.deepEqual(introNumbered.items, ['Live check skipped: 1. No live stack.', '2. DB tests skipped.']);
+
+  // Ports, timestamps, ISO dates, and hyphenated numbers at sentence ends still split.
+  for (const [reason, expected] of [
+    [
+      'Studio was unreachable at localhost:8080. Live smoke was not run.',
+      ['Studio was unreachable at localhost:8080.', 'Live smoke was not run.'],
+    ],
+    [
+      'Failed on 2026-12-03. Live check was skipped.',
+      ['Failed on 2026-12-03.', 'Live check was skipped.'],
+    ],
+    [
+      'See issue OSS-42. Live check was skipped.',
+      ['See issue OSS-42.', 'Live check was skipped.'],
+    ],
+  ]) {
+    const result = summarizeBlockedReason(reason);
+    assert.equal(result.collapsible, true, reason);
+    assert.deepEqual(result.items, expected, reason);
+  }
 });
