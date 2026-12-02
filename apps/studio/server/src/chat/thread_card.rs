@@ -295,6 +295,7 @@ pub(crate) struct ThreadCard {
     pub title: String,
     pub url: Option<String>,
     pub state: ThreadCardState,
+    pub project: Option<String>,
     pub waiting_on: Option<String>,
     pub starter: Option<String>,
     pub icon_url: Option<String>,
@@ -332,6 +333,12 @@ impl ThreadCard {
         public_origin: Option<&str>,
     ) -> Self {
         let state = ThreadCardState::resolve(phase, meta);
+        let project = meta
+            .project_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         let waiting_on = meta
             .waiting_on
             .as_deref()
@@ -350,6 +357,7 @@ impl ThreadCard {
             title: thread_list::parent_title(title).to_owned(),
             url: thread_list::extract_studio_url(url_or_summary),
             state,
+            project,
             waiting_on,
             starter,
             icon_url,
@@ -371,6 +379,9 @@ impl ThreadCard {
             }
         };
         let mut parts = Vec::new();
+        if let Some(project) = self.project.as_deref() {
+            parts.push(escape(project));
+        }
         if self.state == ThreadCardState::Paused
             && let Some(waiting) = self.waiting_on.as_deref()
         {
@@ -928,5 +939,46 @@ mod tests {
                 "expected 404 for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn multi_project_card_includes_project_name_and_changes_render_hash() {
+        let single_meta = thread_list::ParentMeta {
+            starter: Some("Edwin Chow".into()),
+            ..Default::default()
+        };
+        let multi_meta = thread_list::ParentMeta {
+            project_name: Some("Platform".into()),
+            starter: Some("Edwin Chow".into()),
+            ..Default::default()
+        };
+        let single = ThreadCard::from_thread(
+            "Roll out ingress defaults",
+            "discovery",
+            "https://foundry.tryhamster.dev/#thread=1",
+            &single_meta,
+            Some("https://foundry.tryhamster.dev"),
+        );
+        let multi = ThreadCard::from_thread(
+            "Roll out ingress defaults",
+            "discovery",
+            "https://foundry.tryhamster.dev/#thread=1",
+            &multi_meta,
+            Some("https://foundry.tryhamster.dev"),
+        );
+        assert_eq!(
+            single.notification_text(),
+            "Roll out ingress defaults — Working · Started by Edwin Chow"
+        );
+        assert_eq!(
+            multi.notification_text(),
+            "Roll out ingress defaults — Working · Platform · Started by Edwin Chow"
+        );
+        let blocks = multi.slack_blocks();
+        assert_eq!(
+            blocks[1]["elements"][1]["text"],
+            "*Working* · Platform · Started by Edwin Chow"
+        );
+        assert_ne!(single.render_hash(), multi.render_hash());
     }
 }

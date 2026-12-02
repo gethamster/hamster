@@ -269,12 +269,13 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
 /// or transient delivery failure leaves the uncommitted observation and cursor in Postgres so
 /// the next sweep retries without dropping events.
 async fn deliver_and_commit(state: &AppState, sender: &Sender, sweeps: Vec<SubscriptionSweep>) {
+    let mut list_cache = crate::chat::thread_list::SweepCache::default();
     for sub_sweep in sweeps {
         let mut all_delivered = true;
         for delivery in sub_sweep.deliveries {
             let mut delivery_ok = true;
             for event in delivery.events {
-                if !deliver_event(state, sender, event).await {
+                if !deliver_event(state, sender, event, &mut list_cache).await {
                     delivery_ok = false;
                 }
             }
@@ -313,13 +314,20 @@ async fn deliver_and_commit(state: &AppState, sender: &Sender, sweeps: Vec<Subsc
 /// Delivers one outgoing event. Returns `false` when a synchronous durable target (such as
 /// the Slack thread list or chat prompts) failed transiently so its observation and cursor
 /// stay uncommitted for the next sweep.
-async fn deliver_event(state: &AppState, sender: &Sender, event: Outgoing) -> bool {
+async fn deliver_event(
+    state: &AppState,
+    sender: &Sender,
+    event: Outgoing,
+    list_cache: &mut crate::chat::thread_list::SweepCache,
+) -> bool {
     // The thread-list mirror has its own subscription (`chat-thread-list`).
     // Routing only it to `thread_list::project` stops per-member DM/webhook
     // subscriptions from re-projecting actor-personalized copies of the same
     // event (e.g. both "Asked a teammate" and "Needs your answer").
     if event.subscription.origin == super::thread_list_feed::ORIGIN {
-        if let Err(error) = crate::chat::thread_list::project(state, &event.body).await {
+        if let Err(error) =
+            crate::chat::thread_list::project_with_cache(state, &event.body, list_cache).await
+        {
             tracing::warn!(%error, "thread list did not get the bridge event; will retry next sweep");
             return false;
         }
@@ -381,6 +389,9 @@ async fn sweep_grant(
         }
         Err(error) => return Err(error),
     };
+    if grant.client_id == crate::chat::thread_list::LIST_FEED_CLIENT {
+        super::thread_list_feed::sync_connection_projects(&state.pool, &[grant_id]).await?;
+    }
     let covered = agent_access::covering(&state.pool, grant_id).await?;
     let mut scopes = Scopes::new(state, &grant, covered);
     let mut sweeps = Vec::with_capacity(subscriptions.len());
