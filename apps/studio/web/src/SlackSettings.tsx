@@ -19,7 +19,7 @@ import { Textarea } from './components/ui/textarea';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
-import { cancelChatApp, chooseChatProject, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
+import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
@@ -103,10 +103,9 @@ function sameProjectOverrides(
  * Usual setup: paste one Slack configuration token, then allow the app in Slack; Hamster makes the app.
  * By hand: create it from the manifest and paste its bot token and signing secret.
  */
-function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: {
+function ThreadListChannel({ orgId, appName, projects, busy, act }: {
   orgId: string;
   appName: string;
-  hasProject: boolean;
   projects: { id: string; name: string }[];
   busy: boolean;
   act: (
@@ -253,14 +252,14 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
     const normalized = normalizeProjectDraft(projectDrafts[project.id], channel);
     return normalized.mode === 'channel' && normalized.channel !== '';
   }));
-  const needsProject = !hasProject && anyDraftChannel;
+  const needsProject = projects.length === 0 && anyDraftChannel;
   const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
   return <form className="grid" aria-label="Two-way sync channel" onSubmit={save}>
     <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
       {multiProject
         ? 'All projects sync to this private channel by default. Replies in Slack become thread comments. Only private channels the app is already in are listed.'
         : 'Threads and this private channel stay in sync both ways. Replies in Slack become thread comments. Only private channels the app is already in are listed.'}
-      {!hasProject && <span className="mt-1 block">Choose a default project below before turning on two-way sync.</span>}
+      {projects.length === 0 && <span className="mt-1 block">Create a project in Hamster before turning on two-way sync.</span>}
       {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
       {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
       {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -270,59 +269,63 @@ function ThreadListChannel({ orgId, appName, hasProject, projects, busy, act }: 
         Invite the app to a private channel with {invite}, then Refresh.
       </span>}
     </>} control={<div className="flex flex-wrap items-center gap-2">
-      <select id="slack-thread-list" value={channel} disabled={busy || (!hasProject && !saved)} onChange={event => setChannel(event.target.value)}
+      <select id="slack-thread-list" value={channel} disabled={busy || (projects.length === 0 && !saved)} onChange={event => setChannel(event.target.value)}
         className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
         <option value="">Off</option>
         {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
       </select>
       <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
     </div>} />
-    {showProjectOverrides && (hasProject || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
+    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
       <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
         className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
         {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <span>Route specific projects to different channels</span>
         {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-[11px] font-normal text-foreground">{overrideCount} custom</span>}
       </button>
-      {overridesOpen && <div className="mt-2.5 divide-y rounded-lg border bg-surface-control/40" role="region" aria-label="Route specific projects to different channels">
-        {projects.map(project => {
-          const draft = projectDrafts[project.id];
-          const meta = projectMeta[project.id];
-          const savedMatch =
-            encodeEffectiveProjectChoice(draft, channel) ===
-            encodeEffectiveProjectChoice(savedProjects[project.id], saved);
-          return <div key={project.id} className="grid gap-1 px-3 py-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor={`slack-thread-list-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
-              <select
-                id={`slack-thread-list-project-${project.id}`}
-                aria-label={`${project.name} channel`}
-                value={encodeEffectiveProjectChoice(draft, channel)}
-                disabled={busy}
-                onChange={event => {
-                  const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
-                  setProjectDrafts(current => {
-                    const copy = { ...current };
-                    if (nextDraft.mode === 'default') delete copy[project.id];
-                    else copy[project.id] = nextDraft;
-                    return copy;
-                  });
-                }}
-                className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
-              >
-                <option value="off">Off</option>
-                {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
-              </select>
-            </div>
-            {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
-            {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
-              {meta?.unlinked === 1 ? '1 person in this channel is not linked.' : `${meta?.unlinked} people in this channel are not linked.`}
-            </span>}
-          </div>;
-        })}
+      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different channels">
+        <p className="m-0 text-xs text-muted-foreground">Mentions in a project&apos;s own channel automatically go to that project. DMs and mentions elsewhere route automatically.</p>
+        <div className="divide-y rounded-lg border bg-surface-control/40">
+          {projects.map(project => {
+            const draft = projectDrafts[project.id];
+            const meta = projectMeta[project.id];
+            const savedMatch =
+              encodeEffectiveProjectChoice(draft, channel) ===
+              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
+            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor={`slack-thread-list-project-${project.id}`} className="text-sm font-medium">{project.name}</label>
+                <select
+                  id={`slack-thread-list-project-${project.id}`}
+                  aria-label={`${project.name} channel`}
+                  value={encodeEffectiveProjectChoice(draft, channel)}
+                  disabled={busy}
+                  onChange={event => {
+                    const nextDraft = decodeEffectiveProjectChoice(event.target.value, channel);
+                    setProjectDrafts(current => {
+                      const copy = { ...current };
+                      if (nextDraft.mode === 'default') delete copy[project.id];
+                      else copy[project.id] = nextDraft;
+                      return copy;
+                    });
+                  }}
+                  className="h-8 max-w-56 rounded-lg border bg-surface-control px-2 text-sm"
+                >
+                  <option value="off">Off</option>
+                  {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
+                </select>
+              </div>
+              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
+              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
+                {meta?.unlinked === 1 ? '1 person in this channel is not linked.' : `${meta?.unlinked} people in this channel are not linked.`}
+              </span>}
+            </div>;
+          })}
+        </div>
       </div>}
     </div>}
-    <div className="flex justify-end border-t px-(--card-inset) py-3">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t px-(--card-inset) py-3">
+      <span className="text-xs text-muted-foreground">DMs and @mentions route to the right project automatically.</span>
       <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
     </div>
   </form>;
@@ -552,7 +555,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         meta={reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || !reachable || (reachable && install.projectId && install.linkedPeople === 0)))) && <div className="grid gap-3">
+        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || !reachable || (reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
             {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
@@ -570,7 +573,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
           {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
-          {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          {reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
             <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
             <CopyCode text={`/invite @${appName}`} what="Command" />
           </div>}
@@ -579,16 +582,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       {pendingRow}
     </DividedList>
     <DividedList as="div" card>
-      <ThreadListChannel orgId={orgId} appName={appName} hasProject={!!install.projectId} projects={projects} busy={busy} act={act} />
-    </DividedList>
-    <DividedList as="div" card>
-      <div className="px-(--card-inset) py-2.5 text-sm font-medium">Mentions &amp; DMs</div>
-      <SettingsRow label="Default project" description={install.projectId ? 'Project Chief uses when someone @mentions Hamster or DMs it in Slack.' : <span role="alert" className="text-destructive">Choose a project. Slack answers no one until you do.</span>}
-        control={<fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0"><ProjectPicker variant="field" ariaLabel="Default project" projects={projects} value={install.projectId ?? ''}
-          onChange={id => void act(async () => {
-            const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
-            if (mounted.current) setSettings(saved);
-          }, 'slack:project')} /></fieldset>} />
+      <ThreadListChannel orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
     </DividedList>
   </div>);
 }

@@ -100,12 +100,29 @@ async fn live_offer(
             "This link was used or has expired. Send the app a message in your chat to get a new link.".into(),
         ));
     }
-    if row.get::<Option<String>, _>("project_name").is_none() {
-        return Err(AppError::Conflict(
-            "This chat app is not set up for a project yet. Ask an admin of this instance to choose one in Settings → Integrations.".into(),
-        ));
-    }
     Ok(row)
+}
+
+/// Resolves the initial home project for linking a member: prefers `install_project` when
+/// non-archived and readable by `actor_id`, otherwise the member's first readable non-archived
+/// project in `org_id`.
+async fn resolve_link_project(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    install_project: Option<Uuid>,
+) -> AppResult<(Uuid, String)> {
+    let candidates =
+        super::project_routing::readable_candidates(state, actor_id, org_id, None).await?;
+    if let Some(default_id) = install_project
+        && let Some(found) = candidates.iter().find(|c| c.id == default_id)
+    {
+        return Ok((found.id, found.name.clone()));
+    }
+    if let Some(first) = candidates.first() {
+        return Ok((first.id, first.name.clone()));
+    }
+    Err(AppError::Forbidden)
 }
 
 fn provider(row: &sqlx::postgres::PgRow) -> AppResult<super::Provider> {
@@ -120,11 +137,10 @@ async fn show(
     let mut conn = state.pool.acquire().await?;
     let row = live_offer(&mut conn, &token, false).await?;
     drop(conn);
-    let (org, project): (Uuid, Uuid) = (row.get("org_id"), row.get("project_id"));
-    state
-        .authz
-        .check(user.user_id, org, project, "read")
-        .await?;
+    let org: Uuid = row.get("org_id");
+    let install_project: Option<Uuid> = row.get("project_id");
+    let (_, project_name) =
+        resolve_link_project(&state, user.user_id, org, install_project).await?;
     let chat_user: String = row.get("external_user_id");
     // The chat user's name, so the member sees whose account the link names, not only an id.
     let name = match super::install(&state, row.get("install_id")).await? {
@@ -144,7 +160,7 @@ async fn show(
         "userName": name,
         "workspaceId": row.get::<String, _>("workspace_id"),
         "workspaceName": row.get::<Option<String>, _>("workspace_name"),
-        "projectName": row.get::<String, _>("project_name"),
+        "projectName": project_name,
     })))
 }
 
@@ -153,17 +169,19 @@ async fn confirm(
     user: CurrentUser,
     Json(Offer { token }): Json<Offer>,
 ) -> AppResult<Json<Value>> {
-    let (install, chat_user, project, provider, event) = {
+    let (install, org, chat_user, install_project, provider, event) = {
         let mut conn = state.pool.acquire().await?;
         let row = live_offer(&mut conn, &token, false).await?;
         (
             row.get::<Uuid, _>("install_id"),
+            row.get::<Uuid, _>("org_id"),
             row.get::<String, _>("external_user_id"),
-            row.get::<Uuid, _>("project_id"),
+            row.get::<Option<Uuid>, _>("project_id"),
             provider(&row)?,
             row.get::<Option<String>, _>("event_id"),
         )
     };
+    let (project, _) = resolve_link_project(&state, user.user_id, org, install_project).await?;
     // Checks `read` on the project for this member; a member without it gets no connection.
     let grant = agent_access::create_internal(
         &state,
