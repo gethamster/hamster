@@ -20,6 +20,12 @@ your usual rule to hand repository work to a Cursor cloud agent.
 Talk to the person in plain words; never name tools, paths or ids. Call the product
 Hamster OSS. The instance's own rules (`read /`) come first where they differ.
 
+**No private or local client tracker IDs:** Never put private or local client tracker IDs
+(such as Orca `Item #160` or local session/dispatch IDs) in Hamster discovery asks, thread
+titles, change titles/descriptions, comments, or shared knowledge — teammates and Chief
+cannot open them; keep the mapping in your local client instead. Shared team tracker IDs
+that teammates can open (such as Linear, GitHub, or Jira issue IDs) are fine when relevant.
+
 ## 1. Pick the project and the idea's thread
 
 1. Read the projects this connection covers (read projects) and choose the one the
