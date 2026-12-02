@@ -423,12 +423,8 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
-        if matches!(
-            segments,
-            ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
-        ) && signals_telemetry_off()
-        {
-            return Err(signals_telemetry_off_error());
+        if let Some(refused) = telemetry_read_while_off(segments, signals_telemetry_off()) {
+            return Err(refused);
         }
         if !signals_scope::named(segments) {
             return Err(AppError::Forbidden);
@@ -710,10 +706,62 @@ pub(crate) fn signals_telemetry_off() -> bool {
     std::env::var("STUDIO_SIGNALS_TELEMETRY").as_deref() == Ok("off")
 }
 
+/// The refusal a read gets while Signals telemetry is off: only trace, error and metric
+/// reads; findings, issues, incidents and sources go on.
+fn telemetry_read_while_off(segments: &[&str], off: bool) -> Option<AppError> {
+    (off && matches!(
+        segments,
+        ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
+    ))
+    .then(signals_telemetry_off_error)
+}
+
 /// The answer a trace, error or metric read gets while Signals telemetry is off.
 pub(crate) fn signals_telemetry_off_error() -> AppError {
     AppError::ConflictWithRecovery {
         message: "Signals telemetry is off on this installation, so there are no traces, errors or metrics to show.".into(),
         recovery: "On the computer that runs Hamster, run `system signals on` to turn it on.".into(),
+    }
+}
+
+#[cfg(test)]
+mod telemetry_off_tests {
+    use super::*;
+
+    #[test]
+    fn only_telemetry_reads_say_that_signals_telemetry_is_off() {
+        for segments in [
+            &["v1", "telemetry", "traces"][..],
+            &[
+                "v1",
+                "telemetry",
+                "traces",
+                "0af7651916cd43dd8448eb211c80319c",
+            ],
+            &["v1", "telemetry", "errors"],
+            &["v1", "telemetry", "metrics", "series"],
+        ] {
+            let refused = telemetry_read_while_off(segments, true).expect("refused while off");
+            assert!(
+                refused.to_string().contains("Signals telemetry is off"),
+                "{segments:?}"
+            );
+            assert!(
+                telemetry_read_while_off(segments, false).is_none(),
+                "{segments:?}"
+            );
+        }
+        for segments in [
+            &["v1", "findings"][..],
+            &["v1", "issues", "1"],
+            &["v1", "incidents", "1"],
+            &["v1", "telemetry", "sources"],
+            &["v1", "telemetry", "credentials"],
+        ] {
+            assert!(
+                telemetry_read_while_off(segments, true).is_none(),
+                "{segments:?}"
+            );
+        }
     }
 }
