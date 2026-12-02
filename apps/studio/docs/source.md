@@ -555,6 +555,33 @@ it. Do not merge the pull request there: a commit that only the other host has
 makes the copy `diverged`. A commit that reaches Our Git outside a Supabuild merge is pushed with the
 next merge.
 
+### Export bare cache
+
+Studio keeps a per-repository bare Git cache so base-branch and pull-request
+exports fetch incrementally from Our Git without persisting credentials or
+remote URLs in `.git/config`.
+
+- **Location:** `STUDIO_SOURCE_EXPORT_CACHE_DIR` when set; otherwise
+  `<STUDIO_DATA_DIR>/source-export-cache`; otherwise a sibling
+  `source-export-cache` directory beside `WALGIT__CACHE__DIR` (keeping the cache
+  on the same persistent volume as Our Git's cache); otherwise
+  `<temp_dir>/studio-source-export-cache`.
+- **Periodic compaction:** Under each repository's exclusive lock, Studio runs
+  `git gc --prune=now --quiet` (with a 120-second timeout and no credentials in
+  its environment) every 25 exports (`STUDIO_SOURCE_EXPORT_CACHE_GC_EVERY`) or
+  24 hours (`STUDIO_SOURCE_EXPORT_CACHE_GC_INTERVAL_SECS`). A compaction failure
+  logs a warning and never fails the export push.
+- **Size cap and idle eviction:** A background maintenance sweep runs on
+  startup, every 5 minutes (`STUDIO_SOURCE_EXPORT_CACHE_SWEEP_INTERVAL_SECS`),
+  and at most once per minute after exports. It first evicts repositories idle
+  for 7 days (`STUDIO_SOURCE_EXPORT_CACHE_IDLE_TTL_SECS`), then evicts
+  least-recently-used repositories until total size is at or below 2 GiB
+  (`STUDIO_SOURCE_EXPORT_CACHE_MAX_BYTES`, accepting plain bytes or `K`/`M`/`G`
+  / `KiB`/`MiB`/`GiB` suffixes). Eviction skips any repository holding an
+  in-flight export lock and removes a repository's cache immediately when its
+  export target is disconnected. An evicted repository re-initializes its cache
+  transparently on the next export.
+
 ## Commit authorship
 
 Thread commits are authored as the member who started the thread, for both
