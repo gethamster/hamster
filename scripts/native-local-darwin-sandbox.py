@@ -45,7 +45,7 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def compose(catalog, platform="darwin-arm64"):
+def compose(catalog, platform="darwin-arm64", chief=True):
     require(platform in PLATFORMS, f"unsupported platform {platform}")
     result = copy.deepcopy(catalog)
     profile = result["profile"]
@@ -59,10 +59,13 @@ def compose(catalog, platform="darwin-arm64"):
     if not {"openshell-gateway", "sandbox-access"} <= set(services):
         add_sandbox_services(result, platform)
     # Chief's own pieces are added to catalogs that already had sandbox access too.
-    add_owner(result, sandbox, platform)
-    add_knowledge_store(result)
-    result["profile"]["services"]["studio"]["environment"].setdefault(
-        "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
+    # A Mac release adds them only with its sandbox agent (``chief``), so publishing a
+    # single other Mac component keeps working before one exists.
+    if chief:
+        add_owner(result, sandbox, platform)
+        add_knowledge_store(result)
+        result["profile"]["services"]["studio"]["environment"].setdefault(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON", LOCAL_MODEL_POLICY)
     return result
 
 

@@ -28,7 +28,7 @@ catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
-COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres')
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres', 'sandbox-agent')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
                'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID',
                'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
@@ -41,6 +41,7 @@ RECIPES = {
     'releases': ('Cargo.toml', 'Cargo.lock', 'LICENSE'),
     'signals': ('go.mod', 'go.sum', 'release.json', 'LICENSE'),
     'postgres': ('scripts/native-host-amd64-assets.json',),
+    'sandbox-agent': ('apps/agent/scripts/sandbox_bundle.py',),
 }
 
 
@@ -125,6 +126,9 @@ def commands(component, source, cache, work, python, catalog=None):
     if component == 'signals':
         return [(source, ['go', 'build', '-p', '2', '-trimpath', '-ldflags=-s -w',
                           '-o', str(work / 'bin/signals'), './cmd/signals'])]
+    if component == 'sandbox-agent':
+        # Packaging only: the bundle comes from a Linux arm64 agent build (stage()).
+        return []
     if component == 'postgres':
         # The PostgreSQL release the Linux build pins, built with one relocatable prefix and
         # only macOS system libraries: a Homebrew copy looks for its files under
@@ -149,6 +153,43 @@ def commands(component, source, cache, work, python, catalog=None):
             '--output', str(work / 'packages'), '--target-dir', str(cache)])]
     return [(source, [python, 'apps/studio/deploy/identity/build-native.py', '--work-dir', str(work / 'identity'),
                       '--output', str(work / 'identity-payload')])]
+
+
+def stage_sandbox_agent(source, given, work, payload):
+    """The in-sandbox agent a Mac installation's owner delivers into its Linux arm64 sandboxes.
+
+    A Mac agent package cannot carry it (its executable is a Mac binary), so it comes from
+    the Linux arm64 agent build: `given` is that build's package archive, whose
+    `<package>/sandbox/` holds `agent.json` and `agent.tar.gz`, or a bundle directory.
+    """
+    require(given is not None, 'The sandbox agent needs the Linux arm64 agent package or bundle (--upstream-source)')
+    given = Path(given).absolute()
+    bundle = work / 'sandbox-bundle'
+    bundle.mkdir()
+    if given.is_dir():
+        for name in ('agent.json', 'agent.tar.gz'):
+            copy_plain(given / name, bundle / name)
+    else:
+        require(given.is_file() and not given.is_symlink(), 'Linux agent package must be a regular file')
+        with tarfile.open(given) as package:
+            for name in ('agent.json', 'agent.tar.gz'):
+                members = [m for m in package.getmembers()
+                           if m.isfile() and PurePosixPath(m.name).parts[1:] == ('sandbox', name)]
+                require(len(members) == 1, f'Linux agent package lacks sandbox/{name}')
+                with package.extractfile(members[0]) as stream, (bundle / name).open('xb') as target:
+                    shutil.copyfileobj(stream, target)
+    spec = importlib.util.spec_from_file_location('sandbox_bundle', source / 'apps/agent/scripts/sandbox_bundle.py')
+    bundles = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bundles)
+    record = bundles.verify(bundle)
+    with tarfile.open(bundle / 'agent.tar.gz') as archive:
+        header = archive.extractfile('bin/system-agent').read(20)
+    # ELF, 64-bit, little-endian, machine 0xB7 (AArch64): the sandbox architecture on a Mac.
+    require(header[:5] == b'\x7fELF\x02' and header[18:20] == b'\xb7\x00', 'The sandbox agent is not a Linux arm64 executable')
+    for name in ('agent.json', 'agent.tar.gz'):
+        copy_plain(bundle / name, payload / name)
+    return {'bundleDigest': record['digest'], 'contract': record['contract'],
+            'package': {'path': str(given), 'sha256': assembly.sha(given) if given.is_file() else None}}
 
 
 def postgres_asset(source):
@@ -244,6 +285,8 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
     elif component == 'signals':
         copy_plain(work / 'bin/signals', payload / 'bin/signals')
         owning = {'goBuildInfo': probe_command(['go', 'version', '-m', str(payload / 'bin/signals')], source, env)}
+    elif component == 'sandbox-agent':
+        owning = stage_sandbox_agent(source, upstream, work, payload)
     elif component == 'postgres':
         prefix = work / 'postgres-prefix'
         for name in ('bin', 'lib', 'share'):

@@ -256,11 +256,12 @@ def assemble(release):
     # The overlay adds the sandbox services once and keeps them; it also adds Chief's
     # pieces (sandbox owner, knowledge store, model policy) to a catalog without them.
     needed = [] if {"openshell-gateway", "sandbox-access"} <= set(services) else list(SANDBOX_COMPONENTS)
-    if "sandbox-agent" not in current["profile"]["artifacts"]:
-        needed.append("sandbox-agent")
     missing = [name for name in needed if name not in release.components]
     require(not missing, f"the sandbox overlay needs built payloads for {missing}")
-    candidate = overlay.compose(current)
+    # Chief's pieces arrive with the Mac sandbox agent; a release of another single
+    # component leaves the catalog as it was until that agent is published.
+    chief = "sandbox-agent" in current["profile"]["artifacts"] or "sandbox-agent" in release.components
+    candidate = overlay.compose(current, chief=chief)
     if 'studio' in release.components and (release.repository / 'packages/dependency-preparation').exists():
         require((release.payloads / 'studio/studio/lib/dependency-preparation/installation.json').is_file(),
                 'Candidate Studio payload lacks its preparation installation resources')
