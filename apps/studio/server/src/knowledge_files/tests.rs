@@ -1490,7 +1490,7 @@ fn lessons_follow_keys_the_work_names_and_its_words_not_keys_of_word_matched_not
 
 /// A key the request merely spells out (`threads`, in most requests) chooses a lesson only when
 /// the lesson's own words match the request too; Foundry served 8 such lessons to every thread
-/// and none was cited. The cap is 5, and fewer is normal.
+/// and none was cited. Fewer, or none, is normal.
 #[test]
 fn a_key_the_request_spells_out_needs_the_lessons_own_words() {
     let broad: Vec<Uuid> = (0..7).map(|_| Uuid::new_v4()).collect();
@@ -1566,12 +1566,16 @@ fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() 
             )
         })
         .collect();
-    // Other knowledge, so the lessons' words are rare enough to rank.
-    for n in 0..40 {
+    // Many other lessons, as a real corpus has, so these 25 stand out among the lessons.
+    for n in 0..300 {
         files.push((
             Uuid::new_v4(),
-            format!("notes/other-{n}.md"),
-            concept("note", &format!("Slack card layout {n}"), ""),
+            format!("lessons/other-{n}.md"),
+            concept(
+                "lesson",
+                &format!("Slack card layout {n} wraps"),
+                "  applies_to: [slack]\n",
+            ),
         ));
     }
     let graph = graph::Graph::build(Uuid::new_v4(), files);

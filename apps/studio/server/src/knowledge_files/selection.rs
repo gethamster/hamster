@@ -428,7 +428,8 @@ pub fn select_for(
                 .push((node.id, json!({"kind":"scopedElsewhere","appliesTo":keys})));
         }
     }
-    let (lessons, lessons_truncated) = lessons_to_know(graph, &work, &relevance, &b.methods);
+    let lesson_scores = lesson_relevance(graph, request, &relevance);
+    let (lessons, lessons_truncated) = lessons_to_know(graph, &work, &lesson_scores, &b.methods);
     out.lessons = lessons;
     out.lessons_truncated = lessons_truncated;
     out.required = b
@@ -486,6 +487,58 @@ fn lesson_effective_at(graph: &Graph, id: Uuid, depth: usize) -> bool {
                 && is_lesson(&kind(graph, e.from))
                 && lesson_effective_at(graph, e.from, depth + 1)
         })
+}
+
+/// A lesson's word match must stand out among the lessons: at least this many times the
+/// score of the lesson at the 90th percentile of all of them for the same request.
+pub const LESSON_STANDOUT: f64 = 1.5;
+/// The fewest lessons the percentile is taken over; a smaller corpus counts the rest as 0.
+const LESSON_FIELD: usize = 50;
+/// A word match below this never chooses a lesson (as `context::FLOOR` for other records).
+const LESSON_FLOOR: f64 = 1.5;
+
+/// The lessons whose own words match the request, with their scores. Lessons are ranked
+/// among lessons, not among every document: a long request (a scope's whole text) matches its
+/// scope and decisions far better than any lesson, and a corpus-wide ranking left no lesson
+/// over the bar. A lesson counts when its score stands out from the lessons as a whole
+/// ([`LESSON_STANDOUT`] times the 90th-percentile lesson, unmatched lessons scoring 0, and a
+/// field of at least [`LESSON_FIELD`] so a handful of lessons is not measured against itself): on
+/// Foundry's corpus that picked the SQLite lock lesson for the gateway lock threads and the
+/// scrolling-pane lessons for a tabs layout thread, and nothing for requests every lesson
+/// matched about as weakly. There is no count cap. Without request text (`select`), the
+/// corpus-wide `relevance` stands in.
+fn lesson_relevance(
+    graph: &Graph,
+    request: &str,
+    relevance: &BTreeMap<Uuid, f64>,
+) -> BTreeMap<Uuid, f64> {
+    if request.trim().is_empty() {
+        return relevance.clone();
+    }
+    let lessons: BTreeSet<Uuid> = graph
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| is_lesson(&kind(graph, *id)) && lesson_effective(graph, *id))
+        .collect();
+    let hits: BTreeMap<Uuid, f64> = graph
+        .search(request, None, &[], usize::MAX)
+        .into_iter()
+        .filter(|(id, _)| lessons.contains(id))
+        .collect();
+    let mut scores: Vec<f64> = lessons
+        .iter()
+        .map(|id| hits.get(id).copied().unwrap_or(0.0))
+        .collect();
+    scores.resize(scores.len().max(LESSON_FIELD), 0.0);
+    scores.sort_by(f64::total_cmp);
+    let Some(p90) = scores.get(scores.len() * 9 / 10) else {
+        return BTreeMap::new();
+    };
+    let bar = (LESSON_STANDOUT * p90).max(LESSON_FLOOR);
+    hits.into_iter()
+        .filter(|(_, score)| *score >= bar)
+        .collect()
 }
 
 fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
