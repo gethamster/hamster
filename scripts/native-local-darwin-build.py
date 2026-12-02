@@ -28,7 +28,7 @@ catalog_spec = importlib.util.spec_from_file_location('mac_track_catalog', Path(
 track_catalog = importlib.util.module_from_spec(catalog_spec)
 catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
-COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals')
+COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals', 'postgres', 'sandbox-agent', 'local-sandbox-access')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
                'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID',
                'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
@@ -40,6 +40,9 @@ RECIPES = {
                 'apps/studio/deploy/identity/authorization.py'),
     'releases': ('Cargo.toml', 'Cargo.lock', 'LICENSE'),
     'signals': ('go.mod', 'go.sum', 'release.json', 'LICENSE'),
+    'postgres': ('scripts/native-host-amd64-assets.json',),
+    'sandbox-agent': ('apps/agent/scripts/sandbox_bundle.py',),
+    'local-sandbox-access': ('packages/sandbox-access/Cargo.toml', 'packages/sandbox-access/Cargo.lock', 'LICENSE'),
 }
 
 
@@ -121,9 +124,31 @@ def commands(component, source, cache, work, python, catalog=None):
         return [(source, [*cargo, '--bin', 'system'])]
     if component == 'releases':
         return [(source, [*cargo, '--bin', 'releases'])]
+    if component == 'local-sandbox-access':
+        # It reads the sandbox policies the system helper writes, so it ships with them.
+        return [(source, [*cargo, '--manifest-path', 'packages/sandbox-access/Cargo.toml', '--bin', 'system-sandbox-access'])]
     if component == 'signals':
         return [(source, ['go', 'build', '-p', '2', '-trimpath', '-ldflags=-s -w',
                           '-o', str(work / 'bin/signals'), './cmd/signals'])]
+    if component == 'sandbox-agent':
+        # Packaging only: the bundle comes from a Linux arm64 agent build (stage()).
+        return []
+    if component == 'postgres':
+        # The PostgreSQL release the Linux build pins, built with one relocatable prefix and
+        # only macOS system libraries: a Homebrew copy looks for its files under
+        # /opt/homebrew and fails on any Mac without Homebrew's postgresql@17.
+        asset = postgres_asset(source)
+        archive, tree, prefix = work / 'postgresql.tar.bz2', work / 'postgresql-source', work / 'postgres-prefix'
+        verify = ('import hashlib,sys; d=hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest(); '
+                  'sys.exit(0 if d == sys.argv[2] else "PostgreSQL source differs from its pin")')
+        return [(work, ['curl', '-fsSL', '--max-time', '900', '-o', str(archive), asset['url']]),
+                (work, [python, '-c', verify, str(archive), asset['sha256']]),
+                (work, ['mkdir', '-p', str(tree)]),
+                (work, ['tar', '-xjf', str(archive), '-C', str(tree), '--strip-components', '1']),
+                (tree, ['./configure', '--prefix=' + str(prefix), '--without-icu', '--without-readline',
+                        '--without-openssl', '--without-zstd', '--without-lz4', '--without-gssapi']),
+                (tree, ['make', '-j8']),
+                (tree, ['make', 'install'])]
     if component == 'agent':
         configured = execution(catalog)
         return [(source, ['apps/agent/scripts/package.sh', '--execution-profile', configured['profile'],
@@ -132,6 +157,50 @@ def commands(component, source, cache, work, python, catalog=None):
             '--output', str(work / 'packages'), '--target-dir', str(cache)])]
     return [(source, [python, 'apps/studio/deploy/identity/build-native.py', '--work-dir', str(work / 'identity'),
                       '--output', str(work / 'identity-payload')])]
+
+
+def stage_sandbox_agent(source, given, work, payload):
+    """The in-sandbox agent a Mac installation's owner delivers into its Linux arm64 sandboxes.
+
+    A Mac agent package cannot carry it (its executable is a Mac binary), so it comes from
+    the Linux arm64 agent build: `given` is that build's package archive, whose
+    `<package>/sandbox/` holds `agent.json` and `agent.tar.gz`, or a bundle directory.
+    """
+    require(given is not None, 'The sandbox agent needs the Linux arm64 agent package or bundle (--upstream-source)')
+    given = Path(given).absolute()
+    bundle = work / 'sandbox-bundle'
+    bundle.mkdir()
+    if given.is_dir():
+        for name in ('agent.json', 'agent.tar.gz'):
+            copy_plain(given / name, bundle / name)
+    else:
+        require(given.is_file() and not given.is_symlink(), 'Linux agent package must be a regular file')
+        with tarfile.open(given) as package:
+            for name in ('agent.json', 'agent.tar.gz'):
+                members = [m for m in package.getmembers()
+                           if m.isfile() and PurePosixPath(m.name).parts[1:] == ('sandbox', name)]
+                require(len(members) == 1, f'Linux agent package lacks sandbox/{name}')
+                with package.extractfile(members[0]) as stream, (bundle / name).open('xb') as target:
+                    shutil.copyfileobj(stream, target)
+    spec = importlib.util.spec_from_file_location('sandbox_bundle', source / 'apps/agent/scripts/sandbox_bundle.py')
+    bundles = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bundles)
+    record = bundles.verify(bundle)
+    with tarfile.open(bundle / 'agent.tar.gz') as archive:
+        header = archive.extractfile('bin/system-agent').read(20)
+    # ELF, 64-bit, little-endian, machine 0xB7 (AArch64): the sandbox architecture on a Mac.
+    require(header[:5] == b'\x7fELF\x02' and header[18:20] == b'\xb7\x00', 'The sandbox agent is not a Linux arm64 executable')
+    for name in ('agent.json', 'agent.tar.gz'):
+        copy_plain(bundle / name, payload / name)
+    return {'bundleDigest': record['digest'], 'contract': record['contract'],
+            'package': {'path': str(given), 'sha256': assembly.sha(given) if given.is_file() else None}}
+
+
+def postgres_asset(source):
+    asset = assembly.load(source / 'scripts/native-host-amd64-assets.json')['assets']['postgresql']
+    require(re.fullmatch(r'https://ftp\.postgresql\.org/pub/source/v[0-9.]+/postgresql-[0-9.]+\.tar\.bz2', asset['url'])
+            and re.fullmatch(r'[0-9a-f]{64}', asset['sha256']), 'Invalid PostgreSQL source pin')
+    return asset
 
 
 def copy_plain(source, destination):
@@ -206,7 +275,7 @@ def verify_helper(payload, version, source, work, env, probe_command):
 
 def stage(component, source, cache, work, payload, catalog, python, env, probe_command, upstream):
     owning = {}
-    if component in ('studio', 'system-helper', 'releases', 'signals'):
+    if component in ('studio', 'system-helper', 'releases', 'signals', 'local-sandbox-access'):
         copy_plain(source / 'LICENSE', payload / 'LICENSE')
     if component == 'studio':
         copy_plain(cache / 'release/studio', payload / 'studio/bin/studio')
@@ -217,9 +286,23 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
             copy_plain(cache / 'release' / name, payload / 'bin' / name)
     elif component == 'releases':
         copy_plain(cache / 'release/releases', payload / 'bin/releases')
+    elif component == 'local-sandbox-access':
+        copy_plain(cache / 'release/system-sandbox-access', payload / 'bin/system-sandbox-access')
     elif component == 'signals':
         copy_plain(work / 'bin/signals', payload / 'bin/signals')
         owning = {'goBuildInfo': probe_command(['go', 'version', '-m', str(payload / 'bin/signals')], source, env)}
+    elif component == 'sandbox-agent':
+        owning = stage_sandbox_agent(source, upstream, work, payload)
+    elif component == 'postgres':
+        prefix = work / 'postgres-prefix'
+        for name in ('bin', 'lib', 'share'):
+            # Library version links (libpq.dylib -> libpq.5.dylib) become plain copies.
+            shutil.copytree(prefix / name, payload / name, symlinks=False)
+        copy_plain(work / 'postgresql-source/COPYRIGHT', payload / 'COPYRIGHT')
+        linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
+        require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
+        asset = postgres_asset(source)
+        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked}
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))
         require(len(archives) == 1, 'Expected exactly one owning Agent archive')
@@ -319,7 +402,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         env['GIT_SHA'] = commit
         env.update(adam_source(work, preparation_sources))
     tool_commands = {'python':[python,'--version']}
-    if component in ('studio', 'system-helper', 'agent', 'releases'): tool_commands['rustc'] = ['rustc','--version']
+    if component in ('studio', 'system-helper', 'agent', 'releases', 'local-sandbox-access'): tool_commands['rustc'] = ['rustc','--version']
     if component == 'signals': tool_commands['go'] = ['go','version']
     if component in ('studio','zitadel'): tool_commands.update(node=['node','--version'], npm=['npm','--version'])
     if component == 'zitadel': tool_commands.update(go=['go','version'], pnpm=['pnpm','--version'])

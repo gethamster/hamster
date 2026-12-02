@@ -8,8 +8,14 @@ pub use crate::update_settings::Track;
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
+/// How a person gets the newest `system` CLI.
+pub const UPDATE_CLI: &str = "curl -fsSL https://dl.tryhamster.dev/install.sh | sh";
+
+// The catalog is read forward-compatibly: fields an older CLI does not know are
+// ignored, so a new catalog field never stops installed CLIs. When a catalog truly
+// needs a newer CLI it says so in `minimum_cli`, and the CLI asks for an update.
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Artifact {
     pub uri: String,
     pub sha256: String,
@@ -17,14 +23,12 @@ pub struct Artifact {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TargetRevision {
     pub version: String,
     pub source_commit: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Component {
     pub version: String,
     pub source_commit: String,
@@ -48,14 +52,12 @@ impl Component {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Target {
     pub manifest: Artifact,
     pub components: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TrackRelease {
     pub generation: u64,
     pub release_id: String,
@@ -68,11 +70,21 @@ pub struct TrackRelease {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema_version: u32,
     #[serde(deserialize_with = "unique_map")]
     pub tracks: BTreeMap<Track, TrackRelease>,
+    /// The oldest `system` CLI (`major.minor.patch`) that can use this catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_cli: Option<String>,
+}
+
+/// `major.minor.patch`, ignoring any pre-release or build suffix.
+fn cli_version(value: &str) -> Option<(u64, u64, u64)> {
+    let core = value.split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let version = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(version)
 }
 
 fn unique_map<'de, D, K, V>(deserializer: D) -> std::result::Result<BTreeMap<K, V>, D::Error>
@@ -190,10 +202,28 @@ impl Manifest {
             bytes.len() <= MAX_BYTES,
             "release tracks manifest exceeds size limit"
         );
-        let manifest: Self =
-            serde_json::from_slice(bytes).context("invalid release tracks manifest")?;
+        let manifest: Self = serde_json::from_slice(bytes).with_context(|| {
+            format!(
+                "this system CLI ({}) cannot read the release catalog. Update the CLI with `{UPDATE_CLI}`, then run the command again",
+                env!("CARGO_PKG_VERSION")
+            )
+        })?;
+        manifest.supports_cli(env!("CARGO_PKG_VERSION"))?;
         manifest.validate()?;
         Ok(manifest)
+    }
+    /// Refuses, in plain words, a catalog that names a newer minimum CLI than `cli`.
+    pub fn supports_cli(&self, cli: &str) -> Result<()> {
+        let Some(minimum) = &self.minimum_cli else {
+            return Ok(());
+        };
+        let minimum_version = cli_version(minimum).context("invalid minimum CLI version")?;
+        let current = cli_version(cli).context("invalid CLI version")?;
+        ensure!(
+            current >= minimum_version,
+            "the release catalog needs system CLI {minimum} or later, and this one is {cli}. Update the CLI with `{UPDATE_CLI}`, then run the command again"
+        );
+        Ok(())
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(

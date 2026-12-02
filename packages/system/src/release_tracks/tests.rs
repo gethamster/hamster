@@ -200,3 +200,64 @@ fn a_linux_point_preserves_the_mac_revision() -> Result<()> {
     assert!(Manifest::parse(&serde_json::to_vec(&source)?).is_err());
     Ok(())
 }
+
+#[test]
+fn older_and_newer_shaped_catalogs_both_parse() -> Result<()> {
+    // Older shape: no per-target revisions anywhere.
+    let mut older = manifest();
+    for release in older["tracks"].as_object_mut().unwrap().values_mut() {
+        for component in release["components"].as_object_mut().unwrap().values_mut() {
+            component
+                .as_object_mut()
+                .unwrap()
+                .remove("target_revisions");
+        }
+    }
+    Manifest::parse(&serde_json::to_vec(&older)?)?;
+    // Newer shape: fields this CLI has never heard of, at every level.
+    let mut newer = manifest();
+    newer["catalog_note"] = json!("a field from a later release");
+    for release in newer["tracks"].as_object_mut().unwrap().values_mut() {
+        release["rollout"] = json!({"percent": 50});
+        for component in release["components"].as_object_mut().unwrap().values_mut() {
+            component["provenance"] = json!({"builder": "mac"});
+            for artifact in component["artifacts"].as_object_mut().unwrap().values_mut() {
+                artifact["signature_uri"] = json!("https://example.com/sig");
+            }
+        }
+        for target in release["targets"].as_object_mut().unwrap().values_mut() {
+            target["platform_note"] = json!("new");
+        }
+    }
+    Manifest::parse(&serde_json::to_vec(&newer)?)?;
+    Ok(())
+}
+
+#[test]
+fn a_catalog_that_needs_a_newer_cli_says_how_to_update() -> Result<()> {
+    let mut value = manifest();
+    value["minimum_cli"] = json!("99.0.0");
+    let error = Manifest::parse(&serde_json::to_vec(&value)?)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("needs system CLI 99.0.0 or later"),
+        "{error}"
+    );
+    assert!(error.contains(UPDATE_CLI), "{error}");
+    value["minimum_cli"] = json!(env!("CARGO_PKG_VERSION"));
+    Manifest::parse(&serde_json::to_vec(&value)?)?;
+    value["minimum_cli"] = json!("0.0.1-rc.1");
+    Manifest::parse(&serde_json::to_vec(&value)?)?;
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_catalog_names_the_cli_and_the_update_command() {
+    let error = format!(
+        "{:#}",
+        Manifest::parse(br#"{"schema_version": "one"}"#).unwrap_err()
+    );
+    assert!(error.contains("cannot read the release catalog"), "{error}");
+    assert!(error.contains(UPDATE_CLI), "{error}");
+}

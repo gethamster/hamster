@@ -257,12 +257,16 @@ pub(super) fn start_selected(
             && alive(previous)
             && previous.launch_digest != launch_digest
         {
-            stop_process(previous)?;
+            stop_process(previous, state)?;
             true
         } else {
             false
         };
         if !processes.get(name).is_some_and(alive) {
+            // A recorded leader that died can leave its children holding the ports.
+            if let Some(previous) = processes.get(name) {
+                stop_process(previous, state)?;
+            }
             if replaced {
                 after_owned_stop(catalog, name)?;
             } else {
@@ -430,40 +434,107 @@ pub(super) fn stop_selected(catalog: &Catalog, state: &Path, selected: &[String]
         "selected native service is missing"
     );
     let mut processes = read(state)?;
+    // Stop every selected service even when one is slow or refuses, so no service is
+    // left running unrecorded; a service that could not be stopped keeps its record
+    // for the next stop.
+    let mut failed = Vec::new();
     for name in catalog
         .order
         .iter()
         .rev()
         .filter(|name| selected.contains(name))
     {
-        if let Some(process) = processes.get(name)
-            && alive(process)
+        match processes
+            .get(name)
+            .map(|process| stop_process(process, state))
         {
-            stop_process(process)?;
+            Some(Err(error)) => failed.push(format!("{name}: {error:#}")),
+            _ => {
+                processes.remove(name);
+            }
         }
-        processes.remove(name);
         write_json(&state.join("processes.json"), &processes)?;
     }
+    ensure!(
+        failed.is_empty(),
+        "these native services did not stop: {}",
+        failed.join("; ")
+    );
     Ok(json!({"profile":"native","stopped":true}))
 }
 
-fn stop_process(process: &Process) -> Result<()> {
-    if !alive(process) {
+/// How long a service gets to exit after SIGTERM before its group is killed.
+const STOP_GRACE: Duration = Duration::from_secs(20);
+
+/// Stops a service and everything it started.
+///
+/// Each service leads its own session and process group (`setsid` at launch), so its
+/// children (a launcher's server, a web server's workers) share its group id. Signalling
+/// only the leader left those children running and holding ports. While the leader is
+/// the recorded process, the whole group is signalled. When the leader is gone, only
+/// members whose executable lies inside this installation are, since a group id can
+/// outlive its leader.
+fn stop_process(process: &Process, state: &Path) -> Result<()> {
+    let leader = alive(process);
+    let members = |leader: bool| -> Vec<u32> {
+        group_members(process.pid)
+            .into_iter()
+            .filter(|pid| leader || owned(*pid, state))
+            .collect()
+    };
+    if !leader && members(false).is_empty() {
         return Ok(());
     }
-    ensure!(
-        unsafe { libc::kill(process.pid as i32, libc::SIGTERM) } == 0,
-        "cannot stop owned native service"
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while alive(process) {
-        ensure!(
-            Instant::now() < deadline,
-            "native service is still stopping"
-        );
+    let signal = |sig: i32| {
+        if leader {
+            unsafe { libc::kill(-(process.pid as i32), sig) };
+        } else {
+            for pid in members(false) {
+                unsafe { libc::kill(pid as i32, sig) };
+            }
+        }
+    };
+    let gone = || !alive(process) && members(false).is_empty();
+    signal(libc::SIGTERM);
+    let deadline = Instant::now() + STOP_GRACE;
+    while !gone() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
     }
+    if !gone() {
+        signal(libc::SIGKILL);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    ensure!(gone(), "it is still running after SIGKILL");
     Ok(())
+}
+
+/// Processes whose process group is `group`.
+fn group_members(group: u32) -> Vec<u32> {
+    let Ok(output) = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "pgid="])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            let pgid = fields.next()?.parse::<u32>().ok()?;
+            (pgid == group).then_some(pid)
+        })
+        .collect()
+}
+
+/// A process this installation started: its executable lies inside the installation.
+fn owned(pid: u32, state: &Path) -> bool {
+    let state = state.canonicalize().unwrap_or_else(|_| state.to_owned());
+    executable(pid).is_some_and(|path| path.starts_with(&state))
 }
 
 #[cfg(test)]
@@ -617,6 +688,86 @@ mod identity_tests {
             ..process
         };
         assert!(alive(&old));
+        Ok(())
+    }
+
+    fn spawn_group(script: &str) -> Result<std::process::Child> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]).stdin(Stdio::null());
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        Ok(command.spawn()?)
+    }
+
+    fn record(pid: u32) -> Result<Process> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(signature) = signature(pid) {
+                return Ok(Process {
+                    pid,
+                    signature,
+                    launch_digest: String::new(),
+                });
+            }
+            ensure!(Instant::now() < deadline, "no signature");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn stopping_a_service_also_stops_what_it_started() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        // The leader ignores SIGTERM's default exit long enough to show its child is
+        // signalled too: both must be gone, the child included.
+        let mut leader = spawn_group("sleep 300 & wait")?;
+        let process = record(leader.id())?;
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            group_members(process.pid).len() >= 2,
+            "the child shares the group"
+        );
+        stop_process(&process, state.path())?;
+        let _ = leader.wait();
+        assert!(
+            group_members(process.pid).is_empty(),
+            "no member of the group survives"
+        );
+        Ok(())
+    }
+
+    // macOS refuses to run a copied system binary, so the owned orphan is Linux-only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_orphan_inside_the_installation_is_stopped_after_its_leader_died() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let sleeper = state.path().join("sleep");
+        fs::copy("/bin/sleep", &sleeper)?;
+        let mut leader = spawn_group(&format!(
+            "{} 300 & sleep 300 & sleep 1; exit 0",
+            sleeper.display()
+        ))?;
+        let process = record(leader.id())?;
+        let _ = leader.wait();
+        thread::sleep(Duration::from_millis(200));
+        let survivors = group_members(process.pid);
+        assert_eq!(survivors.len(), 2, "both children outlive the leader");
+        stop_process(&process, state.path())?;
+        let left = group_members(process.pid);
+        // The installation's own process is gone; the system one is not ours to stop.
+        assert_eq!(
+            left.len(),
+            1,
+            "only the process outside the installation remains"
+        );
+        assert!(!owned(left[0], state.path()));
+        unsafe { libc::kill(left[0] as i32, libc::SIGKILL) };
         Ok(())
     }
 }

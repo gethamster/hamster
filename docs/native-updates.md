@@ -256,6 +256,19 @@ gateway's loopback listener; on a Mac they use Docker Desktop's bridge and
 manifest digest, since Docker Engine's containerd image store names images by
 manifest.
 
+On both platforms the overlay also adds what Chief needs, to catalogs that
+already have sandbox access too (composing is idempotent): the `sandbox-owner`
+service (`system-agent minion-owner` from the agent artifact, which starts
+Chief's workspace and threads through sandbox access), Studio's knowledge store
+(a versioned `knowledge` bucket in the installation's RustFS, created at each
+start with the MinIO client the Our Git bucket step uses) and a bounded
+interactive model policy. The owner delivers the agent into each sandbox: a
+Linux agent package carries that bundle (`sandbox/agent.json`, built from its
+own executable), but a Mac package cannot, so the Mac catalog gains a
+`sandbox-agent` component: a directory holding `agent.json` and `agent.tar.gz`
+from `apps/agent/scripts/native_package.py` run for `linux/arm64`. The Mac
+`assemble` step refuses to compose without that payload when the catalog lacks it.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,
