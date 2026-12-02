@@ -345,7 +345,7 @@ pub fn definitions() -> Value {
                     "ok": {"type": "boolean"},
                     "detail": {"type": "string", "description": "What happened, and on failure the next step."},
                     "summary": {"type": "string", "description": SUMMARY},
-                    "readWith": call(READ_WITH)
+                    "readWith": call(&format!("{READ_WITH} For setup steps, read source to see anything still missing."))
                 }
             }
         }
