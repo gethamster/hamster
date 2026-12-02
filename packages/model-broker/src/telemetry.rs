@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(crate) struct Telemetry(Option<mpsc::Sender<Value>>);
+pub(crate) struct Telemetry(Option<system_otlp_export::Exporter>);
 impl Telemetry {
     pub fn from_env() -> Self {
         let setup = || -> anyhow::Result<Self> {
@@ -31,27 +31,11 @@ impl Telemetry {
             let token = crate::config::private_text(std::path::Path::new(&path), 512)?;
             let token = zeroize::Zeroizing::new(token.trim().to_string());
             anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(5))
-                .build()?;
+            let client = system_otlp_export::client_from_env()?;
             let destination = format!("{}/v1/traces", endpoint.as_str().trim_end_matches('/'));
-            let (send, mut receive) = mpsc::channel::<Value>(1024);
-            tokio::runtime::Handle::try_current()?.spawn(async move {
-                while let Some(batch) = receive.recv().await {
-                    match client
-                        .post(&destination)
-                        .bearer_auth(token.as_str())
-                        .json(&batch)
-                        .send()
-                        .await
-                    {
-                        Ok(reply) if reply.status().is_success() => {}
-                        _ => tracing::warn!("Model telemetry export failed; sample unavailable"),
-                    }
-                }
-            });
+            tokio::runtime::Handle::try_current()?;
+            let send =
+                system_otlp_export::spawn(client, destination, token.to_string(), "model-broker");
             Ok(Self(Some(send)))
         };
         setup().unwrap_or_else(|_| {
@@ -300,7 +284,8 @@ mod tests {
     #[tokio::test]
     async fn publishes_distinct_first_byte_and_content_timings_without_payloads() {
         let (send, mut receive) = mpsc::channel(1);
-        let mut timing = Telemetry(Some(send)).request();
+        let mut timing =
+            Telemetry(Some(system_otlp_export::Exporter::from_channel(send))).request();
         timing.chunk(false);
         timing.chunk(true);
         timing.finish("completed", 12, Some((10, 2)));

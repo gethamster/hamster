@@ -4,6 +4,7 @@ FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
 COPY packages/model-broker ./packages/model-broker
 COPY apps/agent/extensions/model-federation ./apps/agent/extensions/model-federation
+COPY apps/agent/extensions/otlp-export ./apps/agent/extensions/otlp-export
 COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
 # The registry and target caches outlive this layer, one pair per architecture, so a
 # source change recompiles these crates instead of every dependency. The binary

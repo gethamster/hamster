@@ -20,6 +20,7 @@
     ".dagger/src",
     "LICENSE",
     "apps/agent/extensions/model-federation",
+    "apps/agent/extensions/otlp-export",
     "apps/agent/extensions/service-lifecycle",
     "dagger.json",
     "packages/model-broker",

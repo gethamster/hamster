@@ -279,6 +279,18 @@ the same installation-local OTLP endpoint. Individually managed services can
 set the variable directly to a private mode-0600 inference token file.
 `SYSTEM_TELEMETRY_TOKEN_FILE` continues to authorize System spans.
 
+When the OTLP endpoint is a private HTTPS origin, set
+`OTEL_EXPORTER_OTLP_CERTIFICATE` to the PEM bundle of its CA. Studio, the System
+agent (its spans, inference timings and sandbox owner alerts) and the model
+broker trust it for their telemetry client alone, in addition to the public
+roots; their other connections keep their own trust. These exporters merge up to
+256 queued requests into one and keep up to 4 exports in flight, so a receiver a
+round trip away keeps up with a busy service. The queue stays bounded at 1024
+requests, and a full queue drops the newest sample instead of waiting. Each exporter
+counts requests exported, failed (refused, unanswered within 5 s, or unreachable)
+and dropped, and logs `telemetry requests failed or were dropped` with those counts
+once per 10 s in which any failed or dropped.
+
 To upgrade a configured installation, install the Signals release that supports
 the inference scope and rerun `configure-telemetry.py` against the same private
 configuration and output directory. It retains existing credentials and issues
