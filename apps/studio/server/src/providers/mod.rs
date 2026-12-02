@@ -4,6 +4,8 @@ mod infrastructure;
 mod key_check;
 mod migration;
 mod mutations;
+#[cfg(test)]
+pub(crate) use mutations::mark_revoked as test_mark_revoked;
 mod oauth;
 mod oauth_claude;
 mod oauth_codex;

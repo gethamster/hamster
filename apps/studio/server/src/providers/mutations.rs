@@ -495,6 +495,9 @@ async fn begin_drain(state: &AppState, before: &PgRow, phase: &str) -> AppResult
         .bind(row.get::<Uuid, _>("id")).bind(phase).fetch_one(&mut *tx).await?;
     changed(&mut tx).await?;
     tx.commit().await?;
+    if phase == "revoking" && row.get::<String, _>("library_id") == "our-git" {
+        crate::source::export_cache::remove(row.get::<Uuid, _>("id")).await;
+    }
     Ok(row)
 }
 
@@ -627,7 +630,7 @@ pub(super) async fn revoke(state: &AppState, user: &CurrentUser, before: PgRow) 
 /// Mark a drained revocation revoked, unless it changed since `draining` was read. A
 /// member's request checks again that they may manage it (`authorize`); the background
 /// pass that finishes one (`revocations`) acts on the revoke already authorized.
-pub(super) async fn mark_revoked(
+pub(crate) async fn mark_revoked(
     state: &AppState,
     user: &CurrentUser,
     draining: &PgRow,
@@ -655,5 +658,8 @@ pub(super) async fn mark_revoked(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if row.get::<String, _>("library_id") == "our-git" {
+        crate::source::export_cache::remove(row.get::<Uuid, _>("id")).await;
+    }
     Ok(())
 }
