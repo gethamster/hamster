@@ -17,7 +17,8 @@
 //! work. Proposed, rejected, superseded and retired lessons never bind.
 //!
 //! Lessons apply without an accept: every lesson that matches the work (by an `applies_to`
-//! key the work names itself, or by its words) and is not rejected, retired or replaced by a
+//! key the work names itself, by a key the request spells out when the lesson's words match
+//! too, or by its words) and is not rejected, retired or replaced by a
 //! newer lesson is a lesson to know (`Selection::lessons`), best word match first. Lessons to know never bind and never leave a gap; the
 //! delivery prompt, the coding session and context packages carry them with their text.
 //!
@@ -43,8 +44,6 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_REQUIRED: usize = 64;
 /// Most vocabulary terms one selection carries; more are counted, never silently cut.
 pub const VOCABULARY_CAP: usize = 32;
-/// Most lessons to know one selection carries; more are counted, never silently cut.
-pub const LESSON_CAP: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -101,7 +100,9 @@ pub struct Selection {
     /// Lessons to know: matching lessons that are not bound as methods, best match and
     /// newest first, each with why it matched. Context the work must know, never a gap.
     pub lessons: Vec<(Uuid, Value)>,
-    /// Matching lessons beyond `LESSON_CAP`.
+    /// Matching lessons left out. Always 0: every lesson that clears the relevance bar is
+    /// served, and only its size is bounded (`context::lessons` gives all but the strongest
+    /// few as one line each). Kept for readers of `omitted.lessons`.
     pub lessons_truncated: usize,
 }
 
@@ -427,7 +428,8 @@ pub fn select_for(
                 .push((node.id, json!({"kind":"scopedElsewhere","appliesTo":keys})));
         }
     }
-    let (lessons, lessons_truncated) = lessons_to_know(graph, &work, &relevance, &b.methods);
+    let lesson_scores = lesson_relevance(graph, request, &relevance);
+    let (lessons, lessons_truncated) = lessons_to_know(graph, &work, &lesson_scores, &b.methods);
     out.lessons = lessons;
     out.lessons_truncated = lessons_truncated;
     out.required = b
@@ -487,17 +489,73 @@ fn lesson_effective_at(graph: &Graph, id: Uuid, depth: usize) -> bool {
         })
 }
 
+/// A lesson's word match must stand out among the lessons: at least this many times the
+/// score of the lesson at the 90th percentile of all of them for the same request.
+pub const LESSON_STANDOUT: f64 = 1.5;
+/// The fewest lessons the percentile is taken over; a smaller corpus counts the rest as 0.
+const LESSON_FIELD: usize = 50;
+/// A word match below this never chooses a lesson (as `context::FLOOR` for other records).
+const LESSON_FLOOR: f64 = 1.5;
+
+/// The lessons whose own words match the request, with their scores. Lessons are ranked
+/// among lessons, not among every document: a long request (a scope's whole text) matches its
+/// scope and decisions far better than any lesson, and a corpus-wide ranking left no lesson
+/// over the bar. A lesson counts when its score stands out from the lessons as a whole
+/// ([`LESSON_STANDOUT`] times the 90th-percentile lesson, unmatched lessons scoring 0, and a
+/// field of at least [`LESSON_FIELD`] so a handful of lessons is not measured against itself): on
+/// Foundry's corpus that picked the SQLite lock lesson for the gateway lock threads and the
+/// scrolling-pane lessons for a tabs layout thread, and nothing for requests every lesson
+/// matched about as weakly. There is no count cap. Without request text (`select`), the
+/// corpus-wide `relevance` stands in.
+fn lesson_relevance(
+    graph: &Graph,
+    request: &str,
+    relevance: &BTreeMap<Uuid, f64>,
+) -> BTreeMap<Uuid, f64> {
+    if request.trim().is_empty() {
+        return relevance.clone();
+    }
+    let lessons: BTreeSet<Uuid> = graph
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| is_lesson(&kind(graph, *id)) && lesson_effective(graph, *id))
+        .collect();
+    let hits: BTreeMap<Uuid, f64> = graph
+        .search(request, None, &[], usize::MAX)
+        .into_iter()
+        .filter(|(id, _)| lessons.contains(id))
+        .collect();
+    let mut scores: Vec<f64> = lessons
+        .iter()
+        .map(|id| hits.get(id).copied().unwrap_or(0.0))
+        .collect();
+    scores.resize(scores.len().max(LESSON_FIELD), 0.0);
+    scores.sort_by(f64::total_cmp);
+    let Some(p90) = scores.get(scores.len() * 9 / 10) else {
+        return BTreeMap::new();
+    };
+    let bar = (LESSON_STANDOUT * p90).max(LESSON_FLOOR);
+    hits.into_iter()
+        .filter(|(_, score)| *score >= bar)
+        .collect()
+}
+
 fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
     graph.nodes[&id].concept.as_ref()?.recorded.as_deref()
 }
 
-/// Lessons to know for the work: (lesson, why) best first, and how many more matched.
+/// Lessons to know for the work: every one that matches, (lesson, why) best first, and how
+/// many were left out (none: there is no count cap).
 /// A lesson matches by an `applies_to` key the work names itself (a key of its scope, of the
 /// knowledge on its thread or of a term its request names, or a key the request spells out),
 /// or by the request's words (`relevance`). A key of a document seeded only because the words
 /// matched it does not choose a lesson: such notes carry broad keys, and every lesson sharing
-/// one would crowd out the lessons the work's words match. Key matches come before word
-/// matches; within each, the stronger word match first, then the newest `recorded`.
+/// one would crowd out the lessons the work's words match. Nor does a key the request merely
+/// spells out unless the lesson's own words match the request as well: on Foundry, broad keys
+/// such as `threads` and `studio` chose 252 of 264 delivered lessons, and none was cited.
+/// Key matches come before word matches; within each, the stronger word match first, then
+/// the newest `recorded`.
 fn lessons_to_know(
     graph: &Graph,
     work: &WorkKeys,
@@ -512,7 +570,11 @@ fn lessons_to_know(
         .filter(|id| lesson_effective(graph, *id))
         .filter_map(|id| {
             let score = relevance.get(&id).copied();
-            if let Some(reason) = key_match(&applies_to(graph, id), work) {
+            if let Some(reason) = key_match(&applies_to(graph, id), work)
+                // A key the request merely spells out (`threads`, `studio`) is in most
+                // requests; it chooses a lesson only when the lesson's own words match too.
+                && (reason["matched"] != "request" || score.is_some())
+            {
                 return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
             }
             let score = score?;
@@ -532,13 +594,11 @@ fn lessons_to_know(
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| a.3.cmp(&b.3))
     });
-    let truncated = found.len().saturating_sub(LESSON_CAP);
     (
         found
             .into_iter()
-            .take(LESSON_CAP)
             .map(|(_, _, _, id, why)| (id, why))
             .collect(),
-        truncated,
+        0,
     )
 }
