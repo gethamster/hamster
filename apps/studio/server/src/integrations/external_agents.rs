@@ -594,7 +594,7 @@ async fn execute_observed(
             Ok(json!({
                 "threadId": thread,
                 "guidance": guidance.unwrap_or_else(|| json!({"basis":"selection","revision":null,"decisions":[],"method":[],"lessons":[],"vocabulary":[],"detail":"This project has no published knowledge yet."})),
-                "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread: they apply without an accept; know each one and apply it where it fits. vocabulary names the words to use.",
+                "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread, best match first: they apply without an accept; know each one and apply it where it fits. The strongest come with their text; a lesson with full false comes with one line: read it when it fits. Name each lesson you applied on the change's \"Lessons applied:\" line by the first 8 characters of its fileId. vocabulary names the words to use.",
             }))
         }
         // A member joins a thread they can read from a local session (`workspace/join.rs`).

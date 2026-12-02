@@ -18,8 +18,16 @@ you send each one: through the outbox and the report.
 The task names the scope, the decisions it requires and the methods to follow as
 files under `/sandbox/knowledge`. Read them there before you change anything. They
 are read-only and do not change during this work. The task may also list lessons to
-know, with their text: what earlier work learned that matches this scope. They are not
-decisions and add nothing to the scope, but apply each one where it fits. Published
+know: what earlier work learned that matches this scope, best match first. The strongest
+come with their text; the rest come with one line, and their files are on disk under
+`/sandbox/knowledge`: read one when its line fits your work. They are not decisions and add
+nothing to the scope, but apply each one where it fits, and name each one you applied in
+the report's `lessonsApplied`.
+
+When a command, build or test fails with an error you do not recognise, search the
+lessons for its words before you debug it: `system-agent knowledge search --words '<the
+error's key words>'`, then `knowledge read` the lesson that names that symptom. Earlier
+work often hit the same error, and its lesson says the fix. Published
 knowledge that the task does not name is context, not scope. Deliver the scope and
 nothing beside it.
 
@@ -100,6 +108,20 @@ with the dependency in the report, as the lockfile has it:
 
 System then looks for the commit in the project's other repositories, checks out
 the one that has it and tells you where it is. Do not look for it another way.
+
+The project's repositories reach this sandbox only as checkouts under
+`/sandbox/repos`, and each checkout has its own Git login. A `git clone` or
+`git ls-remote` of a project repository's address made by hand has no login, in
+every sandbox, with Docker or without: Git stops with `could not read Username`.
+That is not a missing credential to report. When the work needs a project
+repository that has no checkout here, report blocked and name it, by its address
+or as `owner/name`:
+
+```json
+{"status":"blocked","blocked":"<why the work needs it>","checkout":"<the repository's address>"}
+```
+
+System checks it out beside the others and tells you where it is.
 
 Some downloads stay unreachable: a Git dependency no project repository has (System
 then tells you to continue without it), or a file an install script downloads (a
@@ -196,6 +218,7 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   "checks": [
     { "directory": "/sandbox/repos/<repository>", "argv": ["npm", "test"] }
   ],
+  "lessonsApplied": ["<file id of a lesson you applied>"],
   "screenshots": [
     { "path": "/sandbox/.coding/screenshots/before.png", "caption": "What the page showed before", "side": "before" },
     { "path": "/sandbox/.coding/screenshots/after.png", "caption": "What it shows now", "side": "after" }
@@ -220,6 +243,9 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   (`/sandbox/repos/<repository>` or `/sandbox/app`), never a directory inside
   it: put the subdirectory in the command, as in
   `["npm", "--prefix", "apps/web", "test"]`.
+- `lessonsApplied` lists the file id of each of the task's lessons to know that you
+  applied, as the task gives it after the lesson's path. System ends the change's description with a "Lessons applied" line from it, which counts
+  as the lesson used. Leave it out when no lesson helped.
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.

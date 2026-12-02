@@ -296,6 +296,13 @@ impl Backoff {
         }
     }
 
+    /// The subject's failed attempts in a row.
+    pub(super) fn attempts(&self, subject: &str) -> u32 {
+        self.subjects
+            .get(subject)
+            .map_or(0, |(failures, _)| *failures)
+    }
+
     /// Whether the subject has failed `MAX_FAILURES` attempts in a row.
     pub(super) fn exhausted(&self, subject: &str) -> bool {
         self.subjects

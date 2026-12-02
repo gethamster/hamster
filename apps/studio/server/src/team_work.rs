@@ -4228,23 +4228,26 @@ pub(crate) fn lessons_block(lessons: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|lesson| {
-            format!(
-                "- {} ({}, file {}):\n  {}",
+            let head = format!(
+                "- {} ({}, file {})",
                 lesson["title"].as_str().unwrap_or("Lesson"),
                 lesson["path"].as_str().unwrap_or(""),
                 lesson["fileId"],
-                lesson["excerpt"]
-                    .as_str()
-                    .unwrap_or("")
-                    .replace('\n', "\n  ")
-            )
+            );
+            let text = lesson["excerpt"].as_str().unwrap_or("");
+            // A lesson past the strongest few comes as a title and a one-line hook.
+            if lesson["full"] == false {
+                format!("{head}: {text}")
+            } else {
+                format!("{head}:\n  {}", text.replace('\n', "\n  "))
+            }
         })
         .collect();
     if lines.is_empty() {
         return String::new();
     }
     format!(
-        "\nLessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}",
+        "\nLessons to know (what earlier work learned that matches this scope, best match first; not decisions, but apply each where it fits; a lesson shown by one line: read it when it fits):\n{}",
         lines.join("\n")
     )
 }

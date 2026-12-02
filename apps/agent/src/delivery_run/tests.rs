@@ -865,6 +865,101 @@ async fn the_dependency_is_found_by_its_commit_when_no_name_matches() {
     assert_eq!(fake.count("checkout:tools"), 0, "{calls:?}");
 }
 
+/// A session that cloned a project repository by hand: Git has no login for that address.
+fn blocked_without_checkout(repository: &str) -> Result<Report, String> {
+    Report::parse(&format!(
+        r#"{{"status":"blocked","blocked":"git clone of {repository} failed: could not read Username.",
+            "checkout":"{repository}"}}"#
+    ))
+}
+
+#[tokio::test]
+async fn a_session_that_needs_another_project_repository_gets_its_checkout() {
+    // Foundry, 29 November 2026: thread e39655f4 had oss-sre and oss-website checked out
+    // and ran `git clone https://…/oss-openshell-kata.git` by hand. Only a checkout carries
+    // the repository's Git login, so Git stopped with "could not read Username" and the
+    // session reported a missing Docker credential. The same build fetched that repository
+    // through its checkout six minutes later on another thread.
+    const KATA: &str = "https://foundry.tryhamster.dev/git/tessera/oss-openshell-kata.git";
+    let fake = five_repositories(["web", "api", "openshell", "oss-openshell-kata", "kata"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![blocked_without_checkout(KATA), delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // The exact repository, not one whose name only contains it or is contained in it.
+    assert_eq!(fake.count("checkout:"), 1, "{calls:?}");
+    assert_eq!(fake.count("checkout:oss-openshell-kata"), 1, "{calls:?}");
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .unwrap();
+    assert!(
+        steer.contains("/sandbox/repos/oss-openshell-kata"),
+        "{steer}"
+    );
+    assert!(steer.contains("by hand"), "{steer}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:") && call.contains("tessera/oss-openshell-kata")),
+        "{calls:?}"
+    );
+
+    // A name works as well as an address.
+    let fake = five_repositories(["web", "api", "docs", "infra", "tools"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![blocked_without_checkout("tessera/infra"), delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("checkout:infra"), 1, "{:?}", fake.calls());
+
+    // A repository the project does not have: continue without it once, then ask.
+    let fake = five_repositories(["web", "api", "docs", "infra", "tools"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![
+            blocked_without_checkout(KATA),
+            blocked_without_checkout(KATA),
+        ]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("checkout:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 1, "told to continue once, then asked");
+    let steer = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("steer:"))
+        .unwrap();
+    assert!(steer.contains("Continue without it"), "{steer}");
+
+    // A checkout that Source refuses is the owner's question.
+    let fake = Fake {
+        refused: vec!["oss-openshell-kata"],
+        ..five_repositories(["web", "api", "docs", "infra", "oss-openshell-kata"])
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![blocked_without_checkout(KATA)]);
+    let result = run(&fake, &input("round-1", Some("Check Docker.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert!(
+        result["context"]
+            .as_str()
+            .unwrap()
+            .contains("tessera/oss-openshell-kata could not be checked out"),
+        "{result}"
+    );
+}
+
 #[tokio::test]
 async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out() {
     let fake = Fake {
@@ -3079,15 +3174,26 @@ fn the_task_names_the_preview_only_when_the_project_asks() {
 #[test]
 fn the_task_carries_lessons_to_know_with_their_text_and_says_nothing_without_them() {
     let with = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Exports time out — page them",
-        "path":"lessons/exports.md","excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
+        "path":"lessons/exports.md","fileId":"73accbe3-1111-4222-8333-444455556666",
+        "excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
     let text = task(&with, &[], None, None);
     assert!(text.contains("Lessons to know"), "{text}");
+    assert!(text.contains("lessonsApplied"), "{text}");
     assert!(
-        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"),
+        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md) [file 73accbe3-1111-4222-8333-444455556666]:"),
         "{text}"
     );
     assert!(
         text.contains("  Page the ledger query.\n  It times out past 10k rows."),
+        "{text}"
+    );
+    // A lesson past the strongest few comes as one line, with its path to read it.
+    let hooked = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Kata leases expire",
+        "path":"lessons/kata.md","fileId":"af1fd001-1111-4222-8333-444455556666","full":false,
+        "excerpt":"A move after an hour is refused."}]}});
+    let text = task(&hooked, &[], None, None);
+    assert!(
+        text.contains("- Kata leases expire (/sandbox/knowledge/lessons/kata.md) [file af1fd001-1111-4222-8333-444455556666]: A move after an hour is refused.\n"),
         "{text}"
     );
     // An older binding has no lessons: the task is as before.
@@ -4098,4 +4204,69 @@ async fn a_change_with_its_evidence_completes_without_extra_turn() {
         .unwrap();
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(fake.count("steer:"), 0, "{:?}", fake.calls());
+}
+
+/// The lessons a session applied end the raised change's description by short id, the form
+/// Studio counts as each lesson cited; an id that is not a lesson's file id is refused.
+#[test]
+fn the_change_names_the_lessons_the_session_applied() {
+    let report = |applied: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Paged the export.",
+                "notChecked":["The load test was not run here: no data. Run it on staging."],
+                "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+                "lessonsApplied":applied})
+            .to_string(),
+        )
+    };
+    let applied = report(json!(["73accbe3-1111-4222-8333-444455556666", "af1fd001"])).unwrap();
+    let text = description(&applied);
+    assert!(
+        text.starts_with("Paged the export.\n\nNot checked here: "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n\nLessons applied: 73accbe3 af1fd001"),
+        "{text}"
+    );
+    assert!(!description(&report(json!([])).unwrap()).contains("Lessons applied"));
+    for wrong in [
+        json!(["the export lesson"]),
+        json!(["af1fd001", "not-an-id"]),
+    ] {
+        assert!(report(wrong).unwrap_err().contains("lessonsApplied"));
+    }
+    // A long summary gives way; the line stays whole within the limit.
+    let long = Report::parse(
+        &json!({"status":"delivered","summary":"x".repeat(2000),
+        "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+        "lessonsApplied":["af1fd001"]})
+        .to_string(),
+    )
+    .unwrap();
+    let text = description(&long);
+    assert!(
+        text.chars().count() <= DESCRIPTION_CHARS && text.ends_with("Lessons applied: af1fd001")
+    );
+}
+
+/// No count cap on applied lessons: the line takes as many short ids as fit its size.
+#[test]
+fn many_applied_lessons_fill_the_line_up_to_its_size() {
+    let ids: Vec<String> = (0..60u32).map(|n| format!("{n:08x}")).collect();
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"Paged the export.",
+            "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+            "lessonsApplied":ids})
+        .to_string(),
+    )
+    .unwrap();
+    let text = description(&report);
+    let line = text.rsplit("\n\n").next().unwrap();
+    assert!(
+        line.starts_with("Lessons applied: 00000000 00000001"),
+        "{line}"
+    );
+    assert!(line.len() <= APPLIED_CHARS - 2, "{line}");
+    assert!(line.split(' ').count() > 40, "{line}");
 }

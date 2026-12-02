@@ -1488,6 +1488,115 @@ fn lessons_follow_keys_the_work_names_and_its_words_not_keys_of_word_matched_not
     assert!(!lessons.contains(&cards), "{lessons:?}");
 }
 
+/// A key the request merely spells out (`threads`, in most requests) chooses a lesson only when
+/// the lesson's own words match the request too; Foundry served 8 such lessons to every thread
+/// and none was cited. Fewer, or none, is normal.
+#[test]
+fn a_key_the_request_spells_out_needs_the_lessons_own_words() {
+    let broad: Vec<Uuid> = (0..7).map(|_| Uuid::new_v4()).collect();
+    let (matching, scope, keyed) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut files: Vec<(Uuid, String, String)> = broad
+        .iter()
+        .enumerate()
+        .map(|(n, id)| {
+            (
+                *id,
+                format!("lessons/broad-{n}.md"),
+                concept(
+                    "lesson",
+                    &format!("Kata sandbox lease {n} expires during a Docker move"),
+                    "  applies_to: [threads]\n  recorded: 2026-11-30\n",
+                ),
+            )
+        })
+        .collect();
+    files.push((
+        matching,
+        "lessons/tabs-width.md".into(),
+        concept(
+            "lesson",
+            "Signals tabs overflow at phone width when labels do not wrap",
+            "  applies_to: [threads]\n  recorded: 2026-10-01\n",
+        ),
+    ));
+    files.push((
+        scope,
+        "scopes/tabs.md".into(),
+        concept("scope", "Tab layout", "  applies_to: [kata-moves]\n"),
+    ));
+    files.push((
+        keyed,
+        "lessons/scope-keyed.md".into(),
+        concept(
+            "lesson",
+            "A move keeps its lease",
+            "  applies_to: [kata-moves]\n",
+        ),
+    ));
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let request = "Signals tabs fit at phone width on the threads page";
+    let chosen = super::context::select_guidance(&graph, &[], request);
+    let lessons: Vec<Uuid> = chosen.selected.lessons.iter().map(|l| l.0).collect();
+    assert_eq!(
+        lessons,
+        [matching],
+        "only the lesson its words match: {lessons:?}"
+    );
+    // A key of the work's own scope still chooses a lesson without its words.
+    let scoped = super::context::select_guidance(&graph, &[scope], request);
+    let lessons: Vec<Uuid> = scoped.selected.lessons.iter().map(|l| l.0).collect();
+    assert!(lessons.contains(&keyed), "{lessons:?}");
+}
+
+/// Every lesson that clears the relevance bar is served, best match first, with no count
+/// cap: the strongest few with their text, the rest with a one-line hook (`full: false`).
+#[test]
+fn every_matching_lesson_is_served_the_strongest_in_full_the_rest_by_one_line() {
+    let ids: Vec<Uuid> = (0..25).map(|_| Uuid::new_v4()).collect();
+    let mut files: Vec<(Uuid, String, String)> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| {
+            (
+                *id,
+                format!("lessons/export-{n}.md"),
+                format!(
+                    "---\ntype: lesson\ntitle: \"Invoice export {n} times out\"\nsupabuild:\n  applies_to: [billing-export]\n---\n# Invoice export {n}\n\n**Symptom.** The invoice export {n} times out past 10k rows.\n\nPage the ledger query.\n"
+                ),
+            )
+        })
+        .collect();
+    // Many other lessons, as a real corpus has, so these 25 stand out among the lessons.
+    for n in 0..300 {
+        files.push((
+            Uuid::new_v4(),
+            format!("lessons/other-{n}.md"),
+            concept(
+                "lesson",
+                &format!("Slack card layout {n} wraps"),
+                "  applies_to: [slack]\n",
+            ),
+        ));
+    }
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let chosen = super::context::select_guidance(&graph, &[], "Invoice export times out");
+    let lessons = &chosen.selected.lessons;
+    assert_eq!(lessons.len(), 25, "every match, no count cap");
+    assert_eq!(chosen.selected.lessons_truncated, 0);
+    let served = super::context::lessons(&graph, lessons);
+    for (at, lesson) in served.iter().enumerate() {
+        let text = lesson["excerpt"].as_str().unwrap();
+        if at < super::context::FULL_LESSONS {
+            assert!(lesson.get("full").is_none(), "{lesson}");
+            assert!(text.contains("Page the ledger query"), "{text}");
+        } else {
+            assert_eq!(lesson["full"], false);
+            assert!(text.starts_with("Symptom. The invoice export"), "{text}");
+            assert!(!text.contains('\n'), "one line: {text}");
+        }
+    }
+}
+
 /// A decision binds by a key the work names itself, never by the key of a note seeded only
 /// because the request's words matched it (the MCP root-index thread followed 60 decisions so).
 #[test]

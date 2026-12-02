@@ -206,6 +206,18 @@ const NOT_CHECKED: usize = 5;
 const NOT_CHECKED_CHARS: usize = 300;
 /// The longest description a raised change shows (Studio's `ReviewInput`).
 const DESCRIPTION_CHARS: usize = 1000;
+/// The longest "Lessons applied" line a change description carries (about 40 short ids).
+/// There is no count cap on lessons; this bounds the line's size only.
+const APPLIED_CHARS: usize = 400;
+
+/// A lesson's short id (the first 8 hex digits of its file id), as Studio counts a citation.
+fn short_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    let short = id.get(..8)?;
+    let valid = short.chars().all(|c| c.is_ascii_hexdigit())
+        && (id.len() == 8 || uuid::Uuid::parse_str(id).is_ok());
+    valid.then_some(short)
+}
 
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
@@ -233,6 +245,10 @@ pub(crate) struct Report {
     /// Set by a blocked session when what it misses is a pinned Git dependency.
     #[serde(default)]
     dependency: Option<Dependency>,
+    /// Set by a blocked session that needs a repository of the project it has no checkout
+    /// of: its address or `owner/name`. A clone made by hand has no Git login.
+    #[serde(default)]
+    checkout: Option<String>,
     #[serde(default)]
     repositories: Vec<Delivered>,
     #[serde(default)]
@@ -249,6 +265,11 @@ pub(crate) struct Report {
     /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
     #[serde(default)]
     preview: Value,
+    /// The file ids of the lessons to know that this work applied. The raised change names
+    /// them on a "Lessons applied" line, which Studio counts as each lesson cited
+    /// (`knowledge_files::lesson_uses`).
+    #[serde(default)]
+    lessons_applied: Vec<String>,
 }
 
 impl Report {
@@ -271,6 +292,15 @@ impl Report {
             return Err(format!(
                 "notChecked lists at most {NOT_CHECKED} items, each one sentence of at most {NOT_CHECKED_CHARS} characters: what was not checked, why, and how to finish it."
             ));
+        }
+        if report
+            .lessons_applied
+            .iter()
+            .any(|id| short_id(id).is_none())
+        {
+            return Err(
+                "lessonsApplied names each lesson by the file id the task gives it.".into(),
+            );
         }
         if report.checks.is_empty()
             || report
@@ -312,6 +342,9 @@ pub(crate) struct Progress {
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
     dependencies: Vec<String>,
+    /// Repositories a blocked session asked to have checked out in this round, as it named
+    /// them: each is answered once.
+    checkouts: Vec<String>,
     /// The turn whose screenshots were sent, and the lines for those that were not attached.
     /// A retry of the turn's completion composes the same summary from them, because
     /// Studio compares the summary when it replays `team.complete`.
@@ -681,8 +714,9 @@ fn pins(entries: &Value) -> String {
 /// Most characters of lesson text the task carries; the binding already bounds each one.
 const LESSON_TEXT: usize = 6000;
 
-/// Lessons to know, with their text: what earlier work learned that matches the scope. Older
-/// bindings have none, and the task then says nothing about lessons.
+/// Lessons to know, best match first: the strongest with their text, the rest (`full: false`)
+/// as a title and a one-line hook. Older bindings have none, and the task then says nothing
+/// about lessons.
 fn lessons(entries: &Value) -> String {
     let mut budget = LESSON_TEXT;
     let lines: Vec<String> = entries
@@ -694,6 +728,9 @@ fn lessons(entries: &Value) -> String {
             let place = entry["path"]
                 .as_str()
                 .map_or_else(String::new, |path| format!(" ({KNOWLEDGE}/{path})"));
+            let id = entry["fileId"]
+                .as_str()
+                .map_or_else(String::new, |id| format!(" [file {id}]"));
             let text: String = entry["excerpt"]
                 .as_str()
                 .unwrap_or("")
@@ -701,14 +738,21 @@ fn lessons(entries: &Value) -> String {
                 .take(budget)
                 .collect();
             budget = budget.saturating_sub(text.chars().count());
-            format!("- {title}{place}:\n  {}", text.trim().replace('\n', "\n  "))
+            // Past the strongest few, Studio sends a lesson as its title and a one-line hook.
+            if entry["full"] == false {
+                return format!("- {title}{place}{id}: {}", text.trim());
+            }
+            format!(
+                "- {title}{place}{id}:\n  {}",
+                text.trim().replace('\n', "\n  ")
+            )
         })
         .collect();
     if lines.is_empty() {
         return String::new();
     }
     format!(
-        "Lessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}\n",
+        "Lessons to know (what earlier work learned that matches this scope, best match first; not decisions, but apply each where it fits; a lesson shown by one line is on disk at its path: read it when it fits; list the file id of each one you applied in the report's lessonsApplied):\n{}\n",
         lines.join("\n")
     )
 }
@@ -1683,6 +1727,81 @@ async fn dependency<E: Effects>(
     )))
 }
 
+/// Whether the session named this repository: its `owner/name`, or an address whose
+/// path ends with it (`https://host/git/owner/name.git`, `git@host:owner/name`).
+fn names_repository(full_name: &str, named: &str) -> bool {
+    let named = named.trim().trim_end_matches('/');
+    let named = named.strip_suffix(".git").unwrap_or(named);
+    let full_name = full_name.to_ascii_lowercase();
+    let named = named.to_ascii_lowercase();
+    named == full_name
+        || named
+            .strip_suffix(&full_name)
+            .is_some_and(|rest| rest.ends_with('/') || rest.ends_with(':'))
+}
+
+/// Checks out the project repository a blocked session named in `checkout`, or tells it
+/// once to continue without it when the project has no such repository. `None` leaves the
+/// question to a member: the report names none, or this one was already answered.
+///
+/// Foundry, 29 November 2026: thread e39655f4 cloned oss-openshell-kata from Our Git by
+/// hand. Only a checkout carries a repository's Git login, so Git stopped with "could not
+/// read Username", and the session reported that Docker sandboxes miss Git credentials.
+async fn requested_checkout<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    report: &Report,
+) -> Option<Step> {
+    let named = report.checkout.as_deref().map(str::trim)?;
+    if named.is_empty()
+        || named.len() > 512
+        || progress.checkouts.iter().any(|given| given == named)
+    {
+        return None;
+    }
+    let offered = match effects.repositories().await {
+        Ok(offered) => offered,
+        Err(error) => {
+            return Some(Step::Done(checkout_blocked(
+                named,
+                &format!("The project's repositories could not be listed: {error:#}"),
+            )));
+        }
+    };
+    progress.checkouts.push(named.to_owned());
+    let Some(repository) = offered
+        .iter()
+        .find(|repository| names_repository(&repository.full_name, named))
+    else {
+        return Some(Step::Turn(format!(
+            "The project has no repository {named}, so it cannot be checked out here. \
+             Continue without it: do what the task needs with the checkouts under \
+             /sandbox/repos, and name each check it stopped in notChecked. Then write the report."
+        )));
+    };
+    let path = match effects.checkout(&repository.repository_id).await {
+        Ok(path) => path,
+        Err(error) => {
+            return Some(Step::Done(checkout_blocked(
+                &repository.full_name,
+                &format!("{error:#}"),
+            )));
+        }
+    };
+    effects
+        .say(&format!(
+            "Checked out {}, which the work also needs. The coding session continues.",
+            repository.full_name
+        ))
+        .await;
+    Some(Step::Turn(format!(
+        "{} is checked out at {}, with its Git login. Use that checkout; a clone made by hand \
+         has no login. Continue the task. Then write the report.",
+        repository.full_name,
+        path.display()
+    )))
+}
+
 /// A blocked session's question for a member, in Chief's question shape: the line, its
 /// answers, background and links, as the session wrote them.
 fn blocked(report: Report) -> Value {
@@ -1724,7 +1843,8 @@ fn checkout_blocked(what: &str, error: &str) -> Value {
 }
 
 /// The raised change's description: the session's summary, then a "Not checked here" line when
-/// it left checks for someone else, within [`DESCRIPTION_CHARS`].
+/// it left checks for someone else, then a "Lessons applied" line naming the lessons it used
+/// by short id, within [`DESCRIPTION_CHARS`].
 fn description(report: &Report) -> String {
     let not_checked = match report.not_checked.as_slice() {
         [] => String::new(),
@@ -1737,9 +1857,22 @@ fn description(report: &Report) -> String {
                 .join(" ")
         ),
     };
-    let room = DESCRIPTION_CHARS.saturating_sub(not_checked.chars().count());
+    let mut applied = String::new();
+    for short in report.lessons_applied.iter().filter_map(|id| short_id(id)) {
+        if applied.contains(short) {
+            continue;
+        }
+        if applied.is_empty() {
+            applied = format!("\n\nLessons applied: {short}");
+        } else if applied.len() + 1 + short.len() <= APPLIED_CHARS {
+            applied = format!("{applied} {short}");
+        }
+    }
+    let room = DESCRIPTION_CHARS.saturating_sub(applied.chars().count());
+    let not_checked: String = not_checked.chars().take(room).collect();
+    let room = room.saturating_sub(not_checked.chars().count());
     let words: String = report.summary.trim().chars().take(room).collect();
-    format!("{}{not_checked}", words.trim_end())
+    format!("{}{not_checked}{applied}", words.trim_end())
 }
 
 /// The close-out's reason when the session left checks for someone else: its first item, as
@@ -2054,6 +2187,9 @@ async fn after<E: Effects>(
     };
     if report.status == Standing::Blocked {
         if let Some(step) = dependency(effects, progress, &report).await {
+            return Ok(step);
+        }
+        if let Some(step) = requested_checkout(effects, progress, &report).await {
             return Ok(step);
         }
         return Ok(Step::Done(blocked(report)));

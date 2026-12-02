@@ -133,6 +133,60 @@ class IdentityInstaller(unittest.TestCase):
             file.write_text("unexpected upstream source")
             with self.assertRaises(ValueError): builder.patch_listener(root)
 
+    def test_shared_port_patch_is_exact_idempotent_and_refuses_upstream_drift(self):
+        def upstream(root):
+            for relative,text in [(builder.SHARED_PORT_FILE,builder.SHARED_PORT_BEFORE),("cmd/start/start.go","\t\t\terrCh <- http1Server.Serve(lis)\n\t\t}\n\t}()\n"),
+                                  ("internal/api/grpc/server/gateway.go","".join(before for file,before,_ in builder.SELF_EDITS if file.endswith("gateway.go")))]:
+                (root/relative).parent.mkdir(parents=True,exist_ok=True);(root/relative).write_text(text)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);upstream(root)
+            builder.patch_shared_port(root)
+            patched={relative:(root/relative).read_text() for relative in (builder.SHARED_PORT_FILE,builder.SELF_FILE,"cmd/start/start.go","internal/api/grpc/server/gateway.go")}
+            # The listener is the integration build's; the gateway dials its own process, which serves that listener too.
+            self.assertEqual(patched[builder.SHARED_PORT_FILE],builder.SHARED_PORT_AFTER);self.assertIn("unix.SO_REUSEPORT, 1",patched[builder.SHARED_PORT_FILE])
+            self.assertIn("bufconn.Listen",patched[builder.SELF_FILE])
+            self.assertIn("http1Server.Serve(net.Self)",patched["cmd/start/start.go"])
+            self.assertIn("zitadel_net.Self.DialContext(ctx)",patched["internal/api/grpc/server/gateway.go"])
+            builder.patch_shared_port(root)
+            self.assertEqual({relative:(root/relative).read_text() for relative in patched},patched)
+            self.assertEqual(len(builder.shared_port_patch_sha256()),64)
+        for drift in (builder.SHARED_PORT_FILE,"cmd/start/start.go","internal/api/grpc/server/gateway.go"):
+            with self.subTest(drift=drift), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);upstream(root);(root/drift).write_text("unexpected upstream source")
+                with self.assertRaises(ValueError): builder.patch_shared_port(root)
+
+    def test_each_foreground_launcher_owns_the_process_it_starts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            binary=root/"bin/zitadel";binary.parent.mkdir();binary.write_bytes(b"fixture-native-binary");binary.chmod(0o700)
+            fingerprint=hashlib.sha256(binary.read_bytes()).hexdigest()
+            (root/"identity-build.json").write_text(json.dumps({"binarySha256":fingerprint,"loopbackOnly":True,"upstreamCommit":boot.REVISION}))
+            # The serving launcher's process is live and recorded, with the same or another build.
+            for recorded in (fingerprint,"0"*64):
+                with self.subTest(recorded=recorded):
+                    boot.private_write(root/"native-process.json",json.dumps({"pid":7,"signature":"serving","sha256":recorded,"binary":str(binary)}))
+                    with patch.object(boot.subprocess,"Popen") as start, patch.object(boot,"process_identity",side_effect=lambda pid:"serving" if pid==7 else "beside"):
+                        start.return_value.pid=8
+                        owned=boot.native_start(argparse.Namespace(native_binary=binary,foreground=True),root,{"ZITADEL_EXTERNALSECURE":"false"},True)
+                    start.assert_called_once()
+                    self.assertEqual((owned["pid"],owned["signature"]),(8,"beside"))
+                    self.assertEqual(json.loads((root/"native-process.json").read_text())["pid"],7)
+            # A one-off launch still reuses the recorded process of its own build.
+            boot.private_write(root/"native-process.json",json.dumps({"pid":7,"signature":"serving","sha256":fingerprint,"binary":str(binary)}))
+            with patch.object(boot.subprocess,"Popen",side_effect=AssertionError("started a second process")), patch.object(boot,"process_identity",return_value="serving"):
+                self.assertEqual(boot.native_start(argparse.Namespace(native_binary=binary),root,{"ZITADEL_EXTERNALSECURE":"false"},True)["pid"],7)
+
+    def test_private_write_replaces_the_file_whole(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"backend.json"
+            boot.private_write(path,"first")
+            before=path.stat().st_ino
+            boot.private_write(path,"second")
+            self.assertEqual(path.read_text(),"second")
+            self.assertNotEqual(path.stat().st_ino,before)
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()),["backend.json"])
+
     def test_stock_native_binary_is_rejected_before_process_start(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

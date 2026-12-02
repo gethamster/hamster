@@ -81,7 +81,7 @@ def changed_images(paths):
         'sandbox-preview': ('apps/studio/web', 'apps/agent/extensions/service-lifecycle', 'packages/identity',
                             'packages/platform-telemetry', 'packages/sandbox-access/proto', 'packages/sandbox-preview'),
         'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation',
-                         'apps/agent/extensions/service-lifecycle'),
+                         'apps/agent/extensions/otlp-export', 'apps/agent/extensions/service-lifecycle'),
         'thread-minion': environment,
         'team-workspace': environment,
     }

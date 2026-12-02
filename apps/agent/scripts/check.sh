@@ -9,6 +9,8 @@ cargo test --manifest-path Cargo.toml --package system-sandbox-network-profile -
 cargo clippy --manifest-path Cargo.toml --package system-sandbox-network-profile --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
+cargo test --manifest-path extensions/otlp-export/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
+cargo clippy --manifest-path extensions/otlp-export/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --manifest-path extensions/service-lifecycle/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path extensions/service-lifecycle/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --locked

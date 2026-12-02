@@ -38,11 +38,16 @@ impl Alerts {
     }
 
     fn with_target(target: Option<(String, String)>) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default();
+        // The shared OTLP client: 5 s timeout, no redirects, and the private Signals CA when
+        // OTEL_EXPORTER_OTLP_CERTIFICATE names one.
+        let http = system_otlp_export::client_from_env().unwrap_or_else(|error| {
+            tracing::warn!(%error, "owner alert client falls back to the public roots");
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default()
+        });
         Self { target, http }
     }
 

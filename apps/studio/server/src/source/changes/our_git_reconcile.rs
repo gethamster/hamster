@@ -244,7 +244,9 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     .map(|(thread, repository, head): (Uuid, Uuid, String)| ((thread, repository), head))
     .collect();
     // A thread whose turn is still running keeps its branch to itself until it settles.
-    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting'))) recent WHERE n<=20")
+    // A thread whose sandbox the owner gave up on runs nothing until a person acts, so its
+    // branch is brought up to date like a settled one's.
+    let threads: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(&format!("SELECT org_id,project_id,id FROM (SELECT p.org_id,r.project_id,r.id,row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC) AS n FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN team_work t ON t.thread_id=r.id WHERE r.kind='thread' AND p.archived_at IS NULL AND b.repositories @> '[{{\"provider\":\"our_git\"}}]'::jsonb AND (t.state IS NULL OR t.state NOT IN ('queued','running','waiting') OR {})) recent WHERE n<=20", crate::team_work::minion::given_up_sql("r.id")))
         .fetch_all(&state.pool).await?;
     let mut groups: Vec<(Uuid, Uuid, RepositoryBinding, Vec<Uuid>)> = Vec::new();
     for (org, project, thread) in threads {
@@ -470,7 +472,7 @@ pub(in crate::source::changes) async fn bring_up_to_date_now(
     let task = tokio::spawn(async move {
         let outcome = async {
             let merge_base = merge_base.as_deref();
-            let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting'))")
+            let working: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting')) AND NOT {}", crate::team_work::minion::given_up_sql("$1")))
                 .bind(thread).fetch_one(&state.pool).await?;
             if working {
                 return resolving(&state, project, thread, &binding, &checkout, merge_base).await;
@@ -650,6 +652,7 @@ struct Latest {
     id: Uuid,
     state: String,
     head: String,
+    base: String,
     approved: bool,
 }
 
@@ -661,12 +664,13 @@ impl Latest {
         project: Uuid,
         repository: Uuid,
     ) -> AppResult<Option<Self>> {
-        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
+        let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as("SELECT id,state,head_sha,base_sha,approved_by IS NOT NULL FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE")
             .bind(thread).bind(project).bind(repository).fetch_optional(&mut **tx).await?;
-        Ok(row.map(|(id, state, head, approved)| Self {
+        Ok(row.map(|(id, state, head, base, approved)| Self {
             id,
             state,
             head,
+            base,
             approved,
         }))
     }
@@ -692,8 +696,58 @@ impl Latest {
         }
     }
 
+    /// Whether the new `base` already holds this change's work: its tree is the new `tree`,
+    /// and every path the change touched, between its previous base and head, has the content
+    /// on `base` that it had at its previous head. Equal trees alone are not enough: a thread
+    /// that deletes its own work, or takes the base's side of a conflict, ends with the base's
+    /// tree although its work never landed. A path that can't be read keeps the change open.
+    async fn landed(&self, checkout: &Checkout, base: &str, tree: &str) -> bool {
+        if tree_of(checkout, base).await.as_deref() != Some(tree) {
+            return false;
+        }
+        let Ok(changed) = checkout
+            .run(
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    &self.base,
+                    &self.head,
+                ],
+                None,
+                None,
+            )
+            .await
+        else {
+            return false;
+        };
+        let paths: Vec<&str> = changed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+        if paths.is_empty() || paths.len() > 2000 {
+            return false;
+        }
+        for path in paths {
+            let (Ok(kept), Ok(now)) = (
+                blob_at(checkout, &self.head, path).await,
+                blob_at(checkout, base, path).await,
+            ) else {
+                return false;
+            };
+            if kept != now {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Freeze this submission again at a new base, head and tree. An approval stays only
     /// when the thread's own head is the one that was approved.
+    ///
+    /// When `landed` says nothing is left to merge (see [`Latest::landed`]), the change is
+    /// recorded merged instead, and the result is true.
     async fn freeze(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -701,13 +755,18 @@ impl Latest {
         base: &str,
         head: &str,
         tree: &str,
-    ) -> AppResult<()> {
+        landed: bool,
+    ) -> AppResult<bool> {
         let approved = self.state == "held" && self.approved && self.head == thread_head;
         let state = if approved { "approved" } else { "pending" };
         sqlx::query("UPDATE source_submissions SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,approved_by=CASE WHEN $6 THEN approved_by END,approved_at=CASE WHEN $6 THEN approved_at END,updated_at=now() WHERE id=$1")
             .bind(self.id).bind(base).bind(head).bind(tree).bind(state).bind(approved)
             .execute(&mut **tx).await?;
-        Ok(())
+        if landed {
+            super::landed::record_emptied(tx, self.id).await?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -788,6 +847,11 @@ async fn bring_up_to_date_in(
     {
         Pushed::Decided => return Ok(Brought::only(Merge::Current)),
         Pushed::Frozen(old) => Some(old),
+        Pushed::Emptied(old) => {
+            // Nothing is left to review, so nothing is kept or announced.
+            super::patch::replaced(state, repository, &old).await;
+            return Ok(Brought::only(outcome));
+        }
         Pushed::Unsubmitted => None,
     };
     // The merge commit's review is kept whether or not it was submitted, so its first open
@@ -955,8 +1019,14 @@ pub(super) async fn record_pushed(
             Ok(Pushed::Decided)
         }
         Some(now) if now.follows(checkout, head).await => {
-            now.freeze(&mut tx, head, base, commit, tree).await?;
+            let landed = now.landed(checkout, base, tree).await;
+            let emptied = now
+                .freeze(&mut tx, head, base, commit, tree, landed)
+                .await?;
             tx.commit().await?;
+            if emptied {
+                return Ok(Pushed::Emptied(now.head.clone()));
+            }
             Ok(Pushed::Frozen(now.head.clone()))
         }
         _ => {
@@ -973,8 +1043,41 @@ pub(super) enum Pushed {
     Decided,
     /// The submission was frozen at the merge; it named this head before.
     Frozen(String),
+    /// The merge left nothing to merge: the submission was recorded merged; it named this
+    /// head before.
+    Emptied(String),
     /// No open submission follows the thread.
     Unsubmitted,
+}
+
+/// The tree of a commit, when the checkout can read it.
+async fn tree_of(checkout: &Checkout, commit: &str) -> Option<String> {
+    checkout
+        .run(&["rev-parse", &format!("{commit}^{{tree}}")], None, None)
+        .await
+        .ok()
+}
+
+/// The blob id of `path` at `commit`: none when the commit has no such file, an error when
+/// the checkout can't tell.
+async fn blob_at(checkout: &Checkout, commit: &str, path: &str) -> AppResult<Option<String>> {
+    match checkout
+        .exit(
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{commit}:{path}"),
+            ],
+            None,
+            None,
+        )
+        .await?
+    {
+        (0, id) => Ok(Some(id.trim().to_owned())),
+        (1, _) => Ok(None),
+        _ => Err(AppError::Conflict("A file could not be read.".into())),
+    }
 }
 
 /// Keep the review of a thread just brought to `head` on `base`, from the checkout that holds
@@ -1032,8 +1135,15 @@ async fn resolved(
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
-    latest.freeze(&mut tx, head, base, head, &tree).await?;
+    let landed = latest.landed(checkout, base, &tree).await;
+    let emptied = latest
+        .freeze(&mut tx, head, base, head, &tree, landed)
+        .await?;
     tx.commit().await?;
+    if emptied {
+        super::patch::replaced(state, repository, &latest.head).await;
+        return Ok(());
+    }
     keep_review(state, binding, checkout, (base, head), &tree).await;
     if latest.head != head {
         super::patch::replaced(state, repository, &latest.head).await;
