@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the pinned headless Zitadel archive with a loopback-only listener.
+"""Build the pinned headless Zitadel archive with a loopback-only, shared-port listener.
 
 Uses upstream's pinned Nx build (including generated protobuf/static artifacts).
 No service is started, no database connection or credential creation is performed.
@@ -20,6 +20,94 @@ VERSION = "4.20.0-system.2"
 SOURCE_SHA256 = "18e08f6e2b07102ebe1647cd8a69f0f3339422a796dc242ffa69cb3c4279cd75"
 BEFORE = 'lc.Listen(ctx, "tcp", fmt.Sprintf(":%d", port))'
 AFTER = 'lc.Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))'
+# The listener of upstream's integration build (internal/net/start_port_integration.go)
+# in the regular build: SO_REUSEPORT lets the next identity process bind the port while
+# the serving one still answers, so an update starts it beside the old one.
+SHARED_PORT_FILE = "internal/net/start_port.go"
+SHARED_PORT_BEFORE = """//go:build !integration
+
+package net
+
+import (
+	"net"
+)
+
+func ListenConfig() *net.ListenConfig {
+	return &net.ListenConfig{}
+}
+"""
+SHARED_PORT_AFTER = """//go:build !integration
+
+package net
+
+import (
+	"net"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+func ListenConfig() *net.ListenConfig {
+	return &net.ListenConfig{
+		Control: reusePort,
+	}
+}
+
+func reusePort(network, address string, conn syscall.RawConn) error {
+	return conn.Control(func(descriptor uintptr) {
+		err := syscall.SetsockoptInt(int(descriptor), syscall.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+		if err != nil {
+			panic(err)
+		}
+	})
+}
+"""
+# The REST gateway calls its own gRPC server. Upstream dials localhost:<port>, which on a
+# shared port can reach the other identity process and fail when that one stops. These
+# make the gateway reach its own process through an in-memory listener instead.
+SELF_FILE = "internal/net/self.go"
+SELF_SOURCE = """package net
+
+import "google.golang.org/grpc/test/bufconn"
+
+// Self is this process's own in-memory listener. The gRPC gateway reaches the gRPC
+// server of its own process through it, never another process sharing the TCP port.
+var Self = bufconn.Listen(1 << 20)
+"""
+SELF_EDITS = (
+    ("cmd/start/start.go", """			errCh <- http1Server.Serve(lis)
+		}
+	}()
+""", """			errCh <- http1Server.Serve(lis)
+		}
+	}()
+	go func() {
+		if tlsConfig != nil {
+			errCh <- http1Server.ServeTLS(net.Self, "", "")
+		} else {
+			errCh <- http1Server.Serve(net.Self)
+		}
+	}()
+"""),
+    ("internal/api/grpc/server/gateway.go", """	"fmt"
+	"net/http"
+""", """	"fmt"
+	"net"
+	"net/http"
+"""),
+    ("internal/api/grpc/server/gateway.go", """	http_mw "github.com/zitadel/zitadel/internal/api/http/middleware"
+)
+""", """	http_mw "github.com/zitadel/zitadel/internal/api/http/middleware"
+	zitadel_net "github.com/zitadel/zitadel/internal/net"
+)
+"""),
+    ("internal/api/grpc/server/gateway.go", """	conn, err := grpc.Dial(endpoint, opts...)
+""", """	opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return zitadel_net.Self.DialContext(ctx)
+	}))
+	conn, err := grpc.Dial(endpoint, opts...)
+"""),
+)
 
 
 def patch_listener(root: Path) -> None:
@@ -30,6 +118,37 @@ def patch_listener(root: Path) -> None:
     if source.count(BEFORE) != 1:
         raise ValueError("pinned upstream listener changed; refusing an unverified patch")
     path.write_text(source.replace(BEFORE, AFTER))
+
+
+def patch_shared_port(root: Path) -> None:
+    """Apply every shared-port patch exactly once; refuse any upstream drift."""
+    path = root / SHARED_PORT_FILE
+    if path.read_text() != SHARED_PORT_AFTER:
+        if path.read_text() != SHARED_PORT_BEFORE:
+            raise ValueError("pinned upstream listener configuration changed; refusing an unverified patch")
+        path.write_text(SHARED_PORT_AFTER)
+    self_path = root / SELF_FILE
+    if not self_path.exists():
+        self_path.write_text(SELF_SOURCE)
+    elif self_path.read_text() != SELF_SOURCE:
+        raise ValueError("pinned upstream already has an in-memory listener; refusing an unverified patch")
+    for relative, before, after in SELF_EDITS:
+        path = root / relative
+        source = path.read_text()
+        if source.count(after) == 1:
+            continue
+        if source.count(before) != 1:
+            raise ValueError("pinned upstream gateway or listener changed; refusing an unverified patch")
+        path.write_text(source.replace(before, after))
+
+
+def shared_port_patch_sha256() -> str:
+    parts = [SHARED_PORT_BEFORE, SHARED_PORT_AFTER, SELF_SOURCE] + [part for edit in SELF_EDITS for part in edit]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def patch_sha256(before: str, after: str) -> str:
+    return hashlib.sha256((before + "\n" + after).encode()).hexdigest()
 
 
 def build_environments(environment: dict, host_os: str, host_arch: str) -> tuple[dict, dict, str, str]:
@@ -59,6 +178,7 @@ def main() -> None:
         with tarfile.open(source) as archive:
             archive.extractall(work, filter="data")
     patch_listener(root)
+    patch_shared_port(root)
     environment = os.environ | {"GOCACHE": str(work / "go-cache"), "GOMODCACHE": str(work / "go-modules"),
         "npm_config_cache": str(work / "npm-cache"), "NX_DAEMON": "false", "NX_NO_CLOUD": "true"}
     probe = {key: value for key, value in environment.items() if key not in ("GOOS", "GOARCH")}
@@ -79,7 +199,8 @@ def main() -> None:
     binary.parent.mkdir(exist_ok=True)
     shutil.copy2(root / f".artifacts/bin/{system}/{architecture}/zitadel.local", binary)
     receipt = {"version": VERSION, "upstreamCommit": REVISION, "sourceSha256": SOURCE_SHA256,
-        "loopbackOnly": True, "listenerPatchSha256": hashlib.sha256((BEFORE + "\n" + AFTER).encode()).hexdigest(),
+        "loopbackOnly": True, "listenerPatchSha256": patch_sha256(BEFORE, AFTER),
+        "sharedPort": True, "sharedPortPatchSha256": shared_port_patch_sha256(),
         "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "platform": {"os": system, "architecture": architecture}}
     (output / "identity-build.json").write_text(json.dumps(receipt, indent=2) + "\n")
     shutil.copy2(root / "LICENSE", output / "LICENSE")
@@ -91,7 +212,7 @@ def main() -> None:
             if path.is_file():
                 archive.add(path, arcname=str(path.relative_to(output)), recursive=False)
     print(json.dumps({"archive": str(archive_path), "sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
-        "bytes": archive_path.stat().st_size, "sourceCommit": REVISION, "loopbackOnly": True}))
+        "bytes": archive_path.stat().st_size, "sourceCommit": REVISION, "loopbackOnly": True, "sharedPort": True}))
 
 
 if __name__ == "__main__":
