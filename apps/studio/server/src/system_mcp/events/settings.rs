@@ -540,12 +540,15 @@ fn receiver(provider: &str) -> &'static str {
 
 /// `read help`'s steps for a client that receives events through a webhook.
 fn webhook_steps(provider: &str, receiver: &str, agents: &str) -> Vec<String> {
-    let save = concat!(
-        "First ask the person to paste the receiver's webhook URL and secret or Authorization value (if it uses one) directly into this chat, then call update with path webhook?url=<the receiver's webhook URL> and that secret or Authorization value as body (a bare key becomes Bearer <key>; omit the body if the receiver requires none); for a Grok automation, pass its Signing secret (whsec_…), which ",
-        studio_core::product_name!(),
-        " then signs every event with. Never call update webhook with a placeholder address, and never send the person to Settings first. ",
-        studio_core::product_name!(),
-        " sends a signed test event first, so the receiver must answer it with 2xx."
+    let grok_bot = if provider == "cursor" {
+        format!(
+            "When you are Grok Bot: create a new \"{ROUTINE}\" webhook routine yourself (the person only confirms the card). For a new routine, write or generate its secret to a file on your box and pass it directly as the body to update webhook?url=<url> — never ask the person to paste the secret in chat for a new routine, and never rotate or overwrite the secret on an existing routine that already has senders. If the create result does not include the webhook URL, ask the person to copy only the webhook URL from the routine's sidebar. Only if reusing an existing Grok Bot routine (where rotating the secret would break other senders), or for Cursor or any other webhook receiver: "
+        )
+    } else {
+        String::new()
+    };
+    let save = format!(
+        "{grok_bot}First ask the person to paste the receiver's webhook URL and secret or Authorization value (if it uses one) directly into this chat, then call update with path webhook?url=<the receiver's webhook URL> and that secret or Authorization value as body (a bare key becomes Bearer <key>; omit the body if the receiver requires none); for a Grok automation, pass its Signing secret (whsec_…), which {PRODUCT} then signs every event with. Never call update webhook with a placeholder address, and never send the person to Settings first. {PRODUCT} sends a signed test event first, so the receiver must answer it with 2xx."
     );
     vec![
         format!(
@@ -560,7 +563,7 @@ fn webhook_steps(provider: &str, receiver: &str, agents: &str) -> Vec<String> {
             "Give it these instructions: {}",
             routine_instructions(provider)
         ),
-        save.into(),
+        save,
         settings_step(agents, provider),
     ]
 }
@@ -758,15 +761,27 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
         });
     }
+    let grok_bot_save = if provider == "cursor" {
+        format!(
+            "When you are Grok Bot: create a new \"{routine}\" webhook routine yourself (the person only confirms the card). For a new routine, write or generate its secret to a file on your box and pass that secret directly as the body to update with path webhook?url=<its webhook URL> — never ask the person to paste the secret in chat, and never rotate or overwrite the secret on an existing routine that already has senders. If the create result does not include the webhook URL, ask the person to copy only the webhook URL (\"POST to\") from the routine's sidebar. Only if reusing an existing Grok Bot routine (where rotating the secret would break other senders) or using Cursor or another webhook receiver: "
+        )
+    } else {
+        String::new()
+    };
+    let input_box_step = if provider == "cursor" {
+        "When you are Grok Bot creating a new routine, never ask for the secret or key — only ask for the webhook URL (\"POST to\") if the create result did not return it. Otherwise, ask for both values with input boxes in that same message: one box for the webhook URL and one for the key, so the person does not paste only the key. Use ordinary text boxes, not masked, password or secret ones: you must read the key to send it. Ask in plain text if your client cannot show input boxes.".to_string()
+    } else {
+        "Ask for both values with input boxes in that same message: one box for the webhook URL and one for the key, so the person does not paste only the key. Use ordinary text boxes, not masked, password or secret ones: you must read the key to send it. Ask in plain text if your client cannot show input boxes.".to_string()
+    };
     json!({
         "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine} in this chat? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a thread needs your answer, reports progress, completes or fails. If this host supports it, I make a webhook routine named \"{routine}\"."),
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
             format!(
-                "First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and key the person pasted. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under Settings > Agents > Webhook ({agents})."
+                "{grok_bot_save}First ask the person to paste the webhook URL and secret or Authorization value (if the receiver uses one) directly into this chat, then call update with path webhook?url=<its webhook URL> and that secret or Authorization value as body (or no body if the receiver requires none). Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok Bot's panel shows \"POST to\", \"key\" and \"header\": for an existing routine, ask for the \"POST to\" address and the \"key\" or the \"header\", and say that either one works, because {PRODUCT} accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: {PRODUCT} accepts a bare key, Bearer <key>, or Authorization: Bearer <key>. Never call update webhook with a placeholder address: call it only with the URL and secret or key you have. Never send the person to Settings first; only as a last resort if they will not paste the values into this chat, mention they can save it themselves in {PRODUCT} under Settings > Agents > Webhook ({agents})."
             ),
-            "Ask for both values with input boxes in that same message: one box for the webhook URL and one for the key, so the person does not paste only the key. Use ordinary text boxes, not masked, password or secret ones: you must read the key to send it. Ask in plain text if your client cannot show input boxes.".to_string(),
+            input_box_step,
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
         "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and paste its URL and secret or Authorization value (if it uses one) directly into this chat, then call update webhook?url=<url> (with that value as body, or no body if the receiver requires none). Never send them to Settings first; only as a last resort if they will not paste them into this chat, they can save it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
@@ -775,7 +790,13 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
 }
 
 /// How the agent leads into setting up updates.
-const HOW_TO_ASK: &str = "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. For a webhook receiver, always ask the person to paste the webhook URL and secret or Authorization value (if it uses one) directly into this chat first so you can save it immediately with update webhook?url=<url> (secret or Authorization value as body, or no body if none is needed) and run the test round trip; mention Hamster Settings → Agents → Webhook only as a last-resort fallback if they prefer not to paste it in chat, never as the primary instruction. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name.";
+const HOW_TO_ASK: &str = concat!(
+    "Start setting up updates directly once, using only the destinations in choices that this host can actually do (check its real capabilities: a Claude routine needs claude.ai or Claude Code). Be direct: never frame this as an open decision such as \"Choose whether you want...\" or \"Where should updates reach you?\", and do not ask for confirmation before starting when one destination applies. When one destination applies, start its setup steps right away (or ask directly for the one value you need, such as the webhook URL or token) and include only a brief passive opt-out if they want to skip it; when multiple apply, still lead with setting up updates and guide them to pick one cleanly. When you are Grok Bot, create a new \"",
+    studio_core::product_name!(),
+    " updates\" webhook routine yourself (the person only confirms the card), write the new routine's secret to a file on your box and pass it directly as the body to update webhook?url=<url> without ever asking the person to paste the secret in chat for a new routine (never rotate the secret on an existing routine that already has senders; if the create result does not include the webhook URL, ask the person to copy only the webhook URL from the routine's sidebar), then run the test round trip (create updates/tests?key=<key>). When reusing an existing Grok Bot routine or setting up any other webhook receiver, always ask the person to paste the webhook URL and secret or Authorization value (if it uses one) directly into this chat first so you can save it immediately with update webhook?url=<url> (secret or Authorization value as body, or no body if none is needed) and run the test round trip; mention ",
+    studio_core::product_name!(),
+    " Settings → Agents → Webhook only as a last-resort fallback if they prefer not to paste it in chat, never as the primary instruction. Say what updates are in one sentence. During initial onboarding, handle only this updates setup step in your message and wait for the person's answer before introducing code, local coding agents, or other setup steps. Follow the chosen destination's steps and then afterSetup. A no or skip is followed by onNo, which records it, so no client asks again. Do not repeat this step after an answer. Never quote delivery errors, credentials or endpoint addresses. Accept a different routine or automation name."
+);
 
 /// Directive updates setup prompt: the destinations this client can use, the receiver its host
 /// offers first, then Slack direct messages when the instance's Slack app can send them.
@@ -820,6 +841,17 @@ fn where_updates_go(provider: &str, receiver: &str, agents: &str, slack: bool) -
             ),
             vec![
                 json!({"id": "grok-automation", "label": "A Grok automation", "steps": receiver_offer["onYes"]}),
+            ],
+        ),
+        "cursor" => (
+            format!(
+                "Let's set up your webhook {notify} In Grok Bot, I'll create a new \"{routine}\" webhook routine for you (just confirm the card) and wire up its secret automatically without you pasting any secret in chat — you'll only copy the webhook URL from the routine's sidebar if it isn't returned. For Cursor or any other webhook receiver: Paste the webhook URL and secret (if it uses one) here and I'll connect and test it right away (or if you prefer not to paste it in chat, you can save it in {PRODUCT} under Settings → Agents → Webhook instead). {skip}"
+            ),
+            format!(
+                "Let's set up your updates {notify} I can create a new \"{routine}\" webhook routine in Grok Bot (without you pasting any secret in chat), connect a Cursor automation or other webhook receiver once you paste its URL and secret (if it uses one) here, or send them as Slack direct messages from the {PRODUCT} app. Which one should we set up? {skip}"
+            ),
+            vec![
+                json!({"id": "webhook", "label": "Another automation with a webhook", "steps": receiver_offer["onYes"]}),
             ],
         ),
         _ => (
@@ -1511,20 +1543,23 @@ mod receiver_tests {
         text
     }
 
-    /// Only grok.com's own text names grok.com or Grok Bot. Cursor, codex and other share the
-    /// generic offer, whose landed sentence names Grok Bot's panel labels (a Grok Bot registers
-    /// as Cursor, so the cursor kind's receiver also names its routine); nothing else names either.
+    /// Only grok.com's own text names grok.com. Cursor (which Grok Bot registers under) carries
+    /// Grok Bot's self-setup steps and routine name, never grok.com. Codex and other share the
+    /// generic offer, whose landed sentence names Grok Bot's panel labels; claude and openai
+    /// never name either.
     #[test]
     fn only_grok_is_told_about_grok_surfaces() {
         let labels = "Grok Bot's panel shows \\\"POST to\\\"";
         for provider in ["cursor", "claude", "codex", "other", "openai"] {
             let text = told(provider).replace(receiver("cursor"), "Cursor automation");
             assert!(!text.contains("grok.com"), "{provider}: {text}");
-            assert_eq!(
-                text.matches("Grok Bot").count(),
-                text.matches(labels).count(),
-                "{provider}: {text}"
-            );
+            if provider != "cursor" {
+                assert_eq!(
+                    text.matches("Grok Bot").count(),
+                    text.matches(labels).count(),
+                    "{provider}: {text}"
+                );
+            }
         }
         for provider in ["claude", "openai"] {
             assert!(!told(provider).contains("Grok Bot"), "{provider}");
@@ -1701,6 +1736,121 @@ mod receiver_tests {
                 !text.contains("Studio") && !text.contains("Supabuild"),
                 "ontology/{section} must not mention Studio or Supabuild: {text}"
             );
+        }
+    }
+
+    /// Grok Bot registers under the `cursor` client kind: its update guidance instructs it to
+    /// self-create a new "Hamster updates" webhook routine, write the new routine's secret to a
+    /// file on its box and pass it directly to `update webhook?url=<url>` without asking the
+    /// person to paste the secret in chat, never rotate an existing routine's secret, fall back
+    /// to asking only for the webhook URL from the sidebar if omitted, and keep Settings as a
+    /// last resort.
+    #[test]
+    fn grok_bot_webhook_self_setup_avoids_pasting_secret_in_chat() {
+        for required in [
+            "When you are Grok Bot",
+            "\"Hamster updates\" webhook routine yourself",
+            "confirms the card",
+            "secret to a file on your box",
+            "update webhook?url=<url>",
+            "without ever asking the person to paste the secret in chat",
+            "never rotate the secret on an existing routine",
+            "copy only the webhook URL from the routine's sidebar",
+            "create updates/tests?key=<key>",
+        ] {
+            assert!(
+                HOW_TO_ASK.contains(required),
+                "HOW_TO_ASK missing {required}: {HOW_TO_ASK}"
+            );
+        }
+
+        let single = where_updates_go("cursor", receiver("cursor"), AGENTS, false);
+        let ask = single["ask"].as_str().unwrap();
+        assert!(
+            ask.contains("In Grok Bot, I'll create a new \"Hamster updates\" webhook routine")
+                && ask.contains("confirm the card")
+                && ask.contains("without you pasting any secret in chat")
+                && ask.contains("only copy the webhook URL from the routine's sidebar")
+                && ask.contains("Hamster under Settings → Agents → Webhook instead")
+                && ask.contains("If you'd rather skip this, just say no"),
+            "cursor single ask: {ask}"
+        );
+        assert!(!ask.contains("Studio") && !ask.contains("Supabuild"));
+
+        let multi = where_updates_go("cursor", receiver("cursor"), AGENTS, true);
+        let multi_ask = multi["ask"].as_str().unwrap();
+        assert!(
+            multi_ask.contains("create a new \"Hamster updates\" webhook routine in Grok Bot")
+                && multi_ask.contains("without you pasting any secret in chat"),
+            "cursor multi ask: {multi_ask}"
+        );
+        assert!(!multi_ask.contains("Studio") && !multi_ask.contains("Supabuild"));
+
+        let choice_steps = single["choices"][0]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for required in [
+            "When you are Grok Bot: create a new \"Hamster updates\" webhook routine yourself",
+            "write or generate its secret to a file on your box",
+            "never ask the person to paste the secret in chat",
+            "never rotate or overwrite the secret on an existing routine",
+            "copy only the webhook URL (\"POST to\") from the routine's sidebar",
+            "never ask for the secret or key",
+            "Settings > Agents > Webhook",
+        ] {
+            assert!(
+                choice_steps.contains(required),
+                "cursor choice steps missing {required}: {choice_steps}"
+            );
+        }
+        assert!(!choice_steps.contains("Studio") && !choice_steps.contains("Supabuild"));
+
+        let help_steps = webhook_steps("cursor", receiver("cursor"), AGENTS).join("\n");
+        for required in [
+            "When you are Grok Bot: create a new \"Hamster updates\" webhook routine yourself",
+            "write or generate its secret to a file on your box",
+            "never ask the person to paste the secret in chat",
+            "never rotate or overwrite the secret on an existing routine",
+            "copy only the webhook URL from the routine's sidebar",
+        ] {
+            assert!(
+                help_steps.contains(required),
+                "cursor webhook_steps missing {required}: {help_steps}"
+            );
+        }
+
+        // Non-cursor webhook clients (`codex`, `other`) do not get Grok Bot routine self-setup.
+        for provider in ["codex", "other"] {
+            let other_steps = webhook_steps(provider, receiver(provider), AGENTS).join("\n");
+            assert!(
+                !other_steps.contains("When you are Grok Bot"),
+                "{provider} should not carry Grok Bot self-setup: {other_steps}"
+            );
+        }
+
+        for section in ["updates", "webhook", "help"] {
+            let text = crate::system_mcp::tools::entity_section(section)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for required in [
+                "`Hamster updates` webhook routine",
+                "secret to a file on your box",
+                "never ask the person to paste the secret in chat",
+                "never rotate the secret on an existing routine",
+                "only for the webhook URL from the routine's sidebar",
+            ] {
+                assert!(
+                    text.contains(required),
+                    "ontology/{section} missing {required}: {text}"
+                );
+            }
+            assert!(!text.contains("Studio") && !text.contains("Supabuild"));
         }
     }
 }
