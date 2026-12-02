@@ -114,6 +114,7 @@ async fn record(
     }
     crate::thread_conversation::record_change_moved(&mut tx, id, previous, rewritten).await?;
     tx.commit().await?;
+    super::export::wake();
     Ok(true)
 }
 
