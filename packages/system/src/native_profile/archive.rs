@@ -489,6 +489,20 @@ pub(super) fn verify(root: &Path, artifact: &Artifact) -> Result<()> {
     );
     Ok(())
 }
+/// Keeps the archive a prepared artifact is verified against. An archive already in the
+/// installation's private state (the catalog keeps every download there) is hard-linked,
+/// so the artifact does not hold a second full copy of its download; only its owner can
+/// change it, and downloads replace catalog files by rename, never in place. Any other
+/// input, or one on another filesystem, is copied as before.
+fn keep_source(source: &Path, state: &Path, private: &Path) -> Result<()> {
+    if source.canonicalize()?.starts_with(state.canonicalize()?)
+        && fs::hard_link(source, private).is_ok()
+    {
+        return Ok(());
+    }
+    fs::copy(source, private)?;
+    Ok(())
+}
 pub(super) fn prepare(
     source: &Path,
     artifact: &Artifact,
@@ -503,7 +517,7 @@ pub(super) fn prepare(
         Ok(fs2::available_space(path)?)
     })?;
     let staging = tempfile::tempdir_in(state)?;
-    fs::copy(source, staging.path().join(".source.tar.gz"))?;
+    keep_source(source, state, &staging.path().join(".source.tar.gz"))?;
     fs::set_permissions(
         staging.path().join(".source.tar.gz"),
         fs::Permissions::from_mode(0o600),
