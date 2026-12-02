@@ -471,9 +471,9 @@ their processes, timer, state and temporary helper. Failed cleanup retains the
 owned state and recovery helper; private diagnostics are retained on failure and
 must not be published with the result.
 
-## Mac bootstrap and launcher ownership
+## Local bootstrap and launcher ownership
 
-New signed Mac distributions register their update baseline after native installation is healthy. Existing installations adopt an exact signed baseline before their first update. The updater validates the installed artifacts and launch recipe; it preserves scope, port offsets, data, and private configuration. A missing or mismatched baseline holds adoption.
+New signed local distributions, on macOS and on Linux, register their update baseline after native installation is healthy. A repeated installation registers a missing baseline from the signed release it installed, then applies the selected track's current release; a failed update leaves the installation running and is reported. On a Mac, a launchd agent polls for updates every minute. On Linux, the running Studio polls through the installation's CLI; a managed Linux host instead uses its root systemd timer. Existing installations adopt an exact signed baseline before their first update. The updater validates the installed artifacts and launch recipe; it preserves scope, port offsets, data, and private configuration. A missing or mismatched baseline holds adoption.
 
 The downloaded CLI is a bootstrap. When the selected `system-helper` changes, it dispatches installation lifecycle and update commands to a signature-verified, installation-scoped CLI under `updates/launchers/<artifact-sha>/system`. Updating one installation does not overwrite another installation’s CLI or a package-manager executable. Rollback selects the preceding helper. Current, previous, pinned and interrupted-update artifacts remain retained; only recorded, unreferenced updater files are collected. `system --version` identifies the bootstrap; `system update --status` identifies the selected component versions.
 

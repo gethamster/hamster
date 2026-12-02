@@ -243,8 +243,9 @@ private configuration. Repeating installation preserves generated credentials
 and workspace configuration. These commands manage only the selected
 installation's recorded resources and application processes.
 
-Apple Silicon native installations support component and dependency updates
-through the same transactional engine as Linux tenant hosts:
+Native installations owned by a local user, on Apple Silicon macOS and on
+Linux, support component and dependency updates through the same transactional
+engine as Linux tenant hosts:
 
 ```sh
 system update --plan
@@ -262,7 +263,11 @@ offset. It verifies signed release metadata and restarts only affected services.
 Unsupported schema or authored-agent ownership changes remain held.
 
 A fresh distribution with signed update metadata registers its baseline during
-installation. An older native installation needs a matching signed baseline:
+installation. Running the installer again registers the baseline of an
+installation that has none yet, then updates it to the current release of its
+selected track; the installation keeps its data and settings. While it runs,
+Studio checks for updates every minute. An older native installation without
+signed metadata needs a matching signed baseline:
 
 ```sh
 system update --adopt --version BASELINE_RELEASE

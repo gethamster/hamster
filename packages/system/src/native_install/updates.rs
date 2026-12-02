@@ -608,7 +608,9 @@ pub(crate) fn resume(state: &Path, scope: &str) -> Result<Value> {
     Ok(report)
 }
 
-pub(super) fn admit_lifecycle(action: &str, state: &Path) -> Result<()> {
+/// `retained` is a reinstall that keeps the installed catalog and then updates through the
+/// signed track, so it is admitted on an installation that already takes updates.
+pub(super) fn admit_lifecycle(action: &str, retained: bool, state: &Path) -> Result<()> {
     for name in ["journal.json", "quiesced.json"] {
         ensure!(
             !paths::under(state, &format!("updates/{name}"))?.exists(),
@@ -616,7 +618,7 @@ pub(super) fn admit_lifecycle(action: &str, state: &Path) -> Result<()> {
         );
     }
     ensure!(
-        action != "install" || !paths::under(state, "updates/selection.json")?.exists(),
+        action != "install" || retained || !paths::under(state, "updates/selection.json")?.exists(),
         "this installation uses controlled updates; use system update instead of reinstalling"
     );
     Ok(())
