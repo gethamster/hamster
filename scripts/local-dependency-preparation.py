@@ -62,7 +62,9 @@ def initialize(args):
     prepared = json.loads((args.state / 'config/sandbox/prepared.json').read_text())
     image = prepared['thread_image']
     index = json.loads((args.images / 'images.json').read_text())['thread-minion']
-    if index['id'] != image:
+    # Docker names the image by its configuration ID, or by its manifest digest in the
+    # containerd store.
+    if image not in (index['id'], index.get('manifest')):
         raise ValueError('Preparation base differs from the active standard thread image')
     archive = (args.images / index['file']).resolve()
     if not archive.is_relative_to(args.images.resolve()):
@@ -70,7 +72,13 @@ def initialize(args):
     runtime['base_image_archive'] = str(archive)
     runtime['base_image_sha256'] = digest(archive)
     runtime['docker_context'] = subprocess.check_output(['docker', 'context', 'show'], text=True).strip()
-    actual = subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image], text=True).strip()
+    inspect = ['docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image]
+    try:
+        actual = subprocess.check_output(inspect, text=True, stderr=subprocess.DEVNULL).strip()
+    except subprocess.CalledProcessError:
+        # A local install leaves the thread image unloaded until something needs it.
+        subprocess.run(['docker', 'load', '--quiet', '--input', str(archive)], check=True, stdout=subprocess.DEVNULL)
+        actual = subprocess.check_output(inspect, text=True).strip()
     if actual != runtime['platform']:
         raise ValueError('Preparation worker differs from the standard thread platform')
     url = 'http://127.0.0.1:' + str(args.port)
