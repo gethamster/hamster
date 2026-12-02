@@ -108,6 +108,38 @@ impl Fixture {
     }
 }
 #[test]
+fn a_catalog_archive_is_kept_once_and_an_outside_archive_is_copied() {
+    use std::os::unix::fs::MetadataExt;
+    let outside = Fixture::new(b"print('outside')", None);
+    prepare(&outside.manifest, &outside.state).unwrap();
+    let archive = outside.manifest.with_file_name("component.tar.gz");
+    let kept = outside.prepared().join(".source.tar.gz");
+    assert_ne!(
+        fs::metadata(&archive).unwrap().ino(),
+        fs::metadata(&kept).unwrap().ino()
+    );
+
+    let inside = Fixture::new(b"print('inside')", None);
+    let catalog = inside.state.join("catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    fs::set_permissions(&inside.state, fs::Permissions::from_mode(0o700)).unwrap();
+    let archive = catalog.join("component.tar.gz");
+    fs::rename(inside.manifest.with_file_name("component.tar.gz"), &archive).unwrap();
+    let manifest = catalog.join("profile.json");
+    fs::rename(&inside.manifest, &manifest).unwrap();
+    prepare(&manifest, &inside.state).unwrap();
+    let kept = inside.prepared().join(".source.tar.gz");
+    assert_eq!(
+        fs::metadata(&archive).unwrap().ino(),
+        fs::metadata(&kept).unwrap().ino()
+    );
+    // The kept archive still verifies the artifact, so later starts reuse it.
+    assert_eq!(
+        prepare(&manifest, &inside.state).unwrap()["prepared"]["agent"],
+        json!(inside.prepared())
+    );
+}
+#[test]
 fn verified_archive_preparation_is_idempotent_and_native_service_runs() {
     let fixture = Fixture::new(b"import os,json,sys;print(json.dumps({'sandbox':os.environ['ADAM_SANDBOX'],'docker':os.environ.get('DOCKER_HOST'),'args':sys.argv[1:],'home':os.environ['HOME']}))",None);
     let first = prepare(&fixture.manifest, &fixture.state).unwrap();
