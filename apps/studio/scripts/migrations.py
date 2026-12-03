@@ -6,6 +6,9 @@ guard     New migrations carry a UTC timestamp version, no two files share a ver
           migrations pass Squawk. A timestamp older than the newest migration on the base is a
           warning (a branch merged late). Historical source revisions require exact checksum
           mappings. The existing four-digit migrations keep their hand-picked numbers.
+          New migrations must also be rollback-safe: an older Studio keeps working over them
+          (studio_rollback). A migration that is not starts with '-- not rollback-safe: <why>',
+          and the release build then refuses it until it is promoted by hand.
 snapshot  Applies every migration to a scratch database and compares the schema dump with
           the committed crates/studio-db/schema.sql (--write regenerates it).
 """
@@ -22,6 +25,9 @@ import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import studio_rollback  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1] / "server"
 MIGRATIONS = ROOT / "crates/studio-db/migrations"
@@ -190,6 +196,35 @@ def renumbered(base, relative, changes):
     return accepted
 
 
+# A migration that deliberately breaks an older Studio (the contract step of an
+# expand-then-contract change) says so on its first line.
+NOT_ROLLBACK_SAFE = re.compile(r"\A(?:--[^\n]*\n)*--\s*not rollback-safe:\s*\S")
+
+
+def rollback_problems(added, history):
+    """Problems for added migrations {name: sql} that an older Studio cannot run over.
+
+    `history` is the base's migration statements in order, which a widened check is
+    compared against.
+    """
+    problems = []
+    for name, sql in sorted(added.items()):
+        if NOT_ROLLBACK_SAFE.match(sql):
+            continue
+        for reason in studio_rollback.unsafe_statements(studio_rollback.statements(sql), history):
+            problems.append(f"{name} is not rollback-safe, {reason}; make it additive, or start it with "
+                            "'-- not rollback-safe: <why>' and ship it as a deliberate step")
+    return problems
+
+
+def history_at(ref, relative):
+    """Statements of every migration at `ref`, in version order."""
+    names = sorted(Path(p).name for p in git("ls-tree", "--full-tree", "--name-only", ref, str(relative) + "/").splitlines()
+                   if p.endswith(".sql"))
+    return [statement for name in names
+            for statement in studio_rollback.statements(git("show", f"{ref}:{relative}/{name}"))]
+
+
 def guard(args):
     current = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
     relative = MIGRATIONS.relative_to(Path(git("rev-parse", "--show-toplevel").strip()))
@@ -221,6 +256,9 @@ def guard(args):
     if hosted_merged:
         problems += [f"{n} must be numbered above hosted version {max(hosted_merged):04}"
                      for n in added if version(n) is not None and version(n) <= max(hosted_merged)]
+    fresh = {n: (MIGRATIONS / n).read_text() for n in added if timestamped(n) and (MIGRATIONS / n).exists()}
+    if fresh:
+        problems += rollback_problems(fresh, history_at(git("merge-base", args.base, "HEAD").strip(), relative))
     lintable = [MIGRATIONS / n for n in added if version(n) is not None and version(n) != BASELINE_VERSION]
     # The legacy history mirrors the early numbered migrations 45 versions higher.
     mirrored = {f"{version(n) + 45:04}" + n[4:] for n in current
