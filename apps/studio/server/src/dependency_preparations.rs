@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod slots;
 #[cfg(test)]
 pub(crate) mod slots_tests;
+mod tip;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -521,10 +522,14 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
         let retried = retried.contains(&source.binding.repository_id);
         // Whether Releases was asked for anything of this repository in this pass.
         let asked = std::sync::atomic::AtomicBool::new(false);
+        // A merge during the pass moves the tip: the pass continues at the new one.
         let source_result: AppResult<()> = async {
-        let Some(commit) = source.tip().await? else {
+        let Some(mut at) = tip::Followed::start(source.tip().await?) else {
             return Ok(());
         };
+        'tip: loop {
+        let commit = at.commit().to_owned();
+        let commit = commit.as_str();
         for mut runtime in configured_runtimes.clone() {
             runtime["repository_name"] = json!(
                 source
@@ -535,12 +540,12 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                     .unwrap_or("repository")
             );
             let key = format!("{project}/{}/{}/{}", source.binding.repository_id, json!(source.binding), runtime);
-            if passes.settled(&key, &commit) {
+            if passes.settled(&key, commit) {
                 continue;
             }
             // A retry whose request Releases did not take goes with the next attempt.
-            let retry = retried || passes.retry_owed(&key, &commit);
-            let (discovery, tree) = discover(source, &commit, &runtime).await?;
+            let retry = retried || passes.retry_owed(&key, commit);
+            let (discovery, tree) = discover(source, commit, &runtime).await?;
             asked.store(true, std::sync::atomic::Ordering::Relaxed);
             let platform = runtime["platform"].as_str().unwrap_or_default();
             let mut retained = Vec::new();
@@ -556,13 +561,13 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                 let result: Result<(Value, String), NotTaken> = async {
                     let (inputs,mappings) = private_inputs(&sources,&client,selection).await.map_err(|error| {
                         tracing::warn!(%project, %error, "private dependency sources of a workspace could not be read");
-                        NotTaken(None)
+                        NotTaken::default()
                     })?;
-                    let request = json!({"source":source_request(source,&client),"revision":revision(source,&client,&commit,&tree),"platform":platform,"source_inputs":inputs,"retry":retry,
+                    let request = json!({"source":source_request(source,&client),"revision":revision(source,&client,commit,&tree),"platform":platform,"source_inputs":inputs,"retry":retry,
                         "preparation":{"workspace":selection["workspace"],"ecosystem":selection["ecosystem"],"fingerprint":selection["fingerprint"],"base_image":runtime["base_image"],
                             "implementation_sha256":runtime["implementation"],"runtime":runtime,"selection":selection,"git_dependencies":mappings}});
                     let build = client.prepare(&request).await?;
-                    let id = build["id"].as_str().ok_or(NotTaken(None))?.to_owned();
+                    let id = build["id"].as_str().ok_or(NotTaken::default())?.to_owned();
                     Ok((request,id))
                 }.await;
                 match result {
@@ -573,7 +578,7 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                             &source.binding.repository_id,
                             platform,
                             selection,
-                            &commit,
+                            commit,
                             &request,
                             &id,
                             &json!({}),
@@ -581,10 +586,17 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                         .await?
                     }
                     Err(error) => {
+                        if tip::moved(&error, commit, source.tip()).await {
+                            // What was requested at the old tip is requested again at the new one.
+                            if at.moved(source.tip().await?) {
+                                continue 'tip;
+                            }
+                            return Ok(());
+                        }
                         tracing::warn!(%project, repository = %source.binding.repository_id, workspace = selection["workspace"].as_str().unwrap_or("."), ecosystem = selection["ecosystem"].as_str().unwrap_or("unknown"),
                             selection_bytes = selection.to_string().len(), %error, "workspace dependency preparation could not be requested");
                         not_taken = true;
-                        save(state,project,&source.binding.repository_id,platform,selection,&commit,&json!({}),"",&slots::unrequested(error)).await?;
+                        save(state,project,&source.binding.repository_id,platform,selection,commit,&json!({}),"",&slots::unrequested(error)).await?;
                     }
                 }
             }
@@ -606,7 +618,7 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                         )),
                     )
                     .await?;
-                save(state,project,&source.binding.repository_id,platform,unsupported,&commit,&json!({}),"",&json!({"result":{"outcome":{"status":"unsupported","reason":unsupported["reason"]}}})).await?;
+                save(state,project,&source.binding.repository_id,platform,unsupported,commit,&json!({}),"",&json!({"result":{"outcome":{"status":"unsupported","reason":unsupported["reason"]}}})).await?;
             }
             let old: Vec<(String,String)> = sqlx::query_as("SELECT workspace,ecosystem FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2 AND platform=$3").bind(project).bind(&source.binding.repository_id).bind(platform).fetch_all(&state.pool).await?;
             for (workspace, ecosystem) in old {
@@ -622,12 +634,13 @@ async fn reconcile(state: &AppState, project: Uuid, passes: &mut slots::Passes) 
                 sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2 AND platform=$3 AND workspace=$4 AND ecosystem=$5").bind(project).bind(&source.binding.repository_id).bind(platform).bind(workspace).bind(ecosystem).execute(&state.pool).await?;
             }
             if not_taken {
-                passes.deferred(key, &commit, retry);
+                passes.deferred(key, commit, retry);
             } else {
-                passes.requested(key, &commit);
+                passes.requested(key, commit);
             }
         }
-        Ok(())
+        return Ok(());
+        }
         }.await;
         if let Err(error) = source_result {
             tracing::warn!(%project, repository = %source.binding.repository_id, %error, "repository preparation unavailable; continuing other repositories");
