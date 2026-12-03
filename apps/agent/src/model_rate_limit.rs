@@ -1,0 +1,147 @@
+//! How a hosted model call waits out a rate limit.
+//!
+//! The model broker answers 429 when the provider rate limited the call (its 429, or a 503
+//! with `Retry-After`), and when the team's own share of the broker is full. Nothing ran,
+//! so a new call may be sent after a wait. The wait follows the provider's guidance
+//! (https://openrouter.ai/docs/api-reference/errors,
+//! https://openrouter.ai/docs/api-reference/limits): honour `Retry-After` when it is
+//! given, and back off exponentially when it is not. Without a hint each wait is drawn
+//! from zero to an exponentially growing ceiling ("full jitter"), so calls that were
+//! limited together do not come back together.
+//!
+//! This is the one layer that waits. Before it, a rate-limited call came back to Adam's
+//! harness as a retryable error, whose short retries (0.5 s and 1 s) sent it again every
+//! 1.5 s or so with no regard to the provider's hint. When the wait is used up the call
+//! fails as a call that did not run and is not retried, so the harness does not start
+//! another round of waits on top of this one.
+use adam::model::ModelError;
+use adam_protocol::FailureEffect;
+use std::time::Duration;
+
+/// The ceiling of the first wait without a hint. Each later ceiling is twice the one before.
+pub(crate) const BASE: Duration = Duration::from_secs(2);
+/// The largest ceiling of one wait without a hint.
+pub(crate) const CAP: Duration = Duration::from_secs(45);
+/// The longest one call waits for a rate limit, in total.
+pub(crate) const BUDGET: Duration = Duration::from_secs(120);
+/// The most waits for one call.
+pub(crate) const MAX_WAITS: u32 = 8;
+
+/// Who limited the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Limiter {
+    /// The model provider (the broker's 429 typed `model_provider_rate_limited`).
+    Provider,
+    /// The team's share of the model broker: 4 calls at once, 60 a minute.
+    Broker,
+}
+
+/// The waits of one call so far.
+#[derive(Debug, Default)]
+pub(crate) struct RateLimitWait {
+    waited: Duration,
+    waits: u32,
+}
+
+impl RateLimitWait {
+    /// The wait before the next attempt, or `None` when the budget is used up. `asked` is
+    /// the provider's `Retry-After`; `unit` is a random number in `[0, 1)`.
+    pub(crate) fn next(&mut self, asked: Option<Duration>, unit: f64) -> Option<Duration> {
+        if self.waits >= MAX_WAITS {
+            return None;
+        }
+        let wait = match asked.filter(|asked| !asked.is_zero()) {
+            Some(asked) => asked,
+            None => {
+                let ceiling = BASE.saturating_mul(1 << self.waits.min(16)).min(CAP);
+                ceiling.mul_f64(unit.clamp(0.0, 1.0))
+            }
+        };
+        if self.waited.saturating_add(wait) > BUDGET {
+            return None;
+        }
+        self.waited += wait;
+        self.waits += 1;
+        Some(wait)
+    }
+}
+
+/// A random number in `[0, 1)` from the 53 low random bits of a version 4 UUID.
+pub(crate) fn unit() -> f64 {
+    let bits = uuid::Uuid::new_v4().as_u128() & ((1u128 << 53) - 1);
+    bits as f64 / (1u64 << 53) as f64
+}
+
+/// The call that is still rate limited when the wait is used up. It did not run, and the
+/// harness does not send it again: this layer already waited.
+pub(crate) fn exhausted(limiter: Limiter, asked: Option<Duration>) -> ModelError {
+    let message = match (limiter, asked) {
+        (Limiter::Provider, Some(asked)) if asked > BUDGET => format!(
+            "The model provider is rate limiting calls and asked to wait {} seconds, so the model call did not run. Try again after that.",
+            asked.as_secs()
+        ),
+        (Limiter::Provider, _) => "The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.".to_owned(),
+        (Limiter::Broker, _) => "Too many model calls are running for this team, so the model call did not run. Try again in a minute.".to_owned(),
+    };
+    ModelError::call_failed(message, FailureEffect::None, false, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waits(asked: &[Option<u64>], unit: f64) -> Vec<Option<u64>> {
+        let mut wait = RateLimitWait::default();
+        asked
+            .iter()
+            .map(|asked| {
+                wait.next(asked.map(Duration::from_secs), unit)
+                    .map(|d| d.as_millis() as u64)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn without_a_hint_each_wait_is_drawn_below_a_doubling_capped_ceiling() {
+        // At the top of each draw: 2, 4, 8, 16, 32, then 45 s. The seventh no longer fits.
+        assert_eq!(
+            waits(&[None; 7], 0.999_999),
+            [
+                Some(1_999),
+                Some(3_999),
+                Some(7_999),
+                Some(15_999),
+                Some(31_999),
+                Some(44_999),
+                None
+            ]
+        );
+        assert_eq!(
+            waits(&[None; 3], 0.5),
+            [Some(1_000), Some(2_000), Some(4_000)]
+        );
+        assert_eq!(waits(&[None; 2], 0.0), [Some(0), Some(0)]);
+        // Never more than eight waits.
+        assert_eq!(waits(&[None; 9], 0.0).iter().flatten().count(), 8);
+    }
+
+    #[test]
+    fn a_hint_is_honoured_as_given_until_it_no_longer_fits() {
+        assert_eq!(
+            waits(&[Some(3), None, Some(60), Some(60)], 0.5),
+            [Some(3_000), Some(2_000), Some(60_000), None]
+        );
+        // A zero hint is no hint.
+        assert_eq!(waits(&[Some(0)], 0.5), [Some(1_000)]);
+        // A hint longer than the whole budget fails at once.
+        assert_eq!(waits(&[Some(121)], 0.5), [None]);
+    }
+
+    #[test]
+    fn units_are_in_range() {
+        for _ in 0..1000 {
+            let u = unit();
+            assert!((0.0..1.0).contains(&u), "{u}");
+        }
+    }
+}

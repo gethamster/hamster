@@ -367,3 +367,108 @@ fn installed_native_track_change_requires_the_update_transaction_before_staging(
     );
     Ok(())
 }
+
+/// A release with one long-running service and an initializer that fails until its
+/// `attempts` file reaches `succeed_on` (0: never succeeds).
+fn release_with_flaky_initializer(source: &Path, succeed_on: u32) -> Result<()> {
+    let tar = source.join("service.tar");
+    let mut writer = tar::Builder::new(fs::File::create(&tar)?);
+    let programs = [
+        (
+            "service",
+            "fn main() { loop { std::thread::sleep(std::time::Duration::from_secs(1)); } }"
+                .to_string(),
+        ),
+        (
+            "init",
+            format!(
+                "fn main() {{ let path = std::env::args().nth(1).unwrap(); \
+             let n: u32 = std::fs::read_to_string(&path).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) + 1; \
+             std::fs::write(&path, n.to_string()).unwrap(); \
+             let limit: u32 = std::hint::black_box({succeed_on}); if limit == 0 || n < limit {{ eprintln!(\"Service not ready: waiting for storage_quorum\"); std::process::exit(1) }} }}"
+            ),
+        ),
+    ];
+    for (name, code) in programs {
+        let file = source.join(format!("{name}.rs"));
+        fs::write(&file, code)?;
+        let binary = source.join(format!("compiled-{name}"));
+        ensure!(
+            Command::new("rustc")
+                .arg(&file)
+                .arg("-o")
+                .arg(&binary)
+                .status()?
+                .success(),
+            "compile native fixture"
+        );
+        let bytes = fs::read(binary)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o700);
+        header.set_cksum();
+        writer.append_data(&mut header, name, &bytes[..])?;
+    }
+    writer.finish()?;
+    ensure!(
+        Command::new("gzip").arg(&tar).status()?.success(),
+        "gzip failed"
+    );
+    let archive = fs::read(source.join("service.tar.gz"))?;
+    let profile = json!({"schemaVersion":1,"name":"local","artifacts":{"service":{"archive":"service.tar.gz","sha256":format!("{:x}",Sha256::digest(&archive)),"bytes":archive.len(),"platform":{"os":if cfg!(target_os="macos") {"darwin"}else{"linux"},"architecture":std::env::consts::ARCH},"sourceCommit":"1111111111111111111111111111111111111111"}},"services":{"service":{"artifact":"service","role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":["data"],"environment":{},"inheritEnvironment":[]}}});
+    fs::write(
+        source.join(format!("system-native-local-{}.json", platform())),
+        serde_json::to_vec(
+            &json!({"schemaVersion":1,"profile":profile,"order":["service"],"files":[],
+            "initialise":[{"service":"service","executable":"init","arguments":["{state}/data/attempts"],"unlessExists":"data/never"}],
+            "readiness":{}}),
+        )?,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn an_initializer_that_fails_while_its_dependency_settles_is_retried() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    release_with_flaky_initializer(source.path(), 3)?;
+    let options = InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: state.path().canonicalize()?.join("install"),
+        source: ReleaseSource::Directory(source.path().into()),
+        port_offset: 1100,
+        config: None,
+    };
+    assert_eq!(run("install", &options)?["ready"], true);
+    assert_eq!(
+        fs::read_to_string(options.state.join("data/attempts"))?,
+        "3"
+    );
+    let log = fs::read_to_string(options.state.join("service-initialize.log"))?;
+    assert_eq!(log.matches("waiting for storage_quorum").count(), 2);
+    run("stop", &options)?;
+    Ok(())
+}
+
+#[test]
+fn an_initializer_that_keeps_failing_still_fails_the_start() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    release_with_flaky_initializer(source.path(), 0)?;
+    let options = InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: state.path().canonicalize()?.join("install"),
+        source: ReleaseSource::Directory(source.path().into()),
+        port_offset: 1200,
+        config: None,
+    };
+    let error = run("install", &options).unwrap_err();
+    assert!(format!("{error:#}").contains("native service initialization failed"));
+    let attempts: u32 = fs::read_to_string(options.state.join("data/attempts"))?
+        .trim()
+        .parse()?;
+    assert!(attempts > 2, "retried {attempts} times");
+    Ok(())
+}

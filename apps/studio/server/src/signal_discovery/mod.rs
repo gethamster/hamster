@@ -264,6 +264,9 @@ pub(crate) struct IncidentLink {
     pub analysis_outcome: &'static str,
     /// Saved `no_start_reason`: why Start work started nothing, when it would have.
     pub no_start_reason: Option<&'static str>,
+    /// The summary sentence of Chief's saved analysis, without its observations and
+    /// hypotheses, when it found insufficient evidence and so opened no thread.
+    pub analysis_summary: Option<String>,
 }
 
 pub(crate) async fn incident_link(
@@ -275,7 +278,7 @@ pub(crate) async fn incident_link(
 ) -> AppResult<IncidentLink> {
     state.authz.check(actor, org, project, "read").await?;
     let row = sqlx::query(
-        "SELECT j.thread_id, j.analysis_outcome, j.no_start_reason,
+        "SELECT j.thread_id, j.analysis_outcome, j.no_start_reason, j.summary,
                 c.actor_id AS handoff_actor, w.state AS work_state
          FROM signals_discovery_jobs j
          LEFT JOIN agent_connections c ON c.id=j.grant_id AND c.org_id=j.org_id
@@ -289,15 +292,16 @@ pub(crate) async fn incident_link(
     .bind(incident)
     .fetch_optional(&state.pool)
     .await?;
-    let (thread, stored, no_start, handoff_actor, work_state) = match row {
+    let (thread, stored, no_start, summary, handoff_actor, work_state) = match row {
         Some(row) => (
             row.get::<Option<Uuid>, _>("thread_id"),
             row.get::<Option<String>, _>("analysis_outcome"),
             row.get::<Option<String>, _>("no_start_reason"),
+            row.get::<Option<String>, _>("summary"),
             row.get::<Option<Uuid>, _>("handoff_actor"),
             row.get::<Option<String>, _>("work_state"),
         ),
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
     let analysis_outcome = match stored.as_deref() {
         Some("suggested") => "suggested",
@@ -337,6 +341,16 @@ pub(crate) async fn incident_link(
         work_state: thread_id.and(work_state),
         analysis_outcome,
         no_start_reason,
+        analysis_summary: summary
+            .filter(|_| thread.is_none() && analysis_outcome == "insufficient_evidence")
+            .and_then(|summary| {
+                let text = summary.split("\n\nObservations\n").next()?;
+                let text = text.split("\n\nHypotheses\n").next()?;
+                let mut paragraphs = text.split("\n\n").map(str::trim);
+                paragraphs
+                    .find(|paragraph| !paragraph.is_empty())
+                    .map(str::to_owned)
+            }),
     })
 }
 
@@ -560,11 +574,12 @@ pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> 
 /// starts work there. Returns what the hand-off member must be told, if anything.
 ///
 /// The issue's newest thread takes each recurrence. With Start work on, it does so only until
-/// that thread's own change merges, since a thread holds one piece of work: the next
-/// recurrence then opens the issue's next thread, unless Signals shows every failing
-/// instance on a revision merged before that change: the fix has not reached them, so the
-/// recurrence joins the merged thread, for up to [`FIX_HOLD`] after the merge. Past it, the
-/// next thread opens and the member is told.
+/// that thread's own change merges, since a thread holds one piece of work, unless Signals
+/// shows every failing instance on a revision merged before that change: the fix has not
+/// reached them, so the recurrence joins the merged thread, for up to [`FIX_HOLD`] after the
+/// merge. An incident with no thread to join opens the issue's next thread only when Chief's
+/// analysis suggested work, and the member is told when that happens past the hold; an
+/// analysis with any other outcome ends with that outcome and no thread.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
 /// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
@@ -662,6 +677,18 @@ async fn record_incident(
                     )
                     .await?;
                 thread
+            }
+            None if job
+                .analysis_outcome
+                .as_deref()
+                .is_some_and(|outcome| outcome != "suggested") =>
+            {
+                sqlx::query("UPDATE signals_discovery_jobs SET state=analysis_outcome WHERE id=$1")
+                    .bind(job.id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(None);
             }
             None => {
                 let thread = workspace::create_thread_in_tx(

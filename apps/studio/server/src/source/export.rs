@@ -655,6 +655,233 @@ pub(super) async fn remove_in(
     Ok(())
 }
 
+/// Admin-only explicit one-shot force-with-lease push of Our Git's base branch to recover
+/// a `diverged` remote target. Normal automatic reconciliation NEVER calls this function.
+async fn force_push_base(
+    repository_id: Uuid,
+    our_remote: &str,
+    branch: &str,
+    kind: Kind,
+    remote: &url::Url,
+    token: &str,
+    development: bool,
+) -> AppResult<(String, Option<String>)> {
+    let pin = pinned(remote, development).await?;
+    let theirs = kind.authorization(token);
+    let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+    let target = format!("refs/heads/{branch}");
+    let listed = git(
+        scratch.path(),
+        &theirs,
+        QUICK,
+        &with_pin(&pin, &["ls-remote", remote.as_str(), &target]),
+    )
+    .await?;
+    if listed.code != 0 {
+        return Err(AppError::Invalid(export_errors::classify_git_read(
+            &listed.stderr,
+        )));
+    }
+    let remote_sha = listed
+        .stdout
+        .split_whitespace()
+        .next()
+        .map(str::to_owned);
+    let cache = export_cache::lock(repository_id).await;
+    let tip =
+        export_cache::fetch_into_cache(&cache, our_remote, &target, "refs/heads/export").await?;
+    let lease_arg = match remote_sha.as_deref() {
+        Some(sha) => format!("--force-with-lease={target}:{sha}"),
+        None => format!("--force-with-lease={target}:"),
+    };
+    let pushed = git(
+        cache.path(),
+        &theirs,
+        TRANSFER,
+        &with_pin(
+            &pin,
+            &[
+                "push",
+                "--porcelain",
+                &lease_arg,
+                remote.as_str(),
+                &format!("refs/heads/export:{target}"),
+            ],
+        ),
+    )
+    .await?;
+    if pushed.code == 0 {
+        Ok((tip, remote_sha))
+    } else {
+        Err(AppError::Invalid(export_errors::classify_git_force_push(
+            &pushed.stderr,
+            &pushed.stdout,
+        )))
+    }
+}
+
+pub(super) async fn force_sync(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    force_sync_in(&state, user, org, project, id)
+        .await
+        .map(Json)
+}
+
+/// Admin-only (`manage_org`) explicit recovery for a `diverged` export target: overwrites
+/// the remote base branch with Our Git's current tip using `--force-with-lease`, resets the
+/// target to `current`, and records a `source.export.force_sync` audit event.
+pub(super) async fn force_sync_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let row = sqlx::query(
+        "SELECT t.kind,t.remote,t.secret_reference,t.state,t.claimed_until,
+                r.base_branch,c.public_config->>'remote' AS our_remote,
+                latest.commit_sha AS latest_merged_sha
+         FROM source_export_targets t
+         JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
+         JOIN projects p ON p.id=t.project_id AND p.archived_at IS NULL
+         JOIN provider_connections c ON c.id=r.id AND c.library_id='our-git' AND c.state='active'
+         LEFT JOIN LATERAL (
+           SELECT m.commit_sha FROM source_merged_revisions m
+           WHERE m.project_id=t.project_id AND m.provider='our_git'
+             AND m.repository_id=t.repository_id::text
+             AND m.branch_ref='refs/heads/'||r.base_branch
+           ORDER BY m.observed_at DESC,m.id DESC LIMIT 1
+         ) latest ON true
+         WHERE t.repository_id=$1 AND t.project_id=$2 AND p.org_id=$3
+         FOR UPDATE OF t",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let current_state: String = row.get("state");
+    if current_state != "diverged" {
+        return Err(AppError::Conflict(
+            "This remote repository is not diverged.".into(),
+        ));
+    }
+    let claimed_until: Option<chrono::DateTime<chrono::Utc>> = row.get("claimed_until");
+    if claimed_until.is_some_and(|until| until > chrono::Utc::now()) {
+        return Err(AppError::Conflict(
+            "A sync is already in progress for this remote repository. Try again in a moment."
+                .into(),
+        ));
+    }
+    let lease: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE source_export_targets
+         SET claimed_until=now() + interval '15 minutes',updated_at=now()
+         WHERE repository_id=$1
+         RETURNING claimed_until",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let kind_name: String = row.get("kind");
+    let remote_str: String = row.get("remote");
+    let secret_reference: String = row.get("secret_reference");
+    let base_branch: String = row.get("base_branch");
+    let our_remote: Option<String> = row.get("our_remote");
+    let latest_merged_sha: Option<String> = row.get("latest_merged_sha");
+
+    let push_outcome = async {
+        let development = development(state);
+        let kind = Kind::parse(&kind_name).ok_or(AppError::Forbidden)?;
+        let remote_url = parse_remote(&remote_str, development)?;
+        let our_remote = our_remote.ok_or(AppError::Forbidden)?;
+        let token = secret_store::read(project, &secret_reference).await?;
+        let (tip, replaced_remote_sha) = force_push_base(
+            id,
+            &our_remote,
+            &base_branch,
+            kind,
+            &remote_url,
+            &token,
+            development,
+        )
+        .await?;
+        Ok::<_, AppError>((kind, remote_url, tip, replaced_remote_sha))
+    }
+    .await;
+
+    let (kind, remote_url, tip, replaced_remote_sha) = match push_outcome {
+        Ok(ok) => ok,
+        Err(error) => {
+            let _ = sqlx::query(
+                "UPDATE source_export_targets
+                 SET claimed_until=NULL,attempted_at=now(),updated_at=now()
+                 WHERE repository_id=$1 AND claimed_until=$2",
+            )
+            .bind(id)
+            .bind(lease)
+            .execute(&state.pool)
+            .await;
+            return Err(error);
+        }
+    };
+
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let updated = sqlx::query(&format!(
+        "UPDATE source_export_targets
+         SET state='current',last_error=NULL,attempted_at=now(),updated_at=now(),
+             claimed_until=NULL,failures=0,pushed_sha=$2,
+             revision_sha=COALESCE($3,revision_sha)
+         WHERE repository_id=$1 AND secret_reference=$4 AND claimed_until=$5
+         RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .bind(&tip)
+    .bind(&latest_merged_sha)
+    .bind(&secret_reference)
+    .bind(lease)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict(
+            "The remote repository target changed during force-sync. Refresh and try again.".into(),
+        )
+    })?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        user.user_id,
+        project,
+        "source.export.force_sync",
+        json!({
+            "repositoryId": id,
+            "kind": kind.name(),
+            "remote": remote_url.as_str(),
+            "pushedSha": tip,
+            "replacedRemoteSha": replaced_remote_sha,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    wake();
+    Ok(projection(&updated))
+}
+
 /// Drops the semaphore permit *before* waking the coordinator so a woken loop
 /// is guaranteed to see the freed slot, even if the spawned task panics.
 struct PermitWake {
@@ -705,7 +932,7 @@ pub(super) async fn run_with(
     let mut last_oob_check = tokio::time::Instant::now();
     let mut next_fallback = tokio::time::Instant::now() + fallback_tick;
 
-    export_cache::schedule_sweep_if_due(Duration::ZERO);
+    export_cache::schedule_sweep_if_due(Duration::ZERO, Some(state.pool.clone()));
 
     loop {
         // Register the wake listener *before* querying Postgres so a `wake()`
@@ -798,8 +1025,12 @@ pub(super) async fn run_with(
             });
         }
 
-        // Run periodic cache maintenance (idle-TTL and LRU size-cap eviction) in the background.
-        export_cache::schedule_sweep_if_due(export_cache::sweep_interval());
+        // Run periodic cache maintenance (orphan pruning, idle-TTL, and LRU size-cap eviction)
+        // in the background.
+        export_cache::schedule_sweep_if_due(
+            export_cache::sweep_interval(),
+            Some(state.pool.clone()),
+        );
 
         let now = tokio::time::Instant::now();
         if next_fallback <= now {

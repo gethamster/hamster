@@ -758,6 +758,21 @@ pub(crate) async fn events(
     })
 }
 
+/// An older page (`events` with a cursor) put before the events read after it, as one page.
+pub(crate) fn joined(older: Vec<Value>, newer: Vec<Value>) -> Vec<Value> {
+    distinct(older.into_iter().chain(newer).collect())
+}
+
+/// Messages the agent recorded receiving across the whole stored history, counted as a
+/// history read shows them: a re-delivered event (same `meta.id`) once.
+pub(crate) async fn received_messages(pool: &PgPool, conversation: Uuid) -> AppResult<usize> {
+    let count: i64 = sqlx::query_scalar("SELECT count(DISTINCT event->'meta'->>'id')+count(*) FILTER (WHERE event->'meta'->>'id' IS NULL) FROM conversation_events WHERE conversation_id=$1 AND event->>'type'='message.received'")
+        .bind(conversation)
+        .fetch_one(pool)
+        .await?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
 fn parse_cursor(cursor: &str) -> AppResult<(i64, i64)> {
     cursor
         .split_once('.')

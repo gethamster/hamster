@@ -47,7 +47,29 @@ pub(crate) async fn may_inline(
     conversation: &str,
     threads: &[Uuid],
 ) -> bool {
-    match members(state, install, grant, conversation, threads).await {
+    may_inline_in_project(
+        state,
+        install,
+        grant.org_id,
+        grant.project_id,
+        conversation,
+        threads,
+    )
+    .await
+}
+
+/// Same 4-part private-channel check as [`may_inline`], for callers that already resolved the
+/// thread's `(org_id, project_id)` without a per-user [`Grant`] (such as Slack 2-way sync video
+/// uploads).
+pub(crate) async fn may_inline_in_project(
+    state: &AppState,
+    install: &Install,
+    org_id: Uuid,
+    project_id: Uuid,
+    conversation: &str,
+    threads: &[Uuid],
+) -> bool {
+    match members(state, install, org_id, project_id, conversation, threads).await {
         Ok(Some(members)) => everyone_reads(&members),
         Ok(None) => false,
         Err(error) => {
@@ -101,7 +123,8 @@ async fn people(
 async fn members(
     state: &AppState,
     install: &Install,
-    grant: &Grant,
+    org_id: Uuid,
+    project_id: Uuid,
     conversation: &str,
     threads: &[Uuid],
 ) -> AppResult<Option<Vec<Member>>> {
@@ -115,7 +138,7 @@ async fn members(
             Person::Bot => Member::Bot,
             Person::Unlinked => Member::Unlinked,
             Person::Linked(actor) => Member::Linked {
-                reads: reads_all(state, actor, grant, threads).await?,
+                reads: reads_all(state, actor, org_id, project_id, threads).await?,
             },
         };
         // One person who cannot read settles it; skip the remaining calls.
@@ -172,8 +195,51 @@ async fn project_readers(state: &AppState, org: Uuid, project: Uuid) -> AppResul
     .await?)
 }
 
+/// Returns every linked human member's actor UUID in a closed private channel or group DM
+/// (≤`MAX_MEMBERS`, no unlinked humans, bots/apps ignored), or `None` when the channel is
+/// public, shared, too large, or contains an unlinked person.
+pub(crate) async fn private_linked_actors(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+) -> AppResult<Option<Vec<Uuid>>> {
+    let Some(people) = people(state, install, conversation).await? else {
+        return Ok(None);
+    };
+    let mut actors = Vec::new();
+    for person in people {
+        match person {
+            Person::App | Person::Bot => {}
+            Person::Linked(actor) => actors.push(actor),
+            Person::Unlinked => return Ok(None),
+        }
+    }
+    Ok(Some(actors))
+}
+
+/// Whether `actor` has project-level `read` permission on `(org_id, project_id)`.
+pub(crate) async fn actor_reads_project(
+    state: &AppState,
+    actor: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT authz_permission_valid($1,$2,$3,'read',false,ARRAY[]::uuid[])",
+    )
+    .bind(org_id)
+    .bind(actor)
+    .bind(project_id)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 /// The member a chat user is linked to, while the link and its connection are live.
-async fn linked_actor(state: &AppState, install: Uuid, user: &str) -> AppResult<Option<Uuid>> {
+pub(crate) async fn linked_actor(
+    state: &AppState,
+    install: Uuid,
+    user: &str,
+) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT l.actor_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND c.expires_at>now()",
     )
@@ -183,11 +249,12 @@ async fn linked_actor(state: &AppState, install: Uuid, user: &str) -> AppResult<
     .await?)
 }
 
-/// Whether `actor` can read every thread, in the asking member's organization and project.
+/// Whether `actor` can read every thread, in `org_id` and `project_id`.
 async fn reads_all(
     state: &AppState,
     actor: Uuid,
-    grant: &Grant,
+    org_id: Uuid,
+    project_id: Uuid,
     threads: &[Uuid],
 ) -> AppResult<bool> {
     for &thread in threads {
@@ -195,8 +262,8 @@ async fn reads_all(
         if !media::allows(
             state,
             actor,
-            grant.org_id,
-            grant.project_id,
+            org_id,
+            project_id,
             &target,
             media::Access::Read,
         )

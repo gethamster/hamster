@@ -4,7 +4,7 @@ pub(crate) mod agent;
 mod config;
 mod create;
 pub(crate) mod export;
-mod export_cache;
+pub(crate) mod export_cache;
 mod export_errors;
 mod export_hosts;
 mod export_pulls;
@@ -76,6 +76,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
             put(export::save).delete(export::remove),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/force-sync",
+            post(export::force_sync),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",

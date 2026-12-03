@@ -184,6 +184,67 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
     })
 }
 
+/// Canonical path-based share URL for a thread (`/threads/{id}` → `/#thread={id}`).
+/// Uses a temporary redirect so OIDC login flows and SPA hash routing work unchanged.
+/// Non-UUID ids return 404 rather than a plain-text extractor 400.
+async fn redirect_thread_share(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    axum::response::Redirect::temporary(&format!("/#thread={uuid}")).into_response()
+}
+
+/// Canonical path-based share URL for a change (`/projects/{project}/changes/{change}`).
+async fn redirect_change_share(
+    axum::extract::Path((project, change)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Ok(project) = uuid::Uuid::parse_str(&project) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    let raw_id = change.strip_prefix("submission:").unwrap_or(&change);
+    let Ok(submission) = uuid::Uuid::parse_str(raw_id) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    axum::response::Redirect::temporary(&format!(
+        "/#releases?project={project}&change=submission%3A{submission}"
+    ))
+    .into_response()
+}
+
+/// Canonical path-based share URL for a knowledge document (`/projects/{project}/knowledge/{doc}`).
+async fn redirect_knowledge_share(
+    axum::extract::Path((project, doc)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (Ok(project), Ok(doc)) = (
+        uuid::Uuid::parse_str(&project),
+        uuid::Uuid::parse_str(&doc),
+    ) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    axum::response::Redirect::temporary(&format!("/#knowledge&project={project}&doc={doc}"))
+        .into_response()
+}
+
+/// Canonical path-based share URL for a Signals incident (`/projects/{project}/incidents/{id}`).
+async fn redirect_incident_share(
+    axum::extract::Path((project, id)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (Ok(project), Ok(id)) = (uuid::Uuid::parse_str(&project), uuid::Uuid::parse_str(&id))
+    else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    axum::response::Redirect::temporary(&format!(
+        "/#signals&view=incidents&signal={id}&project={project}"
+    ))
+    .into_response()
+}
+
 /// The web app. The identity provider's hosted login sends people to
 /// `{origin}/login?authRequest=`, and OAuth consent lands on `/agent-consent`,
 /// so those paths answer as the app with 200; other unknown paths still serve
@@ -191,6 +252,32 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
 fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Router<S> {
     let index = ServeFile::new(web_dir.join("index.html"));
     Router::new()
+        .route("/threads/{id}", get(redirect_thread_share))
+        .route("/threads/{id}/", get(redirect_thread_share))
+        .route(
+            "/projects/{project}/changes/{change}",
+            get(redirect_change_share),
+        )
+        .route(
+            "/projects/{project}/changes/{change}/",
+            get(redirect_change_share),
+        )
+        .route(
+            "/projects/{project}/knowledge/{doc}",
+            get(redirect_knowledge_share),
+        )
+        .route(
+            "/projects/{project}/knowledge/{doc}/",
+            get(redirect_knowledge_share),
+        )
+        .route(
+            "/projects/{project}/incidents/{id}",
+            get(redirect_incident_share),
+        )
+        .route(
+            "/projects/{project}/incidents/{id}/",
+            get(redirect_incident_share),
+        )
         .route_service("/login", index.clone())
         .route_service("/agent-consent", index.clone())
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
@@ -290,6 +377,82 @@ mod web_routes_tests {
                 .await
                 .expect("response");
             assert_eq!(response.status(), status, "{uri}");
+        }
+        let id = uuid::Uuid::new_v4();
+        for uri in [format!("/threads/{id}"), format!("/threads/{id}/")] {
+            let redirect = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(&uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT, "{uri}");
+            assert_eq!(
+                redirect.headers().get(axum::http::header::LOCATION).unwrap(),
+                &format!("/#thread={id}")
+            );
+        }
+        let invalid = super::web_routes::<()>(dir.path())
+            .oneshot(
+                Request::get("/threads/not-a-uuid")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
+
+        let project = uuid::Uuid::new_v4();
+        let target = uuid::Uuid::new_v4();
+        for (uri, expected) in [
+            (
+                format!("/projects/{project}/changes/submission:{target}"),
+                format!("/#releases?project={project}&change=submission%3A{target}"),
+            ),
+            (
+                format!("/projects/{project}/changes/submission%3A{target}"),
+                format!("/#releases?project={project}&change=submission%3A{target}"),
+            ),
+            (
+                format!("/projects/{project}/changes/{target}/"),
+                format!("/#releases?project={project}&change=submission%3A{target}"),
+            ),
+            (
+                format!("/projects/{project}/knowledge/{target}"),
+                format!("/#knowledge&project={project}&doc={target}"),
+            ),
+            (
+                format!("/projects/{project}/knowledge/{target}/"),
+                format!("/#knowledge&project={project}&doc={target}"),
+            ),
+            (
+                format!("/projects/{project}/incidents/{target}"),
+                format!("/#signals&view=incidents&signal={target}&project={project}"),
+            ),
+            (
+                format!("/projects/{project}/incidents/{target}/"),
+                format!("/#signals&view=incidents&signal={target}&project={project}"),
+            ),
+        ] {
+            let redirect = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(&uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT, "{uri}");
+            assert_eq!(
+                redirect.headers().get(axum::http::header::LOCATION).unwrap(),
+                &expected,
+                "{uri}"
+            );
+        }
+        for bad_uri in [
+            format!("/projects/{project}/changes/not-a-uuid"),
+            format!("/projects/{project}/knowledge/not-a-uuid"),
+            format!("/projects/{project}/incidents/not-a-uuid"),
+        ] {
+            let resp = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(&bad_uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{bad_uri}");
         }
     }
 }

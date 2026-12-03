@@ -507,8 +507,10 @@ async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
     assert_eq!(receipt["outcome"], "failed");
 }
 
-/// A provider that answers with an error status, even a 429 or an overload, did not complete
-/// the call: a plain 502 a client may retry, settled as failed. A request the provider may
+/// A provider that answers with an error status did not complete the call, which settles
+/// as failed. A rate limit (a 429, or a 503 with `Retry-After`) is a 429 typed
+/// `PROVIDER_RATE_LIMITED`, with the provider's wait when it gave one; any other error
+/// status, an overload or a 503 without a wait, is a plain 502 a client may retry. A request the provider may
 /// have received without answering, or answered with a success this broker cannot relay (no
 /// event stream), is marked `OUTCOME_UNKNOWN` and settles unknown, so no client replays a
 /// possibly paid call. A connection never made reached nobody: plain, and failed.
@@ -517,6 +519,7 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
     use tokio::io::AsyncReadExt;
     enum Provider {
         Answers(u16),
+        AnswersWithWait(u16, &'static str),
         AnswersSuccessWithoutStream,
         DropsTheRequest,
         RefusesConnection,
@@ -530,21 +533,67 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
             let _ = socket.read(&mut [0u8; 8192]).await;
         }
     });
-    for (provider, error_type, outcome) in [
-        (Provider::Answers(429), "model_broker_error", "failed"),
-        (Provider::Answers(529), "model_broker_error", "failed"),
-        (Provider::Answers(503), "model_broker_error", "failed"),
+    const LIMITED: &str = super::contract::PROVIDER_RATE_LIMITED;
+    const GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
+    const TOO_MANY: StatusCode = StatusCode::TOO_MANY_REQUESTS;
+    for (provider, status, error_type, wait_ms, outcome) in [
+        (Provider::Answers(429), TOO_MANY, LIMITED, None, "failed"),
+        (
+            Provider::AnswersWithWait(429, "7"),
+            TOO_MANY,
+            LIMITED,
+            Some(7_000),
+            "failed",
+        ),
+        (
+            Provider::AnswersWithWait(503, "2"),
+            TOO_MANY,
+            LIMITED,
+            Some(2_000),
+            "failed",
+        ),
+        (
+            Provider::Answers(529),
+            GATEWAY,
+            "model_broker_error",
+            None,
+            "failed",
+        ),
+        (
+            Provider::Answers(503),
+            GATEWAY,
+            "model_broker_error",
+            None,
+            "failed",
+        ),
+        (
+            Provider::AnswersWithWait(502, "2"),
+            GATEWAY,
+            "model_broker_error",
+            None,
+            "failed",
+        ),
         (
             Provider::AnswersSuccessWithoutStream,
+            GATEWAY,
             super::contract::OUTCOME_UNKNOWN,
+            None,
             "unknown",
         ),
         (
             Provider::DropsTheRequest,
+            GATEWAY,
             super::contract::OUTCOME_UNKNOWN,
+            None,
             "unknown",
         ),
-        (Provider::RefusesConnection, "model_broker_error", "failed"),
+        (
+            Provider::RefusesConnection,
+            GATEWAY,
+            "model_broker_error",
+            None,
+            "failed",
+        ),
     ] {
         let mut f = Fixture::new().await;
         f.claim(f.lease()).await;
@@ -556,6 +605,13 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                     .mount(&f.upstream)
                     .await;
                 format!("provider answers {status}")
+            }
+            Provider::AnswersWithWait(status, wait) => {
+                Mock::given(path("/v1/responses"))
+                    .respond_with(ResponseTemplate::new(status).insert_header("retry-after", wait))
+                    .mount(&f.upstream)
+                    .await;
+                format!("provider answers {status} with Retry-After {wait}")
             }
             Provider::AnswersSuccessWithoutStream => {
                 Mock::given(path("/v1/responses"))
@@ -581,10 +637,19 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
             .oneshot(f.request())
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case}");
+        assert_eq!(response.status(), status, "{case}");
+        assert_eq!(
+            response
+                .headers()
+                .get("retry-after")
+                .map(|v| v.to_str().unwrap().to_owned()),
+            wait_ms.map(|ms: u64| (ms / 1000).to_string()),
+            "{case}"
+        );
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
         assert_eq!(body["error"]["type"], error_type, "{case}");
+        assert_eq!(body["error"]["retryAfterMs"].as_u64(), wait_ms, "{case}");
         let requests = f.studio.received_requests().await.unwrap();
         let receipt: serde_json::Value = serde_json::from_slice(
             &requests

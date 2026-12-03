@@ -198,3 +198,182 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_silent_ask_fails_fast_unless_a_call_runs() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_liveness_fast", silent_asks).await
+}
+
+/// Ages every record of `invocation` by `minutes`, as if it had been quiet that long.
+async fn quiet_for(pool: &PgPool, invocation: Uuid, minutes: i32) -> anyhow::Result<()> {
+    for statement in [
+        "UPDATE conversation_events SET recorded_at=now()-make_interval(mins=>$2) WHERE conversation_id=$1",
+        "UPDATE agent_conversations SET created_at=now()-make_interval(mins=>$2) WHERE id=$1",
+        "UPDATE conversation_sessions SET created_at=now()-make_interval(mins=>$2) WHERE conversation_id=$1",
+        "UPDATE backend_operations SET updated_at=now()-make_interval(mins=>$2) WHERE resource_id=$1",
+    ] {
+        sqlx::query(statement)
+            .bind(invocation)
+            .bind(minutes)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// An ask silent for `SILENT_AFTER` with no call open fails and says how long it was silent;
+/// an open tool call keeps it working until the hour; a replaced workspace sandbox fails it
+/// at once and says so. Each failure is a change the events sweep reports.
+async fn silent_asks(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let (_, invocation) = work(&pool, &owner).await?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
+        std::env::set_var(
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+            json!({"events":{"organizationId":owner.org_id,"tenantId":"tenant-events"}})
+                .to_string(),
+        );
+    }
+    let state = scoped(&state, &owner);
+    let read = json!({ "invocationId": invocation });
+    let get = || external_agents::execute(&state, &owner, "chief.get", &read);
+    // Changes since `minutes` ago, after the ask's own last activity.
+    let projects = [owner.project_id];
+    let changed = |minutes: i64| {
+        store::changed_invocations(
+            &pool,
+            &owner,
+            &projects,
+            Some(invocation),
+            chrono::Utc::now() - chrono::Duration::minutes(minutes),
+            false,
+        )
+    };
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'mcp-invocation-0123456789abcdef0123456789abcdef-start','agent_message','fixture','{}','complete')")
+        .bind(owner.org_id).bind(invocation).bind(owner.actor_id).execute(&pool).await?;
+    // A finished model step and nothing open.
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"message.received"}),
+            json!({"type":"step.started"}),
+            json!({"type":"step.completed"}),
+        ],
+    )
+    .await?;
+
+    quiet_for(&pool, invocation, 7).await?;
+    let status = get().await?;
+    assert_eq!(status["status"], "working", "{status}");
+    assert!(
+        status["progress"]["stalled"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("no model or tool call is running")),
+        "{status}"
+    );
+
+    // Trigger 1: silent past the threshold with nothing open.
+    quiet_for(&pool, invocation, 11).await?;
+    let status = get().await?;
+    assert_eq!(status["status"], "failed", "{status}");
+    assert_eq!(status["error"]["reason"], "stalled", "{status}");
+    assert!(
+        status["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("silent on this ask for 10 minutes")),
+        "{status}"
+    );
+    assert_eq!(
+        changed(5).await?.len(),
+        1,
+        "the silence deadline is a change"
+    );
+
+    // Trigger 2: a tool call still running is not failed, even after 30 minutes.
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"step.started"}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","toolName":"bash"}]}}),
+        ],
+    )
+    .await?;
+    quiet_for(&pool, invocation, 30).await?;
+    let status = get().await?;
+    assert_eq!(status["status"], "working", "{status}");
+    assert!(
+        status["progress"]["stalled"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("tool call") && r.contains("has not failed")),
+        "{status}"
+    );
+    quiet_for(&pool, invocation, 61).await?;
+    let status = get().await?;
+    assert_eq!(status["error"]["reason"], "stalled", "{status}");
+    assert!(
+        status["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("60 minutes while its tool call never finished")),
+        "{status}"
+    );
+
+    // Trigger 3: the workspace now runs another sandbox than the one the ask's session was
+    // bound to, after the ask's last event.
+    transcript(
+        &pool,
+        invocation,
+        &[
+            json!({"type":"action.result"}),
+            json!({"type":"step.completed"}),
+        ],
+    )
+    .await?;
+    quiet_for(&pool, invocation, 2).await?;
+    let binding = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id) VALUES($1,$2,'active',1,'first')")
+        .bind(owner.project_id).bind(owner.org_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'first','first','http://127.0.0.1:1/sandboxes/first/')")
+        .bind(binding).bind(owner.project_id).execute(&pool).await?;
+    sqlx::query("UPDATE conversation_sessions SET route_binding=$2 WHERE conversation_id=$1")
+        .bind(invocation)
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+    assert_eq!(get().await?["status"], "working");
+    assert!(
+        changed(1).await?.is_empty(),
+        "nothing changed in the last minute"
+    );
+    // A new generation that kept the sandbox keeps the session: still working.
+    sqlx::query("UPDATE team_workspaces SET generation=2,updated_at=now() WHERE project_id=$1")
+        .bind(owner.project_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(get().await?["status"], "working");
+    sqlx::query("UPDATE team_workspaces SET generation=3,sandbox_id='second',updated_at=now() WHERE project_id=$1")
+        .bind(owner.project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now() WHERE id=$1")
+        .bind(binding)
+        .execute(&pool)
+        .await?;
+    let status = get().await?;
+    assert_eq!(status["error"]["reason"], "sandbox_replaced", "{status}");
+    assert!(
+        status["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("sandbox was replaced")),
+        "{status}"
+    );
+    assert_eq!(changed(1).await?.len(), 1, "the replacement is a change");
+    Ok(())
+}

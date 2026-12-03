@@ -136,6 +136,60 @@ impl Clients {
         Ok(!self.uses_private_signals(project, tenant)?)
     }
 
+    /// The instance's own platform telemetry (System, Inference, Delivery) on shared Signals,
+    /// when this client reads a Studio project of the instance's organization and tenant:
+    /// Signals' address and the instance's operator token.
+    fn platform_signals(&self, tenant: &str) -> Option<(url::Url, &str)> {
+        self.signals_project?;
+        let grant = self
+            .credentials
+            .get(studio_core::project_bindings::INSTANCE_SIGNALS)
+            .filter(|grant| grant.tenant_id == tenant)?;
+        let token = grant
+            .signals_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())?;
+        Some((self.signals.clone()?, token))
+    }
+
+    /// Whether this Studio project can read its share of the instance's platform telemetry.
+    pub(crate) fn reads_platform(&self, tenant: &str) -> bool {
+        self.platform_signals(tenant).is_some()
+    }
+
+    /// This Studio project's share of the instance's platform telemetry: the traces whose spans
+    /// name the project, read from the instance's own Signals project.
+    async fn platform_read(
+        &self,
+        tenant: &str,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<Value> {
+        if let Some(answer) = signals_scope::platform_request(segments)? {
+            return Ok(answer);
+        }
+        let studio = self.signals_project.ok_or(AppError::Forbidden)?.to_string();
+        let (base, token) = self.platform_signals(tenant).ok_or(AppError::Forbidden)?;
+        let data = json_response(
+            self.http
+                .get(endpoint(&base, segments)?)
+                .bearer_auth(token)
+                .header("X-Tenant-ID", tenant)
+                .query(&[
+                    (
+                        "project_id",
+                        studio_core::project_bindings::INSTANCE_SIGNALS,
+                    ),
+                    ("attributed_project", studio.as_str()),
+                ])
+                .query(query)
+                .send()
+                .await,
+        )
+        .await?;
+        signals_scope::platform_response(data, segments, &studio)
+    }
+
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
         if self.signals.is_none()
             && !self
@@ -423,12 +477,15 @@ impl Clients {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> AppResult<Value> {
+        if let Some(refused) = telemetry_read_while_off(segments, signals_telemetry_off()) {
+            return Err(refused);
+        }
         if !signals_scope::named(segments) {
             return Err(AppError::Forbidden);
         }
         if query
             .iter()
-            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id"))
+            .any(|(name, _)| matches!(*name, "project_id" | "tenant_id" | "attributed_project"))
         {
             return Err(AppError::Invalid(
                 "Signals project scope comes from Studio.".into(),
@@ -439,7 +496,12 @@ impl Clients {
             Box::pin(self.signals_read(project, tenant, &["v1", "findings", id])).await?;
         }
         let query = if product {
-            signals_scope::query(query)?
+            match signals_scope::query(query, self.platform_signals(tenant).is_some())? {
+                signals_scope::Shared::Product(query) => query,
+                signals_scope::Shared::Platform(query) => {
+                    return self.platform_read(tenant, segments, &query).await;
+                }
+            }
         } else {
             query.to_vec()
         };
@@ -694,4 +756,71 @@ pub fn organization_execution(org: Uuid) -> AppResult<OrganizationExecution> {
         ));
     }
     Ok(route)
+}
+
+/// Whether this installation runs without Signals telemetry (ClickHouse and ClickStack),
+/// as a new local install does until `system signals on`. Findings still work; traces,
+/// errors and metrics need the telemetry services.
+pub(crate) fn signals_telemetry_off() -> bool {
+    std::env::var("STUDIO_SIGNALS_TELEMETRY").as_deref() == Ok("off")
+}
+
+/// The refusal a read gets while Signals telemetry is off: only trace, error and metric
+/// reads; findings, issues, incidents and sources go on.
+fn telemetry_read_while_off(segments: &[&str], off: bool) -> Option<AppError> {
+    (off && matches!(
+        segments,
+        ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
+    ))
+    .then(signals_telemetry_off_error)
+}
+
+/// The answer a trace, error or metric read gets while Signals telemetry is off.
+pub(crate) fn signals_telemetry_off_error() -> AppError {
+    AppError::ConflictWithRecovery {
+        message: "Signals telemetry is off on this installation, so there are no traces, errors or metrics to show.".into(),
+        recovery: "On the computer that runs Hamster, run `system signals on` to turn it on.".into(),
+    }
+}
+
+#[cfg(test)]
+mod telemetry_off_tests {
+    use super::*;
+
+    #[test]
+    fn only_telemetry_reads_say_that_signals_telemetry_is_off() {
+        for segments in [
+            &["v1", "telemetry", "traces"][..],
+            &[
+                "v1",
+                "telemetry",
+                "traces",
+                "0af7651916cd43dd8448eb211c80319c",
+            ],
+            &["v1", "telemetry", "errors"],
+            &["v1", "telemetry", "metrics", "series"],
+        ] {
+            let refused = telemetry_read_while_off(segments, true).expect("refused while off");
+            assert!(
+                refused.to_string().contains("Signals telemetry is off"),
+                "{segments:?}"
+            );
+            assert!(
+                telemetry_read_while_off(segments, false).is_none(),
+                "{segments:?}"
+            );
+        }
+        for segments in [
+            &["v1", "findings"][..],
+            &["v1", "issues", "1"],
+            &["v1", "incidents", "1"],
+            &["v1", "telemetry", "sources"],
+            &["v1", "telemetry", "credentials"],
+        ] {
+            assert!(
+                telemetry_read_while_off(segments, true).is_none(),
+                "{segments:?}"
+            );
+        }
+    }
 }

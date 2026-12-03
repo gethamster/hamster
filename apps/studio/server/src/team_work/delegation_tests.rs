@@ -884,6 +884,54 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let another_follow = invocation(&state, &approver, "another-follow").await?;
     let again = delegate_as(&state, &another_follow, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
     assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
+
+    // A refused start leaves no thread, and the same ask may retry with other words. Its
+    // first request matches a feature whose binding link names a missing decision, so the
+    // guidance cannot bind and the start is refused; the reworded retry starts a thread.
+    // Before, the retry was refused too: the refused attempt had already published the
+    // scope drafted for that conversation, and the new words did not match it.
+    knowledge_files::apply_system(
+        &state,
+        project,
+        owner,
+        "invoice-export-feature",
+        vec![(
+            Uuid::new_v4(),
+            "features/invoice-export.md".into(),
+            "---\ntype: Feature\ntitle: Invoice CSV export\nsupabuild:\n  links:\n    - rel: constrained_by\n      target: ../decisions/legal-hold.md\n---\nInvoice CSV export.\n".into(),
+        )],
+        &storage,
+    )
+    .await?;
+    let retried_ask = invocation(&state, &approver, "refused-then-retried").await?;
+    let refused = delegate_as(
+        &state,
+        &retried_ask,
+        json!({"title":"Invoice CSV export","message":"Add the invoice CSV export."}),
+    )
+    .await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected a guidance gap to refuse the start, got {refused:?}");
+    };
+    assert!(message.contains("missing_or_unreadable"), "{message}");
+    let threads_before = thread_count(pool.clone()).await?;
+    let retried = delegate_as(
+        &state,
+        &retried_ask,
+        json!({"title":"Add a README note about the project","message":"Describe the project in the README."}),
+    )
+    .await?;
+    assert_eq!(retried["replayed"], json!(false), "{retried}");
+    assert_eq!(thread_count(pool.clone()).await?, threads_before + 1);
+    // The retry is now the ask's thread: asking again replays it.
+    let replayed = delegate_as(
+        &state,
+        &retried_ask,
+        json!({"title":"Add a README note about the project","message":"Describe the project in the README."}),
+    )
+    .await?;
+    assert_eq!(replayed["threadId"], retried["threadId"], "{replayed}");
+    assert_eq!(replayed["replayed"], json!(true));
     Ok(())
 }
 

@@ -2502,10 +2502,15 @@ async fn delegate_thread(
                 .await?
         }
     };
+    // The drafted scope is keyed by the request's content as well as the conversation. A
+    // refused start (guidance that cannot bind, a task too long) leaves no thread, and the
+    // retry often rewords the request: keyed by the conversation alone, its scope collided
+    // with the one the refused attempt published, and every retry was refused as "already
+    // used this request with different content". The same request replays the same scope.
     let (binding, work) = scoped_work(
         state,
         &grant,
-        &format!("{conversation}:{op}"),
+        &format!("{conversation}:{op}:{fingerprint}"),
         title,
         message,
         scope,
@@ -2517,7 +2522,7 @@ async fn delegate_thread(
     // conversation: the retry finds it by the invocation's key and starts it (`started_by`).
     if work.len() > BUILT_START_MESSAGE_MAX {
         return Err(AppError::Invalid(format!(
-            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
+            "This request's delivery task is {} bytes even with every decision and method left to read on demand: the request text and its lessons alone are longer than the {BUILT_START_MESSAGE_MAX} bytes a thread start takes. Shorten the request and delegate again. No thread was started.",
             work.len()
         )));
     }
@@ -2719,48 +2724,123 @@ async fn scoped_work(
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
         json!(knowledge_bundle::pin(state, grant.project_id, revision, references).await?);
-    let pins = |key: &str| {
-        binding[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|d| {
-                let why = d["why"]
-                    .as_array()
-                    .and_then(|w| w.first())
-                    .and_then(|w| w["kind"].as_str())
-                    .map(|k| format!("; applies by {k}"))
-                    .unwrap_or_default();
-                format!(
-                    "- {} ({}, file {}{why})",
-                    d["title"], d["path"], d["fileId"]
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let mut work = delivery_task(&lead, &binding, !references.is_empty());
+    // The task fits one thread start: while it does not, the least relevant bound record
+    // becomes one the delivery reads on demand. Only a request too long by itself is refused.
+    while work.len() > BUILT_START_MESSAGE_MAX && unbind_least_relevant(&mut binding) {
+        work = delivery_task(&lead, &binding, !references.is_empty());
+    }
+    Ok((binding, work))
+}
+
+/// One line per pinned record of `binding[key]`.
+fn pinned_lines(binding: &Value, key: &str, limit: usize) -> String {
+    binding[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(limit)
+        .map(|d| {
+            let why = d["why"]
+                .as_array()
+                .and_then(|w| w.first())
+                .and_then(|w| w["kind"].as_str())
+                .map(|k| format!("; applies by {k}"))
+                .unwrap_or_default();
+            format!(
+                "- {} ({}, file {}{why})",
+                d["title"], d["path"], d["fileId"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Required records a delivery task names one by one when more are read on demand; the rest
+/// are counted and listed first in INDEX.md.
+const ON_DEMAND_LINES: usize = 16;
+
+/// Required guidance the delegation did not bind, for the delivery to read when it applies.
+fn on_demand_block(binding: &Value) -> String {
+    let count = binding["readOnDemand"].as_array().map_or(0, Vec::len);
+    if count == 0 {
+        return String::new();
+    }
+    let more = count.saturating_sub(ON_DEMAND_LINES);
+    format!(
+        "\nAlso required, read on demand ({count} more decisions and methods apply than one delegation binds, most relevant first; they are listed first in INDEX.md, not on disk: read each with `system-agent knowledge read <path>` before the work touches what it covers):\n{}{}",
+        pinned_lines(binding, "readOnDemand", ON_DEMAND_LINES),
+        if more > 0 {
+            format!("\n- and {more} more, listed in INDEX.md")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// The delivery task for a bound scope: its lead, the guidance bound to it and where to read
+/// the rest. The vocabulary is counted inside the start limit: it takes only the room left.
+fn delivery_task(lead: &str, binding: &Value, has_references: bool) -> String {
     let lessons = lessons_block(&binding["lessons"]);
     let mut work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there.{KNOWLEDGE_INDEX_HINT} Do not substitute a newer, proposed or unaccepted revision.{}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (bound at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there.{KNOWLEDGE_INDEX_HINT} Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
         binding["scope"]["fileId"],
-        pins("decisions"),
-        pins("method"),
+        pinned_lines(binding, "decisions", usize::MAX),
+        pinned_lines(binding, "method", usize::MAX),
+        on_demand_block(binding),
         knowledge_bundle::MINION_PATH,
-        if references.is_empty() {
-            String::new()
+        if has_references {
+            format!(
+                "\nReferences:\n{}",
+                pinned_lines(binding, "references", usize::MAX)
+            )
         } else {
-            format!("\nReferences:\n{}", pins("references"))
+            String::new()
         },
     );
-    // The vocabulary is counted inside the start limit: it takes only the room left.
     work.push_str(&vocabulary_block(
         &binding["vocabulary"],
         START_MESSAGE_MAX.saturating_sub(work.len()),
     ));
-    Ok((binding, work))
+    work
+}
+
+/// Moves the least relevant bound decision or method to `readOnDemand`, keeping it ordered
+/// most relevant first. False when nothing is bound.
+fn unbind_least_relevant(binding: &mut Value) -> bool {
+    let rank = |d: &Value| d["rank"].as_u64().unwrap_or(u64::MAX);
+    let least = ["decisions", "method"]
+        .into_iter()
+        .flat_map(|key| {
+            binding[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(move |(at, d)| (rank(d), key, at))
+        })
+        .max();
+    let Some((_, key, at)) = least else {
+        return false;
+    };
+    let Some(mut record) = binding[key].as_array_mut().map(|a| a.remove(at)) else {
+        return false;
+    };
+    record["kind"] = json!(if key == "method" {
+        "method"
+    } else {
+        "decision"
+    });
+    let mut on_demand = binding["readOnDemand"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    on_demand.insert(0, record);
+    binding["readOnDemand"] = json!(on_demand);
+    true
 }
 
 /// What [`start_in_thread`] did.
@@ -3566,10 +3646,13 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                     .bind(thread)
                     .fetch_one(&state.pool)
                     .await?;
-                    let lifecycle = observed_lifecycle(
+                    let lifecycle = thread_lifecycle(
+                        state,
+                        row.get("conversation_id"),
                         &history,
                         usize::try_from(delivered).unwrap_or(usize::MAX),
-                    );
+                    )
+                    .await?;
                     let failure = (lifecycle == "failed")
                         .then(|| observed_failure(&history))
                         .flatten();
@@ -3683,15 +3766,43 @@ fn observation_supersedes(prior: &Value, sandbox: &str, provider: &str, generati
     }
 }
 
-fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
-    let received = history["events"].as_array().map_or(0, |events| {
+/// `observed_lifecycle` for a thread conversation's history page. A page that is cut off
+/// (`before`, past 2 MiB of events) omits older messages, so the messages received are
+/// counted over Studio's whole stored history instead. Without that count, a delivered
+/// message the agent has not recorded yet read as the previous turn's `ready`: the work
+/// left the running set, so neither the stall check nor the running backstop saw it.
+async fn thread_lifecycle(
+    state: &AppState,
+    conversation: Uuid,
+    history: &Value,
+    delivered: usize,
+) -> AppResult<&'static str> {
+    let received = if history["before"].is_null() {
+        page_received(history)
+    } else {
+        conversations::transcripts::received_messages(&state.pool, conversation).await?
+    };
+    Ok(lifecycle(history, delivered, Some(received)))
+}
+
+fn page_received(history: &Value) -> usize {
+    history["events"].as_array().map_or(0, |events| {
         events
             .iter()
             .filter(|event| event["type"] == "message.received")
             .count()
-    });
-    // A truncated page omits older messages, so the count is only meaningful on a whole history.
-    if history["before"].is_null() && received < delivered {
+    })
+}
+
+/// The lifecycle of a whole history; a page that is cut off skips the received count.
+fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
+    let received = history["before"].is_null().then(|| page_received(history));
+    lifecycle(history, delivered, received)
+}
+
+/// `received`: messages the agent recorded across the whole history, when known.
+fn lifecycle(history: &Value, delivered: usize, received: Option<usize>) -> &'static str {
+    if received.is_some_and(|received| received < delivered) {
         "running"
     } else {
         let events = history["events"].as_array().map_or(&[][..], Vec::as_slice);
@@ -3995,6 +4106,18 @@ mod tests {
         assert_eq!(observed_lifecycle(&history, 2), "running");
         let batched = json!({"events":[{"type":"turn.started"},{"type":"message.received"},{"type":"message.received"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&batched, 2), "ready");
+    }
+    /// A long thread's history page is cut off past 2 MiB and holds none of its received
+    /// messages. A message delivered but not recorded yet still reads as running, from the
+    /// count over the whole stored history, never as the previous turn's `ready`.
+    #[test]
+    fn a_cut_off_page_counts_received_messages_from_the_whole_history() {
+        let page = json!({"before":"1.40","events":[{"type":"turn.completed"},{"type":"session.waiting"}]});
+        assert_eq!(page_received(&page), 0);
+        assert_eq!(lifecycle(&page, 2, Some(1)), "running");
+        assert_eq!(lifecycle(&page, 2, Some(2)), "ready");
+        // Without a whole-history count, the cut-off page alone cannot tell.
+        assert_eq!(observed_lifecycle(&page, 2), "ready");
     }
     #[test]
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {

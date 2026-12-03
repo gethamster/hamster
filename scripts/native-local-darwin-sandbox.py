@@ -115,8 +115,11 @@ def add_sandbox_services(result, platform):
                   if not (item.get("artifact") == "system-helper" and item.get("arguments", [""])[0] == "sandbox")]
     initialise.append({**helper, "service": "openshell-gateway",
                        "arguments": ["sandbox", "prepare", *ports, "--openshell", "{artifact:openshell}",
-                                     "--images", "{artifact:sandbox-images}"],
-                       "unlessExists": "config/sandbox/prepared.json"})
+                                     "--images", "{artifact:sandbox-images}",
+                                     "--access", "{artifact:local-sandbox-access}"],
+                       # Every start: it is idempotent, and it loads and tags owner images a
+                       # dangling-image prune removed while the installation was stopped.
+                       "unlessExists": "config/sandbox/refresh-on-start"})
     initialise.append({**helper, "service": "studio",
                        "arguments": ["sandbox", "enroll", *ports],
                        "unlessExists": "config/sandbox/enrolled.json"})

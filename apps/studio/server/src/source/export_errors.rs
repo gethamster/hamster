@@ -6,7 +6,11 @@ use crate::error::AppError;
 use reqwest::StatusCode;
 use studio_core::PRODUCT_NAME;
 
-pub(super) const DIVERGED: &str = "The branch on the other Git host has commits that Our Git does not have. Remove those commits there, or connect an empty repository.";
+pub(super) const DIVERGED: &str = concat!(
+    "The branch on the other Git host has commits that Our Git does not have. Force-sync from ",
+    studio_core::product_name!(),
+    " in Settings to overwrite the remote branch, or remove those commits on the remote host."
+);
 
 pub(super) fn push_failed() -> String {
     format!(
@@ -69,12 +73,30 @@ pub(super) fn classify_git_delete(stderr: &str) -> String {
     })
 }
 
+/// Classify a failed admin force-sync push (`git push --force-with-lease`).
+pub(super) fn classify_git_force_push(stderr: &str, porcelain: &str) -> String {
+    let combined = format!("{stderr}\n{porcelain}").to_ascii_lowercase();
+    if is_protected_branch(&combined)
+        || (combined.contains("remote rejected") && combined.contains("non-fast-forward"))
+    {
+        return "The remote branch is protected and rejected the force-sync. Allow this access token to force-push to the branch on the remote host, then try again.".into();
+    }
+    if combined.contains("stale info") || combined.contains("failed to push some refs") && combined.contains("[rejected]") && combined.contains("stale") {
+        return "The remote branch changed during force-sync. Try force-sync again.".into();
+    }
+    classify_git_common(stderr).unwrap_or_else(push_failed)
+}
+
 fn is_protected_branch(lower: &str) -> bool {
     lower.contains("protected branch")
         || lower.contains("branch protection")
         || lower.contains("gh006")
         || lower.contains("pre-receive hook declined")
         || lower.contains("cannot force-push")
+        || lower.contains("cannot force push")
+        || (lower.contains("force-push") && lower.contains("not allowed"))
+        || (lower.contains("force push") && lower.contains("not allowed"))
+        || lower.contains("denynonfastforwards")
         || lower.contains("cannot delete protected")
         || lower.contains("cannot delete this branch")
 }
@@ -278,6 +300,24 @@ mod tests {
         let server = classify_api_response(StatusCode::BAD_GATEWAY, "<html>502</html>");
         assert!(server.contains("502"), "{server}");
         assert!(!server.contains("<html>"));
+    }
+
+    #[test]
+    fn force_push_errors_are_classified_and_sanitized() {
+        let protected = classify_git_force_push(
+            "remote: error: denying non-fast-forward refs/heads/main (you should pull first)\nTo https://x-token:secret123@git.example.com/team/app.git\n",
+            "!\trefs/heads/export:refs/heads/main\t[remote rejected] (non-fast-forward)\n",
+        );
+        assert!(protected.contains("protected"), "{protected}");
+        assert!(protected.contains("force-sync"), "{protected}");
+        assert!(!protected.contains("secret123"));
+        assert!(!protected.contains("Studio"));
+
+        let stale = classify_git_force_push(
+            "To https://git.example.com/team/app.git\n ! [rejected] export -> main (stale info)\nerror: failed to push some refs",
+            "!\trefs/heads/export:refs/heads/main\t[rejected] (stale info)\n",
+        );
+        assert!(stale.contains("changed during force-sync"), "{stale}");
     }
 
     #[test]

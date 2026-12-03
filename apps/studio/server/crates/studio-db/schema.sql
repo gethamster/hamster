@@ -1134,7 +1134,6 @@ CREATE TABLE public.chat_decisions (
     CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_decisions_model_check CHECK ((char_length(model) <= 256)),
     CONSTRAINT chat_decisions_provider_check CHECK ((char_length(provider) <= 256)),
-    CONSTRAINT chat_decisions_suggested_mode_check CHECK ((suggested_mode = ANY (ARRAY['reply'::text, 'react'::text, 'stay_silent'::text]))),
     CONSTRAINT chat_decisions_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
 );
 
@@ -1354,6 +1353,39 @@ CREATE TABLE public.chat_setups (
     CONSTRAINT chat_setups_provider_check CHECK ((provider = 'slack'::text)),
     CONSTRAINT chat_setups_state_hash_check CHECK ((char_length(state_hash) = 64)),
     CONSTRAINT chat_setups_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
+);
+
+--
+-- Name: chat_thread_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_thread_offers (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    decision_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    message_ts text,
+    title text NOT NULL,
+    brief text NOT NULL,
+    speakers jsonb DEFAULT '[]'::jsonb NOT NULL,
+    suggestions jsonb DEFAULT '[]'::jsonb NOT NULL,
+    state text DEFAULT 'open'::text NOT NULL,
+    hamster_thread_id uuid,
+    acted_by uuid,
+    acted_event_id text,
+    looped_in jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_thread_offers_acted_event_id_check CHECK ((char_length(acted_event_id) <= 128)),
+    CONSTRAINT chat_thread_offers_brief_check CHECK (((char_length(brief) >= 1) AND (char_length(brief) <= 4000))),
+    CONSTRAINT chat_thread_offers_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_thread_offers_message_ts_check CHECK (((char_length(message_ts) >= 1) AND (char_length(message_ts) <= 128))),
+    CONSTRAINT chat_thread_offers_state_check CHECK ((state = ANY (ARRAY['open'::text, 'started'::text, 'dismissed'::text]))),
+    CONSTRAINT chat_thread_offers_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512))),
+    CONSTRAINT chat_thread_offers_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 240)))
 );
 
 --
@@ -5040,6 +5072,13 @@ ALTER TABLE ONLY public.chat_decisions
     ADD CONSTRAINT chat_decisions_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_decisions chat_decisions_suggested_mode_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_suggested_mode_check CHECK ((suggested_mode = ANY (ARRAY['reply'::text, 'react'::text, 'stay_silent'::text, 'offer_thread'::text]))) NOT VALID;
+
+--
 -- Name: chat_events chat_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5129,6 +5168,13 @@ ALTER TABLE ONLY public.chat_setups
 
 ALTER TABLE ONLY public.chat_setups
     ADD CONSTRAINT chat_setups_state_hash_key UNIQUE (state_hash);
+
+--
+-- Name: chat_thread_offers chat_thread_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_pkey PRIMARY KEY (id);
 
 --
 -- Name: commands commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7303,6 +7349,24 @@ CREATE INDEX chat_setups_expiry ON public.chat_setups USING btree (expires_at);
 CREATE UNIQUE INDEX chat_setups_one ON public.chat_setups USING btree (org_id, provider);
 
 --
+-- Name: chat_thread_offers_decision; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_thread_offers_decision ON public.chat_thread_offers USING btree (decision_id);
+
+--
+-- Name: chat_thread_offers_message; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_thread_offers_message ON public.chat_thread_offers USING btree (install_id, conversation_id, message_ts) WHERE (message_ts IS NOT NULL);
+
+--
+-- Name: chat_thread_offers_one_per_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_thread_offers_one_per_thread ON public.chat_thread_offers USING btree (install_id, conversation_id, thread_id);
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7541,6 +7605,12 @@ CREATE INDEX memory_evidence_run ON public.memory_evidence USING btree (run_id) 
 --
 
 CREATE INDEX memory_suppressions_owner ON public.memory_suppressions USING btree (org_id, owner_id) WHERE (restored_at IS NULL);
+
+--
+-- Name: model_call_permits_open_by_conversation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX model_call_permits_open_by_conversation ON public.model_call_permits USING btree (conversation_id, deadline) WHERE (completion IS NULL);
 
 --
 -- Name: model_connection_default; Type: INDEX; Schema: public; Owner: -
@@ -8649,6 +8719,48 @@ ALTER TABLE ONLY public.chat_setups
 
 ALTER TABLE ONLY public.chat_setups
     ADD CONSTRAINT chat_setups_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_acted_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_acted_by_fkey FOREIGN KEY (acted_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_decision_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.chat_decisions(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_hamster_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_hamster_thread_id_fkey FOREIGN KEY (hamster_thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_thread_offers chat_thread_offers_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_thread_offers
+    ADD CONSTRAINT chat_thread_offers_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
 
 --
 -- Name: commands commands_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

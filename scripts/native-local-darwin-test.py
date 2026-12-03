@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib.util
 import io
+import struct
 import json
 from pathlib import Path
 import subprocess
@@ -31,6 +32,18 @@ HISTORICAL_DELIVERY_HASHES = {
     "/usr/local/bin/system-delivery": "8d14664b44ccb8ebd9e037dbfc98e660050477b82bbedd4d872ba6d610fdc702",
     "/usr/local/bin/system-worker": "70b12a97ef4c3d7078468803f9092b8379d9e2258791150eafcc1aaee5c59cc6",
 }
+
+
+def macho(*links):
+    """A synthetic ARM64 Mach-O whose load commands name these (command, path) links."""
+    commands = b""
+    for command, path in links:
+        name = path.encode() + b"\0"
+        name += b"\0" * (-(len(name) + 24) % 8)
+        commands += struct.pack("<IIIIII", command, 24 + len(name), 24, 2, 0, 0) + name
+    count = len(links)
+    return b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01" + struct.pack("<IIIII", 0, 2, count, len(commands), 0) \
+        + b"\0" * 4 + commands
 
 
 def bundle(path, name="bin/service", payload=MACHO):
@@ -292,6 +305,71 @@ class PackagingTests(unittest.TestCase):
         (root / "link").symlink_to(self.root)
         with self.assertRaisesRegex(ValueError, "link or special"):
             recipe.files(root)
+
+    def test_build_folder_links_are_rejected_for_every_new_mac_binary(self):
+        build = "/private/tmp/builder/work-postgres/postgres-prefix/lib/libpq.5.dylib"
+        relocatable = macho((0xC, "@rpath/libpq.5.dylib"), (0xC, "/usr/lib/libSystem.B.dylib"),
+                            (0xC, "/System/Library/Frameworks/Security.framework/Versions/A/Security"),
+                            (0x8000001C, "@loader_path/../lib"))
+        self.assertEqual(recipe.macho_links(self.write_binary("relocatable-binary", relocatable)),
+                         [("load", "@rpath/libpq.5.dylib"), ("load", "/usr/lib/libSystem.B.dylib"),
+                          ("load", "/System/Library/Frameworks/Security.framework/Versions/A/Security"),
+                          ("rpath", "@loader_path/../lib")])
+        root, receipt = self.changed_payload()
+
+        def binary(data):
+            (root / "bin/service").write_bytes(data)
+            value = json.loads(receipt.read_text())
+            value["files"] = recipe.files(root)
+            receipt.write_text(json.dumps(value))
+
+        for name, links in (("load", [(0xC, build)]), ("weak", [(0x80000018, "/opt/homebrew/lib/libz.dylib")]),
+                            ("id", [(0xD, build)]), ("rpath", [(0x8000001C, "/private/tmp/builder/lib")])):
+            with self.subTest(name):
+                binary(macho(*links))
+                with self.assertRaisesRegex(ValueError, "links outside macOS"):
+                    recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs,
+                                    self.root / ("linked-" + name))
+        binary(relocatable)
+        recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "relocatable")
+
+    def write_binary(self, name, data):
+        path = self.root / name
+        path.write_bytes(data)
+        return path
+
+    def test_shipped_text_naming_a_build_or_home_folder_is_rejected(self):
+        root, receipt = self.changed_payload()
+        work = "/private/tmp/builder-x/work-postgres"
+        value = json.loads(receipt.read_text())
+        value["inputs"][0]["buildSteps"] = [{"cwd": work, "command": ["make"]}]
+
+        def text(name, data):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+            value["files"] = recipe.files(root)
+            receipt.write_text(json.dumps(value))
+
+        cases = (("lib/pkgconfig/libpq.pc", b"prefix=/tmp/builder-x/work-postgres/postgres-prefix\n", "build folder"),
+                 ("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\n", "build folder"),
+                 ("share/notes.txt", b"built in /Users/someone/src/system\n", "home path"),
+                 # Binaries are read too: Cargo records its source paths for panic messages.
+                 ("bin/tool.dat", b"\x00\x01binary /Users/someone/.cargo/registry/src/lib.rs", "home path"),
+                 ("share/blob.bin", b"\0" + work.encode(), "build folder"))
+        for index, (name, data, kind) in enumerate(cases):
+            with self.subTest(data=data):
+                for stale in ("lib/pkgconfig/libpq.pc", "share/notes.txt", "bin/tool.dat", "share/blob.bin"):
+                    if stale != name and (root / stale).exists():
+                        (root / stale).unlink()
+                text(name, data)
+                with self.assertRaisesRegex(ValueError, f"payload names its builder: studio: {name} names a {kind}"):
+                    recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs,
+                                    self.root / f"text-{index}")
+        # Relative prefixes and plain temporary-folder mentions stay.
+        for stale in ("share/notes.txt", "bin/tool.dat", "share/blob.bin"):
+            (root / stale).unlink(missing_ok=True)
+        text("lib/pkgconfig/libpq.pc", b"prefix=${pcfiledir}/../..\nexample log: /private/tmp/demo.log\n")
+        recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "text-ok")
 
     def test_new_archives_have_deterministic_bytes(self):
         self.changed_payload()

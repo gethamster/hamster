@@ -1,11 +1,12 @@
-//! The pull request calls of each Git host: find, open and close. Each host needs only
-//! its REST API and the export target's access token; no app is installed on it.
+//! The pull request calls of each Git host: find, open, update, close and merge comment.
+//! Each host needs only its REST API and the export target's access token; no app is
+//! installed on it.
 use super::{
     export::{Kind, vetted},
     export_errors,
 };
 use crate::error::{AppError, AppResult};
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -15,6 +16,12 @@ mod tests;
 
 /// Maximum bytes of an error response body kept for diagnostic classification.
 const ERROR_TEXT_LIMIT: usize = 4096;
+/// Page size for Gitea / Forgejo open PR listing (Gitea has no branch filter).
+pub(super) const GITEA_PAGE_LIMIT: usize = 50;
+/// Maximum pages fetched for Gitea / Forgejo open PR listing (1,000 open PRs).
+pub(super) const GITEA_MAX_PAGES: usize = 20;
+/// Maximum leading path segments considered as a self-hosted GitLab instance prefix.
+const MAX_GITLAB_PREFIX_SEGMENTS: usize = 4;
 
 /// One request to a Git host's API.
 #[derive(Debug, PartialEq)]
@@ -28,7 +35,7 @@ pub(super) struct Call {
 /// error classification; it is never echoed to users.
 #[derive(Debug)]
 pub(super) struct Response {
-    pub(super) status: reqwest::StatusCode,
+    pub(super) status: StatusCode,
     pub(super) json: Value,
     pub(super) text: String,
 }
@@ -39,6 +46,29 @@ pub(super) struct Pull {
     pub(super) number: String,
     /// The page address, kept only when it is safe to show as a link.
     pub(super) url: Option<String>,
+}
+
+/// Resolved API target for a Git host repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HostApi {
+    Github {
+        base: String,
+        owner: String,
+    },
+    Gitlab {
+        base: String,
+    },
+    BitbucketCloud {
+        base: String,
+    },
+    BitbucketServer {
+        base: String,
+        project: String,
+        repo: String,
+    },
+    Gitea {
+        base: String,
+    },
 }
 
 fn unsupported() -> AppError {
@@ -55,28 +85,125 @@ fn encoded(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
-/// The API address of the repository that `remote` names.
-/// ponytail: GitLab under a path prefix and Bitbucket Server are not supported.
-fn repository(kind: Kind, remote: &url::Url) -> AppResult<String> {
-    let path = remote.path().trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    if path.split('/').count() < 2 || path.split('/').any(str::is_empty) {
+/// Split a repository URL path into non-empty segments with any trailing `.git` removed.
+fn path_segments(remote: &url::Url) -> Option<Vec<&str>> {
+    let trimmed = remote.path().trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut segments: Vec<&str> = trimmed.split('/').collect();
+    if segments.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    if let Some(last) = segments.last_mut()
+        && let Some(stripped) = last.strip_suffix(".git")
+    {
+        if stripped.is_empty() {
+            return None;
+        }
+        *last = stripped;
+    }
+    Some(segments)
+}
+
+/// Parse a Bitbucket Server / Data Center clone or browse URL into its REST API 1.0 base.
+/// Accepts `/[prefix/]scm/<project>/<repo>[.git]` and `/[prefix/]projects/<project>/repos/<repo>[.git|/browse]`.
+fn parse_bitbucket_server(remote: &url::Url) -> AppResult<HostApi> {
+    let origin = &remote[..url::Position::BeforePath];
+    let mut segments = path_segments(remote).ok_or_else(unsupported)?;
+    let (prefix_segs, project, repo) = if segments.len() >= 3
+        && segments[segments.len() - 3].eq_ignore_ascii_case("scm")
+    {
+        let n = segments.len();
+        (&segments[..n - 3], segments[n - 2], segments[n - 1])
+    } else {
+        if segments.len() >= 5
+            && segments
+                .last()
+                .is_some_and(|s| s.eq_ignore_ascii_case("browse"))
+        {
+            segments.pop();
+        }
+        if segments.len() >= 4
+            && segments[segments.len() - 4].eq_ignore_ascii_case("projects")
+            && segments[segments.len() - 2].eq_ignore_ascii_case("repos")
+        {
+            let n = segments.len();
+            (&segments[..n - 4], segments[n - 3], segments[n - 1])
+        } else {
+            return Err(unsupported());
+        }
+    };
+    let prefix = if prefix_segs.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", prefix_segs.join("/"))
+    };
+    Ok(HostApi::BitbucketServer {
+        base: format!(
+            "{origin}{prefix}/rest/api/1.0/projects/{}/repos/{}",
+            encoded(project),
+            encoded(repo)
+        ),
+        project: project.to_owned(),
+        repo: repo.to_owned(),
+    })
+}
+
+/// Candidate API targets for `remote`.
+///
+/// For self-hosted GitLab with 3+ path segments, candidate 0 is always root-hosted
+/// (`{origin}/api/v4/projects/{full_path}`), preserving nested subgroups with zero extra
+/// requests. Subsequent candidates split off 1..=4 leading path segments as a GitLab
+/// relative URL prefix (`{origin}/{prefix}/api/v4/projects/{project_path}`) and are tried
+/// only if earlier candidates return 404.
+pub(super) fn candidates(kind: Kind, remote: &url::Url) -> AppResult<Vec<HostApi>> {
+    let segments = path_segments(remote).ok_or_else(unsupported)?;
+    if segments.len() < 2 {
         return Err(unsupported());
     }
+    let path = segments.join("/");
     let host = remote.host_str().ok_or_else(unsupported)?;
     let origin = &remote[..url::Position::BeforePath];
-    Ok(match kind {
-        Kind::Github if host.eq_ignore_ascii_case("github.com") => {
-            format!("https://api.github.com/repos/{path}")
+    match kind {
+        Kind::Github => {
+            let base = if host.eq_ignore_ascii_case("github.com") {
+                format!("https://api.github.com/repos/{path}")
+            } else {
+                format!("{origin}/api/v3/repos/{path}")
+            };
+            Ok(vec![HostApi::Github {
+                base,
+                owner: segments[0].to_owned(),
+            }])
         }
-        Kind::Github => format!("{origin}/api/v3/repos/{path}"),
-        Kind::Gitlab => format!("{origin}/api/v4/projects/{}", encoded(path)),
+        Kind::Gitlab => {
+            let mut list = vec![HostApi::Gitlab {
+                base: format!("{origin}/api/v4/projects/{}", encoded(&path)),
+            }];
+            // gitlab.com is never path-prefixed; self-hosted GitLab may have a relative URL prefix.
+            if !host.eq_ignore_ascii_case("gitlab.com") && segments.len() >= 3 {
+                let max_split = (segments.len() - 2).min(MAX_GITLAB_PREFIX_SEGMENTS);
+                for split in 1..=max_split {
+                    let prefix = segments[..split].join("/");
+                    let project_path = segments[split..].join("/");
+                    list.push(HostApi::Gitlab {
+                        base: format!("{origin}/{prefix}/api/v4/projects/{}", encoded(&project_path)),
+                    });
+                }
+            }
+            Ok(list)
+        }
         Kind::Bitbucket if host.eq_ignore_ascii_case("bitbucket.org") => {
-            format!("https://api.bitbucket.org/2.0/repositories/{path}")
+            Ok(vec![HostApi::BitbucketCloud {
+                base: format!("https://api.bitbucket.org/2.0/repositories/{path}"),
+            }])
         }
-        Kind::Bitbucket => return Err(unsupported()),
-        Kind::Gitea => format!("{origin}/api/v1/repos/{path}"),
-    })
+        Kind::Bitbucket => Ok(vec![parse_bitbucket_server(remote)?]),
+        Kind::Gitea => Ok(vec![HostApi::Gitea {
+            base: format!("{origin}/api/v1/repos/{path}"),
+        }]),
+    }
 }
 
 fn get(url: String) -> Call {
@@ -87,70 +214,81 @@ fn get(url: String) -> Call {
     }
 }
 
-/// List the open pull requests that may be from `branch`.
-pub(super) fn find(kind: Kind, remote: &url::Url, branch: &str) -> AppResult<Call> {
-    let base = repository(kind, remote)?;
+/// List open pull requests that may be from `branch` (with 1-indexed `page` for Gitea).
+pub(super) fn find_call(api: &HostApi, branch: &str, page: usize) -> Call {
     let name = branch.replace('"', "");
-    let branch = encoded(branch);
-    Ok(get(match kind {
-        Kind::Github => {
-            let owner = remote
-                .path()
-                .trim_matches('/')
-                .split('/')
-                .next()
-                .unwrap_or_default();
-            format!("{base}/pulls?state=open&head={owner}:{branch}")
+    let branch_enc = encoded(branch);
+    get(match api {
+        HostApi::Github { base, owner } => {
+            format!("{base}/pulls?state=open&head={owner}:{branch_enc}")
         }
-        Kind::Gitlab => format!("{base}/merge_requests?state=opened&source_branch={branch}"),
-        Kind::Bitbucket => format!(
+        HostApi::Gitlab { base } => {
+            format!("{base}/merge_requests?state=opened&source_branch={branch_enc}")
+        }
+        HostApi::BitbucketCloud { base } => format!(
             "{base}/pullrequests?state=OPEN&q={}",
             encoded(&format!("source.branch.name=\"{name}\""))
         ),
-        // ponytail: Gitea has no branch filter; the newest 50 open pull requests are read.
-        Kind::Gitea => format!("{base}/pulls?state=open&limit=50"),
-    }))
+        HostApi::BitbucketServer { base, .. } => format!(
+            "{base}/pull-requests?state=OPEN&direction=OUTGOING&at={}&limit=50",
+            encoded(&format!("refs/heads/{branch}"))
+        ),
+        HostApi::Gitea { base } => {
+            let page = page.max(1);
+            format!("{base}/pulls?state=open&limit={GITEA_PAGE_LIMIT}&page={page}")
+        }
+    })
 }
 
 /// The open pull request from `branch` in a `find` response.
-pub(super) fn found(kind: Kind, remote: &url::Url, branch: &str, response: &Value) -> Option<Pull> {
-    let list = match kind {
-        Kind::Bitbucket => &response["values"],
+pub(super) fn found(api: &HostApi, remote: &url::Url, branch: &str, response: &Value) -> Option<Pull> {
+    let list = match api {
+        HostApi::BitbucketCloud { .. } | HostApi::BitbucketServer { .. } => &response["values"],
         _ => response,
     };
+    let full_ref = format!("refs/heads/{branch}");
     list.as_array()?
         .iter()
         .find(|item| {
-            let source = match kind {
-                Kind::Github | Kind::Gitea => &item["head"]["ref"],
-                Kind::Gitlab => &item["source_branch"],
-                Kind::Bitbucket => &item["source"]["branch"]["name"],
+            let branch_matches = match api {
+                HostApi::Github { .. } | HostApi::Gitea { .. } => item["head"]["ref"] == branch,
+                HostApi::Gitlab { .. } => item["source_branch"] == branch,
+                HostApi::BitbucketCloud { .. } => item["source"]["branch"]["name"] == branch,
+                HostApi::BitbucketServer { .. } => {
+                    item["fromRef"]["displayId"] == branch || item["fromRef"]["id"] == full_ref
+                }
             };
-            // A pull request from a fork can use the same branch name; it is not Studio's.
-            let same_repository = match kind {
-                Kind::Github | Kind::Gitea => {
+            // A pull request from a fork can use the same branch name; it is not Hamster's.
+            let same_repository = match api {
+                HostApi::Github { .. } | HostApi::Gitea { .. } => {
                     item["head"]["repo"]["id"] == item["base"]["repo"]["id"]
                 }
-                Kind::Gitlab => item["source_project_id"] == item["target_project_id"],
-                Kind::Bitbucket => {
+                HostApi::Gitlab { .. } => item["source_project_id"] == item["target_project_id"],
+                HostApi::BitbucketCloud { .. } => {
                     item["source"]["repository"]["full_name"]
                         == item["destination"]["repository"]["full_name"]
                 }
+                HostApi::BitbucketServer { .. } => {
+                    item["fromRef"]["repository"]["slug"] == item["toRef"]["repository"]["slug"]
+                        && item["fromRef"]["repository"]["project"]["key"]
+                            == item["toRef"]["repository"]["project"]["key"]
+                }
             };
-            source == branch && same_repository
+            branch_matches && same_repository
         })
-        .and_then(|item| pull(kind, remote, item))
+        .and_then(|item| pull(api, remote, item))
 }
 
 /// The number and page address in a host's pull request. The address is shown to
 /// people as a link, so it is kept only when it is a web address on the repository's
 /// own host and port with no credential in it. The number is kept without it, so a host
 /// with another web address still gets one pull request, not a new one each try.
-pub(super) fn pull(kind: Kind, remote: &url::Url, item: &Value) -> Option<Pull> {
-    let (number, address) = match kind {
-        Kind::Github | Kind::Gitea => (&item["number"], &item["html_url"]),
-        Kind::Gitlab => (&item["iid"], &item["web_url"]),
-        Kind::Bitbucket => (&item["id"], &item["links"]["html"]["href"]),
+pub(super) fn pull(api: &HostApi, remote: &url::Url, item: &Value) -> Option<Pull> {
+    let (number, address) = match api {
+        HostApi::Github { .. } | HostApi::Gitea { .. } => (&item["number"], &item["html_url"]),
+        HostApi::Gitlab { .. } => (&item["iid"], &item["web_url"]),
+        HostApi::BitbucketCloud { .. } => (&item["id"], &item["links"]["html"]["href"]),
+        HostApi::BitbucketServer { .. } => (&item["id"], &item["links"]["self"][0]["href"]),
     };
     let page = address
         .as_str()
@@ -169,113 +307,339 @@ pub(super) fn pull(kind: Kind, remote: &url::Url, item: &Value) -> Option<Pull> 
 }
 
 /// Open a pull request from `branch` into `base`.
-pub(super) fn open(
-    kind: Kind,
-    remote: &url::Url,
+pub(super) fn open_call(
+    api: &HostApi,
     branch: &str,
-    base: &str,
+    base_branch: &str,
     title: &str,
     text: &str,
-) -> AppResult<Call> {
-    let api = repository(kind, remote)?;
-    let (url, body) = match kind {
-        Kind::Github | Kind::Gitea => (
-            format!("{api}/pulls"),
-            json!({"title":title,"head":branch,"base":base,"body":text}),
+) -> Call {
+    let (url, body) = match api {
+        HostApi::Github { base, .. } | HostApi::Gitea { base } => (
+            format!("{base}/pulls"),
+            json!({"title":title,"head":branch,"base":base_branch,"body":text}),
         ),
-        Kind::Gitlab => (
-            format!("{api}/merge_requests"),
-            json!({"title":title,"source_branch":branch,"target_branch":base,"description":text}),
+        HostApi::Gitlab { base } => (
+            format!("{base}/merge_requests"),
+            json!({"title":title,"source_branch":branch,"target_branch":base_branch,"description":text}),
         ),
-        Kind::Bitbucket => (
-            format!("{api}/pullrequests"),
+        HostApi::BitbucketCloud { base } => (
+            format!("{base}/pullrequests"),
             json!({"title":title,"description":text,
-                "source":{"branch":{"name":branch}},"destination":{"branch":{"name":base}}}),
+                "source":{"branch":{"name":branch}},"destination":{"branch":{"name":base_branch}}}),
+        ),
+        HostApi::BitbucketServer {
+            base,
+            project,
+            repo,
+        } => (
+            format!("{base}/pull-requests"),
+            json!({
+                "title": title,
+                "description": text,
+                "fromRef": {
+                    "id": format!("refs/heads/{branch}"),
+                    "repository": {
+                        "slug": repo,
+                        "project": { "key": project }
+                    }
+                },
+                "toRef": {
+                    "id": format!("refs/heads/{base_branch}"),
+                    "repository": {
+                        "slug": repo,
+                        "project": { "key": project }
+                    }
+                }
+            }),
         ),
     };
-    Ok(Call {
+    Call {
         method: Method::POST,
         url,
         body: Some(body),
-    })
+    }
 }
 
 /// Update an existing mirrored pull request's title and description after a re-submission.
-pub(super) fn update(
-    kind: Kind,
-    remote: &url::Url,
+pub(super) fn update_call(
+    api: &HostApi,
     number: &str,
     title: &str,
     text: &str,
-) -> AppResult<Call> {
-    let api = repository(kind, remote)?;
-    let (method, url, body) = match kind {
-        Kind::Github | Kind::Gitea => (
+    version: Option<u64>,
+    reviewers: Option<&Value>,
+) -> Call {
+    let (method, url, body) = match api {
+        HostApi::Github { base, .. } | HostApi::Gitea { base } => (
             Method::PATCH,
-            format!("{api}/pulls/{number}"),
+            format!("{base}/pulls/{number}"),
             json!({"title":title,"body":text}),
         ),
-        Kind::Gitlab => (
+        HostApi::Gitlab { base } => (
             Method::PUT,
-            format!("{api}/merge_requests/{number}"),
+            format!("{base}/merge_requests/{number}"),
             json!({"title":title,"description":text}),
         ),
-        Kind::Bitbucket => (
+        HostApi::BitbucketCloud { base } => (
             Method::PUT,
-            format!("{api}/pullrequests/{number}"),
+            format!("{base}/pullrequests/{number}"),
             json!({"title":title,"description":text}),
         ),
+        HostApi::BitbucketServer { base, .. } => {
+            let mut body = json!({
+                "id": number.parse::<u64>().unwrap_or(0),
+                "version": version.unwrap_or(0),
+                "title": title,
+                "description": text,
+            });
+            if let Some(reviewers) = reviewers.filter(|r| r.is_array()) {
+                body["reviewers"] = reviewers.clone();
+            }
+            (Method::PUT, format!("{base}/pull-requests/{number}"), body)
+        }
     };
-    Ok(Call {
+    Call {
         method,
         url,
         body: Some(body),
-    })
+    }
 }
 
-/// Close a pull request without merging it.
-pub(super) fn close(kind: Kind, remote: &url::Url, number: &str) -> AppResult<Call> {
-    let api = repository(kind, remote)?;
-    let (method, url, body) = match kind {
-        Kind::Github | Kind::Gitea => (
+/// Close or decline a pull request without merging it.
+pub(super) fn close_call(api: &HostApi, number: &str, version: Option<u64>) -> Call {
+    let (method, url, body) = match api {
+        HostApi::Github { base, .. } | HostApi::Gitea { base } => (
             Method::PATCH,
-            format!("{api}/pulls/{number}"),
+            format!("{base}/pulls/{number}"),
             Some(json!({"state":"closed"})),
         ),
-        Kind::Gitlab => (
+        HostApi::Gitlab { base } => (
             Method::PUT,
-            format!("{api}/merge_requests/{number}"),
+            format!("{base}/merge_requests/{number}"),
             Some(json!({"state_event":"close"})),
         ),
-        Kind::Bitbucket => (
+        HostApi::BitbucketCloud { base } => (
             Method::POST,
-            format!("{api}/pullrequests/{number}/decline"),
+            format!("{base}/pullrequests/{number}/decline"),
             None,
         ),
+        HostApi::BitbucketServer { base, .. } => {
+            let v = version.unwrap_or(0);
+            (
+                Method::POST,
+                format!("{base}/pull-requests/{number}/decline?version={v}"),
+                Some(json!({"version": v})),
+            )
+        }
     };
-    Ok(Call { method, url, body })
+    Call { method, url, body }
 }
 
-/// What a host needs after the change merged in Supabuild. GitHub, GitLab and Bitbucket
-/// show the pull request as merged when the base branch gets its commits. Gitea does
-/// not, so Studio says where it merged and closes it.
-pub(super) fn merged(
-    kind: Kind,
-    remote: &url::Url,
-    number: &str,
-    text: &str,
-) -> AppResult<Vec<Call>> {
-    if kind != Kind::Gitea {
-        return Ok(Vec::new());
-    }
-    Ok(vec![
-        Call {
+/// Post-merge comment call for hosts that do not automatically mark mirrored PRs merged
+/// (Gitea / Forgejo) or where a merge comment records the Hamster merge SHA (Bitbucket Server).
+pub(super) fn merge_comment_call(api: &HostApi, number: &str, text: &str) -> Option<Call> {
+    match api {
+        HostApi::Gitea { base } => Some(Call {
             method: Method::POST,
-            url: format!("{}/issues/{number}/comments", repository(kind, remote)?),
-            body: Some(json!({"body":text})),
-        },
-        close(kind, remote, number)?,
-    ])
+            url: format!("{base}/issues/{number}/comments"),
+            body: Some(json!({"body": text})),
+        }),
+        HostApi::BitbucketServer { base, .. } => Some(Call {
+            method: Method::POST,
+            url: format!("{base}/pull-requests/{number}/comments"),
+            body: Some(json!({"text": text})),
+        }),
+        HostApi::Github { .. } | HostApi::Gitlab { .. } | HostApi::BitbucketCloud { .. } => None,
+    }
+}
+
+/// Stateful per-attempt pull request API client. Handles Gitea pagination, self-hosted
+/// GitLab path-prefix discovery, and Bitbucket Server `version` concurrency.
+pub(super) struct Client<'a> {
+    kind: Kind,
+    remote: &'a url::Url,
+    token: &'a str,
+    development: bool,
+    candidates: Vec<HostApi>,
+    resolved: Option<HostApi>,
+}
+
+impl<'a> Client<'a> {
+    pub(super) fn new(
+        kind: Kind,
+        remote: &'a url::Url,
+        token: &'a str,
+        development: bool,
+    ) -> AppResult<Self> {
+        let candidates = candidates(kind, remote)?;
+        Ok(Self {
+            kind,
+            remote,
+            token,
+            development,
+            candidates,
+            resolved: None,
+        })
+    }
+
+    fn active_api(&self) -> &HostApi {
+        self.resolved
+            .as_ref()
+            .unwrap_or_else(|| &self.candidates[0])
+    }
+
+    /// Execute a request against the resolved `HostApi`, falling back across candidates
+    /// on 404 (used for self-hosted GitLab instances hosted under a path prefix).
+    async fn send_resolved(&mut self, build: impl Fn(&HostApi) -> Call) -> AppResult<Response> {
+        if let Some(api) = &self.resolved {
+            return send(self.kind, self.token, build(api), self.development).await;
+        }
+        let last = self.candidates.len() - 1;
+        for (idx, candidate) in self.candidates.iter().enumerate() {
+            let response = send(self.kind, self.token, build(candidate), self.development).await?;
+            if response.status != StatusCode::NOT_FOUND || idx == last {
+                if response.status.is_success() {
+                    self.resolved = Some(candidate.clone());
+                }
+                return Ok(response);
+            }
+        }
+        Err(unsupported())
+    }
+
+    /// Find an open pull request for `branch`. For Gitea / Forgejo, paginates across
+    /// up to `GITEA_MAX_PAGES` pages of `GITEA_PAGE_LIMIT` items, stopping early on a
+    /// match or short page.
+    pub(super) async fn find_open(&mut self, branch: &str) -> AppResult<Result<Option<Pull>, Response>> {
+        let max_pages = if self.kind == Kind::Gitea {
+            GITEA_MAX_PAGES
+        } else {
+            1
+        };
+        for page in 1..=max_pages {
+            let response = self
+                .send_resolved(|api| find_call(api, branch, page))
+                .await?;
+            if !response.status.is_success() {
+                return Ok(Err(response));
+            }
+            if let Some(found_pull) = found(self.active_api(), self.remote, branch, &response.json) {
+                return Ok(Ok(Some(found_pull)));
+            }
+            if self.kind == Kind::Gitea {
+                let count = response.json.as_array().map_or(0, Vec::len);
+                if count < GITEA_PAGE_LIMIT {
+                    break;
+                }
+            }
+        }
+        Ok(Ok(None))
+    }
+
+    /// Open a new pull request from `branch` into `base_branch`.
+    pub(super) async fn open_pull(
+        &mut self,
+        branch: &str,
+        base_branch: &str,
+        title: &str,
+        text: &str,
+    ) -> AppResult<Result<Option<Pull>, Response>> {
+        let response = self
+            .send_resolved(|api| open_call(api, branch, base_branch, title, text))
+            .await?;
+        if !response.status.is_success() {
+            return Ok(Err(response));
+        }
+        Ok(Ok(pull(self.active_api(), self.remote, &response.json)))
+    }
+
+    /// Update an existing pull request's title and description.
+    /// For Bitbucket Server, fetches the current `version` (and preserves `reviewers`)
+    /// before PUTting, retrying once on 409 Conflict.
+    pub(super) async fn update_pull(
+        &mut self,
+        number: &str,
+        title: &str,
+        text: &str,
+    ) -> AppResult<Response> {
+        if let HostApi::BitbucketServer { base, .. } = self.active_api().clone() {
+            let get_url = format!("{base}/pull-requests/{number}");
+            for attempt in 0..2 {
+                let current =
+                    send(self.kind, self.token, get(get_url.clone()), self.development).await?;
+                if !current.status.is_success() {
+                    return Ok(current);
+                }
+                let version = current.json["version"].as_u64();
+                let reviewers = current.json.get("reviewers");
+                let call = update_call(self.active_api(), number, title, text, version, reviewers);
+                let updated = send(self.kind, self.token, call, self.development).await?;
+                if updated.status == StatusCode::CONFLICT && attempt == 0 {
+                    continue;
+                }
+                return Ok(updated);
+            }
+        }
+        self.send_resolved(|api| update_call(api, number, title, text, None, None))
+            .await
+    }
+
+    /// Close or decline an open pull request.
+    /// For Bitbucket Server, reads the current `state` and `version` first: if already
+    /// `MERGED` or `DECLINED`, returns success without declining; otherwise declines with
+    /// `version`, retrying once on 409 Conflict.
+    pub(super) async fn close_pull(&mut self, number: &str) -> AppResult<Response> {
+        if let HostApi::BitbucketServer { base, .. } = self.active_api().clone() {
+            let get_url = format!("{base}/pull-requests/{number}");
+            for attempt in 0..2 {
+                let current =
+                    send(self.kind, self.token, get(get_url.clone()), self.development).await?;
+                if !current.status.is_success() {
+                    return Ok(current);
+                }
+                if matches!(
+                    current.json["state"].as_str(),
+                    Some("MERGED" | "DECLINED")
+                ) {
+                    return Ok(current);
+                }
+                let version = current.json["version"].as_u64();
+                let call = close_call(self.active_api(), number, version);
+                let closed = send(self.kind, self.token, call, self.development).await?;
+                if closed.status == StatusCode::CONFLICT && attempt == 0 {
+                    continue;
+                }
+                return Ok(closed);
+            }
+        }
+        self.send_resolved(|api| close_call(api, number, None))
+            .await
+    }
+
+    /// Post-merge cleanup for a mirrored pull request after the change merged in Hamster.
+    /// Returns `Ok(None)` on success (or when the host auto-merges on base push), or
+    /// `Ok(Some(response))` on an unexpected non-2xx API error.
+    pub(super) async fn finish_merged(
+        &mut self,
+        number: &str,
+        text: &str,
+    ) -> AppResult<Option<Response>> {
+        let Some(comment_call) = merge_comment_call(self.active_api(), number, text) else {
+            return Ok(None);
+        };
+        let commented = send(self.kind, self.token, comment_call, self.development).await?;
+        if !commented.status.is_success()
+            && !matches!(commented.status.as_u16(), 404 | 409 | 410 | 422)
+        {
+            return Ok(Some(commented));
+        }
+        let closed = self.close_pull(number).await?;
+        if !closed.status.is_success() && !matches!(closed.status.as_u16(), 404 | 409 | 410 | 422) {
+            return Ok(Some(closed));
+        }
+        Ok(None)
+    }
 }
 
 /// Send one call with the target's token; the status, JSON body, and bounded text.

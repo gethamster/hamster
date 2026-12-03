@@ -14,7 +14,7 @@ const NOT_ALLOWED: &str =
 pub(super) const REOPENED_STOP_SQL: &str = "w.state IS NOT DISTINCT FROM 'stopped' \
     AND k.state IS NOT DISTINCT FROM 'reopened' AND k.set_at>=w.updated_at";
 
-pub(super) fn closed_as_sql() -> String {
+pub(crate) fn closed_as_sql() -> String {
     format!(
         "CASE WHEN k.state='closed' THEN k.reason \
          WHEN w.state='stopped' AND w.ended_by IS DISTINCT FROM 'change_merged' \

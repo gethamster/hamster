@@ -7,6 +7,7 @@ here. The caller supplies the accepted source/version and retains build evidence
 import argparse
 import ast
 import fcntl
+import getpass
 import hashlib
 import importlib.util
 import json
@@ -74,6 +75,20 @@ def environment(cache, jobs):
     require(type(jobs) is int and 1 <= jobs <= 32, 'Build jobs must be between 1 and 32')
     return {**{name: os.environ[name] for name in ENVIRONMENT if name in os.environ},
             'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0'}
+
+
+def remapped(env, folders):
+    """Rust records source paths for panic messages; map the builder's home, Cargo home
+    and build folders to neutral names so no binary names the person or Mac that built it.
+    The last matching mapping wins, so more specific folders come later."""
+    home = Path.home()
+    cargo = Path(env.get('CARGO_HOME') or os.environ.get('CARGO_HOME') or home / '.cargo')
+    flags = [flag for flag in (env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f')
+                               if 'CARGO_ENCODED_RUSTFLAGS' in env else env.get('RUSTFLAGS', '').split()) if flag]
+    mappings = [(home, '~'), (cargo, '/cargo')] + [(Path(folder), '/build/' + label) for label, folder in folders]
+    flags += [f'--remap-path-prefix={folder}={label}' for folder, label in mappings]
+    env = {name: value for name, value in env.items() if name != 'RUSTFLAGS'}
+    return {**env, 'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join(flags)}
 
 
 ADAM = 'https://github.com/gethamster/adam.git'
@@ -196,6 +211,50 @@ def stage_sandbox_agent(source, given, work, payload):
             'package': {'path': str(given), 'sha256': assembly.sha(given) if given.is_file() else None}}
 
 
+def relocation(name, links, prefixes):
+    """install_name_tool arguments that make payload file NAME find its libraries in the payload's lib.
+
+    A library id under the build prefix becomes @rpath/<file>; each link into the prefix's
+    lib becomes @rpath/<file>; a search path into the prefix is removed; and a file that
+    then loads through @rpath gains one search path relative to itself."""
+    arguments = []
+    inside = tuple(prefix.rstrip('/') + '/' for prefix in prefixes)
+    for kind, path in links:
+        if not path.startswith(inside):
+            continue
+        if kind == 'id':
+            arguments += ['-id', '@rpath/' + PurePosixPath(path).name]
+        elif kind == 'load':
+            require(PurePosixPath(path).parent.name == 'lib', f'{name} links a build file outside lib: {path}')
+            arguments += ['-change', path, '@rpath/' + PurePosixPath(path).name]
+        else:
+            arguments += ['-delete_rpath', path]
+    loads_rpath = any(kind == 'load' and (path.startswith('@rpath/') or path.startswith(inside)) for kind, path in links)
+    depth = len(PurePosixPath(name).parent.parts)
+    search = '@loader_path' + ('/..' * (depth - 1) if PurePosixPath(name).parts[0] == 'lib' else '/..' * depth + '/lib')
+    if loads_rpath and ('rpath', search) not in links:
+        arguments += ['-add_rpath', search]
+    return arguments
+
+
+def relocate(payload, prefixes, source, env, probe_command):
+    """Relocate every Mach-O file of a payload with relocation(), then sign it again (ad hoc):
+    an ARM64 Mac refuses to run a binary whose signature no longer matches it."""
+    changed = []
+    for path in sorted(item for item in payload.rglob('*') if item.is_file() and not item.is_symlink()):
+        with path.open('rb') as stream:
+            if stream.read(4) != b'\xcf\xfa\xed\xfe':
+                continue
+        name = path.relative_to(payload).as_posix()
+        arguments = relocation(name, assembly.macho_links(path), prefixes)
+        if not arguments:
+            continue
+        probe_command(['install_name_tool', *arguments, str(path)], source, env)
+        probe_command(['codesign', '--force', '--sign', '-', str(path)], source, env)
+        changed.append(name)
+    return changed
+
+
 def postgres_asset(source):
     asset = assembly.load(source / 'scripts/native-host-amd64-assets.json')['assets']['postgresql']
     require(re.fullmatch(r'https://ftp\.postgresql\.org/pub/source/v[0-9.]+/postgresql-[0-9.]+\.tar\.bz2', asset['url'])
@@ -299,10 +358,23 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
             # Library version links (libpq.dylib -> libpq.5.dylib) become plain copies.
             shutil.copytree(prefix / name, payload / name, symlinks=False)
         copy_plain(work / 'postgresql-source/COPYRIGHT', payload / 'COPYRIGHT')
+        # `make install` links each program and library to the build prefix by absolute
+        # path; the installed copy must find its own libraries wherever it is unpacked.
+        relocated = relocate(payload, {str(prefix), str(prefix.resolve())}, source, env, probe_command)
+        # The extension build kit (lib/pgxs) records the build's own folders and is not used
+        # by an installation; pkg-config files find their prefix from their own location.
+        shutil.rmtree(payload / 'lib/pgxs')
+        for config in sorted((payload / 'lib/pkgconfig').glob('*.pc')):
+            text = config.read_text()
+            for folder in sorted({str(prefix), str(prefix.resolve())}, key=len, reverse=True):
+                text = text.replace(folder, '${pcfiledir}/../..')
+            config.write_text(text)
         linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
         require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
+        owning_relocated = sorted(relocated)
         asset = postgres_asset(source)
-        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked}
+        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked,
+                  'relocated': owning_relocated}
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))
         require(len(archives) == 1, 'Expected exactly one owning Agent archive')
@@ -337,7 +409,7 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
 
 def build(component, source, commit, version, work, cache, output, *, catalog=None, upstream=None,
           upstream_archive=None, jobs=8, python=sys.executable, runner=execute, probe_command=probe,
-          preparation_inputs=None, preparation_sources=None):
+          preparation_inputs=None, preparation_sources=None, without_preparation=None):
     require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Build on a native Apple Silicon Mac')
     require(component in COMPONENTS and isinstance(version, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', version),
             'Supported component and explicit release version required')
@@ -356,7 +428,13 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
             and not work.is_relative_to(output) and not work.is_relative_to(cache) and not cache.is_relative_to(work)
             and not output.is_relative_to(cache) and not cache.is_relative_to(output),
             'Build paths must not overlap source, cache, or output')
-    if component == 'studio' and (source / 'packages/dependency-preparation').exists():
+    # A Studio without the dependency preparation service is built only with a stated reason,
+    # which the receipt records; the Mac release assembly then needs one too.
+    require(without_preparation is None or (component == 'studio' and isinstance(without_preparation, str)
+                                            and without_preparation.strip()),
+            'Only a Studio build may leave out dependency preparation, with a stated reason')
+    preparing = component == 'studio' and (source / 'packages/dependency-preparation').exists() and without_preparation is None
+    if preparing:
         require(preparation_inputs is not None and preparation_sources is not None,
                 'Studio requires verified preparation worker and controller inputs')
     expected_recipes = {name:assembly.sha(source / name) for name in RECIPES[component]}
@@ -378,12 +456,12 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return build_locked(component, source, commit, tree, version, work, cache, output,
                             expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command,
-                            preparation_inputs, preparation_sources)
+                            preparation_inputs, preparation_sources, without_preparation, preparing)
 
 
 def build_locked(component, source, commit, tree, version, work, cache, output,
                  expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command,
-                 preparation_inputs, preparation_sources):
+                 preparation_inputs, preparation_sources, without_preparation, preparing):
     work.mkdir(parents=True, mode=0o700)
     if component == 'signals':
         (work / 'bin').mkdir()
@@ -397,7 +475,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
     if component == 'zitadel' and upstream_archive is not None:
         (work / 'identity').mkdir()
         copy_plain(upstream_archive, work / 'identity/source.tar.gz')
-    env = environment(cache, jobs)
+    env = remapped(environment(cache, jobs), [('cache', cache), ('work', work), ('source', checkout)])
     if component == 'studio':
         env['GIT_SHA'] = commit
         env.update(adam_source(work, preparation_sources))
@@ -433,12 +511,14 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         payload = staged / 'payload'
         owning = stage(component, checkout, cache, work, payload, catalog, python, env, probe_command, upstream)
         preparation_evidence = []
-        if component == 'studio' and (checkout / 'packages/dependency-preparation').exists():
+        if preparing:
             spec = importlib.util.spec_from_file_location('native_preparation_package', checkout / 'scripts/dependency-preparation-package.py')
             preparation = importlib.util.module_from_spec(spec); spec.loader.exec_module(preparation)
             preparation_evidence = preparation.stage_inputs(checkout, preparation_inputs, preparation_sources,
                 payload / 'studio/lib/dependency-preparation', 'linux/arm64')
         inventory = assembly.files(payload); assembly.host_binaries(payload, inventory)
+        assembly.text_paths(payload, inventory, [str(folder) for folder in (source, work, cache, checkout, Path.home())],
+                            component, [getpass.getuser()])
         if component == 'system-helper':
             owning = verify_helper(payload, version, checkout, work, env, probe_command)
         require(assembly.files(payload) == inventory, 'Payload changed during verification')
@@ -448,6 +528,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
                    'recipeSourceCommit':commit,'recipes':expected_recipes,'toolVersions':tools,'buildSteps':steps,
                    'builderSha256':assembly.sha(Path(__file__)),
                    'packagingRecipeSha256':assembly.sha(Path(assembly.__file__)),'owningBuild':owning,
+                   **({'withoutPreparation':without_preparation} if without_preparation is not None else {}),
                    'sourceArchive':owning.get('sourceArchive', source_input),
                    'recipeSource':{'sourceCommit':commit,'sourceTree':tree,'archive':source_input}}]
         receipt = {'schemaVersion':1,'artifact':component,'version':version,'sourceCommit':component_commit,
@@ -478,13 +559,16 @@ def main():
     parser.add_argument('--upstream-archive', type=Path, help='Existing identity source archive; verified against its owning recipe')
     parser.add_argument('--preparation-inputs', type=Path, help='Verified retained worker artifact inputs')
     parser.add_argument('--preparation-sources', type=Path, help='Verified frozen SRE source bundle inputs')
+    parser.add_argument('--without-preparation', metavar='REASON',
+                        help='Studio only: leave out the dependency preparation service, for REASON (recorded)')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--python', default=sys.executable)
     args = parser.parse_args()
     report = build(args.component, args.source, args.source_commit, args.version, args.work, args.cache, args.output,
         catalog=assembly.load(args.catalog) if args.catalog else None, upstream=args.upstream_source,
         upstream_archive=args.upstream_archive, jobs=args.jobs, python=args.python,
-        preparation_inputs=args.preparation_inputs, preparation_sources=args.preparation_sources)
+        preparation_inputs=args.preparation_inputs, preparation_sources=args.preparation_sources,
+        without_preparation=args.without_preparation)
     print(json.dumps(report, sort_keys=True))
 
 

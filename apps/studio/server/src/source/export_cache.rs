@@ -23,7 +23,7 @@ use super::{
 };
 use crate::error::{AppError, AppResult};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
@@ -40,6 +40,7 @@ static REPO_LOCKS: LazyLock<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 static SWEEP_RUNNING: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
 static LAST_SWEEP: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+static LAST_ORPHAN_SWEEP: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Default total cache size cap (2 GiB). Overridable via `STUDIO_SOURCE_EXPORT_CACHE_MAX_BYTES`.
 pub(super) const DEFAULT_MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -510,7 +511,7 @@ pub(super) async fn maybe_gc_with(
 pub(super) async fn finish_use(guard: RepoCacheGuard) {
     let _ = maybe_gc(&guard).await;
     drop(guard);
-    schedule_sweep_if_due(POST_USE_SWEEP_MIN_GAP);
+    schedule_sweep_if_due(POST_USE_SWEEP_MIN_GAP, None);
 }
 
 /// Summary of one maintenance sweep over the export cache root.
@@ -519,6 +520,7 @@ pub(super) struct SweepStats {
     pub(super) scanned_repos: usize,
     pub(super) initial_bytes: u64,
     pub(super) remaining_bytes: u64,
+    pub(super) evicted_orphan: usize,
     pub(super) evicted_idle: usize,
     pub(super) evicted_lru: usize,
     pub(super) freed_bytes: u64,
@@ -592,24 +594,38 @@ fn scan_cache_root(root: PathBuf) -> Vec<CacheEntry> {
     found
 }
 
-/// Evict idle bare caches past `idle_ttl`, then evict least-recently-used caches
-/// until total size is at or below `max_bytes`.
+/// Query the set of repository IDs that currently have an active, selected, unarchived
+/// Our Git export target in Postgres.
+pub(super) async fn active_export_repositories(
+    pool: &sqlx::PgPool,
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT t.repository_id
+         FROM source_export_targets t
+         JOIN our_git_repositories r ON r.id = t.repository_id AND r.selected
+         JOIN projects p ON p.id = t.project_id AND p.archived_at IS NULL
+         JOIN provider_connections c ON c.id = r.id AND c.library_id = 'our-git' AND c.state = 'active'",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// Evict orphaned bare caches (when `active_repositories` is provided), idle bare caches
+/// past `idle_ttl`, and least-recently-used caches until total size is at or below
+/// `max_bytes`.
 ///
 /// Acquires each repository's async mutex with non-blocking `try_lock_owned` so
 /// actively-exporting repositories are skipped without blocking or deleting files
 /// mid-push. Re-checks last-used timestamps under the lock to avoid evicting a
 /// repository that was refreshed between scanning and locking.
-pub(super) async fn sweep_root(
-    root: &Path,
+async fn sweep_entries(
+    entries: Vec<CacheEntry>,
     now_secs: u64,
     max_bytes: u64,
     idle_ttl: Duration,
+    active_repositories: Option<&HashSet<Uuid>>,
 ) -> SweepStats {
-    let root_owned = root.to_path_buf();
-    let entries = tokio::task::spawn_blocking(move || scan_cache_root(root_owned))
-        .await
-        .unwrap_or_default();
-
     let initial_bytes: u64 = entries
         .iter()
         .fold(0u64, |acc, item| acc.saturating_add(item.size_bytes));
@@ -620,11 +636,50 @@ pub(super) async fn sweep_root(
         ..SweepStats::default()
     };
 
+    // Phase 0: DB-backed orphan pruning. Evicts cached directories whose export target
+    // is disconnected, deselected, revoked, or belongs to an archived/deleted project.
+    let after_orphan = if let Some(active) = active_repositories {
+        let mut kept = Vec::with_capacity(entries.len());
+        for mut entry in entries {
+            if active.contains(&entry.repository_id) {
+                kept.push(entry);
+                continue;
+            }
+            let mutex = repo_mutex(entry.repository_id);
+            let Ok(permit) = mutex.try_lock_owned() else {
+                stats.skipped_busy += 1;
+                continue;
+            };
+            // Skip if an export refreshed this directory after the scan started.
+            let fresh_last_used = read_last_used_secs(&entry.path).await;
+            if fresh_last_used > entry.last_used_secs {
+                drop(permit);
+                entry.last_used_secs = fresh_last_used;
+                kept.push(entry);
+                continue;
+            }
+            if remove_with_guard(RepoCacheGuard {
+                repository_id: entry.repository_id,
+                path: entry.path,
+                _permit: permit,
+            })
+            .await
+            {
+                stats.evicted_orphan += 1;
+                stats.freed_bytes = stats.freed_bytes.saturating_add(entry.size_bytes);
+                stats.remaining_bytes = stats.remaining_bytes.saturating_sub(entry.size_bytes);
+            }
+        }
+        kept
+    } else {
+        entries
+    };
+
     let idle_secs = idle_ttl.as_secs();
-    let mut remaining = Vec::with_capacity(entries.len());
+    let mut remaining = Vec::with_capacity(after_orphan.len());
 
     // Phase 1: Idle-TTL eviction.
-    for mut entry in entries {
+    for mut entry in after_orphan {
         if now_secs.saturating_sub(entry.last_used_secs) < idle_secs {
             remaining.push(entry);
             continue;
@@ -689,9 +744,10 @@ pub(super) async fn sweep_root(
         }
     }
 
-    if stats.evicted_idle > 0 || stats.evicted_lru > 0 {
+    if stats.evicted_orphan > 0 || stats.evicted_idle > 0 || stats.evicted_lru > 0 {
         tracing::info!(
             scanned_repos = stats.scanned_repos,
+            evicted_orphan = stats.evicted_orphan,
             evicted_idle = stats.evicted_idle,
             evicted_lru = stats.evicted_lru,
             freed_bytes = stats.freed_bytes,
@@ -704,13 +760,73 @@ pub(super) async fn sweep_root(
     stats
 }
 
+/// Evict orphaned, idle, and least-recently-used bare caches under `root`.
+#[cfg(test)]
+pub(super) async fn sweep_root(
+    root: &Path,
+    now_secs: u64,
+    max_bytes: u64,
+    idle_ttl: Duration,
+    active_repositories: Option<&HashSet<Uuid>>,
+) -> SweepStats {
+    let root_owned = root.to_path_buf();
+    let entries = tokio::task::spawn_blocking(move || scan_cache_root(root_owned))
+        .await
+        .unwrap_or_default();
+    sweep_entries(entries, now_secs, max_bytes, idle_ttl, active_repositories).await
+}
+
+/// Scan `root` first, then (when non-empty and `pool` is provided) query Postgres for
+/// active export repositories and run orphan + idle-TTL + LRU eviction.
+///
+/// Scanning before querying Postgres prevents a race where a newly connected target's
+/// cache directory appears between the DB query and the directory scan. If the DB query
+/// fails, orphan pruning is skipped cleanly so transient DB errors never wipe live caches.
+pub(super) async fn sweep_root_with_pool(
+    root: &Path,
+    now_secs: u64,
+    max_bytes: u64,
+    idle_ttl: Duration,
+    pool: Option<&sqlx::PgPool>,
+) -> SweepStats {
+    let root_owned = root.to_path_buf();
+    let entries = tokio::task::spawn_blocking(move || scan_cache_root(root_owned))
+        .await
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return SweepStats::default();
+    }
+    let active_repositories = match pool {
+        Some(pool) => match active_export_repositories(pool).await {
+            Ok(active) => Some(active),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "could not query active export repositories; skipping orphan pruning for this sweep"
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    sweep_entries(
+        entries,
+        now_secs,
+        max_bytes,
+        idle_ttl,
+        active_repositories.as_ref(),
+    )
+    .await
+}
+
 /// Run one maintenance sweep against the configured cache root and limits.
-pub(super) async fn sweep() -> SweepStats {
-    sweep_root(
+pub(super) async fn sweep(pool: Option<&sqlx::PgPool>) -> SweepStats {
+    sweep_root_with_pool(
         &cache_root(),
         now_unix_secs(),
         max_cache_bytes(),
         idle_ttl(),
+        pool,
     )
     .await
 }
@@ -725,9 +841,19 @@ impl Drop for SweepFlagGuard {
 
 /// Spawn a non-blocking background maintenance sweep if none is running and at
 /// least `min_gap` has elapsed since the previous sweep.
-pub(super) fn schedule_sweep_if_due(min_gap: Duration) {
+///
+/// DB-backed sweeps (`pool.is_some()`) track their cadence independently in
+/// `LAST_ORPHAN_SWEEP` so frequent post-push sweeps (`pool.is_none()`) cannot
+/// starve periodic orphan pruning on busy instances.
+pub(super) fn schedule_sweep_if_due(min_gap: Duration, pool: Option<sqlx::PgPool>) {
+    let with_db = pool.is_some();
     let due = {
-        let last = LAST_SWEEP
+        let tracker = if with_db {
+            &LAST_ORPHAN_SWEEP
+        } else {
+            &LAST_SWEEP
+        };
+        let last = tracker
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         last.is_none_or(|instant| instant.elapsed() >= min_gap)
@@ -741,15 +867,22 @@ pub(super) fn schedule_sweep_if_due(min_gap: Duration) {
     {
         return;
     }
+    let now = Instant::now();
     {
         let mut last = LAST_SWEEP
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *last = Some(Instant::now());
+        *last = Some(now);
+    }
+    if with_db {
+        let mut last = LAST_ORPHAN_SWEEP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *last = Some(now);
     }
     tokio::spawn(async move {
         let _guard = SweepFlagGuard;
-        let _ = sweep().await;
+        let _ = sweep(pool.as_ref()).await;
     });
 }
 
@@ -784,11 +917,11 @@ async fn remove_with_guard(guard: RepoCacheGuard) -> bool {
 }
 
 /// Remove a repository's bare cache directory (called when its export target is
-/// disconnected). Uses a non-blocking `try_lock_owned` fast-path so an idle
-/// cache is deleted immediately, and falls back to a background task when a push
-/// is currently in-flight so the HTTP disconnect handler never stalls behind a
-/// long Git transfer.
-pub(super) async fn remove(repository_id: Uuid) {
+/// disconnected, its repository is deselected/revoked, or its project is archived).
+/// Uses a non-blocking `try_lock_owned` fast-path so an idle cache is deleted
+/// immediately, and falls back to a background task when a push is currently
+/// in-flight so HTTP handlers never stall behind a long Git transfer.
+pub(crate) async fn remove(repository_id: Uuid) {
     let mutex = repo_mutex(repository_id);
     let path = repo_dir(&cache_root(), repository_id);
     match mutex.clone().try_lock_owned() {

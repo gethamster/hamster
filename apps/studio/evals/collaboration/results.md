@@ -2385,7 +2385,7 @@ to refresh the CLI login; no runtime state, budget, or permission was changed.
 The original two-respondent steering key and shelving invocation are retained
 for continuation after startup succeeds. No live steering pass is claimed from
 the successful build. Scenario total remains **18/34**. Log:
-`/private/tmp/collaboration-explicit-steering-stack.log`. Free disk is about
+`collaboration-explicit-steering-stack.log`. Free disk is about
 40 GiB; no additional cleanup is needed.
 
 ## 10 November 2026 — live explicit steering and remaining continuation failure
