@@ -157,25 +157,41 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
             service.executable = executable.clone();
         }
         profile.validate()?;
-        let mut command = native_profile::launch::command(&profile, &init.service, state)?;
-        let log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(state.join(format!("{}-initialize.log", init.service)))?;
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .status()?;
-        ensure!(
-            status.success(),
-            "native {} initialization failed; inspect private log",
-            init.service
-        );
+        let log_path = state.join(format!("{}-initialize.log", init.service));
+        let deadline = Instant::now() + INITIALIZE_PATIENCE;
+        loop {
+            let mut command = native_profile::launch::command(&profile, &init.service, state)?;
+            let log = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&log_path)?;
+            let status = command
+                .stdin(Stdio::null())
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .status()?;
+            if status.success() {
+                break;
+            }
+            // A dependency can pass its readiness check before it serves requests: RustFS
+            // answers its liveness check while its S3 API still refuses with "Service not
+            // ready: waiting for storage_quorum" on a first start. Initializers are
+            // idempotent (an existing bucket is kept, a marker skips finished work), so a
+            // failed one runs again until it succeeds or its patience runs out.
+            ensure!(
+                Instant::now() + INITIALIZE_RETRY < deadline,
+                "native {} initialization failed; inspect private log",
+                init.service
+            );
+            thread::sleep(INITIALIZE_RETRY);
+        }
     }
     Ok(())
 }
+/// How long a failing initializer is retried, and the pause between attempts.
+const INITIALIZE_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
+const INITIALIZE_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
 fn check_listener_ports(catalog: &Catalog, name: &str) -> Result<()> {
     let service = &catalog.profile.services[name];
     let daemon = catalog.readiness.get(name).and_then(|ready| {
