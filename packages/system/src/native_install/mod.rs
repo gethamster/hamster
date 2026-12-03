@@ -16,6 +16,7 @@ mod deferred;
 pub(crate) mod host;
 mod provision;
 mod runtime;
+mod studio_snapshot;
 mod telemetry;
 #[cfg(test)]
 mod tests;
