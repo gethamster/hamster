@@ -152,9 +152,11 @@ They do not provision or qualify a different execution topology.
 
 The current source supports independent local Studio accounts on loopback
 installations. Local setup does not require the Dashboard or a Hamster/Google
-account. The installer generates a private setup-code file at
-`config/studio-local-setup-token` in the installation state directory; use it
-once to create the local account in Studio. On a Mac terminal, `system install` opens Studio at
+account. The installer generates a private one-time setup code at
+`config/studio-identity/setup-token` in the installation state directory
+(`~/.local/share/hamster-system/local` by default; an older Docker installation
+kept it at `config/studio-local-setup-token`); use it once to create the local
+account in Studio. On a Mac terminal, `system install` opens Studio at
 `/#setup=<code>`; the code stays in the URL fragment, so it never reaches a
 server log, and Studio prefills it on the account-creation page
 (`SYSTEM_NO_OPEN=1` disables opening). Existing users can add local sign-in
