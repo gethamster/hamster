@@ -1001,3 +1001,38 @@ fn openrouter_configuration_has_its_own_native_credential() {
         assert!(!runtime.native_env.contains_key(key));
     }
 }
+
+#[test]
+fn custom_domain_public_origin_keeps_agent_tools_url_on_loopback() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    let path = p.options.config.as_ref().unwrap();
+    let mut values: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    values["STUDIO_PUBLIC_ORIGIN"] = json!("https://hamster.example.com");
+    private_json(path, &values).unwrap();
+    configure_native(&p).unwrap();
+    let runtime = read(&p).unwrap();
+    assert_eq!(runtime.studio_url, "https://hamster.example.com");
+    assert_eq!(
+        runtime.studio_env["STUDIO_PUBLIC_ORIGIN"],
+        "https://hamster.example.com"
+    );
+    assert_eq!(
+        runtime.native_env["ADAM_STUDIO_TOOLS_URL"],
+        "http://127.0.0.1:18410"
+    );
+    // Refresh also reconciles an older persisted runtime whose ADAM_STUDIO_TOOLS_URL
+    // pointed at the public custom domain.
+    let mut stale = runtime;
+    stale.native_env.insert(
+        "ADAM_STUDIO_TOOLS_URL".into(),
+        "https://hamster.example.com".into(),
+    );
+    write(&p, &stale).unwrap();
+    configure_native(&p).unwrap();
+    let refreshed = read(&p).unwrap();
+    assert_eq!(
+        refreshed.native_env["ADAM_STUDIO_TOOLS_URL"],
+        "http://127.0.0.1:18410"
+    );
+}
