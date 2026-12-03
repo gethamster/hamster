@@ -27,6 +27,19 @@ fixtures = module('mac_component_fixtures', 'native-local-darwin-test.py')
 MACHO = fixtures.MACHO
 
 
+class RemapTests(unittest.TestCase):
+    def test_rust_paths_name_no_home_cargo_home_or_build_folder(self):
+        with patch.object(Path, 'home', return_value=Path('/Users/builder')):
+            env = builder.remapped({'RUSTFLAGS': '-C target-cpu=apple-m1', 'CARGO_HOME': '/Users/builder/.cargo'},
+                                   [('work', Path('/Users/builder/build/work'))])
+        self.assertNotIn('RUSTFLAGS', env)
+        self.assertEqual(env['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'), [
+            '-C', 'target-cpu=apple-m1',
+            '--remap-path-prefix=/Users/builder=~',
+            '--remap-path-prefix=/Users/builder/.cargo=/cargo',
+            '--remap-path-prefix=/Users/builder/build/work=/build/work'])
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

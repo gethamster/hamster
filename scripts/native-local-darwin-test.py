@@ -350,19 +350,25 @@ class PackagingTests(unittest.TestCase):
             value["files"] = recipe.files(root)
             receipt.write_text(json.dumps(value))
 
-        cases = (("lib/pkgconfig/libpq.pc", b"prefix=/tmp/builder-x/work-postgres/postgres-prefix\n"),
-                 ("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\n"),
-                 ("share/notes.txt", b"built in /Users/someone/src/system\n"))
-        for index, (name, data) in enumerate(cases):
+        cases = (("lib/pkgconfig/libpq.pc", b"prefix=/tmp/builder-x/work-postgres/postgres-prefix\n", "build folder"),
+                 ("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\n", "build folder"),
+                 ("share/notes.txt", b"built in /Users/someone/src/system\n", "home path"),
+                 # Binaries are read too: Cargo records its source paths for panic messages.
+                 ("bin/tool.dat", b"\x00\x01binary /Users/someone/.cargo/registry/src/lib.rs", "home path"),
+                 ("share/blob.bin", b"\0" + work.encode(), "build folder"))
+        for index, (name, data, kind) in enumerate(cases):
             with self.subTest(data=data):
+                for stale in ("lib/pkgconfig/libpq.pc", "share/notes.txt", "bin/tool.dat", "share/blob.bin"):
+                    if stale != name and (root / stale).exists():
+                        (root / stale).unlink()
                 text(name, data)
-                with self.assertRaisesRegex(ValueError, "names a build or home folder"):
+                with self.assertRaisesRegex(ValueError, f"payload names its builder: studio: {name} names a {kind}"):
                     recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs,
                                     self.root / f"text-{index}")
-        # Relative prefixes, plain temporary-folder mentions and binary bytes stay.
-        (root / "share/notes.txt").unlink()
+        # Relative prefixes and plain temporary-folder mentions stay.
+        for stale in ("share/notes.txt", "bin/tool.dat", "share/blob.bin"):
+            (root / stale).unlink(missing_ok=True)
         text("lib/pkgconfig/libpq.pc", b"prefix=${pcfiledir}/../..\nexample log: /private/tmp/demo.log\n")
-        text("share/blob.bin", b"\0" + work.encode())
         recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "text-ok")
 
     def test_new_archives_have_deterministic_bytes(self):
