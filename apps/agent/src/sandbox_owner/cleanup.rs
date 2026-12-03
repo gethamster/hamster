@@ -414,6 +414,11 @@ impl Owner {
                     continue;
                 }
             };
+            // A workspace Studio keeps stopped is not being replaced, so the sandbox
+            // Studio records for it (an archived project's last serving one) is kept.
+            if env["want"] == "stop" && env["sandboxId"].as_str() == Some(target.id.as_str()) {
+                continue;
+            }
             if (!target.current && self.retained_checked(&target.check_key))
                 || !self
                     .backoff

@@ -7618,6 +7618,55 @@ async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_o
     );
 }
 
+/// An archived project's workspace stays stopped: the sandbox Studio records for it is
+/// kept past the retention period, while another predecessor is deleted.
+#[tokio::test]
+async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let eight_days_ago = super::workspace::image::now() - 8 * 24 * 60 * 60;
+    h.owner
+        .store
+        .update(&key, |record| {
+            let mut kept = record.replaced[0].clone();
+            kept["replacedAt"] = json!(eight_days_ago);
+            let mut older = kept.clone();
+            older["name"] = json!("tw-project1-2");
+            older["sandboxId"] = json!("older-sandbox");
+            Record {
+                replaced: vec![older, kept],
+                ..record
+            }
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-2".into(),
+        ("older-sandbox".into(), Phase::Stopped),
+    );
+    let mut stopped = active_workspace();
+    stopped["want"] = json!("stop");
+    stopped["phase"] = json!("suspended");
+    // Enough paced passes to reach both predecessors more than once.
+    for _ in 0..20 {
+        h.owner.reconcile_replaced_workspace_compute(&stopped).await;
+        h.owner.retained_checks.clear();
+        h.owner.next_retained_cleanup = Instant::now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let replaced = h.owner.store.get(&key).unwrap().replaced.clone();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0]["sandboxId"], json!(SANDBOX));
+    let calls = h.placement.calls();
+    assert!(
+        calls.contains(&"delete tw-project1-2".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.contains(&"delete tw-project1".to_owned()),
+        "{calls:?}"
+    );
+}
+
 /// A replaced workspace's disk is kept, stopped, for the retention period, and then
 /// deleted by the paced cleanup on every install; the record forgets it.
 #[tokio::test]
