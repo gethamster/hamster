@@ -338,6 +338,37 @@ fn turn_range(
     }
 }
 
+/// Most older history pages (2 MiB each) a read loads to reach the ask's turn.
+const OLDER_PAGES: usize = 16;
+
+/// Whether `events` reach back far enough to find the ask's turn: they hold the ask's own
+/// delivery ID, or, where the agent mints its IDs or stamps none, as many received messages
+/// as Studio delivered (so the n-th delivery is the n-th received message).
+fn reaches_ask(
+    events: &[Value],
+    deliveries: &liveness::Deliveries,
+    ask: Option<&liveness::Delivery>,
+) -> bool {
+    let Some(ask) = ask else {
+        return true;
+    };
+    let received = received_ids(events);
+    if received.contains(&ask.eve.as_str()) {
+        return true;
+    }
+    if received
+        .iter()
+        .any(|id| id.starts_with("eve:browser:eve:op:"))
+    {
+        return false;
+    }
+    let messages = events
+        .iter()
+        .filter(|e| e["type"] == "message.received")
+        .count();
+    received.len().max(messages) >= deliveries.accepted.len()
+}
+
 /// Delivery IDs admitted by the agent, including a turn that fails before recording its message.
 fn received_ids(events: &[Value]) -> Vec<&str> {
     let mut ids = Vec::new();
@@ -798,9 +829,25 @@ async fn invocation_with(
             }
         }
     };
-    let all = history["events"].as_array().cloned().unwrap_or_default();
+    let mut all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
+    // History is the newest 2 MiB of events. A long turn outgrows that, and its start (which
+    // names the ask's delivery) falls off the page; the ask then read as "starting" and was
+    // called lost an hour later although Chief had answered. Read back to the ask's turn.
+    let mut before = history["before"].as_str().map(str::to_owned);
+    for _ in 0..OLDER_PAGES {
+        let Some(cursor) = before
+            .take()
+            .filter(|_| !reaches_ask(&all, &deliveries, ask))
+        else {
+            break;
+        };
+        let page = super::super::conversations::transcripts::events(&state.pool, id, Some(&cursor))
+            .await?;
+        all = super::super::conversations::transcripts::joined(page.events, all);
+        before = page.before;
+    }
     let received = received_ids(&all);
     let later: Vec<String> = ask
         .map(|a| deliveries.later(a))
@@ -1911,6 +1958,63 @@ mod tests {
             deliveries.recorded(&deliveries.accepted[1], &["other", &eve]),
             Some(eve)
         );
+    }
+
+    /// A read loads older history only until it holds the ask's own turn start.
+    #[test]
+    fn a_read_reaches_back_to_the_asks_turn() {
+        let delivery = |eve: &str| liveness::Delivery {
+            operation: eve.into(),
+            state: "complete".into(),
+            at: chrono::Utc::now(),
+            eve: eve.into(),
+            queued: false,
+        };
+        let ask = delivery("eve:browser:eve:op:first");
+        let deliveries = liveness::Deliveries {
+            accepted: vec![ask.clone()],
+            refused: false,
+        };
+        let start = json!({"type":"message.received","meta":{"deliveryIds":[ask.eve]}});
+        let step = json!({"type":"step.completed","meta":{"deliveryIds":[ask.eve]}});
+        // The newest page begins after the turn's start: read back.
+        assert!(!reaches_ask(
+            std::slice::from_ref(&step),
+            &deliveries,
+            Some(&ask)
+        ));
+        assert!(reaches_ask(&[start, step.clone()], &deliveries, Some(&ask)));
+        // A later native turn with another Eve ID does not stand in for the ask.
+        let other = json!({"type":"turn.started","meta":{"deliveryIds":["eve:browser:eve:op:x"]}});
+        assert!(!reaches_ask(&[other], &deliveries, Some(&ask)));
+        // Minted or missing IDs: as many received messages as deliveries.
+        let minted = liveness::Deliveries {
+            accepted: vec![delivery("a"), delivery("b")],
+            refused: false,
+        };
+        let received = |id: &str| json!({"type":"message.received","meta":{"deliveryIds":[id]}});
+        assert!(!reaches_ask(
+            &[received("u2")],
+            &minted,
+            minted.accepted.first()
+        ));
+        assert!(reaches_ask(
+            &[received("u1"), received("u2")],
+            &minted,
+            minted.accepted.first()
+        ));
+        let plain = json!({"type":"message.received"});
+        assert!(!reaches_ask(
+            std::slice::from_ref(&plain),
+            &minted,
+            minted.accepted.first()
+        ));
+        assert!(reaches_ask(
+            &[plain.clone(), plain],
+            &minted,
+            minted.accepted.first()
+        ));
+        assert!(reaches_ask(&[step], &deliveries, None));
     }
 
     #[test]
