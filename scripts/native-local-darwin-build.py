@@ -346,6 +346,14 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
         # `make install` links each program and library to the build prefix by absolute
         # path; the installed copy must find its own libraries wherever it is unpacked.
         relocated = relocate(payload, {str(prefix), str(prefix.resolve())}, source, env, probe_command)
+        # The extension build kit (lib/pgxs) records the build's own folders and is not used
+        # by an installation; pkg-config files find their prefix from their own location.
+        shutil.rmtree(payload / 'lib/pgxs')
+        for config in sorted((payload / 'lib/pkgconfig').glob('*.pc')):
+            text = config.read_text()
+            for folder in sorted({str(prefix), str(prefix.resolve())}, key=len, reverse=True):
+                text = text.replace(folder, '${pcfiledir}/../..')
+            config.write_text(text)
         linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
         require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
         owning_relocated = sorted(relocated)
@@ -488,6 +496,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
             preparation_evidence = preparation.stage_inputs(checkout, preparation_inputs, preparation_sources,
                 payload / 'studio/lib/dependency-preparation', 'linux/arm64')
         inventory = assembly.files(payload); assembly.host_binaries(payload, inventory)
+        assembly.text_paths(payload, inventory, [str(folder) for folder in (source, work, cache, checkout)])
         if component == 'system-helper':
             owning = verify_helper(payload, version, checkout, work, env, probe_command)
         require(assembly.files(payload) == inventory, 'Payload changed during verification')
