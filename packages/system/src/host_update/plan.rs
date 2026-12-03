@@ -28,6 +28,18 @@ pub struct Plan {
     pub retired: BTreeSet<String>,
     pub catalog: Value,
     pub no_change: bool,
+    /// The authored Agent owner this update replaces in place, when it changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_migration: Option<OwnerMigration>,
+}
+/// An in-place replacement of the authored Agent owner. The host stops the previous
+/// owner, renders the new revision into Studio's and the Agent's routes, and starts it;
+/// Studio moves conversations to the new owner, and the update journal rolls the whole
+/// transition back if the new owner does not become ready.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OwnerMigration {
+    pub from: String,
+    pub to: String,
 }
 
 pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()> {
@@ -167,7 +179,13 @@ pub(super) fn build_with_retirement(
     } else {
         release.artifacts.keys().cloned().collect()
     };
-    admit_owner(next, selection.current.as_ref(), installed, &selected)?;
+    let owner_migration = admit_owner(
+        next,
+        release.compatibility.authored_owner_revision.as_deref(),
+        selection.current.as_ref(),
+        installed,
+        &selected,
+    )?;
     let changed: BTreeSet<String> = selected
         .iter()
         .filter(|id| artifact_sha(baseline, id) != Some(release.artifacts[*id].sha256.as_str()))
@@ -213,7 +231,12 @@ pub(super) fn build_with_retirement(
             release.compatibility.backward_compatible,
             "release requires an explicit incompatible migration"
         );
-        admit_requirements(release, selection.current.as_ref(), installed)?;
+        admit_requirements(
+            release,
+            selection.current.as_ref(),
+            installed,
+            owner_migration.as_ref(),
+        )?;
     }
     if request.artifact.is_some() {
         ensure!(
@@ -284,6 +307,7 @@ pub(super) fn build_with_retirement(
         retired,
         catalog: merged,
         no_change,
+        owner_migration,
     })
 }
 /// The removed services when every one of them belongs to the dropped composition.
@@ -311,32 +335,47 @@ enum ChangeScope {
     Complete,
 }
 
+/// Admit the authored Agent owner `next` would run. An unchanged owner needs nothing.
+/// A changed one is an owner migration, admitted only when the Agent itself is selected,
+/// both owners are known and unambiguous, and the signed release names the new owner:
+/// omitted compatibility metadata never authorizes a replacement.
 fn admit_owner(
     next: &Value,
+    signed_owner: Option<&str>,
     current: Option<&Applied>,
     installed: &Value,
     selected: &BTreeSet<String>,
-) -> Result<()> {
-    if selected.contains("agent") {
-        ensure!(
-            next["applications"]["manifest"]["applications"]["agent"].is_null()
-                || authored_source(next).is_some(),
-            "authored agent scope is missing or ambiguous; explicit migration required"
-        );
-        let retained = authored_source(installed)
-            .or_else(|| current.and_then(|state| state.authored_owner_revision.as_deref()))
-            .or_else(|| owner(installed));
-        ensure!(
-            authored_source(next) == retained,
-            "authored agent owner changes require an explicit migration; omitted compatibility metadata cannot authorize replacement"
-        );
+) -> Result<Option<OwnerMigration>> {
+    if !selected.contains("agent") {
+        return Ok(None);
     }
-    Ok(())
+    ensure!(
+        next["applications"]["manifest"]["applications"]["agent"].is_null()
+            || authored_source(next).is_some(),
+        "authored agent scope is missing or ambiguous; explicit migration required"
+    );
+    let retained = authored_source(installed)
+        .or_else(|| current.and_then(|state| state.authored_owner_revision.as_deref()))
+        .or_else(|| owner(installed));
+    let proposed = authored_source(next);
+    if proposed == retained {
+        return Ok(None);
+    }
+    match (retained, proposed) {
+        (Some(from), Some(to)) if signed_owner == Some(to) => Ok(Some(OwnerMigration {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })),
+        _ => anyhow::bail!(
+            "authored agent owner changes require an explicit migration; omitted compatibility metadata cannot authorize replacement"
+        ),
+    }
 }
 fn admit_requirements(
     release: &ReleaseManifest,
     current: Option<&Applied>,
     installed: &Value,
+    owner_migration: Option<&OwnerMigration>,
 ) -> Result<()> {
     let observed = current.map_or_else(|| schemas(installed), |state| state.store_schemas.clone());
     for (name, range) in &release.compatibility.store_schema_ranges {
@@ -353,7 +392,8 @@ fn admit_requirements(
             .and_then(|state| state.authored_owner_revision.as_deref())
             .or_else(|| owner(installed));
         ensure!(
-            actual == Some(expected),
+            actual == Some(expected)
+                || owner_migration.is_some_and(|migration| migration.to == *expected),
             "authored agent owner migration is required"
         );
     }
@@ -430,8 +470,14 @@ pub(super) fn rollback_services(
         "actual native catalog differs from committed selection; explicit recovery required"
     );
     let selected = target.artifacts.keys().cloned().collect();
-    admit_owner(&previous.catalog, Some(current), installed, &selected)?;
-    admit_requirements(target, Some(current), installed)?;
+    let owner_migration = admit_owner(
+        &previous.catalog,
+        target.compatibility.authored_owner_revision.as_deref(),
+        Some(current),
+        installed,
+        &selected,
+    )?;
+    admit_requirements(target, Some(current), installed, owner_migration.as_ref())?;
     let changed = current
         .artifacts
         .keys()
