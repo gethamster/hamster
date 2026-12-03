@@ -195,6 +195,45 @@ async fn project_readers(state: &AppState, org: Uuid, project: Uuid) -> AppResul
     .await?)
 }
 
+/// Returns every linked human member's actor UUID in a closed private channel or group DM
+/// (≤`MAX_MEMBERS`, no unlinked humans, bots/apps ignored), or `None` when the channel is
+/// public, shared, too large, or contains an unlinked person.
+pub(crate) async fn private_linked_actors(
+    state: &AppState,
+    install: &Install,
+    conversation: &str,
+) -> AppResult<Option<Vec<Uuid>>> {
+    let Some(people) = people(state, install, conversation).await? else {
+        return Ok(None);
+    };
+    let mut actors = Vec::new();
+    for person in people {
+        match person {
+            Person::App | Person::Bot => {}
+            Person::Linked(actor) => actors.push(actor),
+            Person::Unlinked => return Ok(None),
+        }
+    }
+    Ok(Some(actors))
+}
+
+/// Whether `actor` has project-level `read` permission on `(org_id, project_id)`.
+pub(crate) async fn actor_reads_project(
+    state: &AppState,
+    actor: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT authz_permission_valid($1,$2,$3,'read',false,ARRAY[]::uuid[])",
+    )
+    .bind(org_id)
+    .bind(actor)
+    .bind(project_id)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 /// The member a chat user is linked to, while the link and its connection are live.
 pub(crate) async fn linked_actor(
     state: &AppState,
