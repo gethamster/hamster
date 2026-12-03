@@ -356,10 +356,11 @@ fi
 
 say "[3/$STEPS] Installing System (this can take a while)…"
 status=0
-if [ -n "${TRACK_REQUESTED:-}" ]; then
-  "$PREFIX/bin/system" install --track "$TRACK" || status=$?
+if [ -n "${TRACK_REQUESTED:-}" ]; then set -- install --track "$TRACK"; else set -- install; fi
+if tty_usable; then
+  "$PREFIX/bin/system" "$@" </dev/tty || status=$?
 else
-  "$PREFIX/bin/system" install || status=$?
+  "$PREFIX/bin/system" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
   echo "install: System did not finish installing. Fix the problem above, then run \`system install\` to continue." >&2
