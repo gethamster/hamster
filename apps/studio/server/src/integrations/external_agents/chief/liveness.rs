@@ -1,16 +1,24 @@
 //! Whether a `working` Discovery ask is still moving. The transcript alone cannot tell a
 //! long turn from one that was never delivered or whose session ended, so an ask lost
 //! across a restart reported `working` forever. These facts come from Studio's own
-//! records: the ask's delivery operation, the conversation's latest session and the time
-//! of its last recorded event.
+//! records: the ask's delivery operation, the conversation's latest session, the time
+//! of its last recorded event, its open model and tool calls, and the sandbox its session
+//! runs in.
 use super::*;
 use chrono::{DateTime, Duration as Span, Utc};
 use studio_core::PRODUCT_NAME;
 
 /// Silence after which a working ask is reported as stalled, with what to do.
-pub(super) const STALLED_AFTER: Span = Span::minutes(10);
-/// Silence, or unconfirmed delivery, after which the ask is reported as failed. Matches
-/// the hour after which an `unknown` delivery no longer counts as in flight
+pub(super) const STALLED_AFTER: Span = Span::minutes(5);
+/// Silence after which an ask with no model or tool call open is reported as failed. On
+/// Foundry, across the 7 days to 2026-12-03, the longest silence in a successful ask with
+/// nothing open was 13 seconds (p99 5 seconds), and Studio copied events at most 48 seconds
+/// late. Every longer silence had a call open: up to 5 minutes in a tool and 30 minutes in a
+/// model call held until its permit's deadline.
+pub(crate) const SILENT_AFTER: Span = Span::minutes(10);
+/// Silence, or unconfirmed delivery, after which the ask is reported as failed even with a
+/// call still open, so a harness that died inside a call does not read `working` forever.
+/// Matches the hour after which an `unknown` delivery no longer counts as in flight
 /// (`current_owner::UNCERTAIN_MINUTES`).
 pub(crate) const LOST_AFTER: Span = Span::minutes(60);
 /// What an ask queued while Chief's workspace starts reports until Studio sends it
@@ -57,6 +65,53 @@ pub(super) struct Facts {
     /// recorded receiving it.
     pub queued: bool,
     pub asked_at: DateTime<Utc>,
+    /// A model or tool call of the ask's turn that has not finished.
+    pub open_call: Option<Call>,
+    /// When the sandbox or session generation that ran the ask was replaced, if it was.
+    pub replaced: Option<DateTime<Utc>>,
+}
+
+/// A call the harness started and has not finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Call {
+    Model,
+    Tool,
+}
+
+impl Call {
+    fn name(self) -> &'static str {
+        match self {
+            Call::Model => "model",
+            Call::Tool => "tool",
+        }
+    }
+}
+
+/// The call the turn's events leave open: a tool whose result is not recorded yet, else a
+/// model step that has not completed. A step's tools run inside it, so a tool comes first.
+pub(super) fn open_call(turn: &[Value]) -> Option<Call> {
+    let mut tools: i64 = 0;
+    let mut step = false;
+    for event in turn {
+        match event["type"].as_str() {
+            Some("actions.requested") => {
+                tools += event["data"]["actions"]
+                    .as_array()
+                    .map_or(1, |actions| actions.len().max(1) as i64);
+            }
+            Some("action.result") => tools -= 1,
+            Some("step.started") => step = true,
+            Some("step.completed" | "step.failed") => step = false,
+            _ => {}
+        }
+    }
+    if tools > 0 {
+        Some(Call::Tool)
+    } else if step {
+        Some(Call::Model)
+    } else {
+        None
+    }
 }
 
 /// One message Studio delivered (or is delivering) into the conversation.
@@ -248,22 +303,44 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
             })),
         };
     }
-    if quiet >= LOST_AFTER {
+    if facts.replaced.is_some_and(|at| at >= last_activity) {
+        // Stable wording: subscribers are told once per distinct failure.
+        return failed(
+            "sandbox_replaced",
+            "Chief's sandbox was replaced after this ask's last activity, so its run stopped. The ask is treated as lost.".into(),
+            ASK_AGAIN,
+        );
+    }
+    // A call in flight is never failed for silence before `LOST_AFTER`.
+    let limit = if facts.open_call.is_some() {
+        LOST_AFTER
+    } else {
+        SILENT_AFTER
+    };
+    if quiet >= limit {
+        let open = facts.open_call.map_or_else(
+            || "with no model or tool call running".to_owned(),
+            |call| format!("while its {} call never finished", call.name()),
+        );
         // Stable wording: subscribers are told once per distinct failure.
         return failed(
             "stalled",
             format!(
-                r#"Chief has recorded no activity on this ask for over {} minutes; it is treated as lost. If it does finish later, read discovery/<invocationId> shows the answer."#,
-                LOST_AFTER.num_minutes()
+                r#"Chief was silent on this ask for {} minutes {open}, so it is treated as lost. If it does finish later, read discovery/<invocationId> shows the answer."#,
+                limit.num_minutes()
             ),
             ASK_AGAIN,
         );
     }
-    let stalled = (quiet >= STALLED_AFTER).then(|| {
-        json!({
-            "reason": format!("No activity from Chief for {} minutes.", quiet.num_minutes()),
-            "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed.",
-        })
+    let stalled = (quiet >= STALLED_AFTER).then(|| match facts.open_call {
+        Some(call) => json!({
+            "reason": format!("Chief is in a {} call and has been quiet for {} minutes. It has not failed.", call.name(), quiet.num_minutes()),
+            "recovery": "Keep polling: a long call is normal. Only after an hour without activity is the ask reported as failed.",
+        }),
+        None => json!({
+            "reason": format!("No activity from Chief for {} minutes, and no model or tool call is running.", quiet.num_minutes()),
+            "recovery": format!("Keep polling. After {} minutes of silence with no call running, the ask is reported as failed.", SILENT_AFTER.num_minutes()),
+        }),
     });
     Verdict::Working {
         last_activity,
@@ -271,22 +348,32 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     }
 }
 
-/// The ask's session and activity facts from Studio's records.
+/// The ask's session and activity facts from Studio's records. `turn` is the ask's turn as
+/// recorded so far.
 pub(super) async fn facts(
     state: &AppState,
     conversation: Uuid,
     deliveries: &Deliveries,
     ask: Option<&Delivery>,
+    turn: &[Value],
     received: bool,
     created: DateTime<Utc>,
 ) -> AppResult<Facts> {
+    // The ask's sandbox is the one its latest session was bound to. It was replaced when the
+    // workspace now runs another sandbox, or none: a new generation that kept the sandbox
+    // keeps the session too (`transcripts::recover_workspace_session`).
     let row = sqlx::query(
         "SELECT \
-           (SELECT ended_reason FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended, \
-           (SELECT ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended_at, \
+           s.ended_reason AS ended, s.ended_at, s.generation AS session_generation, s.created_at AS session_created, \
            (SELECT recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS last_event, \
-           (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal \
-         FROM agent_conversations c WHERE c.id=$1",
+           (SELECT generation FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS event_generation, \
+           (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal, \
+           EXISTS(SELECT 1 FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline>now()) AS model_open, \
+           (SELECT COALESCE(GREATEST(b.revoked_at, w.updated_at), now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id \
+              WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.phase IN ('stopping','suspended','lost') OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS sandbox_replaced \
+         FROM agent_conversations c \
+         LEFT JOIN LATERAL (SELECT * FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) s ON true \
+         WHERE c.id=$1",
     )
     .bind(conversation)
     .fetch_one(&state.pool)
@@ -302,6 +389,22 @@ pub(super) async fn facts(
                 .zip(ask.map(|d| d.at))
                 .is_none_or(|(end, sent)| end >= sent)
     });
+    // A newer session generation than the one that recorded the ask's events replaced it,
+    // unless a later delivery started that generation.
+    let later = ask.is_some_and(|a| !deliveries.later(a).is_empty());
+    let session_replaced = row
+        .get::<Option<i64>, _>("session_generation")
+        .zip(row.get::<Option<i64>, _>("event_generation"))
+        .filter(|(session, events)| received && !sending && !later && session > events)
+        .and_then(|_| row.get::<Option<DateTime<Utc>>, _>("session_created"));
+    let replaced = row
+        .get::<Option<DateTime<Utc>>, _>("sandbox_replaced")
+        .filter(|_| !sending)
+        .into_iter()
+        .chain(session_replaced)
+        .max();
+    let open_call =
+        open_call(turn).or_else(|| row.get::<bool, _>("model_open").then_some(Call::Model));
     Ok(Facts {
         delivery: ask.map(|d| (d.state.clone(), d.at)),
         refused: deliveries.refused,
@@ -311,6 +414,8 @@ pub(super) async fn facts(
         received,
         queued: !received && ask.is_some_and(|d| d.queued),
         asked_at: asked_at(ask, created),
+        open_call,
+        replaced,
     })
 }
 
@@ -357,17 +462,23 @@ mod tests {
     fn silence_is_reported_then_fails_the_ask() {
         let mut facts = Facts {
             delivery: Some(("complete".into(), at(30))),
-            last_event: Some(at(15)),
+            last_event: Some(at(7)),
             received: true,
             asked_at: at(30),
             ..Facts::default()
         };
         let stalled = working(&facts).expect("a quiet turn is stalled");
-        assert!(stalled["reason"].as_str().unwrap().contains("15 minutes"));
-        facts.last_event = Some(at(11 * 60));
-        facts.asked_at = at(11 * 60);
+        assert!(stalled["reason"].as_str().unwrap().contains("7 minutes"));
+        facts.last_event = Some(at(11));
         let error = failure(&facts);
         assert_eq!(error["reason"], "stalled");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("silent on this ask for 10 minutes with no model or tool call running"),
+            "{error}"
+        );
         facts.last_event = Some(at(12 * 60));
         assert_eq!(
             failure(&facts),
@@ -453,5 +564,82 @@ mod tests {
         let error = failure(&facts);
         assert_eq!(error["reason"], "session_ended");
         assert!(error["message"].as_str().unwrap().contains("replaced"));
+    }
+
+    #[test]
+    fn a_call_in_flight_is_never_failed_for_silence_before_the_hour() {
+        for call in [Call::Model, Call::Tool] {
+            let mut facts = Facts {
+                delivery: Some(("complete".into(), at(70))),
+                last_event: Some(at(59)),
+                received: true,
+                asked_at: at(70),
+                open_call: Some(call),
+                ..Facts::default()
+            };
+            // The longest open call measured on Foundry: a 30-minute model call.
+            let stalled = working(&facts).expect("a long call is reported, not failed");
+            assert!(
+                stalled["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("has not failed"),
+                "{stalled}"
+            );
+            facts.last_event = Some(at(61));
+            let error = failure(&facts);
+            assert_eq!(error["reason"], "stalled");
+            assert!(
+                error["message"].as_str().unwrap().contains(&format!(
+                    "60 minutes while its {} call never finished",
+                    call.name()
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_sandbox_fails_the_ask_at_once() {
+        let mut facts = Facts {
+            delivery: Some(("complete".into(), at(3))),
+            last_event: Some(at(2)),
+            received: true,
+            asked_at: at(3),
+            open_call: Some(Call::Tool),
+            replaced: Some(at(1)),
+            ..Facts::default()
+        };
+        let error = failure(&facts);
+        assert_eq!(error["reason"], "sandbox_replaced");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("sandbox was replaced"),
+            "{error}"
+        );
+        // Events recorded after the move came from the new sandbox: the run goes on.
+        facts.replaced = Some(at(3));
+        assert!(working(&facts).is_none());
+    }
+
+    #[test]
+    fn the_turn_names_its_open_call() {
+        let tool = |n: usize| json!({"type":"actions.requested","data":{"actions":vec![json!({"kind":"tool-call"}); n]}});
+        let result = json!({"type":"action.result"});
+        let started = json!({"type":"step.started"});
+        let completed = json!({"type":"step.completed"});
+        assert_eq!(open_call(&[]), None);
+        assert_eq!(open_call(std::slice::from_ref(&started)), Some(Call::Model));
+        assert_eq!(
+            open_call(&[started.clone(), tool(2), result.clone()]),
+            Some(Call::Tool)
+        );
+        assert_eq!(
+            open_call(&[started.clone(), tool(2), result.clone(), result.clone()]),
+            Some(Call::Model)
+        );
+        assert_eq!(open_call(&[started, tool(1), result, completed]), None);
     }
 }
