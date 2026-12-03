@@ -343,7 +343,14 @@ pub(crate) async fn incident_link(
         no_start_reason,
         analysis_summary: summary
             .filter(|_| thread.is_none() && analysis_outcome == "insufficient_evidence")
-            .and_then(|summary| summary.split("\n\n").next().map(str::to_owned)),
+            .and_then(|summary| {
+                let text = summary.split("\n\nObservations\n").next()?;
+                let text = text.split("\n\nHypotheses\n").next()?;
+                let mut paragraphs = text.split("\n\n").map(str::trim);
+                paragraphs
+                    .find(|paragraph| !paragraph.is_empty())
+                    .map(str::to_owned)
+            }),
     })
 }
 
