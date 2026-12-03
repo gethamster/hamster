@@ -93,6 +93,20 @@ class Installation(unittest.TestCase):
         self.assertEqual(catalog['initialise'][0]['unlessExists'], 'config/sandbox/refresh-on-start')
 
 
+    def test_preparation_takes_a_free_port_beside_the_mac_sandbox_owner(self):
+        package = load('dependency-preparation-package')
+        def catalog(services):
+            return {'profile': {'artifacts': {'sandbox-images': {}}, 'services': services},
+                    'order': ['studio'], 'readiness': {}, 'initialise': []}
+        linux = catalog({'studio': {'environment': {}, 'ports': {'http': 17410}}})
+        package.configure_catalog(linux)
+        self.assertEqual(linux['profile']['services']['dependency-preparation']['ports'], {'http': 17424})
+        mac = catalog({'studio': {'environment': {}, 'ports': {'http': 17410}},
+                       'sandbox-owner': {'ports': {'http': 17424}}})
+        package.configure_catalog(mac)
+        package.configure_catalog(mac)
+        self.assertEqual(mac['profile']['services']['dependency-preparation']['ports'], {'http': 17425})
+
 class CatalogInputs(unittest.TestCase):
     def test_freezes_existing_identity_and_rejects_wrong_worker_authority(self):
         import copy

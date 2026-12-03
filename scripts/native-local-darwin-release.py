@@ -250,6 +250,15 @@ def overrides(release):
     return result
 
 
+def require_unique_ports(catalog):
+    """The installer refuses a catalog in which two services listen on one port; refuse it here first."""
+    owners = {}
+    for name, service in sorted(catalog["profile"]["services"].items()):
+        for port in (service.get("ports") or {}).values():
+            require(owners.setdefault(port, name) == name,
+                    f"duplicate listening port {port}: {owners[port]} and {name}")
+
+
 def assemble(release):
     """Mac catalog assembly with the local sandbox overlay, then unsigned update metadata."""
     base = release.path("baseline", "mac")
@@ -269,6 +278,7 @@ def assemble(release):
                 'Candidate Studio payload lacks its preparation installation resources')
         preparation = module('native_preparation_catalog', release.repository / 'scripts/dependency-preparation-package.py')
         preparation.configure_catalog(candidate)
+    require_unique_ports(candidate)
     inputs_dir = release.path("mac-input")
     write_json(inputs_dir / "candidate.json", candidate)
     tracks = read_json(release.repository / "distribution/tracks.json")
