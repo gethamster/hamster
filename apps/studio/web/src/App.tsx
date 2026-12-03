@@ -30,7 +30,7 @@ import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
+import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
 import { filterByOwner, filterThreads, sortThreads, threadRoute } from "./threads.mjs";
@@ -106,9 +106,14 @@ function WorkspaceApp() {
 
   const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project || systemRoute(window.location.hash).project || new URLSearchParams(window.location.hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
+  const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
+  const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  // The list holds the open project's threads: a later page belongs to the project it was asked for (`listScope`).
+  const listScope = `${orgId}:${projectId}`;
+  const listScopeRef = useRef(listScope); listScopeRef.current = listScope;
   // The tab's saved first page is read here, not in an effect: the first render then already knows the
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
-  const [items,setItems] = useState<ThreadSummary[]>(()=>orgId?readCachedList({getItem:key=>sessionStorage.getItem(`studio:${session.user.id}:${key}`)},orgId):[]);
+  const [items,setItems] = useState<ThreadSummary[]>(()=>orgId?readCachedList({getItem:key=>sessionStorage.getItem(`studio:${session.user.id}:${key}`)},orgId,projectId):[]);
   const itemsRef = useRef(items); itemsRef.current = items;
   // Whether a poll answered for this organization; until then the list shows the tab cache.
   const loadedRef = useRef(false);
@@ -153,8 +158,6 @@ function WorkspaceApp() {
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const firstModel = useFirstModelChoice(session.user.id, !!session.canManageInstance);
-  const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
-  const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
   const [createdProjectId, setCreatedProjectId] = useState("");
   useEffect(() => {
     if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
@@ -222,13 +225,18 @@ function WorkspaceApp() {
     return thread && doc ? { section: "Artifacts", threadId: thread, id: doc, title: "" } : null;
   });
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
-  const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
+  const listUrl=(limit:number,cursor?:string|null)=>threadListUrl({orgId,projectId,limit,cursor});
+  // The list loads whenever the organization or the project changes. The tab's last first page of the project shows at once; the first fetch replaces it.
+  const listedOrganization=useRef<string|null>(null);
   useEffect(()=>{
-    // The tab's last first page shows at once; the first fetch replaces it.
     loadedRef.current=false;
-    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);setListFailure(null);
+    const cached=orgId?readCachedList(listCache,orgId,projectId):[];
+    itemsRef.current=cached;setItems(cached);setNextCursor(null);setLoading(true);setLoaded(false);setListFailure(null);
+    // A project change keeps the details read so far; an organization change drops them.
+    if(listedOrganization.current!==orgId)detailCache.current.clear();
+    listedOrganization.current=orgId;
     if(!orgId)setLoading(false);
-  },[orgId]);
+  },[orgId,projectId]);
   useEffect(()=>{
     // Chief consumes live summaries only while structured child references are visible.
     if(!orgId||(!summariesActive&&loadedRef.current))return;
@@ -248,7 +256,7 @@ function WorkspaceApp() {
               const previous=itemsRef.current, beyond=previous.length>limit;
               const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),[]);
               observeList(acceptedThreadObservations(previous,polled),scope,polled);
-              itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
+              itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,projectId,next);
               if(!beyond)setNextCursor(cursor);
               loadedRef.current=true;setLoading(false);setLoaded(true);setListFailure(null);
               uncertain.listPolled(poll);
@@ -263,32 +271,33 @@ function WorkspaceApp() {
       // Inactive summaries still populate the list once, even from a hidden tab.
       begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-  },[orgId,threadsActive,chiefActive,summariesActive,listAttempt]);
+  },[orgId,projectId,threadsActive,chiefActive,summariesActive,listAttempt]);
   /** A failed read of the list, by the house rule: a refusal replaces the rows (and the tab's cached copy) with its reason; with
    * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
    * as out of date) and one they started toasts. Resolves whether it toasted. */
   function failedList(error:unknown,started:boolean){
     const outcome=failedReadOutcome(error,{shown:itemsRef.current.length>0,started});
-    if(outcome==="refused"){itemsRef.current=[];setItems([]);setNextCursor(null);writeCachedList(listCache,orgId,[]);}
+    if(outcome==="refused"){itemsRef.current=[];setItems([]);setNextCursor(null);writeCachedList(listCache,orgId,projectId,[]);}
     if(outcome==="refused"||outcome==="in-place")setListFailure({message:userMessage(error),refused:outcome==="refused"});
     return outcome==="toast";
   }
   /** `started`: the person pressed Load more, so its failure toasts over the list; a load the list started itself says nothing; a refusal replaces the list. */
   async function loadMore(started=false){
     if(!nextCursor||loadingMore)return;
-    const generation=organizationGeneration.current;
+    const generation=organizationGeneration.current, requested=listScope;
+    const stale=()=>generation!==organizationGeneration.current||requested!==listScopeRef.current;
     setLoadingMore(true);
     const scope=orgId;
     try{
       const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
-      if(generation!==organizationGeneration.current)return;
+      if(stale())return;
       const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
       observeList(accepted,scope,response.threads);
       itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
       toast.dismiss("threads:load-more");
     }catch(error){
-      if(generation!==organizationGeneration.current)return;
+      if(stale())return;
       threadActivity.failList(error,scope);
       if(failedList(error,started))toast.error(userMessage(error),{id:"threads:load-more"});
     }finally{setLoadingMore(false);}
