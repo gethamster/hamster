@@ -133,41 +133,73 @@ fn one_line(text: &str) -> String {
     line
 }
 
-/// The index of every document the start does not carry in full, in path order.
+/// Required guidance the binding names but does not place (`readOnDemand`), most relevant first.
+fn on_demand_ids(binding: &Value) -> Vec<Uuid> {
+    binding["readOnDemand"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| serde_json::from_value(entry["fileId"].clone()).ok())
+        .collect()
+}
+
+/// The index of every document the start does not carry in full, in path order, after the
+/// required guidance the delivery reads on demand (`required`), most relevant first.
 fn index(
     graph: &knowledge_files::graph::Graph,
     placed: &std::collections::BTreeSet<Uuid>,
+    required: &[Uuid],
 ) -> String {
     let mut nodes: Vec<_> = graph
         .nodes
         .values()
-        .filter(|n| !placed.contains(&n.id))
+        .filter(|n| !placed.contains(&n.id) && !required.contains(&n.id))
         .collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
+    let required: Vec<_> = required
+        .iter()
+        .filter(|id| !placed.contains(id))
+        .filter_map(|id| graph.nodes.get(id))
+        .collect();
     let mut text = format!(
         "# Knowledge index\n\nRevision {}. The thread's guidance is in full beside this file. These {} other documents are not: read one with `system-agent knowledge read <path>`, or search them all with `system-agent knowledge search <text>`. If this sandbox has no `system-agent knowledge` command, its delivery agent is out of date: work from the guidance beside this file and say in your report which documents you could not read.\n\nEach line: path | title | type | status | one line.\n\n",
         graph.revision,
-        nodes.len()
+        nodes.len() + required.len()
     );
-    for node in nodes {
-        let summary = graph.summary(node.id);
-        let line = graph
-            .rationale(node.id)
-            .map(str::to_owned)
-            .unwrap_or_else(|| graph.snippet(node.id, ""));
+    if !required.is_empty() {
         text.push_str(&format!(
-            "- {} | {} | {} | {} | {}\n",
-            node.path,
-            one_line(summary["title"].as_str().unwrap_or("untitled")),
-            summary["type"].as_str().unwrap_or("document"),
-            summary["status"]
-                .as_str()
-                .or(summary["standing"].as_str())
-                .unwrap_or("-"),
-            one_line(&line),
+            "## Required for this work, read on demand\n\nThese {} accepted decisions and methods apply to this work as much as the guidance beside this file; more applied than one delegation places on disk. Read each before the work touches what it covers.\n\n",
+            required.len()
         ));
+        for node in &required {
+            text.push_str(&line(graph, node));
+        }
+        text.push_str("\n## Every other document\n\n");
+    }
+    for node in nodes {
+        text.push_str(&line(graph, node));
     }
     text
+}
+
+/// One index line: path | title | type | status | one line.
+fn line(graph: &knowledge_files::graph::Graph, node: &knowledge_files::graph::Node) -> String {
+    let summary = graph.summary(node.id);
+    let line = graph
+        .rationale(node.id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| graph.snippet(node.id, ""));
+    format!(
+        "- {} | {} | {} | {} | {}\n",
+        node.path,
+        one_line(summary["title"].as_str().unwrap_or("untitled")),
+        summary["type"].as_str().unwrap_or("document"),
+        summary["status"]
+            .as_str()
+            .or(summary["standing"].as_str())
+            .unwrap_or("-"),
+        one_line(&line),
+    )
 }
 
 /// The thread's guidance in full and the index of everything else, at the binding's revision.
@@ -204,7 +236,9 @@ pub(crate) async fn guidance_and_index(
             .map(|(id, path, content, _)| (id, path, content))
             .collect(),
     );
-    files.push(json!({"path": INDEX_FILE, "content": index(&graph, &placed)}));
+    files.push(
+        json!({"path": INDEX_FILE, "content": index(&graph, &placed, &on_demand_ids(binding))}),
+    );
     files.push(json!({"path": REVISION_FILE, "content": format!("{revision}\n")}));
     Ok(
         json!({"revision": revision, "start": "index", "guidance": placed.len(),
@@ -255,7 +289,7 @@ mod tests {
                 ),
             ],
         );
-        let index = index(&graph, &wanted);
+        let index = index(&graph, &wanted, &[]);
         assert!(index.contains("These 2 other documents"));
         assert!(!index.contains("scopes/s.md"));
         let lines: Vec<&str> = index.lines().filter(|l| l.starts_with("- ")).collect();
