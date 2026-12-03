@@ -216,6 +216,7 @@ class IdentityInstaller(unittest.TestCase):
                 command=start.call_args.args[0]
                 self.assertEqual(command[-2:],["--tlsMode",mode])
                 self.assertEqual(start.call_args.kwargs["env"]["ZITADEL_EXTERNALSECURE"],secure)
+                self.assertTrue(start.call_args.kwargs["start_new_session"])
 
     def test_native_catalog_hook_starts_identity_before_studio_and_loads_private_config(self):
         with tempfile.TemporaryDirectory() as temp:
