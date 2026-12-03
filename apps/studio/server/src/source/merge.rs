@@ -267,6 +267,10 @@ pub(super) async fn apply(
         write,
         Write::Merged { .. } | Write::Landed | Write::Hold(_)
     );
+    let merged_thread = match &write {
+        Write::Merged { thread, .. } => Some(*thread),
+        _ => None,
+    };
     match write {
         Write::Keep(merge) => keep(&mut tx, id, &merge).await?,
         Write::Hold(paths) => hold(&mut tx, id, &paths).await?,
@@ -304,6 +308,12 @@ pub(super) async fn apply(
     tx.commit().await?;
     if should_wake_export {
         super::export::wake();
+    }
+    if should_wake_export {
+        crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+        if let Some(thread) = merged_thread {
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+        }
     }
     Ok(())
 }

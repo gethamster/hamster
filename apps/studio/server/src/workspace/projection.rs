@@ -475,6 +475,7 @@ async fn project_delivery(
             .await?;
         }
         tx.commit().await?;
+        crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
     }
     let data: Value = sqlx::query_scalar("SELECT data FROM resources WHERE id=$1")
         .bind(id)
@@ -663,6 +664,7 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     let backend = patch.get("backend").cloned().unwrap_or_else(|| json!({}));
     sqlx::query("UPDATE resources SET version=version+1,updated_at=now(),data=jsonb_set(data,'{backend}',COALESCE(data->'backend','{}'::jsonb) || $2) WHERE id=$1").bind(id).bind(backend).execute(&mut *tx).await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(pool, "thread", id).await;
     Ok(())
 }
 

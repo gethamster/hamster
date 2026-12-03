@@ -515,6 +515,8 @@ pub(super) async fn approve_as(
     .await?;
     tx.commit().await?;
     super::export::wake();
+    crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", row.get("thread_id")).await;
     Ok(json!({"id":id}))
 }
 

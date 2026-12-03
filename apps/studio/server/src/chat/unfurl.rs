@@ -23,11 +23,13 @@
 use super::{
     Install,
     slack::{EntityDetailsRequestedEvent, LinkSharedEvent, UnfurlChannel},
-    thread_card::{StateEmphasis, ThreadCard, ThreadCardState, state_icon_url},
+    thread_card::{StateEmphasis, StateTone, ThreadCard, ThreadCardState, state_icon_url},
     thread_list,
 };
 use crate::{AppState, error::AppResult, knowledge_files, media};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -52,6 +54,85 @@ enum UnfurlAudience {
 struct UnfurlEntry {
     card: Value,
     entity: Value,
+}
+
+/// A link recorded in `chat_unfurls` for live state refreshes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackedLink {
+    url: String,
+    kind: String,
+    project_id: Option<Uuid>,
+    entity_id: Uuid,
+}
+
+impl TrackedLink {
+    fn from_target(url: String, target: &UnfurlTarget) -> Self {
+        match *target {
+            UnfurlTarget::Thread(id) => Self {
+                url,
+                kind: "thread".into(),
+                project_id: None,
+                entity_id: id,
+            },
+            UnfurlTarget::Change {
+                project,
+                submission,
+            } => Self {
+                url,
+                kind: "change".into(),
+                project_id: Some(project),
+                entity_id: submission,
+            },
+            UnfurlTarget::Knowledge { project, doc } => Self {
+                url,
+                kind: "knowledge".into(),
+                project_id: Some(project),
+                entity_id: doc,
+            },
+            UnfurlTarget::Incident { project, incident } => Self {
+                url,
+                kind: "incident".into(),
+                project_id: Some(project),
+                entity_id: incident,
+            },
+        }
+    }
+
+    fn to_target(&self) -> Option<UnfurlTarget> {
+        match self.kind.as_str() {
+            "thread" => Some(UnfurlTarget::Thread(self.entity_id)),
+            "change" => Some(UnfurlTarget::Change {
+                project: self.project_id?,
+                submission: self.entity_id,
+            }),
+            "knowledge" => Some(UnfurlTarget::Knowledge {
+                project: self.project_id?,
+                doc: self.entity_id,
+            }),
+            "incident" => Some(UnfurlTarget::Incident {
+                project: self.project_id?,
+                incident: self.entity_id,
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn channel_kind_label(kind: UnfurlChannel) -> &'static str {
+    match kind {
+        UnfurlChannel::DirectIm => "direct_im",
+        UnfurlChannel::ClosedPrivate => "closed_private",
+        UnfurlChannel::OrgPublic => "org_public",
+        UnfurlChannel::Ineligible => "ineligible",
+    }
+}
+
+fn unfurl_hash(unfurls: &Value, entities: &[Value]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(unfurls.to_string().as_bytes());
+    hasher.update(b"|");
+    hasher.update(Value::Array(entities.to_vec()).to_string().as_bytes());
+    hex::encode(hasher.finalize())
 }
 
 /// Parsed Hamster link target eligible for Slack unfurling.
@@ -282,64 +363,20 @@ pub(crate) async fn handle(
 
     let mut unfurls = Map::new();
     let mut entities = Vec::new();
+    let mut tracked_links = Vec::new();
     for (raw_url, target) in targets {
-        let entry = match target {
-            UnfurlTarget::Thread(thread_id) => {
-                unfurl_thread(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    &audience,
-                    &public_origin,
-                    &raw_url,
-                    thread_id,
-                )
-                .await?
-            }
-            UnfurlTarget::Change {
-                project,
-                submission,
-            } => {
-                unfurl_change(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    &audience,
-                    &public_origin,
-                    &raw_url,
-                    project,
-                    submission,
-                )
-                .await?
-            }
-            UnfurlTarget::Knowledge { project, doc } => {
-                unfurl_knowledge(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    &audience,
-                    &public_origin,
-                    &raw_url,
-                    project,
-                    doc,
-                )
-                .await?
-            }
-            UnfurlTarget::Incident { project, incident } => {
-                unfurl_incident(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    &audience,
-                    &public_origin,
-                    &raw_url,
-                    project,
-                    incident,
-                )
-                .await?
-            }
-        };
+        let entry = render_target(
+            state,
+            install_org_id,
+            actor_id,
+            &audience,
+            &public_origin,
+            &raw_url,
+            &target,
+        )
+        .await?;
         if let Some(UnfurlEntry { card, entity }) = entry {
+            tracked_links.push(TrackedLink::from_target(raw_url.clone(), &target));
             unfurls.insert(raw_url, card);
             entities.push(entity);
         }
@@ -349,18 +386,368 @@ pub(crate) async fn handle(
         return Ok(false);
     }
 
+    let unfurls_value = Value::Object(unfurls);
+    let card_hash = unfurl_hash(&unfurls_value, &entities);
     let metadata = (install.app_version >= super::slack::MANIFEST_VERSION_WORK_OBJECTS
         && !entities.is_empty())
     .then(|| json!({ "entities": entities }));
 
-    super::slack::api::unfurl(
+    let ok = super::slack::api::unfurl(
         &install.token,
         &event.channel,
         &event.message_ts,
-        Value::Object(unfurls),
+        unfurls_value,
         metadata,
     )
-    .await
+    .await?;
+
+    if ok {
+        if let Err(error) = record_unfurl(
+            &state.pool,
+            install.id,
+            install_org_id,
+            &event.channel,
+            &event.message_ts,
+            actor_id,
+            channel_kind_label(channel_kind),
+            &tracked_links,
+            &card_hash,
+        )
+        .await
+        {
+            tracing::warn!(%error, install = %install.id, "could not record unfurl for live updates");
+        }
+    }
+    Ok(ok)
+}
+
+async fn render_target(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    audience: &UnfurlAudience,
+    public_origin: &str,
+    raw_url: &str,
+    target: &UnfurlTarget,
+) -> AppResult<Option<UnfurlEntry>> {
+    match *target {
+        UnfurlTarget::Thread(thread_id) => {
+            unfurl_thread(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                thread_id,
+            )
+            .await
+        }
+        UnfurlTarget::Change {
+            project,
+            submission,
+        } => {
+            unfurl_change(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                submission,
+            )
+            .await
+        }
+        UnfurlTarget::Knowledge { project, doc } => {
+            unfurl_knowledge(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                doc,
+            )
+            .await
+        }
+        UnfurlTarget::Incident { project, incident } => {
+            unfurl_incident(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                incident,
+            )
+            .await
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_unfurl(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    org_id: Uuid,
+    channel_id: &str,
+    message_ts: &str,
+    sharer_actor_id: Uuid,
+    channel_kind: &str,
+    links: &[TrackedLink],
+    card_hash: &str,
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    // Slack may fire multiple `link_shared` events for the same `(channel_id, message_ts)`
+    // (e.g. one per link in a multi-link message). Merge newly unfurled links with any already
+    // recorded on this message so earlier links stay tracked for live updates.
+    let existing: Option<Value> = sqlx::query_scalar(
+        "SELECT links FROM chat_unfurls \
+         WHERE install_id = $1 AND channel_id = $2 AND message_ts = $3 \
+         FOR UPDATE",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(message_ts)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let mut merged: Vec<TrackedLink> = existing
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    for link in links {
+        if let Some(slot) = merged.iter_mut().find(|prev| prev.url == link.url) {
+            *slot = link.clone();
+        } else {
+            merged.push(link.clone());
+        }
+    }
+    let links_json = serde_json::to_value(&merged).unwrap_or_else(|_| json!([]));
+
+    let unfurl_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_unfurls \
+            (install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, links, card_hash) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (install_id, channel_id, message_ts) DO UPDATE SET \
+            links = EXCLUDED.links, \
+            card_hash = EXCLUDED.card_hash, \
+            channel_kind = EXCLUDED.channel_kind, \
+            dirty_at = NULL, \
+            expires_at = now() + interval '7 days', \
+            updated_at = now() \
+         RETURNING id",
+    )
+    .bind(install_id)
+    .bind(org_id)
+    .bind(channel_id)
+    .bind(message_ts)
+    .bind(sharer_actor_id)
+    .bind(channel_kind)
+    .bind(links_json)
+    .bind(card_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for link in &merged {
+        sqlx::query(
+            "INSERT INTO chat_unfurl_targets (unfurl_id, kind, entity_id) \
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(unfurl_id)
+        .bind(&link.kind)
+        .bind(link.entity_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Marks any live Slack unfurls referencing `(kind, entity_id)` as dirty and wakes the chat
+/// worker so their inline cards refresh immediately (event-driven, zero polling).
+pub(crate) async fn mark_dirty(pool: &sqlx::PgPool, kind: &str, entity_id: Uuid) {
+    let updated = sqlx::query(
+        "UPDATE chat_unfurls u \
+         SET dirty_at = now() \
+         FROM chat_unfurl_targets t \
+         WHERE t.unfurl_id = u.id \
+           AND t.kind = $1 \
+           AND t.entity_id = $2 \
+           AND u.expires_at > now() \
+           AND u.dirty_at IS NULL",
+    )
+    .bind(kind)
+    .bind(entity_id)
+    .execute(pool)
+    .await;
+    match updated {
+        Ok(res) if res.rows_affected() > 0 => super::worker::wake(),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(%error, kind, %entity_id, "could not mark unfurls dirty");
+        }
+    }
+}
+
+/// Refreshes one dirty `chat_unfurls` row if any of its linked Hamster entities changed state,
+/// re-calling `chat.unfurl` on the same `(channel_id, message_ts)` only when the rendered card
+/// hash changed. Returns `Ok(true)` when a dirty row was processed.
+pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
+    refresh_next_inner(state, None).await
+}
+
+async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let Some(row) = sqlx::query(
+        "SELECT id, install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, \
+                links, card_hash \
+         FROM chat_unfurls \
+         WHERE dirty_at IS NOT NULL AND dirty_at <= now() AND expires_at > now() \
+         ORDER BY dirty_at ASC \
+         FOR UPDATE SKIP LOCKED \
+         LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    let id: Uuid = row.get("id");
+    let install_id: Uuid = row.get("install_id");
+    let org_id: Uuid = row.get("org_id");
+    let channel_id: String = row.get("channel_id");
+    let message_ts: String = row.get("message_ts");
+    let sharer_actor_id: Uuid = row.get("sharer_actor_id");
+    let channel_kind: String = row.get("channel_kind");
+    let links_val: Value = row.get("links");
+    let old_hash: String = row.get("card_hash");
+
+    // Clear `dirty_at` inside the claim transaction so no DB lock is held during Slack API calls.
+    sqlx::query("UPDATE chat_unfurls SET dirty_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let owned_install;
+    let install: &Install = match test_install {
+        Some(inst) if inst.id == install_id => inst,
+        _ => match super::install(state, install_id).await? {
+            Some(inst) => {
+                owned_install = inst;
+                &owned_install
+            }
+            None => {
+                let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+                    .bind(id)
+                    .execute(&state.pool)
+                    .await;
+                return Ok(true);
+            }
+        },
+    };
+
+    let links: Vec<TrackedLink> = serde_json::from_value(links_val).unwrap_or_default();
+    if links.is_empty() {
+        let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        return Ok(true);
+    }
+
+    let audience = match channel_kind.as_str() {
+        "direct_im" => UnfurlAudience::DirectIm,
+        "org_public" => UnfurlAudience::OrgPublic,
+        "closed_private" => {
+            match super::audience::private_linked_actors(state, install, &channel_id).await {
+                Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
+                Ok(None) => return Ok(true),
+                Err(_) => return Ok(true),
+            }
+        }
+        _ => return Ok(true),
+    };
+
+    let public_origin = super::public_origin(state);
+    let mut unfurls = Map::new();
+    let mut entities = Vec::new();
+    for link in &links {
+        let Some(target) = link.to_target() else {
+            continue;
+        };
+        if let Some(UnfurlEntry { card, entity }) = render_target(
+            state,
+            org_id,
+            sharer_actor_id,
+            &audience,
+            &public_origin,
+            &link.url,
+            &target,
+        )
+        .await?
+        {
+            unfurls.insert(link.url.clone(), card);
+            entities.push(entity);
+        }
+    }
+
+    if unfurls.is_empty() {
+        let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        return Ok(true);
+    }
+
+    let unfurls_value = Value::Object(unfurls);
+    let new_hash = unfurl_hash(&unfurls_value, &entities);
+    if new_hash == old_hash {
+        return Ok(true);
+    }
+
+    let metadata = (install.app_version >= super::slack::MANIFEST_VERSION_WORK_OBJECTS
+        && !entities.is_empty())
+    .then(|| json!({ "entities": entities }));
+
+    match super::slack::api::unfurl(&install.token, &channel_id, &message_ts, unfurls_value, metadata).await {
+        Ok(true) => {
+            sqlx::query("UPDATE chat_unfurls SET card_hash = $2, updated_at = now() WHERE id = $1")
+                .bind(id)
+                .bind(&new_hash)
+                .execute(&state.pool)
+                .await?;
+        }
+        Ok(false) => {
+            // Message deleted or bot removed from channel; stop refreshing.
+            let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+                .bind(id)
+                .execute(&state.pool)
+                .await;
+        }
+        Err(error) => {
+            tracing::debug!(%error, unfurl_id = %id, "live unfurl refresh deferred");
+            let _ = sqlx::query(
+                "UPDATE chat_unfurls SET dirty_at = now() + interval '30 seconds' WHERE id = $1 AND dirty_at IS NULL",
+            )
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
+    Ok(true)
+}
+
+/// Prunes expired `chat_unfurls` rows.
+pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_unfurls WHERE expires_at <= now()")
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Sends a quiet, deduped one-time DM nudging an unlinked Slack user to connect their Hamster
@@ -407,6 +794,39 @@ async fn maybe_nudge_unlinked_user(state: &AppState, install: &Install, external
     }
 }
 
+/// Maps a [`StateTone`] to a colored dot emoji matching Hamster's web UI `StatusPill` palette.
+fn tone_dot_emoji(tone: StateTone) -> &'static str {
+    match tone {
+        StateTone::Done => "🟢",
+        StateTone::Waiting => "🔵",
+        StateTone::Attention => "🟠",
+        StateTone::InProgress | StateTone::Ended => "⚪",
+    }
+}
+
+/// Builds a compact at-a-glance subtitle for Slack's inline Work Object card (`display_type`),
+/// surfacing a web-matching colored status dot, status label, project, and owner/author directly
+/// beneath the title while keeping the Hamster logo clean on the left.
+fn work_object_summary(
+    card_state: ThreadCardState,
+    status_label: &str,
+    meta_parts: &[&str],
+) -> String {
+    let mut parts = Vec::new();
+    let status = status_label.trim();
+    if !status.is_empty() {
+        let dot = tone_dot_emoji(card_state.descriptor().tone);
+        parts.push(format!("{dot} {status}"));
+    }
+    for part in meta_parts {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+    }
+    fit_chars(&parts.join(" · "), 100)
+}
+
 /// Builds a Slack Work Object entity entry for `chat.unfurl` `metadata.entities`.
 #[allow(clippy::too_many_arguments)]
 fn build_work_object_entity(
@@ -421,10 +841,11 @@ fn build_work_object_entity(
 ) -> Value {
     let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let safe_status = fit_chars(status_label.trim(), 100);
+    let safe_display = fit_chars(display_type.trim(), 100);
     let mut payload = json!({
         "attributes": {
             "title": { "text": fit_chars(&collapsed_title, 200) },
-            "display_type": display_type,
+            "display_type": safe_display,
             "product_name": studio_core::product_name!(),
         }
     });
@@ -522,16 +943,23 @@ async fn unfurl_thread(
         &snapshot.meta,
         Some(public_origin),
     );
-    let status_label = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta)
-        .descriptor()
-        .label;
+    let card_state = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta);
+    let status_label = card_state.descriptor().label;
+    let thread_meta: Vec<&str> = [
+        snapshot.meta.project_name.as_deref(),
+        snapshot.meta.starter.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let display_summary = work_object_summary(card_state, status_label, &thread_meta);
     let entity = build_work_object_entity(
         raw_url,
         &canonical_url,
         "slack#/entities/task",
         "thread",
         thread_id.to_string(),
-        "Thread",
+        &display_summary,
         &snapshot.title,
         status_label,
     );
@@ -695,13 +1123,25 @@ async fn unfurl_change(
         line3.as_deref(),
         Some(public_origin),
     );
+    let mut inline_meta: Vec<&str> = Vec::new();
+    if let Some(first) = meta_parts.first() {
+        inline_meta.push(first.as_str());
+    }
+    if let Some(author) = author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        inline_meta.push(author);
+    }
+    let display_summary = work_object_summary(card_state, status_label, &inline_meta);
     let entity = build_work_object_entity(
         raw_url,
         &canonical_url,
         "slack#/entities/task",
         "change",
         format!("{project_id}:{submission_id}"),
-        "Change",
+        &display_summary,
         &title,
         status_label,
     );
@@ -886,13 +1326,16 @@ async fn unfurl_knowledge(
         excerpt.as_deref(),
         Some(public_origin),
     );
+    let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
+    let display_summary = work_object_summary(card_state, &kind_label, &meta_refs);
+    let _ = display_type;
     let entity = build_work_object_entity(
         raw_url,
         &canonical_url,
         "slack#/entities/content_item",
         "knowledge",
         format!("{project_id}:{doc_id}"),
-        &display_type,
+        &display_summary,
         &title,
         &kind_label,
     );
@@ -1063,13 +1506,15 @@ async fn unfurl_incident(
         line3.as_deref(),
         Some(public_origin),
     );
+    let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
+    let display_summary = work_object_summary(card_state, status_label, &meta_refs);
     let entity = build_work_object_entity(
         raw_url,
         &canonical_url,
         "slack#/entities/incident",
         "incident",
         format!("{project_id}:{incident_id}"),
-        "Incident",
+        &display_summary,
         &title,
         status_label,
     );
@@ -2701,6 +3146,45 @@ mod tests {
                         "{label}"
                     );
                 }
+
+                // 10. Event-driven live state updates via chat_unfurls + mark_dirty + refresh_next_inner:
+                //     clean rows do zero work; marking dirty with unchanged state sends 0 Slack calls;
+                //     marking dirty after phase change re-calls chat.unfurl in place immediately.
+                calls.lock().unwrap().clear();
+                assert!(
+                    !refresh_next_inner(&state, Some(&install)).await?,
+                    "clean chat_unfurls rows must do zero work"
+                );
+                mark_dirty(&pool, "thread", thread_id).await;
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                assert!(
+                    unfurl_calls(&calls).is_empty(),
+                    "unchanged entity state must not call chat.unfurl"
+                );
+
+                // Transition thread phase to `released` (Done) and mark dirty → live update!
+                sqlx::query("UPDATE workspace_threads SET phase = 'released' WHERE id = $1")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+                mark_dirty(&pool, "thread", thread_id).await;
+                calls.lock().unwrap().clear();
+                let mut refreshed = 0usize;
+                while refresh_next_inner(&state, Some(&install)).await? {
+                    refreshed += 1;
+                }
+                assert!(refreshed >= 1, "dirty rows referencing thread_id must be refreshed");
+                let live_sent = unfurl_calls(&calls);
+                assert!(
+                    live_sent.iter().any(|body| {
+                        body["channel"] == "D_OWNER"
+                            && body["ts"] == "100.1"
+                            && body["unfurls"][&path_url]["blocks"]
+                                .to_string()
+                                .contains("Done")
+                    }),
+                    "updated unfurl card should reflect new Done phase"
+                );
 
                 Ok::<_, anyhow::Error>(())
             }

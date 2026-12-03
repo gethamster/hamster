@@ -13,10 +13,10 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 12;
-/// The first manifest that receives `entity_details_requested` events for Slack Work Object
-/// side-panel (Flexpane) previews on unfurled Hamster links.
-pub(crate) const MANIFEST_VERSION_WORK_OBJECTS: i64 = 12;
+pub(crate) const MANIFEST_VERSION: i64 = 13;
+/// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)
+/// alongside `entity_details_requested` so clicking an unfurled Hamster link opens Slack's Flexpane.
+pub(crate) const MANIFEST_VERSION_WORK_OBJECTS: i64 = 13;
 /// The first manifest that receives `link_shared` events (`links:read`, `links:write`,
 /// `unfurl_domains`) to unfurl Hamster links pasted in Slack.
 pub(crate) const MANIFEST_VERSION_UNFURL: i64 = 11;
@@ -138,6 +138,16 @@ fn manifest(app: &AppAddress) -> Value {
     ];
     if let Some(host) = app.public_host.as_deref().filter(|h| !h.is_empty()) {
         features["unfurl_domains"] = json!([host]);
+        features["rich_previews"] = json!({
+            "is_active": true,
+            "allow_same_origin": false,
+            "domain_allowlist": [host],
+            "entity_types": [
+                "slack#/entities/task",
+                "slack#/entities/content_item",
+                "slack#/entities/incident"
+            ]
+        });
         bot_events.push("link_shared");
         bot_events.push("entity_details_requested");
     }
@@ -2172,8 +2182,23 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 12 adds Work Objects Flexpane (`entity_details_requested`).
-        assert_eq!(MANIFEST_VERSION, 12);
+        // Version 13 registers Work Object rich_previews entity types + entity_details_requested.
+        assert_eq!(MANIFEST_VERSION, 13);
+        assert_eq!(
+            m["features"]["rich_previews"]["is_active"],
+            json!(true)
+        );
+        assert_eq!(
+            m["features"]["rich_previews"]["domain_allowlist"],
+            json!(["team.example.dev"])
+        );
+        assert!(
+            m["features"]["rich_previews"]["entity_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("slack#/entities/task"))
+        );
+        assert!(local_m["features"].get("rich_previews").is_none());
         assert_eq!(BOT_SCOPES.len(), 18);
         assert!(
             m["oauth_config"]["scopes"]["bot"]
