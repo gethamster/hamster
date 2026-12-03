@@ -324,8 +324,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
         </div>
       </div>}
     </div>}
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t px-(--card-inset) py-3">
-      <span className="text-xs text-muted-foreground">DMs and @mentions route to the right project automatically.</span>
+    <div className="flex flex-wrap items-center justify-end gap-2 border-t px-(--card-inset) py-3">
       <Button size="sm" type="submit" disabled={busy || unchanged || needsProject}>Save changes</Button>
     </div>
   </form>;
