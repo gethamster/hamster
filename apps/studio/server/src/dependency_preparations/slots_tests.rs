@@ -96,9 +96,9 @@ pub(crate) async fn exercise(state: &AppState, org: Uuid, project: Uuid) -> anyh
         // Waiting for a build that names the thread image of an earlier release.
         save(state, project, "43", "linux/amd64", &selection("stale"), &commit, &json!({}), "stale-build", &json!({})).await?;
         // Releases refused the request that would replace the slot's build.
-        save(state, project, "43", "linux/amd64", &selection("refused"), &commit, &json!({}), "", &slots::unrequested(NotTaken(Some(502)))).await?;
+        save(state, project, "43", "linux/amd64", &selection("refused"), &commit, &json!({}), "", &slots::unrequested(NotTaken::answered(502))).await?;
         // Releases did not take the request; the slot's finished build is what a later one gets back.
-        save(state, project, "43", "linux/amd64", &selection("later"), &commit, &json!({}), "", &slots::unrequested(NotTaken(None))).await?;
+        save(state, project, "43", "linux/amd64", &selection("later"), &commit, &json!({}), "", &slots::unrequested(NotTaken::default())).await?;
         *held.lock().unwrap() = json!([
             upstream("wanted-build", "wanted", "b", false),
             upstream("stale-build", "stale", "a", false),
