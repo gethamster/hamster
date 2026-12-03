@@ -30,6 +30,7 @@
 pub mod decide;
 mod language;
 mod notice;
+pub(crate) mod offer;
 pub(crate) mod provider;
 mod retrieve;
 pub(super) mod settings;
@@ -205,6 +206,10 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         .verdict
         .as_ref()
         .is_some_and(|v| v.should_engage && v.mode == "react");
+    let offer_thread = decided
+        .verdict
+        .as_ref()
+        .is_some_and(|v| v.should_engage && v.mode == "offer_thread");
     let cite = decided.cite.clone();
     let resolved_project = decided.project.or(burst.project);
     // Recorded before posting: a crash in between leaves a decision and no post (fail closed),
@@ -212,7 +217,7 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
     let Some(id) = record(&state.pool, &burst, decided).await? else {
         return Ok(true);
     };
-    if held.is_some() || !(reply || react) {
+    if held.is_some() || !(reply || react || offer_thread) {
         return Ok(true);
     }
     // Checked again just before the post: a person may have muted or switched the channel while
@@ -239,6 +244,19 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
         post(state, &burst, resolved_project, id, &cite).await?;
     } else if let (true, Some(cite)) = (react, cite) {
         react_to_last(state, &burst, id, &cite).await?;
+    } else if let (true, Some(project)) = (offer_thread, resolved_project) {
+        offer::post_offer(
+            state,
+            burst.install,
+            burst.org,
+            project,
+            id,
+            &burst.conversation,
+            &burst.thread,
+            &burst.speakers,
+            &burst.raw_messages,
+        )
+        .await?;
     }
     Ok(true)
 }
@@ -263,6 +281,10 @@ struct Burst {
     /// Speaker-labelled lines, oldest first; the burst's own lines are marked.
     lines: Vec<String>,
     burst_text: String,
+    /// Distinct linked human speakers in this thread context (for `offer_thread` pre-filter & subscriptions).
+    speakers: Vec<offer::Speaker>,
+    /// Unprefixed `(speaker_name, raw_text)` messages in chronological order (for draft title/brief & token count).
+    raw_messages: Vec<(String, String)>,
 }
 
 /// Takes the oldest due burst and marks its messages decided, in one transaction.
@@ -313,7 +335,7 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
     let last_message: String = last.get("message_id");
     let mine: Vec<String> = claimed.iter().map(|r| r.get("event_id")).collect();
     let context = sqlx::query(
-        "SELECT * FROM (SELECT m.event_id,m.message_id,m.external_user_id,m.text,u.name FROM chat_ambient_messages m \
+        "SELECT * FROM (SELECT m.event_id,m.message_id,m.external_user_id,m.text,l.actor_id,u.name FROM chat_ambient_messages m \
            LEFT JOIN chat_links l ON l.install_id=m.install_id AND l.external_user_id=m.external_user_id AND l.revoked_at IS NULL \
            LEFT JOIN users u ON u.id=l.actor_id \
          WHERE m.install_id=$1 AND m.conversation_id=$2 AND m.thread_id=$3 ORDER BY m.message_id DESC LIMIT $4) t ORDER BY message_id",
@@ -329,25 +351,42 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    let mut speakers: Vec<String> = Vec::new();
+    let mut unlinked_speakers: Vec<String> = Vec::new();
+    let mut linked_speakers: Vec<offer::Speaker> = Vec::new();
     let mut lines = Vec::new();
+    let mut raw_messages = Vec::new();
     let mut burst_text = String::new();
     for row in &context {
         let user: String = row.get("external_user_id");
-        let name = match row.get::<Option<String>, _>("name") {
-            Some(name) => name,
-            None => {
+        let actor_id: Option<Uuid> = row.get("actor_id");
+        let name = match (actor_id, row.get::<Option<String>, _>("name")) {
+            (Some(member_id), Some(name)) => {
+                if !linked_speakers.iter().any(|s| s.member_id == member_id) {
+                    linked_speakers.push(offer::Speaker {
+                        member_id,
+                        external_user_id: user.clone(),
+                        name: name.clone(),
+                    });
+                }
+                name
+            }
+            (_, Some(name)) => name,
+            (_, None) => {
                 // Unlinked speakers get a stable stand-in; the prefix comes from identity, never text.
-                let n = speakers.iter().position(|s| *s == user).unwrap_or_else(|| {
-                    speakers.push(user.clone());
-                    speakers.len() - 1
-                });
+                let n = unlinked_speakers
+                    .iter()
+                    .position(|s| *s == user)
+                    .unwrap_or_else(|| {
+                        unlinked_speakers.push(user.clone());
+                        unlinked_speakers.len() - 1
+                    });
                 format!("Person {} (not linked)", n + 1)
             }
         };
+        let raw_text: String = row.get("text");
+        raw_messages.push((name.clone(), raw_text.clone()));
         // A line inside a message that looks like a speaker prefix is quoted (anti-spoofing).
-        let text: String = row
-            .get::<String, _>("text")
+        let text: String = raw_text
             .lines()
             .map(|l| {
                 if l.contains(':') {
@@ -375,6 +414,8 @@ async fn claim(pool: &sqlx::PgPool) -> AppResult<Option<Burst>> {
         last_message,
         lines,
         burst_text,
+        speakers: linked_speakers,
+        raw_messages,
     }))
 }
 
@@ -500,7 +541,29 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         .iter()
         .map(|c| json!({"ref":c.label,"source":c.source.as_str(),"id":c.id,"title":c.title,"standing":c.standing,"score":c.score}))
         .collect();
-    if candidates.is_empty() {
+    let raw_conversation: String = burst
+        .raw_messages
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let offer_eligible = match offer::eligible(
+        &state.pool,
+        burst.install,
+        &burst.conversation,
+        &burst.thread,
+        burst.speakers.len(),
+        &raw_conversation,
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(error) => {
+            tracing::warn!(install = %burst.install, %error, "ambient offer_thread eligibility check failed; disabling offer");
+            false
+        }
+    };
+    if candidates.is_empty() && !offer_eligible {
         return Decided {
             project: Some(project),
             ..Decided::vetoed("no_candidate", json!({"scope":scope}))
@@ -528,7 +591,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
                 latency_ms: None,
                 input_tokens: None,
                 cost_usd: None,
-                detail: json!({"scope": scope, "candidates": listed}),
+                detail: json!({"scope": scope, "candidates": listed, "offer_eligible": offer_eligible}),
                 failure: Some(f.message.chars().take(500).collect()),
                 provider: f.provider.zip(f.model),
                 project: Some(project),
@@ -536,7 +599,7 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
         }
     };
     let thresholds = resolved.provider.thresholds();
-    let asked = decide::questions(&candidates);
+    let asked = decide::questions_with_offer(&candidates, offer_eligible);
     let started = Instant::now();
     let result = provider::decide(
         resolved.provider.as_ref(),
@@ -555,14 +618,26 @@ async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
     let detail = json!({
         "scope": scope,
         "candidates": listed,
-        "thresholds": {"engage": thresholds.engage, "reply": thresholds.reply, "addressee": thresholds.addressee},
+        "offer_eligible": offer_eligible,
+        "thresholds": {
+            "engage": thresholds.engage,
+            "reply": thresholds.reply,
+            "addressee": thresholds.addressee,
+            "offer_p": decide::OFFER_P_MIN,
+            "offer_welcome": decide::OFFER_WELCOME_MIN,
+            "offer_mode": decide::OFFER_MODE_MIN,
+        },
     });
     match result {
         Ok(decision) => {
-            let verdict = decide::combine(&decision.answers, &candidates, &thresholds);
+            let verdict =
+                decide::combine_with_offer(&decision.answers, &candidates, &thresholds, offer_eligible);
             let mut detail = detail;
             detail["answers"] = decide::answers_json(&decision.answers);
             detail["engage_p"] = json!(verdict.engage_p);
+            if let Some(offer_p) = verdict.offer_p {
+                detail["offer_p"] = json!(offer_p);
+            }
             detail["cite"] = json!(verdict.best);
             billed(&mut who, &mut detail, &decision);
             let cite = verdict
@@ -939,6 +1014,7 @@ mod tests {
             let burst = Burst {
                 install, org: Uuid::nil(), project: None, conversation: "Cshadow".into(), thread: "1.1".into(),
                 last_event: "Eshadow2".into(), last_message: "1.1".into(), lines: vec![], burst_text: String::new(),
+                speakers: vec![], raw_messages: vec![],
             };
             let mut decided = Decided::vetoed("no_candidate", json!({}));
             decided.detail["suppressed_reason"] = json!("channel_ambient_shadow");
@@ -962,6 +1038,8 @@ mod tests {
             last_message: "9.9".into(),
             lines: vec!["Person 1: hi".into()],
             burst_text: "hi".into(),
+            speakers: Vec::new(),
+            raw_messages: Vec::new(),
         }
     }
 
@@ -1303,6 +1381,8 @@ mod tests {
                     last_message: "1.1".into(),
                     lines: vec!["Ana: egress proxy?".into()],
                     burst_text: "egress proxy?".into(),
+                    speakers: Vec::new(),
+                    raw_messages: Vec::new(),
                 };
                 let dec1 = Uuid::new_v4();
                 sqlx::query(

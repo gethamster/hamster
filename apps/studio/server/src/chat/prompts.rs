@@ -201,6 +201,13 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
                 && addressed_to(data, viewer)
                 && data["by"]["memberId"].as_str() != viewer
         }
+        ("thread.activity", "participant_added") => {
+            addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer
+                && data["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty())
+        }
         _ => false,
     }
 }
@@ -470,6 +477,61 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                     "link": link,
                     "options": [],
                     "freeform": true,
+                    "card": card,
+                }),
+            }]
+        }
+        // An explicit opt-in teammate loop-in from a Slack brainstorm (b2f9c5f0):
+        // one targeted notice card with the thread title, who looped them in, the 1-line reason,
+        // and an Open in Hamster link. Never sent to non-addressed members or the actor themselves.
+        ("thread.activity", "participant_added")
+            if addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer
+                && data["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty()) =>
+        {
+            let Some(thread) = uuid(&data["threadId"]) else {
+                return Vec::new();
+            };
+            let entry_id = data["entryId"].as_str().unwrap_or_default();
+            if entry_id.is_empty() {
+                return Vec::new();
+            }
+            let by = data["by"]["name"]
+                .as_str()
+                .map(flat)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "A teammate".to_owned());
+            let reason = flat(data["data"]["reason"].as_str().unwrap_or_default());
+            let thread_title = data["threadTitle"]
+                .as_str()
+                .map(flat)
+                .filter(|t| !t.is_empty());
+            let text = match &thread_title {
+                Some(title) => format!("{by} looped you into \"{title}\" ({reason})."),
+                None => format!("{by} looped you into a {PRODUCT_NAME} thread ({reason})."),
+            };
+            let mut card = json!({
+                "kind": "loop_in",
+                "context": format!("{by} looped you in"),
+                "at": at(&data["at"]).or_else(|| at(&event["timestamp"])),
+                "why": reason,
+                "open": format!("Open in {PRODUCT_NAME}"),
+            });
+            if let Some(title) = thread_title {
+                card["title"] = json!(title);
+            }
+            vec![Item {
+                kind: "notice",
+                target: thread,
+                request: entry_id.chars().take(512).collect(),
+                detail: json!({
+                    "text": text,
+                    "link": link,
+                    "options": [],
+                    "freeform": false,
+                    "notice": true,
                     "card": card,
                 }),
             }]
@@ -826,9 +888,14 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
-    // Enrich comment-mention cards with the thread's title so Slack shows "on <url|title>".
+    // Enrich comment-mention and loop-in cards with the thread's title from workspace_threads.
     for item in &mut items {
-        if item.kind == "comment_mention" && item.detail["card"].get("thread").is_none() {
+        let needs_mention_title =
+            item.kind == "comment_mention" && item.detail["card"].get("thread").is_none();
+        let needs_loop_in_title = item.kind == "notice"
+            && item.detail["card"]["kind"] == "loop_in"
+            && item.detail["card"].get("title").is_none();
+        if needs_mention_title || needs_loop_in_title {
             if let Ok(Some(title)) =
                 sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
                     .bind(item.target)
@@ -837,12 +904,17 @@ pub(crate) async fn record(
             {
                 let title = flat(&title);
                 if !title.is_empty() {
-                    let link = item.detail["link"].as_str().unwrap_or_default();
-                    item.detail["card"]["thread"] = if link.is_empty() {
-                        json!({"title": title})
-                    } else {
-                        json!({"title": title, "url": link})
-                    };
+                    if needs_mention_title {
+                        let link = item.detail["link"].as_str().unwrap_or_default();
+                        item.detail["card"]["thread"] = if link.is_empty() {
+                            json!({"title": title})
+                        } else {
+                            json!({"title": title, "url": link})
+                        };
+                    }
+                    if needs_loop_in_title {
+                        item.detail["card"]["title"] = json!(title);
+                    }
                 }
             }
         }
