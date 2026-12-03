@@ -267,6 +267,30 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Supported component'): self.build('not-supported')
         self.assertEqual(self.calls,[])
 
+    def test_postgres_relocation_links_each_file_to_its_own_lib_folder(self):
+        prefix = '/private/tmp/build/work-postgres/postgres-prefix'
+        prefixes = {prefix, '/tmp/build/work-postgres/postgres-prefix'}
+        libpq = prefix + '/lib/libpq.5.dylib'
+        system = ('load', '/usr/lib/libSystem.B.dylib')
+        self.assertEqual(builder.relocation('bin/initdb', [('load', libpq), system], prefixes),
+                         ['-change', libpq, '@rpath/libpq.5.dylib', '-add_rpath', '@loader_path/../lib'])
+        self.assertEqual(builder.relocation('lib/libecpg.6.dylib',
+                                            [('id', prefix + '/lib/libecpg.6.dylib'),
+                                             ('load', prefix + '/lib/libpgtypes.3.dylib'), system], prefixes),
+                         ['-id', '@rpath/libecpg.6.dylib', '-change', prefix + '/lib/libpgtypes.3.dylib',
+                          '@rpath/libpgtypes.3.dylib', '-add_rpath', '@loader_path'])
+        self.assertEqual(builder.relocation('lib/postgresql/libpqwalreceiver.dylib',
+                                            [('load', '/tmp/build/work-postgres/postgres-prefix/lib/libpq.5.dylib'),
+                                             ('rpath', prefix + '/lib')], prefixes),
+                         ['-change', '/tmp/build/work-postgres/postgres-prefix/lib/libpq.5.dylib',
+                          '@rpath/libpq.5.dylib', '-delete_rpath', prefix + '/lib', '-add_rpath', '@loader_path/..'])
+        # Nothing to change for a program that links only macOS, or already relocated.
+        self.assertEqual(builder.relocation('bin/postgres', [system], prefixes), [])
+        self.assertEqual(builder.relocation('bin/psql', [('load', '@rpath/libpq.5.dylib'),
+                                                         ('rpath', '@loader_path/../lib')], prefixes), [])
+        with self.assertRaisesRegex(ValueError, 'outside lib'):
+            builder.relocation('bin/odd', [('load', prefix + '/share/odd.dylib')], prefixes)
+
     def test_busy_cache_never_overwrites_another_build(self):
         self.cache.mkdir()
         with (self.cache / '.mac-component-build.lock').open('a+') as lock:
