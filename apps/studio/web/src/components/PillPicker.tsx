@@ -76,9 +76,18 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
 function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}: PillPickerProps) {
   const field = variant === "field";
   const [search, setSearch] = useState("");
+  const describedBy = useId();
   const label = (item: string) => options.find(option=>option.value===item)?.label ?? item;
-  return <Combobox.Root inputValue={search} onInputValueChange={setSearch} onOpenChange={open => { if (!open) setSearch(""); }} items={options.map(option=>option.value)} value={value} defaultValue={defaultValue}
-    itemToStringLabel={label} disabled={disabled} name={name} form={form} id={id} required={required}
+  const description = (item: string) => options.find(option=>option.value===item)?.description;
+  // A search matches an option's name or its description, such as a model's ID.
+  const matches = (item: string, query: string) => {
+    const words = query.trim().toLowerCase();
+    return !words || [label(item), description(item) ?? ""].some(text => text.toLowerCase().includes(words));
+  };
+  return <Combobox.Root inputValue={search} onInputValueChange={setSearch} onOpenChange={open => { if (!open) setSearch(""); }} items={options.map(option=>option.value)} defaultValue={defaultValue}
+    // An empty value is no choice yet, so the trigger shows the placeholder.
+    value={value === "" ? null : value}
+    itemToStringLabel={label} filter={matches} disabled={disabled} name={name} form={form} id={id} required={required}
     onValueChange={next=>{if(next!==null)onChange?.(next);}}>
     <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}
       render={<Button type="button" size="sm" variant={field ? "outline" : "secondary"} />}>
@@ -90,7 +99,10 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
           <SearchInput label={`Search ${ariaLabel.toLowerCase()}`} value={search} onChange={setSearch} renderInput={props => <Combobox.Input {...props} />} />
           <Combobox.Empty className="pill-picker-empty">No matching models</Combobox.Empty>
           <Combobox.List className="pill-picker-list">
-            {(item: string)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option"><span className="overlay-item-check"><Combobox.ItemIndicator><Check size={16} aria-hidden="true"/></Combobox.ItemIndicator></span><span className="overlay-item-label">{label(item)}</span></Combobox.Item>}
+            {(item: string, index: number)=><Combobox.Item key={item} value={item} disabled={options.find(option=>option.value===item)?.disabled} className="overlay-item pill-picker-option"
+              aria-labelledby={description(item) ? `${describedBy}-${index}-label` : undefined} aria-describedby={description(item) ? `${describedBy}-${index}` : undefined}><span className="overlay-item-check"><Combobox.ItemIndicator><Check size={16} aria-hidden="true"/></Combobox.ItemIndicator></span>{description(item)
+              ? <span className="pill-picker-option-text"><span id={`${describedBy}-${index}-label`} className="overlay-item-label">{label(item)}</span><span id={`${describedBy}-${index}`} className="pill-picker-option-description">{description(item)}</span></span>
+              : <span className="overlay-item-label">{label(item)}</span>}</Combobox.Item>}
           </Combobox.List>
         </Combobox.Popup>
       </Combobox.Positioner>
