@@ -136,6 +136,7 @@ pub(crate) fn relay(
             bytes,
             usage.receipt(),
         );
+        timing.response_id(usage.id.take());
         timing.usage_detail(
             usage.cache_read,
             usage.cache_write,
@@ -202,6 +203,10 @@ pub(crate) struct Usage {
     cache_write: Option<u64>,
     reasoning: Option<u64>,
     cost: Option<f64>,
+    /// The provider's id for the response, from the first event that names one:
+    /// OpenRouter's generation id (each chunk's `id`), OpenAI's `response.id`, Anthropic's
+    /// `message.id`, Google's `responseId`.
+    pub id: Option<String>,
 }
 impl Usage {
     pub fn receipt(&self) -> Option<(u64, u64)> {
@@ -230,6 +235,16 @@ impl Usage {
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data)?;
+                if self.id.is_none() {
+                    self.id = [
+                        &value["id"],
+                        &value["response"]["id"],
+                        &value["message"]["id"],
+                        &value["responseId"],
+                    ]
+                    .into_iter()
+                    .find_map(|id| id.as_str().and_then(crate::upstream::valid_id));
+                }
                 if matches!(provider, "openrouter.chat" | "tuara.chat") {
                     self.failed |= value.get("error").is_some_and(|error| !error.is_null());
                     self.first_content |= value["choices"].as_array().is_some_and(|items| {
@@ -396,5 +411,28 @@ mod content_tests {
         }
         usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n","anthropic.messages").unwrap();
         assert!(usage.first_content);
+    }
+    #[test]
+    fn keeps_the_first_provider_id_of_a_stream() {
+        let mut usage = Usage::default();
+        for event in [
+            r#"{"id":"gen-1764710887-AbC","choices":[{"delta":{"content":"a"}}]}"#,
+            r#"{"id":"gen-other","choices":[{"delta":{"content":"b"}}]}"#,
+        ] {
+            usage
+                .push(format!("data: {event}\n\n").as_bytes(), "openrouter.chat")
+                .unwrap();
+        }
+        assert_eq!(usage.id.as_deref(), Some("gen-1764710887-AbC"));
+        let mut usage = Usage::default();
+        usage
+            .push(
+                br#"data: {"type":"message_start","message":{"id":"msg_01X","usage":{"input_tokens":1}}}
+
+"#,
+                "anthropic.messages",
+            )
+            .unwrap();
+        assert_eq!(usage.id.as_deref(), Some("msg_01X"));
     }
 }
