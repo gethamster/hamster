@@ -6,11 +6,16 @@ export function usableModelConnection(connection) {
     && (connection.capability ?? 'inference') === 'inference'
 }
 
-/** With no usable connection, Chief is blocked by a missing installation default or a saved instance Default whose provider is unavailable. */
+/**
+ * Chief has no model yet: no installation default and no Chief model chosen, even when a
+ * provider is already connected; or no usable connection and a saved instance Default
+ * whose provider is unavailable.
+ */
 export function needsModelChoice(settings) {
-  if (!settings?.canManageInstance || settings.connections.some(usableModelConnection)) return false
-  return settings.installationDefault == null
-    || settings.defaults.some(item => item.scope === 'instance' && item.role === 'system')
+  if (!settings?.canManageInstance || chiefModelChosen(settings)) return false
+  if (settings.installationDefault == null) return true
+  return !settings.connections.some(usableModelConnection)
+    && settings.defaults.some(item => item.scope === 'instance' && item.role === 'system')
 }
 
 /** True when the instance names a model for Chief on a usable connection. */
