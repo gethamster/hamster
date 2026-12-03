@@ -364,10 +364,11 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         );
     }
     let base = base(p)?;
+    let studio_loopback_url = origin(base, 10)?;
     let studio_url = values
         .get("STUDIO_PUBLIC_ORIGIN")
         .cloned()
-        .unwrap_or(origin(base, 10)?);
+        .unwrap_or_else(|| studio_loopback_url.clone());
     let studio_bind = format!("127.0.0.1:{}", port(base, 10)?);
     let local_enabled = local_auth::enabled(&p.options.scope, &values, &studio_url, &studio_bind)?;
     let google = local_auth::google_environment(&mut values, local_enabled)?;
@@ -473,7 +474,7 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         ("ADAM_OAUTH_SECRET".into(), secret()),
         ("ADAM_LOCAL_MODE".into(), "loopback-compose".into()),
         ("ADAM_PUBLIC_URL".into(), native_url.clone()),
-        ("ADAM_STUDIO_TOOLS_URL".into(), studio_url.clone()),
+        ("ADAM_STUDIO_TOOLS_URL".into(), studio_loopback_url),
         ("ADAM_STUDIO_SERVICE_SECRET".into(), service_secret),
         ("ADAM_STUDIO_SERVICE_AUDIENCE".into(), "adam-studio".into()),
         ("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(), route),
@@ -581,13 +582,16 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let bind = r
         .studio_env
         .get("STUDIO_BIND")
-        .context("Studio listener missing")?;
+        .context("Studio listener missing")?
+        .clone();
+    r.native_env
+        .insert("ADAM_STUDIO_TOOLS_URL".into(), format!("http://{bind}"));
     let local = local_auth::configure(
         &p.options.scope,
         &p.options.state,
         &local_values,
         &r.studio_url,
-        bind,
+        &bind,
     )?;
     r.studio_env.remove("STUDIO_LOCAL_AUTH");
     r.studio_env.remove("STUDIO_LOCAL_SETUP_TOKEN_FILE");
