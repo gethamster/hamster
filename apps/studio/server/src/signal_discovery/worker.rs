@@ -1730,10 +1730,11 @@ mod tests {
             ).bind(project).fetch_one(&state.pool).await?;
             assert_eq!(counts, (1, 0));
 
+            let unsupported_incident = Uuid::new_v4();
             let mut tx = state.pool.begin().await?;
             let fleet_job = insert_job(
                 &mut tx,
-                &event_job(org, project, event("studio-mcp-401", Uuid::new_v4(), later)).unwrap(),
+                &event_job(org, project, event("studio-mcp-401", unsupported_incident, later)).unwrap(),
             )
             .await?;
             tx.commit().await?;
@@ -1753,6 +1754,57 @@ mod tests {
             let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'")
                 .bind(project).fetch_one(&state.pool).await?;
             assert_eq!(threads, 1);
+            let unsupported_detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                unsupported_incident,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            assert_eq!(unsupported_detail["analysis_outcome"], "insufficient_evidence");
+            assert_eq!(
+                unsupported_detail["analysis_summary"],
+                "One installation reported MCP 401s; no traces or logs support a cause.",
+                "an incident with no thread keeps Chief's reason readable, without the observations"
+            );
+            let production = json!({"environment":"production"});
+            let work_of = |incident| {
+                crate::telemetry::work_for(&state, actor, org, project, incident, &production)
+            };
+            sqlx::query("UPDATE signals_discovery_jobs SET summary=$2 WHERE id=$1")
+                .bind(fleet_job.id)
+                .bind("\n\nNo traces or logs support a cause.\n\nObservations\n\n- 5 errors")
+                .execute(&state.pool)
+                .await?;
+            assert_eq!(
+                work_of(unsupported_incident).await?["analysis_summary"],
+                "No traces or logs support a cause.",
+                "a blank first paragraph does not hide the reason after it"
+            );
+            let linked_incident = Uuid::new_v4();
+            let mut tx = state.pool.begin().await?;
+            let linked = insert_job(
+                &mut tx,
+                &event_job(org, project, event("route", linked_incident, later)).unwrap(),
+            )
+            .await?;
+            tx.commit().await?;
+            let thin = parse_analysis(
+                r#"{"outcome":"insufficient_evidence","summary":"The route recovered; nothing points at a cause.","observations":[],"hypotheses":[],"evidenceIds":[]}"#,
+            )
+            .expect("valid analysis");
+            settle(&state, &linked, Ok(thin)).await?;
+            let linked = crate::signal_discovery::load_job(&state, linked.id).await?;
+            record_incident(&state, &owner_grant, &linked).await?;
+            let linked_detail = work_of(linked_incident).await?;
+            assert_eq!(linked_detail["analysis_outcome"], "insufficient_evidence");
+            assert_eq!(linked_detail["thread_id"].as_str(), Some(thread_id.as_str()));
+            assert!(
+                linked_detail.get("analysis_summary").is_none(),
+                "an incident on a thread keeps the analysis on the thread"
+            );
 
             let mut tx = state.pool.begin().await?;
             let legacy = insert_job(
