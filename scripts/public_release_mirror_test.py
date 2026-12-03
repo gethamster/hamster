@@ -648,6 +648,7 @@ esac
         self.assertTrue((prefix / "bin/system").is_file())
         self.assertIn(f"Installed the system CLI for linux-amd64 at {prefix}/bin/system", result.stdout)
         self.assertIn(f"Added {prefix}/bin to your PATH in ", result.stdout)
+        self.assertIn(f"or run {prefix}/bin/system now", result.stdout)
         self.assertNotIn("supabuild", (ROOT / "distribution/install.sh").read_text().lower())
 
     def test_path_line_is_added_once_to_the_shell_profile(self):

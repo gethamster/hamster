@@ -2,6 +2,7 @@
 //! Studio opened in their browser on the account-creation page.
 use serde_json::Value;
 use std::{
+    fmt::Write as _,
     io::IsTerminal,
     path::Path,
     process::{Command, Stdio},
@@ -51,8 +52,6 @@ pub fn installed(report: &Value) {
     };
     let state = report.get("state").and_then(Value::as_str).map(Path::new);
     let code = state.and_then(setup_code);
-    eprintln!("\nSystem is installed and running.");
-    eprintln!("Studio: {studio}");
     let opened = may_open(
         cfg!(target_os = "macos"),
         std::io::stdout().is_terminal(),
@@ -67,33 +66,87 @@ pub fn installed(report: &Value) {
     // Studio releases before `#setup=` support ask for the code, so it is also
     // on the clipboard, ready to paste. It is never printed.
     let copied = opened && code.as_deref().is_some_and(copy_to_clipboard);
+    let setup_code_path = if !opened && code.is_some() {
+        state.and_then(setup_code_file)
+    } else {
+        None
+    };
+    let ssh_forward_port = (!opened).then(|| remote_port(studio)).flatten();
+    eprint!(
+        "{}",
+        format_installed_summary(
+            studio,
+            opened,
+            copied,
+            setup_code_path.as_deref(),
+            ssh_forward_port,
+        )
+    );
+}
+
+/// Format the closing summary shown after `system install` succeeds.
+/// Takes only the setup code file path (never the secret token value) so the
+/// token can never be printed.
+fn format_installed_summary(
+    studio: &str,
+    opened: bool,
+    copied: bool,
+    setup_code_path: Option<&Path>,
+    ssh_forward_port: Option<u16>,
+) -> String {
+    let base = studio.trim_end_matches('/');
+    let mut out = String::new();
+    let _ = writeln!(out, "\nSystem is installed and running.");
+    let _ = writeln!(out, "Studio: {studio}");
     if opened {
-        eprintln!("Opening Studio in your browser. Create your account to get started.");
+        let _ = writeln!(
+            out,
+            "Opening Studio in your browser. Create your account to get started."
+        );
         if copied {
-            eprintln!(
+            let _ = writeln!(
+                out,
                 "Your one-time setup code is on the clipboard; paste it if Studio asks for it."
             );
         }
     } else {
-        eprintln!("Open that address in your browser and create your account.");
-        if let Some(state) = state
-            && code.is_some()
-        {
-            eprintln!(
-                "If Studio asks for a setup code, it is in {}",
-                setup_code_file(state).unwrap_or_default().display()
+        let _ = writeln!(
+            out,
+            "Open that address in your browser and create your account."
+        );
+        if let Some(path) = setup_code_path {
+            let _ = writeln!(
+                out,
+                "If Hamster asks for a setup code, it is in {} (or open {base}/#setup=<code> with that code).",
+                path.display()
             );
         }
-        if let Some(port) = remote_port(studio) {
-            eprintln!(
+        if let Some(port) = ssh_forward_port {
+            let _ = writeln!(
+                out,
                 "On a server without a browser, forward Studio's port from your computer first: ssh -L {port}:127.0.0.1:{port} <you>@<this server>"
             );
         }
     }
     for line in MODEL_STEP {
-        eprintln!("{line}");
+        let _ = writeln!(out, "{line}");
     }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Next steps:");
+    let _ = writeln!(
+        out,
+        "  Coding agent / MCP: Connect your coding agent at {base}/mcp, then ask it to install the Hamster agent kit (keep account creation, model credentials, and MCP sign-in in your browser)."
+    );
+    let _ = writeln!(
+        out,
+        "  Manage: `system status`, `system stop`, `system start`, `system update`."
+    );
+    let _ = writeln!(out, "  Team / custom domain: {TEAM_DOMAIN_DOC_URL}");
+    out
 }
+
+const TEAM_DOMAIN_DOC_URL: &str =
+    "https://github.com/gethamster/hamster/blob/main/docs/install.md#self-hosting-on-your-own-domain";
 
 /// How Chief gets a model, said the same way Studio's first-run step says it.
 const MODEL_STEP: [&str; 3] = [
@@ -171,5 +224,71 @@ mod tests {
         assert!(!may_open(true, true, true));
         assert!(!may_open(true, false, false));
         assert!(!may_open(false, true, false));
+    }
+
+    #[test]
+    fn macos_tty_summary_includes_next_steps_and_preserves_eval_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join(SETUP_CODE_FILES[0]);
+        std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
+        let secret = "secret-setup-token-do-not-print";
+        std::fs::write(&token_file, format!("{secret}\n")).unwrap();
+        assert_eq!(setup_code(dir.path()).as_deref(), Some(secret));
+
+        let output = format_installed_summary("http://127.0.0.1:17410", true, true, None, None);
+
+        assert!(output.contains("System is installed and running.\n"));
+        assert!(output.contains("Studio: http://127.0.0.1:17410\n"));
+        assert!(output.contains("Opening Studio in your browser."));
+        assert!(output.contains("Your one-time setup code is on the clipboard"));
+        assert!(output.contains("Studio asks for Chief's model"));
+        assert!(!output.contains("#setup=<code>"));
+        assert!(!output.contains("ssh -L"));
+        assert!(output.contains(
+            "Coding agent / MCP: Connect your coding agent at http://127.0.0.1:17410/mcp, then ask it to install the Hamster agent kit (keep account creation, model credentials, and MCP sign-in in your browser)."
+        ));
+        assert!(output
+            .contains("Manage: `system status`, `system stop`, `system start`, `system update`."));
+        assert!(output.contains(
+            "Team / custom domain: https://github.com/gethamster/hamster/blob/main/docs/install.md#self-hosting-on-your-own-domain"
+        ));
+        assert!(!output.contains(secret));
+        assert!(!output.to_lowercase().contains("supabuild"));
+    }
+
+    #[test]
+    fn non_tty_or_linux_summary_hints_setup_url_and_never_prints_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join(SETUP_CODE_FILES[0]);
+        std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
+        let secret = "secret-setup-token-never-shown";
+        std::fs::write(&token_file, format!("{secret}\n")).unwrap();
+        let code = setup_code(dir.path());
+        assert_eq!(code.as_deref(), Some(secret));
+        let path = code.as_ref().and_then(|_| setup_code_file(dir.path()));
+
+        let output = format_installed_summary(
+            "http://127.0.0.1:17410/",
+            false,
+            false,
+            path.as_deref(),
+            Some(17410),
+        );
+
+        assert!(output.contains("System is installed and running.\n"));
+        assert!(output.contains("Studio: http://127.0.0.1:17410/\n"));
+        assert!(output.contains("Open that address in your browser and create your account."));
+        assert!(output.contains(&format!(
+            "If Hamster asks for a setup code, it is in {} (or open http://127.0.0.1:17410/#setup=<code> with that code).",
+            token_file.display()
+        )));
+        assert!(output.contains("ssh -L 17410:127.0.0.1:17410 <you>@<this server>"));
+        assert!(output.contains("Studio asks for Chief's model"));
+        assert!(output.contains("Connect your coding agent at http://127.0.0.1:17410/mcp"));
+        assert!(output
+            .contains("Manage: `system status`, `system stop`, `system start`, `system update`."));
+        assert!(output.contains(TEAM_DOMAIN_DOC_URL));
+        assert!(!output.contains(secret));
+        assert!(!output.to_lowercase().contains("supabuild"));
     }
 }
