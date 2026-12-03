@@ -26,6 +26,7 @@ pub mod memory;
 pub mod model_access;
 mod model_access_federation;
 mod model_broker;
+mod model_rate_limit;
 mod model_relay;
 mod model_selection;
 pub mod provider_environment;

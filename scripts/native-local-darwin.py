@@ -199,6 +199,46 @@ def files(root):
     return result
 
 
+# Mach-O load commands that name a library or a library search path (what `otool -L` and
+# `otool -l` show): LC_ID_DYLIB, LC_LOAD_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB,
+# LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB and LC_RPATH.
+LINK_COMMANDS = {0xD: "id", 0xC: "load", 0x20: "load", 0x80000018: "load", 0x8000001F: "load",
+                 0x80000023: "load", 0x8000001C: "rpath"}
+SYSTEM_LINKS = ("/usr/lib/", "/System/")
+
+
+def macho_links(path):
+    """(kind, path) for each library link, library id and search path of an ARM64 Mach-O."""
+    with path.open("rb") as stream:
+        header = stream.read(32)
+        require(len(header) == 32, "truncated Mach-O header")
+        commands, size = struct.unpack("<II", header[16:24])
+        require(size <= 16 * 1024**2, "Mach-O load commands exceed their limit")
+        table = stream.read(size)
+    require(len(table) == size, "truncated Mach-O load commands")
+    links, offset = [], 0
+    for _ in range(commands):
+        require(offset + 8 <= size, "truncated Mach-O load command")
+        command, length = struct.unpack("<II", table[offset:offset + 8])
+        require(8 <= length <= size - offset, "invalid Mach-O load command size")
+        if command in LINK_COMMANDS:
+            require(length >= 12, "invalid Mach-O link command")
+            start = struct.unpack("<I", table[offset + 8:offset + 12])[0]
+            require(12 <= start < length, "invalid Mach-O link name")
+            name = table[offset + start:offset + length].split(b"\0", 1)[0].decode("utf-8", "replace")
+            links.append((LINK_COMMANDS[command], name))
+        offset += length
+    return links
+
+
+def foreign_links(root, name):
+    """Links a Mac binary would resolve outside macOS and its own folder: a build folder,
+    Homebrew or another machine's path. Relative (@rpath, @loader_path,
+    @executable_path) and macOS system links stay."""
+    return [link for link in macho_links(root / name)
+            if not link[1].startswith("@") and not link[1].startswith(SYSTEM_LINKS)]
+
+
 def host_binaries(root, inventory):
     for name in inventory:
         with (root / name).open("rb") as stream:
@@ -206,6 +246,9 @@ def host_binaries(root, inventory):
         if header[:4] == b"\xcf\xfa\xed\xfe":
             require(len(header) >= 8 and struct.unpack("<I", header[4:8])[0] == 0x100000C,
                     "payload contains a non-ARM64 Mach-O")
+            foreign = foreign_links(root, name)
+            require(not foreign, f"payload binary {name} links outside macOS and its own folder: "
+                                 + ", ".join(sorted({path for _, path in foreign})[:3]))
         elif header[:4] in {b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\x7fELF"} or header[:2] == b"MZ":
             raise ValueError("payload contains a foreign or universal executable; node archives must remain separately identified")
 

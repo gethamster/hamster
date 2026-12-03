@@ -3646,10 +3646,13 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                     .bind(thread)
                     .fetch_one(&state.pool)
                     .await?;
-                    let lifecycle = observed_lifecycle(
+                    let lifecycle = thread_lifecycle(
+                        state,
+                        row.get("conversation_id"),
                         &history,
                         usize::try_from(delivered).unwrap_or(usize::MAX),
-                    );
+                    )
+                    .await?;
                     let failure = (lifecycle == "failed")
                         .then(|| observed_failure(&history))
                         .flatten();
@@ -3763,15 +3766,43 @@ fn observation_supersedes(prior: &Value, sandbox: &str, provider: &str, generati
     }
 }
 
-fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
-    let received = history["events"].as_array().map_or(0, |events| {
+/// `observed_lifecycle` for a thread conversation's history page. A page that is cut off
+/// (`before`, past 2 MiB of events) omits older messages, so the messages received are
+/// counted over Studio's whole stored history instead. Without that count, a delivered
+/// message the agent has not recorded yet read as the previous turn's `ready`: the work
+/// left the running set, so neither the stall check nor the running backstop saw it.
+async fn thread_lifecycle(
+    state: &AppState,
+    conversation: Uuid,
+    history: &Value,
+    delivered: usize,
+) -> AppResult<&'static str> {
+    let received = if history["before"].is_null() {
+        page_received(history)
+    } else {
+        conversations::transcripts::received_messages(&state.pool, conversation).await?
+    };
+    Ok(lifecycle(history, delivered, Some(received)))
+}
+
+fn page_received(history: &Value) -> usize {
+    history["events"].as_array().map_or(0, |events| {
         events
             .iter()
             .filter(|event| event["type"] == "message.received")
             .count()
-    });
-    // A truncated page omits older messages, so the count is only meaningful on a whole history.
-    if history["before"].is_null() && received < delivered {
+    })
+}
+
+/// The lifecycle of a whole history; a page that is cut off skips the received count.
+fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
+    let received = history["before"].is_null().then(|| page_received(history));
+    lifecycle(history, delivered, received)
+}
+
+/// `received`: messages the agent recorded across the whole history, when known.
+fn lifecycle(history: &Value, delivered: usize, received: Option<usize>) -> &'static str {
+    if received.is_some_and(|received| received < delivered) {
         "running"
     } else {
         let events = history["events"].as_array().map_or(&[][..], Vec::as_slice);
@@ -4075,6 +4106,18 @@ mod tests {
         assert_eq!(observed_lifecycle(&history, 2), "running");
         let batched = json!({"events":[{"type":"turn.started"},{"type":"message.received"},{"type":"message.received"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&batched, 2), "ready");
+    }
+    /// A long thread's history page is cut off past 2 MiB and holds none of its received
+    /// messages. A message delivered but not recorded yet still reads as running, from the
+    /// count over the whole stored history, never as the previous turn's `ready`.
+    #[test]
+    fn a_cut_off_page_counts_received_messages_from_the_whole_history() {
+        let page = json!({"before":"1.40","events":[{"type":"turn.completed"},{"type":"session.waiting"}]});
+        assert_eq!(page_received(&page), 0);
+        assert_eq!(lifecycle(&page, 2, Some(1)), "running");
+        assert_eq!(lifecycle(&page, 2, Some(2)), "ready");
+        // Without a whole-history count, the cut-off page alone cannot tell.
+        assert_eq!(observed_lifecycle(&page, 2), "ready");
     }
     #[test]
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {

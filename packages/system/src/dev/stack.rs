@@ -532,20 +532,34 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
         );
     }
     eprintln!(
-        "\n\x1b[1mSystem is running\x1b[0m\n\
-         \n  Studio            {}\
-         \n  Sign in (founder) {founder}\
-         \n  Teammate          run `cargo dev login --teammate`\
-         \n  System MCP        {}/mcp  (grants: {})\
-         \n  Providers         Studio Settings > Providers\
-         \n  Logs and state    {}\
-         \n\n  Ctrl-C stops everything; data and sandboxes persist.\n",
-        login::origin(),
-        login::origin(),
-        layout.path("fixture/clients.json").display(),
-        layout.state.display(),
+        "{}",
+        running_page(
+            &login::origin(),
+            &founder,
+            &identity::issuer(),
+            &layout.path("fixture/clients.json").display().to_string(),
+            &layout.state.display().to_string(),
+        )
     );
     Ok(page)
+}
+
+/// The ready page. It names the identity service by its issuer: the service answers
+/// only for that exact host, so `localhost` gets 404 "unable to set instance"
+/// (a delivery sandbox probed it that way on 3 Dec 2026, having no address to use).
+fn running_page(origin: &str, founder: &str, issuer: &str, grants: &str, state: &str) -> String {
+    format!(
+        "\n\x1b[1mSystem is running\x1b[0m\n\
+         \n  Studio            {origin}\
+         \n  Sign in (founder) {founder}\
+         \n  Teammate          run `cargo dev login --teammate`\
+         \n  Identity (OIDC)   {issuer}  (discovery: {issuer}/.well-known/openid-configuration; \
+         this host only, not localhost)\
+         \n  System MCP        {origin}/mcp  (grants: {grants})\
+         \n  Providers         Studio Settings > Providers\
+         \n  Logs and state    {state}\
+         \n\n  Ctrl-C stops everything; data and sandboxes persist.\n"
+    )
 }
 
 /// With `sandboxes` false, only Studio, identity, Postgres, RustFS, Chief and the web
@@ -850,6 +864,28 @@ fn remove_state(state: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_page_names_the_identity_issuer_and_its_discovery_address() {
+        let issuer = identity::issuer();
+        assert!(issuer.starts_with("http://127.0.0.1:"), "{issuer}");
+        let page = running_page(
+            "http://localhost:18765",
+            "founder",
+            &issuer,
+            "grants",
+            "state",
+        );
+        assert!(
+            page.contains(&format!("Identity (OIDC)   {issuer}")),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!("{issuer}/.well-known/openid-configuration")),
+            "{page}"
+        );
+        assert!(page.contains("System MCP        http://localhost:18765/mcp  (grants: grants)"));
+    }
 
     #[test]
     fn local_model_policy_is_finite() {

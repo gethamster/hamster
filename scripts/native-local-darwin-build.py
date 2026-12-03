@@ -196,6 +196,50 @@ def stage_sandbox_agent(source, given, work, payload):
             'package': {'path': str(given), 'sha256': assembly.sha(given) if given.is_file() else None}}
 
 
+def relocation(name, links, prefixes):
+    """install_name_tool arguments that make payload file NAME find its libraries in the payload's lib.
+
+    A library id under the build prefix becomes @rpath/<file>; each link into the prefix's
+    lib becomes @rpath/<file>; a search path into the prefix is removed; and a file that
+    then loads through @rpath gains one search path relative to itself."""
+    arguments = []
+    inside = tuple(prefix.rstrip('/') + '/' for prefix in prefixes)
+    for kind, path in links:
+        if not path.startswith(inside):
+            continue
+        if kind == 'id':
+            arguments += ['-id', '@rpath/' + PurePosixPath(path).name]
+        elif kind == 'load':
+            require(PurePosixPath(path).parent.name == 'lib', f'{name} links a build file outside lib: {path}')
+            arguments += ['-change', path, '@rpath/' + PurePosixPath(path).name]
+        else:
+            arguments += ['-delete_rpath', path]
+    loads_rpath = any(kind == 'load' and (path.startswith('@rpath/') or path.startswith(inside)) for kind, path in links)
+    depth = len(PurePosixPath(name).parent.parts)
+    search = '@loader_path' + ('/..' * (depth - 1) if PurePosixPath(name).parts[0] == 'lib' else '/..' * depth + '/lib')
+    if loads_rpath and ('rpath', search) not in links:
+        arguments += ['-add_rpath', search]
+    return arguments
+
+
+def relocate(payload, prefixes, source, env, probe_command):
+    """Relocate every Mach-O file of a payload with relocation(), then sign it again (ad hoc):
+    an ARM64 Mac refuses to run a binary whose signature no longer matches it."""
+    changed = []
+    for path in sorted(item for item in payload.rglob('*') if item.is_file() and not item.is_symlink()):
+        with path.open('rb') as stream:
+            if stream.read(4) != b'\xcf\xfa\xed\xfe':
+                continue
+        name = path.relative_to(payload).as_posix()
+        arguments = relocation(name, assembly.macho_links(path), prefixes)
+        if not arguments:
+            continue
+        probe_command(['install_name_tool', *arguments, str(path)], source, env)
+        probe_command(['codesign', '--force', '--sign', '-', str(path)], source, env)
+        changed.append(name)
+    return changed
+
+
 def postgres_asset(source):
     asset = assembly.load(source / 'scripts/native-host-amd64-assets.json')['assets']['postgresql']
     require(re.fullmatch(r'https://ftp\.postgresql\.org/pub/source/v[0-9.]+/postgresql-[0-9.]+\.tar\.bz2', asset['url'])
@@ -299,10 +343,15 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
             # Library version links (libpq.dylib -> libpq.5.dylib) become plain copies.
             shutil.copytree(prefix / name, payload / name, symlinks=False)
         copy_plain(work / 'postgresql-source/COPYRIGHT', payload / 'COPYRIGHT')
+        # `make install` links each program and library to the build prefix by absolute
+        # path; the installed copy must find its own libraries wherever it is unpacked.
+        relocated = relocate(payload, {str(prefix), str(prefix.resolve())}, source, env, probe_command)
         linked = probe_command(['otool', '-L', str(payload / 'bin/postgres')], source, env)
         require('/opt/homebrew' not in linked and '/usr/local' not in linked, 'PostgreSQL links outside macOS')
+        owning_relocated = sorted(relocated)
         asset = postgres_asset(source)
-        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked}
+        owning = {'sourceUrl': asset['url'], 'sourceSha256': asset['sha256'], 'linked': linked,
+                  'relocated': owning_relocated}
     elif component == 'agent':
         archives = list((work / 'packages').glob('*.tar.gz'))
         require(len(archives) == 1, 'Expected exactly one owning Agent archive')

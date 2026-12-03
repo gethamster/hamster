@@ -14,6 +14,7 @@ mod reload;
 mod sessions;
 mod stream;
 mod telemetry;
+mod upstream;
 
 pub use proxy::Broker;
 
