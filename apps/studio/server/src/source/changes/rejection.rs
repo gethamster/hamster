@@ -234,6 +234,8 @@ async fn reject_raised(
             .await?;
             tx.commit().await?;
             crate::source::export::wake();
+            crate::chat::unfurl::mark_dirty(&state.pool, "change", id).await;
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
         }
         "rejected" => drop(tx),
         "approved" => {
