@@ -116,7 +116,10 @@ within 3 seconds; its new incidents are then not analyzed. An operator's hand-of
 reports its own connection and Signals the same way.
 Studio begins at the project's committed Signals event cursor. It records each
 incident on its issue's thread, and later incidents of that issue join the same
-thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
+thread (with Start work on, until its change merges; below). Only an analysis
+that recommends work opens a thread: an incident with insufficient evidence, or
+whose analysis could not complete, joins the issue's open thread or keeps its
+outcome on the incident alone. Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
 not complete, or not recorded. The Discovery thread opens with the analysis,

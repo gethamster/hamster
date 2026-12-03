@@ -564,7 +564,8 @@ pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> 
 /// recurrence then opens the issue's next thread, unless Signals shows every failing
 /// instance on a revision merged before that change: the fix has not reached them, so the
 /// recurrence joins the merged thread, for up to [`FIX_HOLD`] after the merge. Past it, the
-/// next thread opens and the member is told.
+/// next thread opens and the member is told. Only an analysis that suggested work opens a
+/// thread: any other outcome joins the issue's open thread or ends with none.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
 /// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
@@ -662,6 +663,14 @@ async fn record_incident(
                     )
                     .await?;
                 thread
+            }
+            None if job.analysis_outcome.as_deref() != Some("suggested") => {
+                sqlx::query("UPDATE signals_discovery_jobs SET state=analysis_outcome WHERE id=$1")
+                    .bind(job.id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(None);
             }
             None => {
                 let thread = workspace::create_thread_in_tx(
