@@ -685,11 +685,8 @@ impl Config {
                 self.listen.ip().is_loopback(),
                 "the local profile listens only on loopback"
             );
-            for endpoint in [
-                &self.issuer,
-                &self.gateway_endpoint,
-                &self.studio_endpoint_template,
-            ] {
+            local_issuer_url(&self.issuer)?;
+            for endpoint in [&self.gateway_endpoint, &self.studio_endpoint_template] {
                 loopback_url(endpoint)?;
             }
             ensure!(
@@ -890,6 +887,13 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
         });
     }
     (placements, policies)
+}
+
+fn local_issuer_url(value: &str) -> anyhow::Result<()> {
+    if loopback_url(value).is_ok() || secure_url(value).is_ok() {
+        return Ok(());
+    }
+    anyhow::bail!("loopback or HTTPS issuer without credentials required");
 }
 
 fn loopback_url(value: &str) -> anyhow::Result<()> {
@@ -1620,6 +1624,60 @@ mod local_provisioner_tests {
             .validate()
             .is_err(),
             "relative path"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_profile_accepts_loopback_or_https_custom_domain_issuer() {
+        let base = local().await;
+        for valid_issuer in [
+            "http://127.0.0.1:17481",
+            "http://localhost:17481",
+            "https://hamster.example.com",
+            "https://team.trycloudflare.com",
+        ] {
+            Config {
+                issuer: valid_issuer.into(),
+                ..base.clone()
+            }
+            .validate()
+            .unwrap_or_else(|err| panic!("expected {valid_issuer} to be valid: {err}"));
+        }
+        for invalid_issuer in [
+            "http://hamster.example.com",
+            "https://user:pass@hamster.example.com",
+            "https://hamster.example.com?foo=bar",
+            "https://hamster.example.com#frag",
+            "ftp://hamster.example.com",
+        ] {
+            assert!(
+                Config {
+                    issuer: invalid_issuer.into(),
+                    ..base.clone()
+                }
+                .validate()
+                .is_err(),
+                "expected {invalid_issuer} to be rejected"
+            );
+        }
+        assert!(
+            Config {
+                gateway_endpoint: "https://gateway.example.com".into(),
+                ..base.clone()
+            }
+            .validate()
+            .is_err(),
+            "local gateway_endpoint must remain loopback"
+        );
+        assert!(
+            Config {
+                studio_endpoint_template: "https://hamster.example.com/internal/sandbox/authorize"
+                    .into(),
+                ..base
+            }
+            .validate()
+            .is_err(),
+            "local studio_endpoint_template must remain loopback"
         );
     }
 }

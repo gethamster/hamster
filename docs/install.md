@@ -71,8 +71,11 @@ own HTTPS domain behind a reverse proxy (such as Caddy or nginx):
    Note that `system install` does not run Studio's built-in nginx proxy, so
    handle per-client rate limiting at your reverse proxy (see
    [Request limits behind a proxy](#request-limits-behind-a-proxy)).
-4. Complete first-owner setup in the browser, then invite teammates as described
-   below.
+4. Read the one-time setup code from
+   `~/.local/share/hamster-system/local/config/studio-identity/setup-token`
+   (or `<state-dir>/config/studio-identity/setup-token` when using `--state-dir`),
+   open `https://<your-domain>/#setup=<code>` in your browser to complete
+   first-owner setup, and then invite teammates as described below.
 
 ### Invite the team
 
