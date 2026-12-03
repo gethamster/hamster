@@ -2,12 +2,118 @@
   "schema_version": 2,
   "entries": [
     {
+      "component": "clickhouse",
+      "path": "bin/clickhouse",
+      "kinds": [
+        "password"
+      ],
+      "reason": "Upstream ClickHouse release binary: example credentials in its built-in SQL documentation."
+    },
+    {
       "component": "go",
       "path": "src/crypto/x509/platform_root_key.pem",
       "kinds": [
         "private-key"
       ],
       "reason": "Upstream Go standard library test key for its platform verifier tests, published in the Go source."
+    },
+    {
+      "component": "mongodb",
+      "path": "bin/mongo[ds]",
+      "kinds": [
+        "github-token",
+        "url-credential"
+      ],
+      "reason": "Upstream MongoDB release binaries: build info names MongoDB's toolchain repository with a GitHub App installation token of their CI, which expires within an hour."
+    },
+    {
+      "component": "mongodb",
+      "path": "lib/libgnutls.so.30",
+      "kinds": [
+        "private-key"
+      ],
+      "reason": "Upstream GnuTLS library bundled with MongoDB: the public known-answer keys of its built-in crypto self-tests."
+    },
+    {
+      "component": "node",
+      "path": "lib/node_modules/*",
+      "kinds": [
+        "password"
+      ],
+      "reason": "npm as shipped with Node.js: example credentials in its package documentation."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "*.tar.gz!*!usr/lib/*-linux-gnu/libgnutls.so.*",
+      "kinds": [
+        "private-key"
+      ],
+      "reason": "Distribution GnuTLS library in the sandbox images: the public known-answer keys of its built-in crypto self-tests."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/bin/gh",
+      "kinds": [
+        "github-token"
+      ],
+      "reason": "Upstream GitHub CLI release binary, built by GitHub: a token-shaped string in its own code."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/lib/cursor-agent/*",
+      "kinds": [
+        "password"
+      ],
+      "reason": "Upstream Cursor agent CLI bundle in the thread image: bundled third-party code with example credentials."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/share/system-minion/seed/.corepack/*",
+      "kinds": [
+        "password"
+      ],
+      "reason": "Upstream Yarn release bundled by Corepack in the thread image seed: example credentials in its code."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/chrome-headless-shell/chrome-headless-shell",
+      "kinds": [
+        "google-key"
+      ],
+      "reason": "Upstream Chrome headless shell: the public Google API key Chromium builds embed."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/go/src/crypto/x509/platform_root_key.pem",
+      "kinds": [
+        "private-key"
+      ],
+      "reason": "Upstream Go standard library test key for its platform verifier tests, published in the Go source."
+    },
+    {
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/node/lib/node_modules/*",
+      "kinds": [
+        "password"
+      ],
+      "reason": "npm as shipped with Node.js in the thread image: example credentials in its package documentation."
+    },
+    {
+      "component": "walgit",
+      "path": "lib/libgnutls.so.30",
+      "kinds": [
+        "private-key"
+      ],
+      "reason": "Upstream GnuTLS library: the public known-answer keys of its built-in crypto self-tests."
+    },
+    {
+      "component": "zitadel",
+      "path": "bin/zitadel",
+      "kinds": [
+        "password",
+        "private-key"
+      ],
+      "reason": "ZITADEL binary: example passwords in its embedded API documentation, and the public key of the crewjam/saml library's fuzz harness."
     }
   ]
 }
