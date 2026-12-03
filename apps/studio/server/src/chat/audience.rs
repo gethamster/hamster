@@ -196,7 +196,11 @@ async fn project_readers(state: &AppState, org: Uuid, project: Uuid) -> AppResul
 }
 
 /// The member a chat user is linked to, while the link and its connection are live.
-async fn linked_actor(state: &AppState, install: Uuid, user: &str) -> AppResult<Option<Uuid>> {
+pub(crate) async fn linked_actor(
+    state: &AppState,
+    install: Uuid,
+    user: &str,
+) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT l.actor_id FROM chat_links l JOIN agent_connections c ON c.id=l.connection_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND c.revoked_at IS NULL AND c.expires_at>now()",
     )

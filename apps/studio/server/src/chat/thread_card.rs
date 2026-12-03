@@ -69,6 +69,20 @@ pub(crate) enum StateTone {
     Ended,
 }
 
+impl StateTone {
+    /// Hex left-accent bar color for Slack `chat.unfurl` cards, matching Studio web UI's
+    /// Threads list status palette.
+    #[must_use]
+    pub(crate) const fn accent_hex(self) -> &'static str {
+        match self {
+            Self::InProgress | Self::Ended => "#74716E",
+            Self::Waiting => "#006DE2",
+            Self::Attention => "#FF8918",
+            Self::Done => "#11A22F",
+        }
+    }
+}
+
 /// Platform-agnostic visual metadata for a [`ThreadCardState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StateDescriptor {
@@ -507,6 +521,16 @@ impl ThreadCard {
         ]
     }
 
+    /// Renders this card as a single Slack `chat.unfurl` attachment entry (`{ color, blocks }`)
+    /// sharing the exact 2-line Block Kit layout used by mirrored thread roots.
+    #[must_use]
+    pub(crate) fn slack_unfurl_entry(&self) -> Value {
+        json!({
+            "color": self.descriptor().tone.accent_hex(),
+            "blocks": self.slack_blocks(),
+        })
+    }
+
     /// Stable content hash of the rendered Block Kit card so `slack_thread_list_rows` skips
     /// redundant `chat.update` calls while upgrading legacy plain-text rows in place.
     #[must_use]
@@ -558,6 +582,20 @@ mod tests {
         for state in ThreadCardState::ALL {
             let desc = state.descriptor();
             assert_eq!(desc.state, state);
+            assert!(desc.tone.accent_hex().starts_with('#'));
+            assert_eq!(desc.tone.accent_hex().len(), 7);
+            let card = ThreadCard {
+                title: "Example".into(),
+                url: Some("https://foundry.tryhamster.dev/threads/1".into()),
+                state,
+                project: Some("System".into()),
+                waiting_on: None,
+                starter: Some("Edwin Chow".into()),
+                icon_url: None,
+            };
+            let entry = card.slack_unfurl_entry();
+            assert_eq!(entry["color"], desc.tone.accent_hex());
+            assert_eq!(entry["blocks"], Value::Array(card.slack_blocks()));
             assert!(!desc.label.is_empty());
             assert!(!desc.icon_key.is_empty());
             assert!(!desc.fallback_glyph.is_empty());
