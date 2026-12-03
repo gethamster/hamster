@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess
+import sys
 import tarfile
 import time
 
@@ -97,16 +98,21 @@ def initialize(args):
     })
 
 
+def serve_unavailable(port):
+    """Answer 503: Studio then installs thread dependencies the ordinary way."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class Unavailable(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(503); self.end_headers()
+        def log_message(self, *_): pass
+    HTTPServer(('127.0.0.1', port), Unavailable).serve_forever()
+
+
 def serve(args):
     state = args.state / 'config/dependency-preparation'
     config = json.loads((state / 'service.json').read_text())
     if config.get('unavailable'):
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-        class Unavailable(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(503); self.end_headers()
-            def log_message(self, *_): pass
-        HTTPServer(('127.0.0.1', config['port']), Unavailable).serve_forever()
+        serve_unavailable(config['port'])
         return
     tokens = json.loads((state / 'tokens.json').read_text())
     environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG') if key in os.environ}
@@ -129,7 +135,16 @@ def serve(args):
             try:
                 with socket.create_connection(('127.0.0.1', config['port']), timeout=1): break
             except OSError:
-                if stopping or children[0].poll() is not None or time.monotonic() >= deadline:
+                if children[0].poll() is not None and not stopping:
+                    # This Releases cannot serve preparation (an older build refuses its
+                    # settings). Preparation is optional: never let it stop the installation.
+                    print('Dependency preparation is unavailable: Releases exited before it was ready', file=sys.stderr, flush=True)
+                    children.clear()
+                    signal.signal(signal.SIGTERM, signal.SIG_DFL)  # the supervisor's stop ends it at once
+                    signal.signal(signal.SIGINT, signal.SIG_DFL)
+                    serve_unavailable(config['port'])
+                    return
+                if stopping or time.monotonic() >= deadline:
                     raise RuntimeError('Preparation service did not become ready')
                 time.sleep(.1)
         environment['RELEASES_API_TOKEN'] = tokens['preparation']
