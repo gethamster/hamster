@@ -172,7 +172,7 @@ try {
   settings = { ...complete, connections: [connection], defaults: [personalDefault] };
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
-  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'particle-ai/particle-1' }).waitFor();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
   assert.equal(await defaultModel.getByText('Source', { exact: true }).count(), 0);
   const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
   await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();
@@ -266,7 +266,7 @@ try {
   settings = { ...complete, connections: [connection, unsupportedCodex], defaults: [personalDefault] };
   const writesBeforeUnused = writes.length;
   await open();
-  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'particle-ai/particle-1' }).waitFor();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'Particle' }).waitFor();
   await discovery.getByText('Inherited from personal', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('Model providers unavailable', { exact: true }).count(), 0, 'a coding provider does not create a page-wide warning about usable model choices');
   assert.equal(await dialog.getByText(unsupportedMessage, { exact: true }).count(), 0);
@@ -290,7 +290,7 @@ try {
   await provider.click();
   await page.getByRole('option', { name: 'OpenRouter', exact: true }).click();
   await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).click();
-  await page.getByRole('option', { name: 'Particle · particle-ai/particle-1', exact: true }).click();
+  await page.getByRole('option', { name: 'Particle', exact: true }).click();
   assert.equal(await defaultModel.getByText('Source', { exact: true }).count(), 0);
   assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' }, 'usable connections still save model choices');
   // Providers without a catalog use an explicit submit; moving focus must not save a partial ID.
