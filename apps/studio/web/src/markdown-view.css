@@ -1,4 +1,4 @@
-.markdown-view { color: var(--foreground); font-size: var(--text-prose); line-height: var(--text-prose--line-height); overflow-wrap: anywhere; }
+.markdown-view { color: var(--foreground); font-size: var(--text-prose); line-height: var(--text-prose--line-height); white-space: normal; overflow-wrap: anywhere; }
 .markdown-view :is(h1, h2, h3, h4, h5, h6) { margin: var(--space-6) 0 var(--space-2); font-weight: var(--weight-semibold); }
 .markdown-view :is(h1, h2) { font: var(--font-section-heading); }
 .markdown-view :is(h3, h4, h5, h6) { font-size: var(--text-body); line-height: var(--text-body--line-height); }
@@ -6,7 +6,7 @@
 .markdown-view ul { list-style: disc; padding-left: var(--space-6); }
 .markdown-view ol { list-style: decimal; padding-left: var(--space-6); }
 .markdown-view code { font-family: ui-monospace, monospace; font-size: var(--text-body); background: var(--muted); border-radius: var(--radius-sm); padding: 0 var(--space-1); }
-.markdown-view pre { background: var(--muted); border-radius: var(--radius-control); padding: var(--space-3); overflow-x: auto; }
+.markdown-view pre { background: var(--muted); border-radius: var(--radius-control); padding: var(--space-3); white-space: pre; overflow-x: auto; }
 .markdown-view pre code { background: none; padding: 0; }
 .markdown-view blockquote { border-left: 3px solid var(--border); padding-left: var(--space-3); color: var(--muted-foreground); }
 .markdown-view a { text-decoration: underline; }

@@ -1,0 +1,36 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+import '/src/index.css';
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { MessageBubble } from '/src/components/MessageBubble.tsx';
+import { MarkdownView } from '/src/MarkdownView.tsx';
+
+const h = React.createElement;
+const userText = 'First line of user message\nSecond line of user message';
+const chiefMarkdown = [
+  '## Summary',
+  '',
+  'First paragraph of the reply.',
+  '',
+  'Second paragraph of the reply.',
+  '',
+  '- First bullet item',
+  '- Second bullet item',
+  '- Third bullet item',
+  '',
+  '```yaml',
+  'rollout:',
+  '  waves:',
+  '    - name: canary',
+  '```',
+].join('\n');
+
+createRoot(document.getElementById('root')).render(
+  h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '24px 16px' } },
+    h(MessageBubble, { author: 'You', outgoing: true }, userText),
+    h(MessageBubble, { author: 'Chief', assistant: true },
+      h(MarkdownView, { content: chiefMarkdown, compact: true, frontmatter: false }),
+    ),
+  ),
+);
+</script></body></html>
