@@ -216,9 +216,9 @@ case ":$PATH:" in
       if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
         printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
       fi
-      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`)."
+      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
     else
-      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal."
+      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal, or run $PREFIX/bin/system now."
     fi
     PATH="$PREFIX/bin:$PATH"
     ;;
