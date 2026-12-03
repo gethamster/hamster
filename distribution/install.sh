@@ -143,7 +143,8 @@ try:
     artifacts = json.loads(Path(catalog).read_bytes())["tracks"][track]["components"]["system-helper"]["artifacts"]
     artifact = artifacts[target]
 except (KeyError, TypeError, ValueError) as error:
-    builds = ", ".join(sorted(key.removeprefix("local-") for key in artifacts if key.startswith("local-"))) if isinstance(artifacts, dict) else ""
+    names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
+    builds = ", ".join(sorted(names[key] for key in artifacts if key in names)) if isinstance(artifacts, dict) else ""
     raise SystemExit(
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted."
         + (f" This track has builds for {builds}." if builds else "")

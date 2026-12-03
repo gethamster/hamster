@@ -729,6 +729,7 @@ esac
         result = self.run_install(system="Linux", machine="aarch64")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has no build for linux-arm64", result.stderr)
+        self.assertIn("This track has builds for linux-amd64.", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
 
     def mac_catalog(self, uri):
