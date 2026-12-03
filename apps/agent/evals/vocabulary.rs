@@ -5,7 +5,7 @@ use serde_json::Value;
 /// The cases, kept in this file because agent sources ship only Rust, Markdown and TOML.
 const CASES: &str = r#"{
   "skill": "product-vocabulary",
-  "format": "Trap-style cases: each baits one wrong move and asserts a positive, a negative and a procedural behaviour. Deterministic parts run in evals/vocabulary.rs and the Studio verifier tests; model behaviour is exercised in the live walk (docs/investigations/product-ontology/07-plan-of-attack.md §5).",
+  "format": "Trap-style cases: each baits one wrong move and asserts a positive, a negative and a procedural behaviour. Deterministic parts run in evals/vocabulary.rs and the Studio verifier tests; model behaviour is exercised in the live walk.",
   "cases": [
     {
       "id": "vocab-001-avoided-name",

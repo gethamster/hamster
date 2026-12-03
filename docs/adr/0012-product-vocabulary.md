@@ -2,8 +2,7 @@
 
 Status: accepted for implementation, 4 November 2026. Builds on ADR 0010 (reliable
 context and the first learning loop) and ADR 0011 (private memory files, forgetting
-and dreaming). Source base: `oss-system` main `6f21af5a`. The investigation and plan
-are in `docs/investigations/product-ontology/`.
+and dreaming). Source base: `oss-system` main `6f21af5a`.
 
 ## Context
 
