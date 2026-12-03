@@ -148,6 +148,7 @@ pub(crate) struct NotTaken {
 const MOVED_TIP: &str = "no longer the selected branch tip";
 
 impl NotTaken {
+    #[cfg(test)]
     pub(crate) fn answered(status: u16) -> Self {
         Self {
             status: Some(status),
