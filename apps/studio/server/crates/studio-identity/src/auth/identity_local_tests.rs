@@ -280,7 +280,7 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
         for proof in [None, Some("wrong-setup-token")] {
             assert!(matches!(
                 register(&state, z, setup_input("owner@example.test", proof)).await,
-                Err(AppError::Forbidden)
+                Err(AppError::ForbiddenBecause(message)) if message.starts_with("That setup code does not match.")
             ));
             assert!(fixture.users.lock().await.is_empty(), "invalid setup proof must not create a provider user");
         }

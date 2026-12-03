@@ -1664,7 +1664,9 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
                 .unwrap_u8()
                 != 1
         {
-            return Err(AppError::Forbidden);
+            return Err(AppError::ForbiddenBecause(
+                "That setup code does not match. Copy the whole code from the setup-token file on the server.".into(),
+            ));
         }
     } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
