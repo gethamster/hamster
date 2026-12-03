@@ -39,9 +39,11 @@ pub const BINDING: &[&str] = &["constrained_by", "depends_on"];
 pub const INVERSE_BINDING: &[&str] = &["constrains"];
 /// Constraint chains deeper than this are reported as incomplete, never cut silently.
 pub const MAX_DEPTH: usize = 4;
-/// Above this many required records the work is too broad to bind; it must be split
-/// or re-scoped before delegation. Every record is still listed.
-pub const MAX_REQUIRED: usize = 64;
+/// Most required records one delegation places on disk in full. When more apply, the most
+/// relevant ([`rank`]) are bound and the rest stay required by reference: the delivery is told
+/// of each and reads it on demand. There is no cap on how much guidance applies, so a large
+/// required set never refuses work.
+pub const MAX_BOUND: usize = 64;
 /// Most vocabulary terms one selection carries; more are counted, never silently cut.
 pub const VOCABULARY_CAP: usize = 32;
 
@@ -55,8 +57,6 @@ pub enum Gap {
     MultipleReplacements,
     /// The constraint chain continues past `MAX_DEPTH`.
     TraversalIncomplete,
-    /// More than `MAX_REQUIRED` records are required.
-    RequiredOverflow,
 }
 
 impl Gap {
@@ -66,7 +66,6 @@ impl Gap {
             Self::NoEffectiveGuidance => "no_effective_guidance",
             Self::MultipleReplacements => "multiple_replacements",
             Self::TraversalIncomplete => "traversal_incomplete",
-            Self::RequiredOverflow => "required_overflow",
         }
     }
 }
@@ -451,12 +450,38 @@ pub fn select_for(
         .take(VOCABULARY_CAP)
         .map(|id| (*id, b.terms[id].clone()))
         .collect();
-    let count = out.required.len() + out.methods.len();
-    if count > MAX_REQUIRED {
-        out.unresolved.push(json!({"gap":Gap::RequiredOverflow.as_str(),"required":count,"limit":MAX_REQUIRED,
-            "detail":"The work requires more guidance than one delegation can bind; split or narrow the scope."}));
-    }
     out
+}
+
+/// How closely a reason ties a record to the work, closest first: structure (a seed, a
+/// binding link, a key the work's own documents or named terms carry, a method for all work),
+/// then a topic key the request merely spells out, then the request's words alone.
+fn tie(reason: &Value) -> u8 {
+    match reason["kind"].as_str() {
+        Some("appliesTo") if reason["matched"] == "request" => 1,
+        Some("unscopedRelevant") => 2,
+        _ => 0,
+    }
+}
+
+/// Required records (`(id, reasons)`, decisions and methods together) most relevant first:
+/// by their closest reason ([`tie`]), then by how well their words match the request
+/// (`scores`), then in selection order. Delivery binds a prefix of this order.
+pub fn rank(required: &[(Uuid, &[Value])], scores: &BTreeMap<Uuid, f64>) -> Vec<Uuid> {
+    let mut order: Vec<(u8, f64, usize, Uuid)> = required
+        .iter()
+        .enumerate()
+        .map(|(at, (id, reasons))| {
+            let tie = reasons.iter().map(tie).min().unwrap_or(0);
+            (tie, scores.get(id).copied().unwrap_or(0.0), at, *id)
+        })
+        .collect();
+    order.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    order.into_iter().map(|o| o.3).collect()
 }
 
 /// Whether a lesson still applies: not rejected, retired or superseded, and no newer lesson

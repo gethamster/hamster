@@ -52,22 +52,28 @@ fn from_selection(graph: &Graph, guided: &Guided) -> Value {
 /// Follows list reads (`acceptedKnowledge`).
 pub(crate) fn records(guidance: &Value) -> Vec<Value> {
     let mut seen = std::collections::BTreeSet::new();
-    ["decisions", "method", "lessons", "vocabulary"]
-        .iter()
-        .flat_map(|key| guidance[*key].as_array().cloned().unwrap_or_default())
-        .filter(|r| {
-            r["fileId"]
-                .as_str()
-                .is_some_and(|id| seen.insert(id.to_owned()))
-        })
-        .map(|mut r| {
-            // The flat list names records; lesson text stays in `guidance`.
-            if let Some(map) = r.as_object_mut() {
-                map.remove("excerpt");
-            }
-            r
-        })
-        .collect()
+    [
+        "decisions",
+        "method",
+        "readOnDemand",
+        "lessons",
+        "vocabulary",
+    ]
+    .iter()
+    .flat_map(|key| guidance[*key].as_array().cloned().unwrap_or_default())
+    .filter(|r| {
+        r["fileId"]
+            .as_str()
+            .is_some_and(|id| seen.insert(id.to_owned()))
+    })
+    .map(|mut r| {
+        // The flat list names records; lesson text stays in `guidance`.
+        if let Some(map) = r.as_object_mut() {
+            map.remove("excerpt");
+        }
+        r
+    })
+    .collect()
 }
 
 /// A short form for a thread read: what kind of guidance, at which revision, and each
@@ -152,6 +158,8 @@ pub(crate) async fn for_thread(
             "scope": binding["scope"],
             "decisions": binding["decisions"],
             "method": binding["method"],
+            // Required guidance past what the delegation bound, which the delivery reads on demand.
+            "readOnDemand": binding.get("readOnDemand").cloned().unwrap_or_else(|| json!([])),
             "lessons": lessons,
             "vocabulary": binding.get("vocabulary").cloned().unwrap_or_else(|| json!([])),
             "detail": "What this delivery was bound to, at the revision it was bound at.",
