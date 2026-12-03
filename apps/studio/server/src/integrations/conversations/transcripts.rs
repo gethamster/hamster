@@ -758,6 +758,11 @@ pub(crate) async fn events(
     })
 }
 
+/// An older page (`events` with a cursor) put before the events read after it, as one page.
+pub(crate) fn joined(older: Vec<Value>, newer: Vec<Value>) -> Vec<Value> {
+    distinct(older.into_iter().chain(newer).collect())
+}
+
 fn parse_cursor(cursor: &str) -> AppResult<(i64, i64)> {
     cursor
         .split_once('.')

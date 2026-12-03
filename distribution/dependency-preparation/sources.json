@@ -2,7 +2,7 @@
   "schema_version": 1,
   "releases": {
     "remote": "https://foundry.tryhamster.dev/git/gethamster/oss-releases.git",
-    "commit": "b71a96d8b6587d0348469f37e50d19ab6c060e1e"
+    "commit": "e3e7f2e2a7203a0640f81e7099fcb3962b654492"
   },
   "sre": {
     "remote": "https://foundry.tryhamster.dev/git/gethamster/oss-sre.git",
