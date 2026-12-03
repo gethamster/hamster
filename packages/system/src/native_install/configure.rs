@@ -227,6 +227,9 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             }
         }
     }
+    if !deferred && catalog.applications.is_some() {
+        super::our_git::wire(catalog)?;
+    }
     if let Some(path) = config[crate::install::apps::service_identity::INPUT].as_str() {
         let environment = crate::install::apps::service_identity::environment(Path::new(path))?;
         let service = catalog
