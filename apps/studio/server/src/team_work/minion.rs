@@ -566,10 +566,15 @@ async fn quiescence(
     .bind(row.get::<Uuid, _>("thread_id"))
     .fetch_one(&state.pool)
     .await?;
-    Ok(Some(observed_lifecycle(
-        &history,
-        usize::try_from(delivered).unwrap_or(usize::MAX),
-    )))
+    Ok(Some(
+        thread_lifecycle(
+            state,
+            row.get("conversation_id"),
+            &history,
+            usize::try_from(delivered).unwrap_or(usize::MAX),
+        )
+        .await?,
+    ))
 }
 
 /// Operation ID prefix of a suspension Studio asked for: for an idle thread
