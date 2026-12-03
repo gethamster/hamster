@@ -7,7 +7,7 @@ Local development (complete System stack, one command):
   cargo dev                (alias for `system dev`; see `cargo dev help`)
 
 Complete System installation:
-  system install [native|docker|cloud] [--config <private.json>] [--version <version> | --release-dir <directory>]
+  system install [native|cloud] [--config <private.json>] [--version <version> | --release-dir <directory>]
                  [--scope <standalone|local>] [--state-dir <directory>] [--port-offset <number>]
                  [--product-telemetry <yes|no>]
   system telemetry <status|enable|disable> [--scope <standalone|local>] [--state-dir <directory>]
