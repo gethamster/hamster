@@ -146,7 +146,8 @@ pub(crate) async fn unfurl(
     if has_metadata
         && matches!(
             code,
-            "invalid_arguments"
+            "error_processing_metadata"
+                | "invalid_arguments"
                 | "cannot_parse_attachment"
                 | "invalid_metadata"
                 | "invalid_blocks"
@@ -155,6 +156,7 @@ pub(crate) async fn unfurl(
     {
         tracing::warn!(
             slack_error = code,
+            response_metadata = ?answer.get("response_metadata"),
             channel,
             ts,
             "chat.unfurl rejected Work Object metadata; retrying with classic unfurls only"
