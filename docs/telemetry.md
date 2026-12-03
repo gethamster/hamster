@@ -114,9 +114,11 @@ the member no longer has the access the hand-off needs, when its connection was
 revoked or has ended, or when Signals does not answer the project's event head
 within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
 reports its own connection and Signals the same way.
-Studio begins at the project's committed Signals event cursor. It records each
-incident on its issue's thread, and later incidents of that issue join the same
-thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
+Studio begins at the project's committed Signals event cursor. An incident joins
+its issue's thread (with Start work on, until that thread's change merges;
+below). With no thread to join, an incident opens one only when Chief's analysis
+recommends work; an incident with insufficient evidence, or whose analysis could
+not complete, keeps its outcome on the incident alone. Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
 not complete, or not recorded. The Discovery thread opens with the analysis,
@@ -145,15 +147,15 @@ Other `discovery` incidents, such as a failed Chief turn, start work like any
 other. Who approves and merges the change does not change.
 
 With Start work on, later incidents of an issue join its newest thread until that
-thread's own change is merged; then the next incident opens the issue's next
-thread, since a thread holds one piece of work. The incident joins the merged
+thread's own change is merged; then the next incident whose analysis recommends
+work opens the issue's next thread, since a thread holds one piece of work. The incident joins the merged
 thread instead if the sample that opened it wasn't truncated, every error group
 has a source revision, and every revision matches a merge commit recorded before
 the fix on the same repository and branch. Later failures on the same incident do
 not update that evidence.
 The hold lasts at most 24 hours from the merge. After 24 hours, if a new incident
-still matches those revisions, Studio opens the next thread and tells the
-hand-off member. Without Start work, every incident of an issue joins its newest
+still matches those revisions and its analysis recommends work, Studio opens the
+next thread and tells the hand-off member. Without Start work, every incident of an issue joins its newest
 thread, merged or not.
 
 The member is also told when a start is refused

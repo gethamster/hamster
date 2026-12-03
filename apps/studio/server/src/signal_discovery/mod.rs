@@ -560,11 +560,12 @@ pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> 
 /// starts work there. Returns what the hand-off member must be told, if anything.
 ///
 /// The issue's newest thread takes each recurrence. With Start work on, it does so only until
-/// that thread's own change merges, since a thread holds one piece of work: the next
-/// recurrence then opens the issue's next thread, unless Signals shows every failing
-/// instance on a revision merged before that change: the fix has not reached them, so the
-/// recurrence joins the merged thread, for up to [`FIX_HOLD`] after the merge. Past it, the
-/// next thread opens and the member is told.
+/// that thread's own change merges, since a thread holds one piece of work, unless Signals
+/// shows every failing instance on a revision merged before that change: the fix has not
+/// reached them, so the recurrence joins the merged thread, for up to [`FIX_HOLD`] after the
+/// merge. An incident with no thread to join opens the issue's next thread only when Chief's
+/// analysis suggested work, and the member is told when that happens past the hold; an
+/// analysis with any other outcome ends with that outcome and no thread.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
 /// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
@@ -662,6 +663,18 @@ async fn record_incident(
                     )
                     .await?;
                 thread
+            }
+            None if job
+                .analysis_outcome
+                .as_deref()
+                .is_some_and(|outcome| outcome != "suggested") =>
+            {
+                sqlx::query("UPDATE signals_discovery_jobs SET state=analysis_outcome WHERE id=$1")
+                    .bind(job.id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(None);
             }
             None => {
                 let thread = workspace::create_thread_in_tx(

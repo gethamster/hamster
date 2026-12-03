@@ -1662,6 +1662,7 @@ mod tests {
             .bind(next_job.id).fetch_one(&state.pool).await?;
             assert_eq!(state_after_denial, ("thread_pending".to_owned(), None));
 
+            let other_job = crate::signal_discovery::load_job(&state, other_job.id).await?;
             tokio::try_join!(
                 record_incident(&state, &owner_grant, &next_job),
                 record_incident(&state, &owner_grant, &next_job),
@@ -1679,7 +1680,11 @@ mod tests {
             assert_eq!(failed_outcome, "failed");
             assert!(summary.contains("could not complete"));
             assert_eq!(reused, thread);
-            assert_ne!(read(other_job.id).await?.0, thread);
+            let unrecorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(other_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(unrecorded, ("failed".to_owned(), None), "an analysis that recommends no work opens no thread");
             assert_eq!(super::super::incident_for_thread(&state, org, project, thread).await?, Some(recurrence));
             let brief: String = sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
                 .bind(thread)
@@ -1723,7 +1728,48 @@ mod tests {
                 "SELECT (SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'),
                         (SELECT count(*) FROM team_work WHERE project_id=$1)",
             ).bind(project).fetch_one(&state.pool).await?;
-            assert_eq!(counts, (2, 0));
+            assert_eq!(counts, (1, 0));
+
+            let mut tx = state.pool.begin().await?;
+            let fleet_job = insert_job(
+                &mut tx,
+                &event_job(org, project, event("studio-mcp-401", Uuid::new_v4(), later)).unwrap(),
+            )
+            .await?;
+            tx.commit().await?;
+            let unsupported = parse_analysis(
+                r#"{"outcome":"insufficient_evidence","summary":"One installation reported MCP 401s; no traces or logs support a cause.",
+                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid analysis");
+            settle(&state, &fleet_job, Ok(unsupported)).await?;
+            let fleet_job = crate::signal_discovery::load_job(&state, fleet_job.id).await?;
+            record_incident(&state, &owner_grant, &fleet_job).await?;
+            let recorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(fleet_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(recorded, ("insufficient_evidence".to_owned(), None), "no thread for an incident with nothing to act on");
+            let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'")
+                .bind(project).fetch_one(&state.pool).await?;
+            assert_eq!(threads, 1);
+
+            let mut tx = state.pool.begin().await?;
+            let legacy = insert_job(
+                &mut tx,
+                &event_job(org, project, event("legacy", Uuid::new_v4(), later)).unwrap(),
+            )
+            .await?;
+            tx.commit().await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET state='thread_pending',analysis_outcome=NULL WHERE id=$1")
+                .bind(legacy.id).execute(&state.pool).await?;
+            let legacy = crate::signal_discovery::load_job(&state, legacy.id).await?;
+            record_incident(&state, &owner_grant, &legacy).await?;
+            let completed: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(legacy.id).fetch_one(&state.pool).await?;
+            assert!(completed.0 != "thread_pending" && completed.1.is_some(), "a job saved before outcomes were kept still gets its thread: {completed:?}");
             sqlx::query("UPDATE workspace_threads SET phase='released' WHERE id=$1")
                 .bind(thread)
                 .execute(&state.pool)
@@ -1733,7 +1779,11 @@ mod tests {
                 let request = event_job(org, project, event("route", Uuid::new_v4(), Utc::now())).unwrap();
                 let job = insert_job(&mut tx, &request).await?;
                 tx.commit().await?;
-                settle(&state, &job, Err("unparseable_reply")).await?;
+                let reply = parse_analysis(
+                    r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+                )
+                .expect("valid cited analysis");
+                settle(&state, &job, Ok(reply)).await?;
                 let job = crate::signal_discovery::load_job(&state, job.id).await?;
                 record_incident(&state, &owner_grant, &job).await?;
                 Ok(read(job.id).await?.0)
@@ -2077,10 +2127,14 @@ mod tests {
             let chief = json!({"status":"open","service":"discovery",
                 "evidence":{"service":"discovery","fleet":{"operation":"chief.get"}}});
             let (_, chief_turn, _) = incident("chief", chief, true).await?;
-            let (_, unsure, _) = incident("unsure", open.clone(), false).await?;
+            let unsure = analyse("unsure", open.clone(), false).await?;
+            record_incident(&state, &grant, &unsure).await?;
+            let unsure: Option<Uuid> = sqlx::query_scalar("SELECT thread_id FROM signals_discovery_jobs WHERE id=$1")
+                .bind(unsure.id).fetch_one(&state.pool).await?;
+            assert_eq!(unsure, None, "no suggestion opens no thread");
             assert_eq!(
-                (work(closed).await?, work(failure).await?, work(chief_turn).await?, work(unsure).await?),
-                (0, 0, 1, 0)
+                (work(closed).await?, work(failure).await?, work(chief_turn).await?),
+                (0, 0, 1)
             );
 
             // The thread's change merges. An incident whose failing instances all run a revision
