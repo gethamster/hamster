@@ -64,6 +64,10 @@ impl Telemetry {
             last_chunk: None,
             max_gap: Duration::ZERO,
             downstream: Duration::ZERO,
+            call: None,
+            response_id: None,
+            status: None,
+            retry_after: None,
         }
     }
 }
@@ -84,6 +88,14 @@ pub(crate) struct RequestTrace {
     last_chunk: Option<Instant>,
     max_gap: Duration,
     downstream: Duration,
+    /// The admitted call's id, provider and model, for the log line at the end.
+    call: Option<(String, String, String)>,
+    /// The provider's id for the call (OpenRouter's generation id), first one seen.
+    response_id: Option<String>,
+    /// The provider's HTTP status.
+    status: Option<u16>,
+    /// The wait a rate-limited provider asked for.
+    retry_after: Option<Duration>,
 }
 impl RequestTrace {
     pub fn inherit(&mut self, value: Option<&str>) {
@@ -104,6 +116,24 @@ impl RequestTrace {
             self.parent_span_id = fields[2].to_ascii_lowercase();
         }
     }
+    pub fn trace_id(&self) -> &str {
+        &self.trace_id
+    }
+    /// Records the provider's id for the call. The first id is kept: OpenRouter repeats
+    /// its generation id in the header and in every chunk.
+    pub fn response_id(&mut self, id: Option<String>) {
+        if self.response_id.is_none() {
+            self.response_id = id;
+        }
+    }
+    pub fn status(&mut self, status: u16) {
+        self.status = Some(status);
+        self.number("http.response.status_code", status as f64);
+    }
+    pub fn retry_after(&mut self, wait: Duration) {
+        self.retry_after = Some(wait);
+        self.number("http.response.retry_after_ms", wait.as_millis() as f64);
+    }
     pub fn context_header(&self) -> String {
         format!("00-{}-{}-01", self.trace_id, self.span_id)
     }
@@ -114,6 +144,11 @@ impl RequestTrace {
             serde_json::to_value(lease.binding()).expect("lease binding serializes"),
         ));
         self.outcome = "unknown";
+        self.call = Some((
+            lease.call_id.to_string(),
+            lease.provider.clone(),
+            lease.model_id.clone(),
+        ));
         for (key, value) in [
             ("app.tenant_id", lease.tenant_id.clone()),
             ("app.organization_id", lease.organization_id.to_string()),
@@ -219,6 +254,28 @@ impl Drop for RequestTrace {
             );
         }
         self.attribute("inference.outcome", self.outcome.into());
+        if let Some(id) = self.response_id.clone() {
+            self.attribute("gen_ai.response.id", id);
+        }
+        // One line for each admitted call, success or failure, so a provider's support can
+        // be given the exact call: its generation id, our trace id (the `traceparent` sent
+        // upstream) and the time of this line. A call refused before admission has no line;
+        // the per-tenant rate window bounds these to one per call a caller may make.
+        if let Some((call_id, provider, model)) = &self.call {
+            tracing::info!(
+                call_id = %call_id,
+                provider = %provider,
+                model = %crate::config::label(model),
+                outcome = self.outcome,
+                error = self.error_code.unwrap_or(""),
+                status = self.status.unwrap_or(0),
+                generation_id = self.response_id.as_deref().unwrap_or(""),
+                trace_id = %self.trace_id,
+                retry_after_ms = self.retry_after.map_or(0, |wait| wait.as_millis() as u64),
+                elapsed_ms = self.started.elapsed().as_millis() as u64,
+                "model_call"
+            );
+        }
         if let Some(code) = self.error_code {
             self.attribute("error.type", code.into());
         }
@@ -303,5 +360,53 @@ mod tests {
             assert!(fields.iter().any(|f| f["key"] == name), "missing {name}");
         }
         assert!(!exported.to_string().contains("gen_ai.input.messages"));
+    }
+    #[tokio::test]
+    async fn the_span_carries_the_first_generation_id_status_and_wait() {
+        let (send, mut receive) = mpsc::channel(1);
+        let mut timing =
+            Telemetry(Some(system_otlp_export::Exporter::from_channel(send))).request();
+        timing.inherit(Some(
+            "00-a5e6dd1dea56470ca9b9c172d084dead-00f067aa0ba902b7-01",
+        ));
+        timing.status(429);
+        timing.retry_after(Duration::from_secs(3));
+        timing.response_id(Some("gen-header".into()));
+        timing.response_id(Some("gen-chunk".into()));
+        timing.failure("failed", "provider_rate_limited");
+        drop(timing);
+        let exported = receive.recv().await.unwrap();
+        let span = exported["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|span| span["name"] == "gen_ai.client.inference")
+            .unwrap()
+            .clone();
+        assert_eq!(span["traceId"], "a5e6dd1dea56470ca9b9c172d084dead");
+        let field = |name: &str| {
+            span["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["key"] == name)
+                .map(|f| f["value"].clone())
+        };
+        assert_eq!(
+            field("gen_ai.response.id"),
+            Some(json!({"stringValue":"gen-header"}))
+        );
+        assert_eq!(
+            field("http.response.status_code"),
+            Some(json!({"doubleValue":429.0}))
+        );
+        assert_eq!(
+            field("http.response.retry_after_ms"),
+            Some(json!({"doubleValue":3000.0}))
+        );
+        assert_eq!(
+            field("error.type"),
+            Some(json!({"stringValue":"provider_rate_limited"}))
+        );
     }
 }
