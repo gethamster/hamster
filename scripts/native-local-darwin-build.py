@@ -394,7 +394,7 @@ def stage(component, source, cache, work, payload, catalog, python, env, probe_c
 
 def build(component, source, commit, version, work, cache, output, *, catalog=None, upstream=None,
           upstream_archive=None, jobs=8, python=sys.executable, runner=execute, probe_command=probe,
-          preparation_inputs=None, preparation_sources=None):
+          preparation_inputs=None, preparation_sources=None, without_preparation=None):
     require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Build on a native Apple Silicon Mac')
     require(component in COMPONENTS and isinstance(version, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', version),
             'Supported component and explicit release version required')
@@ -413,7 +413,13 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
             and not work.is_relative_to(output) and not work.is_relative_to(cache) and not cache.is_relative_to(work)
             and not output.is_relative_to(cache) and not cache.is_relative_to(output),
             'Build paths must not overlap source, cache, or output')
-    if component == 'studio' and (source / 'packages/dependency-preparation').exists():
+    # A Studio without the dependency preparation service is built only with a stated reason,
+    # which the receipt records; the Mac release assembly then needs one too.
+    require(without_preparation is None or (component == 'studio' and isinstance(without_preparation, str)
+                                            and without_preparation.strip()),
+            'Only a Studio build may leave out dependency preparation, with a stated reason')
+    preparing = component == 'studio' and (source / 'packages/dependency-preparation').exists() and without_preparation is None
+    if preparing:
         require(preparation_inputs is not None and preparation_sources is not None,
                 'Studio requires verified preparation worker and controller inputs')
     expected_recipes = {name:assembly.sha(source / name) for name in RECIPES[component]}
@@ -435,12 +441,12 @@ def build(component, source, commit, version, work, cache, output, *, catalog=No
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return build_locked(component, source, commit, tree, version, work, cache, output,
                             expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command,
-                            preparation_inputs, preparation_sources)
+                            preparation_inputs, preparation_sources, without_preparation, preparing)
 
 
 def build_locked(component, source, commit, tree, version, work, cache, output,
                  expected_recipes, catalog, upstream, upstream_archive, jobs, python, runner, probe_command,
-                 preparation_inputs, preparation_sources):
+                 preparation_inputs, preparation_sources, without_preparation, preparing):
     work.mkdir(parents=True, mode=0o700)
     if component == 'signals':
         (work / 'bin').mkdir()
@@ -490,7 +496,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
         payload = staged / 'payload'
         owning = stage(component, checkout, cache, work, payload, catalog, python, env, probe_command, upstream)
         preparation_evidence = []
-        if component == 'studio' and (checkout / 'packages/dependency-preparation').exists():
+        if preparing:
             spec = importlib.util.spec_from_file_location('native_preparation_package', checkout / 'scripts/dependency-preparation-package.py')
             preparation = importlib.util.module_from_spec(spec); spec.loader.exec_module(preparation)
             preparation_evidence = preparation.stage_inputs(checkout, preparation_inputs, preparation_sources,
@@ -506,6 +512,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
                    'recipeSourceCommit':commit,'recipes':expected_recipes,'toolVersions':tools,'buildSteps':steps,
                    'builderSha256':assembly.sha(Path(__file__)),
                    'packagingRecipeSha256':assembly.sha(Path(assembly.__file__)),'owningBuild':owning,
+                   **({'withoutPreparation':without_preparation} if without_preparation is not None else {}),
                    'sourceArchive':owning.get('sourceArchive', source_input),
                    'recipeSource':{'sourceCommit':commit,'sourceTree':tree,'archive':source_input}}]
         receipt = {'schemaVersion':1,'artifact':component,'version':version,'sourceCommit':component_commit,
@@ -536,13 +543,16 @@ def main():
     parser.add_argument('--upstream-archive', type=Path, help='Existing identity source archive; verified against its owning recipe')
     parser.add_argument('--preparation-inputs', type=Path, help='Verified retained worker artifact inputs')
     parser.add_argument('--preparation-sources', type=Path, help='Verified frozen SRE source bundle inputs')
+    parser.add_argument('--without-preparation', metavar='REASON',
+                        help='Studio only: leave out the dependency preparation service, for REASON (recorded)')
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--python', default=sys.executable)
     args = parser.parse_args()
     report = build(args.component, args.source, args.source_commit, args.version, args.work, args.cache, args.output,
         catalog=assembly.load(args.catalog) if args.catalog else None, upstream=args.upstream_source,
         upstream_archive=args.upstream_archive, jobs=args.jobs, python=args.python,
-        preparation_inputs=args.preparation_inputs, preparation_sources=args.preparation_sources)
+        preparation_inputs=args.preparation_inputs, preparation_sources=args.preparation_sources,
+        without_preparation=args.without_preparation)
     print(json.dumps(report, sort_keys=True))
 
 
