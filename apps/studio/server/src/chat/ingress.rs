@@ -362,7 +362,10 @@ async fn acted_on(
     app_user: &str,
     envelope: &serde_json::Value,
 ) -> AppResult<bool> {
-    if is_calibration_reaction(envelope) || super::slack::link_shared(envelope).is_some() {
+    if is_calibration_reaction(envelope)
+        || super::slack::link_shared(envelope).is_some()
+        || super::slack::entity_details_requested(envelope).is_some()
+    {
         return Ok(true);
     }
     let Some(message) = provider.message(envelope, app_user).or_else(|| {

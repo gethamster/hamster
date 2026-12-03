@@ -557,9 +557,14 @@ async fn act(
         )
         .await;
     }
-    // A Slack `link_shared` event unfurls authorized Hamster links in DMs and checked private channels.
+    // A Slack `link_shared` event unfurls authorized Hamster links in DMs, checked private
+    // channels, and org-wide readable public channels.
     if let Some(shared) = super::slack::link_shared(envelope) {
         return super::unfurl::handle(state, &install, shared).await;
+    }
+    // A Slack `entity_details_requested` event populates the Work Object side panel (Flexpane).
+    if let Some(details) = super::slack::entity_details_requested(envelope) {
+        return super::unfurl::handle_entity_details(state, &install, details).await;
     }
     let Some(message) = read_message(&install, envelope) else {
         return Ok(false);
