@@ -56,9 +56,10 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
   return <PageContent width="standard">
     <PageHeader title="Choose Chief’s model" />
     <div className="grid gap-10">
-      <SettingsSection variant="step" label="1. Connect a model provider" actions={!providerView && header?.actions}
+      <SettingsSection variant="step" label="1. Connect a provider" actions={!providerView && header?.actions}
         description="Use an API key, a Claude or ChatGPT subscription, or a local model. Studio checks a key with its provider before it saves it.">
-        {providerView && <div className="mb-2 px-(--card-inset)">{providerView}</div>}
+        {/* Inside a step, the provider view's own title reads below the step heading, at body size. */}
+        {providerView && <div className="mb-1 [&_.panel-title-typography]:text-sm!">{providerView}</div>}
         <Providers scope="instance" embedded onHeaderChange={setHeader} />
       </SettingsSection>
       <SettingsSection variant="step" label="2. Pick Chief’s model"

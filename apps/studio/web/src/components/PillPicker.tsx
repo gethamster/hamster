@@ -79,12 +79,13 @@ function SearchablePillPicker({value,defaultValue,onChange,options,ariaLabel,dis
   const describedBy = useId();
   const label = (item: string) => options.find(option=>option.value===item)?.label ?? item;
   const description = (item: string) => options.find(option=>option.value===item)?.description;
+  // An empty value is no choice yet, so the trigger shows the placeholder.
   // A search matches an option's name or its description, such as a model's ID.
   const matches = (item: string, query: string) => {
     const words = query.trim().toLowerCase();
     return !words || [label(item), description(item) ?? ""].some(text => text.toLowerCase().includes(words));
   };
-  return <Combobox.Root inputValue={search} onInputValueChange={setSearch} onOpenChange={open => { if (!open) setSearch(""); }} items={options.map(option=>option.value)} value={value} defaultValue={defaultValue}
+  return <Combobox.Root inputValue={search} onInputValueChange={setSearch} onOpenChange={open => { if (!open) setSearch(""); }} items={options.map(option=>option.value)} value={value === "" ? null : value} defaultValue={defaultValue}
     itemToStringLabel={label} filter={matches} disabled={disabled} name={name} form={form} id={id} required={required}
     onValueChange={next=>{if(next!==null)onChange?.(next);}}>
     <Combobox.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}`} aria-label={ariaLabel} autoFocus={autoFocus}

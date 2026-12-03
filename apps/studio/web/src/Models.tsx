@@ -217,9 +217,9 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
         {reasoning&&<ReasoningRow name={name} disabled={disabled} {...reasoning}/>}
       </DividedList>
     </SettingsSection>
-    {saveError&&<p id={errorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
-    {unavailableMessage&&<p role="status" className="text-sm text-muted-foreground">{unavailableMessage}</p>}
-    {error&&<div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{error}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>setCatalogAttempt(value=>value+1)}>Try again</Button>}</div>}
+    {saveError&&<p id={errorId} role="alert" className="px-(--card-inset) text-sm text-destructive">{saveError}</p>}
+    {unavailableMessage&&<p role="status" className="px-(--card-inset) text-sm text-muted-foreground">{unavailableMessage}</p>}
+    {error&&<div role="alert" className="flex flex-wrap items-center gap-2 px-(--card-inset) text-sm text-destructive"><span>{error}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>setCatalogAttempt(value=>value+1)}>Try again</Button>}</div>}
   </section>;
 }
 
@@ -248,7 +248,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
         <SettingsRow label="Billing" description={source}/>
       </DividedList>
     </SettingsSection>
-    {saveError&&<p id={errorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
+    {saveError&&<p id={errorId} role="alert" className="px-(--card-inset) text-sm text-destructive">{saveError}</p>}
   </section>;
 }
 
