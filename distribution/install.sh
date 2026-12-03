@@ -138,12 +138,15 @@ import sys
 from pathlib import Path
 
 catalog, track, target, platform, origin = sys.argv[1:]
+artifacts = {}
 try:
-    entry = json.loads(Path(catalog).read_bytes())["tracks"][track]
-    artifact = entry["components"]["system-helper"]["artifacts"][target]
+    artifacts = json.loads(Path(catalog).read_bytes())["tracks"][track]["components"]["system-helper"]["artifacts"]
+    artifact = artifacts[target]
 except (KeyError, TypeError, ValueError) as error:
+    builds = ", ".join(sorted(key.removeprefix("local-") for key in artifacts if key.startswith("local-"))) if isinstance(artifacts, dict) else ""
     raise SystemExit(
-        f"install: track {track!r} has no build for {platform}; no other platform will be substituted"
+        f"install: track {track!r} has no build for {platform}; no other platform will be substituted."
+        + (f" This track has builds for {builds}." if builds else "")
     ) from error
 uri, checksum, size = artifact.get("uri"), artifact.get("sha256"), artifact.get("bytes")
 name = uri.rsplit("/", 1)[-1] if isinstance(uri, str) else ""
