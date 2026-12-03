@@ -46,6 +46,7 @@
     "test:thread-list": "node tests/thread-list.browser.mjs",
     "test:send-for-review-dialog": "node tests/send-for-review-dialog.browser.mjs",
     "test:thread-list-paging": "node tests/thread-list-paging.browser.mjs",
+    "test:thread-list-project": "node tests/thread-list-project.browser.mjs",
     "test:thread-start-chief": "node tests/thread-start-chief.browser.mjs",
     "test:thread-activity": "node tests/thread-activity.browser.mjs",
     "test:thread-activity-list": "node tests/thread-activity-list.browser.mjs",
