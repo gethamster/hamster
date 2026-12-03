@@ -354,7 +354,7 @@ async fn handle(
 
 /// Whether the app acts on the event, so only those are stored: a channel message is kept only
 /// when it asks the app, replies in a thread that holds an ask, or replies under a thread-list
-/// parent.
+/// parent; a negative Slack reaction (`thumbsdown` / `mute`) is kept for offer calibration.
 async fn acted_on(
     state: &AppState,
     provider: Provider,
@@ -362,6 +362,9 @@ async fn acted_on(
     app_user: &str,
     envelope: &serde_json::Value,
 ) -> AppResult<bool> {
+    if is_calibration_reaction(envelope) {
+        return Ok(true);
+    }
     let Some(message) = provider.message(envelope, app_user).or_else(|| {
         provider
             .ambient_message(envelope, app_user)
@@ -376,6 +379,13 @@ async fn acted_on(
         return Ok(true);
     }
     follows_up(&state.pool, install, &message).await
+}
+
+/// Whether `envelope` is a negative Slack reaction event that should be queued for offer-card
+/// calibration feedback.
+fn is_calibration_reaction(envelope: &serde_json::Value) -> bool {
+    super::slack::reaction_added(envelope)
+        .is_some_and(|(_, _, reaction)| super::ambient::offer::is_negative_reaction(&reaction))
 }
 
 /// Whether an unaddressed channel message continues something the app is in: a reply under a
@@ -523,5 +533,25 @@ mod tests {
             ),
             "https://team.example.dev/api/v1/chat/slack/events/00000000-0000-0000-0000-000000000000"
         );
+    }
+
+    #[test]
+    fn calibration_reactions_queue_negative_message_reactions_only() {
+        let neg = serde_json::json!({
+            "event": {
+                "type": "reaction_added",
+                "reaction": "thumbsdown",
+                "item": {"type": "message", "channel": "C1", "ts": "1.1"}
+            }
+        });
+        assert!(super::is_calibration_reaction(&neg));
+        let pos = serde_json::json!({
+            "event": {
+                "type": "reaction_added",
+                "reaction": "+1",
+                "item": {"type": "message", "channel": "C1", "ts": "1.1"}
+            }
+        });
+        assert!(!super::is_calibration_reaction(&pos));
     }
 }

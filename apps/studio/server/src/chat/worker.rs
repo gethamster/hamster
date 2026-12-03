@@ -538,9 +538,24 @@ async fn act(
     if let Some(click) = AskClick::of(envelope) {
         return ask_click(state, &install, click).await;
     }
+    // A button click on an ambient brainstorm-to-thread offer card.
+    if let Some(click) = super::ambient::offer::OfferClick::of(envelope) {
+        return super::ambient::offer::handle_click(state, &install, click, event_id).await;
+    }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
+    }
+    // A negative Slack reaction (👎 / 🔇) on an offer card records calibration feedback.
+    if let Some((conversation, message_ts, reaction)) = super::slack::reaction_added(envelope) {
+        return super::ambient::offer::handle_reaction_feedback(
+            &state.pool,
+            install.id,
+            &conversation,
+            &message_ts,
+            &reaction,
+        )
+        .await;
     }
     let Some(message) = read_message(&install, envelope) else {
         return Ok(false);

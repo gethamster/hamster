@@ -175,6 +175,11 @@ pub(crate) async fn mute(
     .bind(by)
     .execute(pool)
     .await?;
+    if thread.is_none()
+        && let Err(error) = super::ambient::offer::record_mute_feedback(pool, install, conversation).await
+    {
+        tracing::warn!(%install, conversation, %error, "could not record mute calibration feedback");
+    }
     Ok(())
 }
 
