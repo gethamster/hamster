@@ -185,13 +185,45 @@ pub(crate) async fn readers(
 }
 
 /// Every active member who can read `project`, up to 501 so that a larger set refuses reads.
-async fn project_readers(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Uuid>> {
+pub(crate) async fn project_readers(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id LIMIT 501",
     )
     .bind(org)
     .bind(project)
     .fetch_all(&state.pool)
+    .await?)
+}
+
+/// Whether `org_id` has at least one active member and every active member has `permission`
+/// (e.g. `"read"` or `"git_read"`) on `resource_id`. Returns `false` if the org has no active
+/// members or if even one active member lacks the permission.
+pub(crate) async fn resource_permission_for_all_active_members(
+    state: &AppState,
+    org_id: Uuid,
+    resource_id: Uuid,
+    permission: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM memberships m \
+            JOIN users u ON u.id=m.user_id \
+            WHERE m.org_id=$1 AND m.active AND u.active \
+         ) AND NOT EXISTS ( \
+            SELECT 1 FROM memberships m \
+            JOIN users u ON u.id=m.user_id \
+            WHERE m.org_id=$1 AND m.active AND u.active \
+              AND NOT authz_permission_valid($1,m.user_id,$2,$3,false,ARRAY[]::uuid[]) \
+         )",
+    )
+    .bind(org_id)
+    .bind(resource_id)
+    .bind(permission)
+    .fetch_one(&state.pool)
     .await?)
 }
 
