@@ -457,6 +457,10 @@ pub fn run(args: &[String]) -> Result<serde_json::Value> {
         anyhow::bail!("tracks requires validate|show|resolve MANIFEST [TRACK TARGET]")
     };
     let bytes = std::fs::read(Path::new(path))?;
+    ensure!(
+        serde_json::from_slice::<crate::host_update::model::SignedEnvelope>(&bytes).is_err(),
+        "{path} is a signed release catalog; `system tracks` reads an unsigned manifest, such as the catalog's decoded payload or distribution/tracks.json"
+    );
     let resolved = resolve_source(&bytes, |name| std::env::var(name).ok())?;
     let manifest = Manifest::parse(&resolved)?;
     match (operation.as_str(), rest) {
