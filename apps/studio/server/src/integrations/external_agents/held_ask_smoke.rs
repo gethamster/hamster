@@ -1172,3 +1172,57 @@ async fn postgres_a_refused_direct_send_leaves_the_conversation_free_to_move() -
     })
     .await
 }
+
+/// Foundry, 2 December 2026: an ask ran 42 steps and answered, but its turn's events passed
+/// the 2 MiB of one history page with the answer itself. The page then began after the turn's
+/// start, so every read reported "starting, 0 steps" until the ask was called lost an hour
+/// later. A read must reach back to the ask's own turn, however long it is.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_answer_past_one_history_page_still_reads_as_completed() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("long_turn_answer", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        s.harness
+            .scripted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let asked = accepted(s.create("long-turn").await);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        let session = received(&s.harness, 1).await;
+        // About 2.4 MiB of reasoning over 40 steps: more than one history page.
+        let thought = "x".repeat(1024);
+        for _ in 0..40 {
+            s.harness.emit(&session, json!({"type":"step.started"}));
+            s.harness.emit(
+                &session,
+                json!({"type":"action.input.appended","data":{"toolName":"orient"}}),
+            );
+            for _ in 0..60 {
+                s.harness.emit(
+                    &session,
+                    json!({"type":"reasoning.appended","data":{"text":thought}}),
+                );
+            }
+            s.harness.emit(&session, json!({"type":"step.completed"}));
+        }
+        let working = s.read(&asked["invocationId"]).await?;
+        assert_eq!(working["status"], "working", "{working}");
+        assert_eq!(working["progress"]["stepsCompleted"], 40, "{working}");
+        s.harness.emit(
+            &session,
+            json!({"type":"message.completed","data":{"message":"Ship on Friday."}}),
+        );
+        s.harness.emit(
+            &session,
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "completed", "{read}");
+        assert_eq!(read["result"], json!({"text":"Ship on Friday."}));
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
