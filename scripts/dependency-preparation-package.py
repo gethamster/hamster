@@ -117,6 +117,20 @@ def stage_inputs(system_source, inputs, sources, destination, platform):
                  pins['releases']['commit'], managed)
 
 
+PORT = 17424
+
+
+def free_port(services):
+    """17424 unless another service holds it (the Mac sandbox owner does), else the next free port."""
+    used = {port for name, service in services.items() if name != 'dependency-preparation'
+            for port in (service.get('ports') or {}).values()}
+    current = ((services.get('dependency-preparation') or {}).get('ports') or {}).get('http')
+    for port in ([current] if current else []) + list(range(PORT, PORT + 100)):
+        if port not in used:
+            return port
+    raise ValueError('no free local port for dependency preparation')
+
+
 def configure_catalog(catalog):
     """Use the installed Studio resources; keep all component and project identities."""
     profile = catalog['profile']
@@ -124,11 +138,12 @@ def configure_catalog(catalog):
         return
     services = profile['services']
     executable = 'studio/lib/dependency-preparation/launch.py'
+    port = free_port(services)
     environment = {'PATH': '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
     services['dependency-preparation'] = {
         'artifact': 'studio', 'role': 'service', 'executable': executable,
         'arguments': ['serve', '--state', '{state}'], 'environment': environment,
-        'inheritEnvironment': ['HOME'], 'ports': {'http': 17424},
+        'inheritEnvironment': ['HOME'], 'ports': {'http': port},
         'stateDirectories': ['config/dependency-preparation'],
     }
     services['studio']['environment']['SYSTEM_DEPENDENCY_PREPARATION_CONFIG_FILE'] = '{state}/config/dependency-preparation/studio-env.json'

@@ -59,6 +59,16 @@ def payloads():
     return mac, linux
 
 
+class PortTests(unittest.TestCase):
+    def test_a_catalog_with_two_services_on_one_port_is_refused(self):
+        catalog = {"profile": {"services": {"sandbox-owner": {"ports": {"http": 17424}},
+                                            "studio": {"ports": {"http": 17410}}}}}
+        release.require_unique_ports(catalog)
+        catalog["profile"]["services"]["dependency-preparation"] = {"ports": {"http": 17424}}
+        with self.assertRaisesRegex(Exception, "duplicate listening port 17424: dependency-preparation and sandbox-owner"):
+            release.require_unique_ports(catalog)
+
+
 class StagePreviewTests(unittest.TestCase):
     def staged(self):
         mac, linux = payloads()
