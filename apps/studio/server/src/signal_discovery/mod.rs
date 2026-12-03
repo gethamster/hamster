@@ -264,6 +264,9 @@ pub(crate) struct IncidentLink {
     pub analysis_outcome: &'static str,
     /// Saved `no_start_reason`: why Start work started nothing, when it would have.
     pub no_start_reason: Option<&'static str>,
+    /// The summary sentence of Chief's saved analysis, without its observations and
+    /// hypotheses, when it found insufficient evidence and so opened no thread.
+    pub analysis_summary: Option<String>,
 }
 
 /// What a reader may learn of a saved `no_start_reason`: the specific reason goes to the
@@ -295,7 +298,7 @@ pub(crate) async fn incident_link(
 ) -> AppResult<IncidentLink> {
     state.authz.check(actor, org, project, "read").await?;
     let row = sqlx::query(
-        "SELECT j.thread_id, j.analysis_outcome, j.no_start_reason,
+        "SELECT j.thread_id, j.analysis_outcome, j.no_start_reason, j.summary,
                 c.actor_id AS handoff_actor, w.state AS work_state
          FROM signals_discovery_jobs j
          LEFT JOIN agent_connections c ON c.id=j.grant_id AND c.org_id=j.org_id
@@ -309,15 +312,16 @@ pub(crate) async fn incident_link(
     .bind(incident)
     .fetch_optional(&state.pool)
     .await?;
-    let (thread, stored, no_start, handoff_actor, work_state) = match row {
+    let (thread, stored, no_start, summary, handoff_actor, work_state) = match row {
         Some(row) => (
             row.get::<Option<Uuid>, _>("thread_id"),
             row.get::<Option<String>, _>("analysis_outcome"),
             row.get::<Option<String>, _>("no_start_reason"),
+            row.get::<Option<String>, _>("summary"),
             row.get::<Option<Uuid>, _>("handoff_actor"),
             row.get::<Option<String>, _>("work_state"),
         ),
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
     let analysis_outcome = match stored.as_deref() {
         Some("suggested") => "suggested",
@@ -348,6 +352,16 @@ pub(crate) async fn incident_link(
         work_state: thread_id.and(work_state),
         analysis_outcome,
         no_start_reason,
+        analysis_summary: summary
+            .filter(|_| thread.is_none() && analysis_outcome == "insufficient_evidence")
+            .and_then(|summary| {
+                let text = summary.split("\n\nObservations\n").next()?;
+                let text = text.split("\n\nHypotheses\n").next()?;
+                let mut paragraphs = text.split("\n\n").map(str::trim);
+                paragraphs
+                    .find(|paragraph| !paragraph.is_empty())
+                    .map(str::to_owned)
+            }),
     })
 }
 
