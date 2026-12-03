@@ -459,7 +459,7 @@ pub fn run(args: &[String]) -> Result<serde_json::Value> {
     let bytes = std::fs::read(Path::new(path))?;
     ensure!(
         serde_json::from_slice::<crate::host_update::model::SignedEnvelope>(&bytes).is_err(),
-        "{path} is a signed release catalog; `system tracks` reads an unsigned manifest, such as the catalog's decoded payload or distribution/tracks.json"
+        "{path} is a signed release catalog. `system tracks` reads the manifest inside it: base64-decode the file's `payload` field and pass that file instead."
     );
     let resolved = resolve_source(&bytes, |name| std::env::var(name).ok())?;
     let manifest = Manifest::parse(&resolved)?;

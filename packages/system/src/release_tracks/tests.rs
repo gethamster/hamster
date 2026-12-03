@@ -277,7 +277,17 @@ fn a_signed_catalog_is_named_instead_of_asking_for_a_newer_cli() -> Result<()> {
     )?;
     let path = path.to_string_lossy().into_owned();
     let error = format!("{:#}", run(&["show".into(), path]).unwrap_err());
-    assert!(error.contains("is a signed release catalog"), "{error}");
+    assert!(
+        error.contains("is a signed release catalog. `system tracks` reads the manifest inside it: base64-decode the file's `payload` field and pass that file instead."),
+        "{error}"
+    );
     assert!(!error.contains(UPDATE_CLI), "{error}");
+    for unreadable in [&b""[..], &br#"{"schema_version": "one"}"#[..]] {
+        let other = directory.path().join("other.json");
+        std::fs::write(&other, unreadable)?;
+        let other = other.to_string_lossy().into_owned();
+        let error = format!("{:#}", run(&["show".into(), other]).unwrap_err());
+        assert!(error.contains(UPDATE_CLI), "{error}");
+    }
     Ok(())
 }
