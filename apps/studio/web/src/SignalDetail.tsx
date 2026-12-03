@@ -208,7 +208,7 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
     <h3>Activity</h3>
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
       <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <time dateTime={item.opened_at}>{formatHistoryDate(item.opened_at)}</time>}><strong className="font-medium">Opened</strong></TimelineRow>
-      {data?.analysis_outcome && data.analysis_outcome !== "unknown" && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong>{data.analysis_summary && <p className="m-0 whitespace-pre-line">{data.analysis_summary}</p>}</TimelineRow>}
+      {data?.analysis_outcome && data.analysis_outcome !== "unknown" && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong>{data.analysis_summary && <p className="m-0">{data.analysis_summary}</p>}</TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
         <strong className="font-medium">Merge that shipped the failing revision</strong>
         {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}

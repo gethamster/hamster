@@ -1764,11 +1764,10 @@ mod tests {
             )
             .await?;
             assert_eq!(unsupported_detail["analysis_outcome"], "insufficient_evidence");
-            assert!(
-                unsupported_detail["analysis_summary"]
-                    .as_str()
-                    .is_some_and(|summary| summary.contains("no traces or logs support a cause")),
-                "an incident with no thread keeps Chief's reason readable"
+            assert_eq!(
+                unsupported_detail["analysis_summary"],
+                "One installation reported MCP 401s; no traces or logs support a cause.",
+                "an incident with no thread keeps Chief's reason readable, without the observations"
             );
             assert!(detail.get("analysis_summary").is_none(), "a thread keeps the analysis itself");
 
