@@ -52,8 +52,9 @@ own HTTPS domain behind a reverse proxy (such as Caddy or nginx):
      and `/idps/*` to `http://127.0.0.1:17481`, preserving the `Host` header,
      setting `X-Forwarded-Proto: https`, and stripping
      `x-zitadel-instance-host` and `x-zitadel-public-host`.
-   - Block `/admin/v1/*`, `/management/v1/*`, `/system/v1/*`, `/v2/*`, and
-     `/debug/*` (return `404`) so identity administration APIs are not exposed.
+   - Block `/internal/*`, `/admin/v1/*`, `/management/v1/*`, `/system/v1/*`,
+     `/v2/*`, and `/debug/*` (return `404`) so internal and identity
+     administration endpoints are not exposed publicly.
    - Forward all other paths (including WebSocket upgrades) to
      `http://127.0.0.1:17410`, preserving the `Host` header.
 2. Create a `0600` JSON configuration file setting `STUDIO_PUBLIC_ORIGIN` to
