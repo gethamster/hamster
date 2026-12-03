@@ -338,7 +338,7 @@ class PackagingTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def test_shipped_text_naming_a_build_or_home_folder_is_rejected(self):
+    def test_shipped_secrets_are_rejected_and_home_or_build_paths_pass(self):
         root, receipt = self.changed_payload()
         work = "/private/tmp/builder-x/work-postgres"
         value = json.loads(receipt.read_text())
@@ -350,26 +350,16 @@ class PackagingTests(unittest.TestCase):
             value["files"] = recipe.files(root)
             receipt.write_text(json.dumps(value))
 
-        cases = (("lib/pkgconfig/libpq.pc", b"prefix=/tmp/builder-x/work-postgres/postgres-prefix\n", "build folder"),
-                 ("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\n", "build folder"),
-                 ("share/notes.txt", b"built in /Users/someone/src/system\n", "home path"),
-                 # Binaries are read too: Cargo records its source paths for panic messages.
-                 ("bin/tool.dat", b"\x00\x01binary /Users/someone/.cargo/registry/src/lib.rs", "home path"),
-                 ("share/blob.bin", b"\0" + work.encode(), "build folder"))
-        for index, (name, data, kind) in enumerate(cases):
-            with self.subTest(data=data):
-                for stale in ("lib/pkgconfig/libpq.pc", "share/notes.txt", "bin/tool.dat", "share/blob.bin"):
-                    if stale != name and (root / stale).exists():
-                        (root / stale).unlink()
-                text(name, data)
-                with self.assertRaisesRegex(ValueError, f"payload names its builder: studio: {name} names a {kind}"):
-                    recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs,
-                                    self.root / f"text-{index}")
-        # Relative prefixes and plain temporary-folder mentions stay.
-        for stale in ("share/notes.txt", "bin/tool.dat", "share/blob.bin"):
-            (root / stale).unlink(missing_ok=True)
-        text("lib/pkgconfig/libpq.pc", b"prefix=${pcfiledir}/../..\nexample log: /private/tmp/demo.log\n")
-        recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "text-ok")
+        # Build folders, home folders and user names name a developer, not a credential.
+        text("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\nbuilt by someone\n")
+        text("bin/tool.dat", b"\x00\x01binary /Users/someone/.cargo/registry/src/lib.rs")
+        recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "paths-ok")
+        # A fake token (built here, in the real format) is refused, and the report hides it.
+        token = "gh" + "p_" + hashlib.sha256(b"not a real token").hexdigest()[:36]
+        text("share/notes.txt", b"token " + token.encode() + b"\n")
+        with self.assertRaisesRegex(ValueError, "payload carries a secret: studio: share/notes.txt carries a github token") as raised:
+            recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "secret")
+        self.assertNotIn(token[8:], str(raised.exception))
 
     def test_new_archives_have_deterministic_bytes(self):
         self.changed_payload()

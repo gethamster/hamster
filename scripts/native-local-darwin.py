@@ -240,23 +240,14 @@ def foreign_links(root, name):
             if not link[1].startswith("@") and not link[1].startswith(SYSTEM_LINKS)]
 
 
-def build_folders(receipt):
-    """Folders the owning build ran in, as its receipt's build steps record them."""
-    return sorted({step["cwd"] for item in receipt.get("inputs", []) if isinstance(item, dict)
-                   for step in item.get("buildSteps", []) or [] if isinstance(step, dict)
-                   and isinstance(step.get("cwd"), str) and step["cwd"].startswith("/")})
-
-
-def text_paths(root, inventory, folders=(), component=None, users=()):
-    """Refuse a payload that names a folder the build ran in, the builder's user name or
-    any home folder, in any file, binaries included (payload_privacy.py).
-
-    pkg-config files and makefiles record their build prefix, and Rust binaries record
-    Cargo's source paths for panic messages: both carry the builder's home folder.
-    Only home paths in the explicit allow-list (known upstream source text) pass."""
-    findings = [item for item in payload_privacy.scan(root, component or "", folders, users)
+def text_secrets(root, inventory, component=None):
+    """Refuse a payload that carries a secret or credential (a private key, a cloud or API
+    token, a JWT, a password), in any file, binaries included (payload_privacy.py).
+    Build folders, home folders and user names are not refused: they name a developer,
+    not a credential. Placeholders, test fixtures and the explicit allow-list pass."""
+    findings = [item for item in payload_privacy.scan(root, component or "")
                 if item["path"].split("!", 1)[0] in inventory]
-    require(not findings, "payload names its builder: " + "; ".join(payload_privacy.describe(component or "payload", findings, 5)))
+    require(not findings, "payload carries a secret: " + "; ".join(payload_privacy.describe(component or "payload", findings, 5)))
 
 
 def host_binaries(root, inventory):
@@ -341,7 +332,7 @@ def owning_payload(name, row, root, receipt, repository, catalog):
         for source in sources:
             source_identity(repository, row["source_commit"], source["sourceTree"])
     host_binaries(root, inventory)
-    text_paths(root, inventory, build_folders(receipt), name)
+    text_secrets(root, inventory, name)
     application = None
     if name == "agent":
         package_path = catalog.get("applications", {}).get("agentPath")
