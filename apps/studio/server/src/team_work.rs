@@ -2517,7 +2517,7 @@ async fn delegate_thread(
     // conversation: the retry finds it by the invocation's key and starts it (`started_by`).
     if work.len() > BUILT_START_MESSAGE_MAX {
         return Err(AppError::Invalid(format!(
-            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
+            "This request's delivery task is {} bytes even with every decision and method left to read on demand: the request text and its lessons alone are longer than the {BUILT_START_MESSAGE_MAX} bytes a thread start takes. Shorten the request and delegate again. No thread was started.",
             work.len()
         )));
     }
@@ -2719,48 +2719,123 @@ async fn scoped_work(
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
         json!(knowledge_bundle::pin(state, grant.project_id, revision, references).await?);
-    let pins = |key: &str| {
-        binding[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|d| {
-                let why = d["why"]
-                    .as_array()
-                    .and_then(|w| w.first())
-                    .and_then(|w| w["kind"].as_str())
-                    .map(|k| format!("; applies by {k}"))
-                    .unwrap_or_default();
-                format!(
-                    "- {} ({}, file {}{why})",
-                    d["title"], d["path"], d["fileId"]
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let mut work = delivery_task(&lead, &binding, !references.is_empty());
+    // The task fits one thread start: while it does not, the least relevant bound record
+    // becomes one the delivery reads on demand. Only a request too long by itself is refused.
+    while work.len() > BUILT_START_MESSAGE_MAX && unbind_least_relevant(&mut binding) {
+        work = delivery_task(&lead, &binding, !references.is_empty());
+    }
+    Ok((binding, work))
+}
+
+/// One line per pinned record of `binding[key]`.
+fn pinned_lines(binding: &Value, key: &str, limit: usize) -> String {
+    binding[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(limit)
+        .map(|d| {
+            let why = d["why"]
+                .as_array()
+                .and_then(|w| w.first())
+                .and_then(|w| w["kind"].as_str())
+                .map(|k| format!("; applies by {k}"))
+                .unwrap_or_default();
+            format!(
+                "- {} ({}, file {}{why})",
+                d["title"], d["path"], d["fileId"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Required records a delivery task names one by one when more are read on demand; the rest
+/// are counted and listed first in INDEX.md.
+const ON_DEMAND_LINES: usize = 16;
+
+/// Required guidance the delegation did not bind, for the delivery to read when it applies.
+fn on_demand_block(binding: &Value) -> String {
+    let count = binding["readOnDemand"].as_array().map_or(0, Vec::len);
+    if count == 0 {
+        return String::new();
+    }
+    let more = count.saturating_sub(ON_DEMAND_LINES);
+    format!(
+        "\nAlso required, read on demand ({count} more decisions and methods apply than one delegation binds, most relevant first; they are listed first in INDEX.md, not on disk: read each with `system-agent knowledge read <path>` before the work touches what it covers):\n{}{}",
+        pinned_lines(binding, "readOnDemand", ON_DEMAND_LINES),
+        if more > 0 {
+            format!("\n- and {more} more, listed in INDEX.md")
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// The delivery task for a bound scope: its lead, the guidance bound to it and where to read
+/// the rest. The vocabulary is counted inside the start limit: it takes only the room left.
+fn delivery_task(lead: &str, binding: &Value, has_references: bool) -> String {
     let lessons = lessons_block(&binding["lessons"]);
     let mut work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there.{KNOWLEDGE_INDEX_HINT} Do not substitute a newer, proposed or unaccepted revision.{}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (bound at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there.{KNOWLEDGE_INDEX_HINT} Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
         binding["scope"]["fileId"],
-        pins("decisions"),
-        pins("method"),
+        pinned_lines(binding, "decisions", usize::MAX),
+        pinned_lines(binding, "method", usize::MAX),
+        on_demand_block(binding),
         knowledge_bundle::MINION_PATH,
-        if references.is_empty() {
-            String::new()
+        if has_references {
+            format!(
+                "\nReferences:\n{}",
+                pinned_lines(binding, "references", usize::MAX)
+            )
         } else {
-            format!("\nReferences:\n{}", pins("references"))
+            String::new()
         },
     );
-    // The vocabulary is counted inside the start limit: it takes only the room left.
     work.push_str(&vocabulary_block(
         &binding["vocabulary"],
         START_MESSAGE_MAX.saturating_sub(work.len()),
     ));
-    Ok((binding, work))
+    work
+}
+
+/// Moves the least relevant bound decision or method to `readOnDemand`, keeping it ordered
+/// most relevant first. False when nothing is bound.
+fn unbind_least_relevant(binding: &mut Value) -> bool {
+    let rank = |d: &Value| d["rank"].as_u64().unwrap_or(u64::MAX);
+    let least = ["decisions", "method"]
+        .into_iter()
+        .flat_map(|key| {
+            binding[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(move |(at, d)| (rank(d), key, at))
+        })
+        .max();
+    let Some((_, key, at)) = least else {
+        return false;
+    };
+    let Some(mut record) = binding[key].as_array_mut().map(|a| a.remove(at)) else {
+        return false;
+    };
+    record["kind"] = json!(if key == "method" {
+        "method"
+    } else {
+        "decision"
+    });
+    let mut on_demand = binding["readOnDemand"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    on_demand.insert(0, record);
+    binding["readOnDemand"] = json!(on_demand);
+    true
 }
 
 /// What [`start_in_thread`] did.

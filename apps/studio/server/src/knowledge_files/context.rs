@@ -558,27 +558,16 @@ pub(crate) async fn bind(
     if package["selection"]["complete"] != json!(true) {
         return Err(incomplete(&package["selection"]));
     }
-    let pins = |key: &str| -> Vec<Value> {
-        package[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| {
-                let id: Uuid = d["id"].as_str()?.parse().ok()?;
-                (id != scope).then(|| {
-                    let mut value = pin(&graph, id);
-                    value["why"] = d["why"].clone();
-                    value
-                })
-            })
-            .collect()
-    };
     let selection = &package["selection"];
+    let (decisions, method, read_on_demand) = bound_and_on_demand(&graph, &package, scope, &text);
     let mut binding = json!({
         "revision": graph.revision,
         "scope": pin(&graph, scope),
-        "decisions": pins("applicableDecisions"),
-        "method": pins("method"),
+        "decisions": decisions,
+        "method": method,
+        // Required guidance past what one delegation binds: the delivery is told of each and
+        // reads it on demand (INDEX.md lists it first, `system-agent knowledge` reads it).
+        "readOnDemand": read_on_demand,
         // Lessons to know carry their text: the coding session gets it in its task.
         "lessons": package["lessons"],
         "selection": {
@@ -591,10 +580,72 @@ pub(crate) async fn bind(
     });
     // Accepted terms pin by content hash like decisions, so delivery speaks the
     // vocabulary of the exact revision it was bound at.
-    if package.get("vocabulary").is_some() {
-        binding["vocabulary"] = json!(pins("vocabulary"));
+    if let Some(terms) = package["vocabulary"].as_array() {
+        binding["vocabulary"] = json!(
+            terms
+                .iter()
+                .filter_map(|d| {
+                    let id: Uuid = d["id"].as_str()?.parse().ok()?;
+                    let mut value = pin(&graph, id);
+                    value["why"] = d["why"].clone();
+                    Some(value)
+                })
+                .collect::<Vec<_>>()
+        );
     }
     Ok(binding)
+}
+
+/// Splits a package's required guidance (decisions and methods, the scope aside) into what the
+/// delegation binds and what it reads on demand: the [`selection::MAX_BOUND`] most relevant
+/// ([`selection::rank`]) are bound, the rest stay required by reference. Each pin carries its
+/// `rank`, so a task that must shrink to fit drops the least relevant first.
+fn bound_and_on_demand(
+    graph: &Graph,
+    package: &Value,
+    scope: Uuid,
+    request: &str,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let required: Vec<(bool, Uuid, &Value)> = [("method", true), ("applicableDecisions", false)]
+        .into_iter()
+        .flat_map(|(key, is_method)| {
+            package[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |d| (is_method, d))
+        })
+        .filter_map(|(is_method, d)| {
+            let id: Uuid = d["id"].as_str()?.parse().ok()?;
+            (id != scope).then_some((is_method, id, d))
+        })
+        .collect();
+    let reasons: Vec<(Uuid, &[Value])> = required
+        .iter()
+        .map(|(_, id, d)| (*id, d["why"].as_array().map_or(&[][..], Vec::as_slice)))
+        .collect();
+    let scores: std::collections::BTreeMap<Uuid, f64> = graph
+        .search(request, None, &[], usize::MAX)
+        .into_iter()
+        .collect();
+    let (mut decisions, mut method, mut on_demand) = (Vec::new(), Vec::new(), Vec::new());
+    for (rank, id) in selection::rank(&reasons, &scores).into_iter().enumerate() {
+        let Some((is_method, _, d)) = required.iter().find(|r| r.1 == id) else {
+            continue;
+        };
+        let mut value = pin(graph, id);
+        value["why"] = d["why"].clone();
+        value["rank"] = json!(rank);
+        if rank >= selection::MAX_BOUND {
+            value["kind"] = json!(if *is_method { "method" } else { "decision" });
+            on_demand.push(value);
+        } else if *is_method {
+            method.push(value);
+        } else {
+            decisions.push(value);
+        }
+    }
+    (decisions, method, on_demand)
 }
 
 #[cfg(test)]
