@@ -21,6 +21,7 @@ evidence, never runtime qualification.
 """
 import argparse
 from native_catalog import retire_publishers
+import payload_privacy
 import copy
 import gzip
 import hashlib
@@ -239,10 +240,6 @@ def foreign_links(root, name):
             if not link[1].startswith("@") and not link[1].startswith(SYSTEM_LINKS)]
 
 
-# A user's home folder in shipped text names the person whose Mac built it.
-HOME_FOLDER = re.compile(rb"/(?:Users|home)/[A-Za-z0-9._-]+/")
-
-
 def build_folders(receipt):
     """Folders the owning build ran in, as its receipt's build steps record them."""
     return sorted({step["cwd"] for item in receipt.get("inputs", []) if isinstance(item, dict)
@@ -250,30 +247,16 @@ def build_folders(receipt):
                    and isinstance(step.get("cwd"), str) and step["cwd"].startswith("/")})
 
 
-def text_paths(root, inventory, folders=()):
-    """Refuse shipped text that names a folder the build ran in or a user's home folder.
+def text_paths(root, inventory, folders=(), component=None, users=()):
+    """Refuse a payload that names a folder the build ran in, the builder's user name or
+    any home folder, in any file, binaries included (payload_privacy.py).
 
-    pkg-config files and makefiles record their build prefix by absolute path, which
-    carries the builder's user name and means nothing on another Mac. Binary files
-    (Mach-O, or any file with a NUL byte in its first 8 KiB) are not text here."""
-    needles = set()
-    for folder in folders:
-        folder = folder.rstrip("/")
-        if len(folder) > 1:
-            needles.add(folder.encode())
-            if folder.startswith("/private/"):
-                needles.add(folder[len("/private"):].encode())
-            elif folder.startswith(("/tmp/", "/var/")):
-                needles.add(("/private" + folder).encode())
-    for name in inventory:
-        path = root / name
-        with path.open("rb") as stream:
-            head = stream.read(8192)
-        if head[:4] == b"\xcf\xfa\xed\xfe" or b"\0" in head:
-            continue
-        data = path.read_bytes()
-        require(not any(needle in data for needle in needles) and not HOME_FOLDER.search(data),
-                f"payload text file {name} names a build or home folder")
+    pkg-config files and makefiles record their build prefix, and Rust binaries record
+    Cargo's source paths for panic messages: both carry the builder's home folder.
+    Only home paths in the explicit allow-list (known upstream source text) pass."""
+    findings = [item for item in payload_privacy.scan(root, component or "", folders, users)
+                if item["path"].split("!", 1)[0] in inventory]
+    require(not findings, "payload names its builder: " + "; ".join(payload_privacy.describe(component or "payload", findings, 5)))
 
 
 def host_binaries(root, inventory):
@@ -358,7 +341,7 @@ def owning_payload(name, row, root, receipt, repository, catalog):
         for source in sources:
             source_identity(repository, row["source_commit"], source["sourceTree"])
     host_binaries(root, inventory)
-    text_paths(root, inventory, build_folders(receipt))
+    text_paths(root, inventory, build_folders(receipt), name)
     application = None
     if name == "agent":
         package_path = catalog.get("applications", {}).get("agentPath")
