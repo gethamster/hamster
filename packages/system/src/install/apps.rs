@@ -599,10 +599,6 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let route: Value =
         serde_json::from_str(&r.native_env["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"])?;
     let changed_owner = route[&r.organization_id]["revision"] != revision;
-    ensure!(
-        !native || !changed_owner,
-        "native manager does not yet support retained authored owners; retain the current native installation and use a separate state for the new authored owner"
-    );
     if r.native_deployment_id.is_empty()
         && let Some(process) = r.processes.get("native")
     {
@@ -621,7 +617,9 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         retained_docker::validate_owner_update(p, r)?;
     }
     owner_compat::capture(p, r)?;
-    if changed_owner {
+    if changed_owner && native {
+        replace_owner(r, route, revision)?;
+    } else if changed_owner {
         retain_owner(p, r, route, revision)?;
     } else if !r.native_deployment_id.is_empty() && r.native_deployment_id != selected {
         let explicit = values.get("ADAM_COMPATIBLE_DEPLOYMENTS_JSON").or_else(|| r.native_env.get("ADAM_COMPATIBLE_DEPLOYMENTS_JSON")).context("native deployment changed; supply the explicit ADAM_COMPATIBLE_DEPLOYMENTS_JSON compatibility list for retained sessions")?;
@@ -760,6 +758,36 @@ fn recorded_package(p: &PreparedInstall, r: &Runtime) -> Result<PathBuf> {
         "retained native package must belong to this installation"
     );
     Ok(package)
+}
+/// Native installations run one Agent per state and replace its authored owner in place:
+/// the update host has stopped the previous owner before it starts this configuration,
+/// so the same listener and state now serve the new revision. Studio and the Agent route
+/// the organization to it, and Studio moves conversations stamped with the previous
+/// revision to it (`integrations::current_owner`). The new owner admits none of the
+/// previous build's runs, so an operator's compatibility list for them is dropped. The
+/// update journal restores the previous configuration, revision included, on rollback.
+fn replace_owner(r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
+    let studio: Value = serde_json::from_str(
+        r.studio_env
+            .get("STUDIO_ORGANIZATION_EXECUTION_JSON")
+            .context("Studio organization route missing")?,
+    )?;
+    ensure!(
+        studio == route,
+        "Studio and the Agent route the organization to different native owners"
+    );
+    let mut next = route;
+    next.get_mut(&r.organization_id)
+        .and_then(Value::as_object_mut)
+        .context("native organization route missing")?
+        .insert("revision".into(), json!(revision));
+    let next = next.to_string();
+    r.studio_env
+        .insert("STUDIO_ORGANIZATION_EXECUTION_JSON".into(), next.clone());
+    r.native_env
+        .insert("ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON".into(), next);
+    r.native_env.remove("ADAM_COMPATIBLE_DEPLOYMENTS_JSON");
+    Ok(())
 }
 fn retain_owner(p: &PreparedInstall, r: &mut Runtime, route: Value, revision: &str) -> Result<()> {
     let package = recorded_package(p, r)?;

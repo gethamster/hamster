@@ -602,21 +602,101 @@ fn changed_authored_owner_retains_original_listener_state_and_selects_new_defaul
 }
 
 #[test]
-fn native_authored_owner_change_preserves_receipt_until_native_retention_is_supported() {
+fn native_authored_owner_change_replaces_the_owner_in_place_and_rolls_back() {
     let temp = tempfile::tempdir().unwrap();
     let mut p = candidate(temp.path());
     p.manifest["images"] = json!({});
     configure_native(&p).unwrap();
+    let before = read(&p).unwrap();
+    let mut old = read(&p).unwrap();
+    old.native_env.insert(
+        "ADAM_COMPATIBLE_DEPLOYMENTS_JSON".into(),
+        json!(["build:reviewed"]).to_string(),
+    );
+    write(&p, &old).unwrap();
+    let original = p.manifest.clone();
+    p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:next-native");
+    p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:next-native");
+    configure_native(&p).unwrap();
+    let r = read(&p).unwrap();
+    for key in [
+        "STUDIO_ORGANIZATION_EXECUTION_JSON",
+        "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+    ] {
+        let environment = if key.starts_with("STUDIO") {
+            &r.studio_env
+        } else {
+            &r.native_env
+        };
+        let route: Value = serde_json::from_str(&environment[key]).unwrap();
+        assert_eq!(route[&r.organization_id]["revision"], "source:next-native");
+        assert_eq!(
+            route[&r.organization_id]["runtimeUrl"],
+            format!("{}/", before.native_url)
+        );
+    }
+    // One owner per native state: same listener, organization, database and Agent state.
+    assert_eq!(r.native_url, before.native_url);
+    assert_eq!(r.organization_id, before.organization_id);
+    assert_eq!(
+        r.studio_env["DATABASE_URL"],
+        before.studio_env["DATABASE_URL"]
+    );
+    assert_eq!(
+        r.native_env["SYSTEM_AGENT_STATE_DIR"],
+        before.native_env["SYSTEM_AGENT_STATE_DIR"]
+    );
+    assert!(r.retained_native.is_empty());
+    assert!(
+        !r.studio_env
+            .contains_key("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON")
+    );
+    assert!(
+        !r.native_env
+            .contains_key("ADAM_COMPATIBLE_DEPLOYMENTS_JSON")
+    );
+    assert_eq!(r.native_deployment_id, "build:next-native");
+    assert!(!directory(&p).join("native-owner-1").exists());
+    // Re-rendering the same release changes nothing.
+    let first = fs::read(runtime_path(&p)).unwrap();
+    configure_native(&p).unwrap();
+    assert_eq!(first, fs::read(runtime_path(&p)).unwrap());
+    // A rollback renders the previous release, which migrates back the same way.
+    p.manifest = original;
+    configure_native(&p).unwrap();
+    let back = read(&p).unwrap();
+    assert_eq!(
+        back.studio_env["STUDIO_ORGANIZATION_EXECUTION_JSON"],
+        before.studio_env["STUDIO_ORGANIZATION_EXECUTION_JSON"]
+    );
+    assert_eq!(
+        back.native_env["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"],
+        before.native_env["ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON"]
+    );
+    assert_eq!(back.native_deployment_id, before.native_deployment_id);
+}
+
+#[test]
+fn native_owner_change_refuses_routes_that_disagree() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut p = candidate(temp.path());
+    p.manifest["images"] = json!({});
+    configure_native(&p).unwrap();
+    let mut r = read(&p).unwrap();
+    let mut route: Value =
+        serde_json::from_str(&r.studio_env["STUDIO_ORGANIZATION_EXECUTION_JSON"]).unwrap();
+    route[&r.organization_id]["runtimeUrl"] = json!("http://127.0.0.1:1/");
+    r.studio_env.insert(
+        "STUDIO_ORGANIZATION_EXECUTION_JSON".into(),
+        route.to_string(),
+    );
+    write(&p, &r).unwrap();
     let previous = fs::read(runtime_path(&p)).unwrap();
     p.manifest["applications"]["agent"]["local"]["sourceRevision"] = json!("source:next-native");
     p.manifest["applications"]["agent"]["local"]["nativeDeploymentId"] = json!("build:next-native");
     let error = configure_native(&p).unwrap_err().to_string();
-    assert!(
-        error.contains("native manager does not yet support retained authored owners"),
-        "{error}"
-    );
+    assert!(error.contains("different native owners"), "{error}");
     assert_eq!(previous, fs::read(runtime_path(&p)).unwrap());
-    assert!(!directory(&p).join("native-owner-1").exists());
 }
 
 #[test]

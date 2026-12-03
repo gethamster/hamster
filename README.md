@@ -108,6 +108,13 @@ changes where the tool is installed (default `~/.local`),
 browser closed. Run `system status`, `system stop` and `system start` to manage the
 installation afterwards.
 
+### Update
+
+Hamster OSS updates itself, and `system update` updates it now. If you installed
+it on Linux on 2 December 2026 or earlier, re-run the install command above once:
+your installed tool cannot take the newer releases, and the installer updates
+Hamster OSS in place, keeping your data.
+
 ## How it works
 
 ```mermaid
