@@ -1730,10 +1730,11 @@ mod tests {
             ).bind(project).fetch_one(&state.pool).await?;
             assert_eq!(counts, (1, 0));
 
+            let unsupported_incident = Uuid::new_v4();
             let mut tx = state.pool.begin().await?;
             let fleet_job = insert_job(
                 &mut tx,
-                &event_job(org, project, event("studio-mcp-401", Uuid::new_v4(), later)).unwrap(),
+                &event_job(org, project, event("studio-mcp-401", unsupported_incident, later)).unwrap(),
             )
             .await?;
             tx.commit().await?;
@@ -1753,6 +1754,23 @@ mod tests {
             let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'")
                 .bind(project).fetch_one(&state.pool).await?;
             assert_eq!(threads, 1);
+            let unsupported_detail = crate::telemetry::work_for(
+                &state,
+                actor,
+                org,
+                project,
+                unsupported_incident,
+                &json!({"environment":"production"}),
+            )
+            .await?;
+            assert_eq!(unsupported_detail["analysis_outcome"], "insufficient_evidence");
+            assert!(
+                unsupported_detail["analysis_summary"]
+                    .as_str()
+                    .is_some_and(|summary| summary.contains("no traces or logs support a cause")),
+                "an incident with no thread keeps Chief's reason readable"
+            );
+            assert!(detail.get("analysis_summary").is_none(), "a thread keeps the analysis itself");
 
             let mut tx = state.pool.begin().await?;
             let legacy = insert_job(

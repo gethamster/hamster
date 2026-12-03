@@ -290,6 +290,9 @@ pub(crate) async fn work_for(
     if link.thread_id.is_some() || link.no_start_reason.is_some() {
         work["no_start_reason"] = json!(link.no_start_reason);
     }
+    if let Some(summary) = link.analysis_summary {
+        work["analysis_summary"] = json!(summary);
+    }
     match shipping_for(state, actor, org, project, incident).await {
         Ok(shipping) => work["shipping"] = shipping,
         Err(error) => {
