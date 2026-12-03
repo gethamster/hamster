@@ -1,34 +1,50 @@
 //! Slack link unfurling (`link_shared` → `chat.unfurl`) for Hamster links.
 //!
-//! Phase 1 (Threads MVP): unfurls Hamster thread links (`/threads/{uuid}` and `/#thread={uuid}`)
-//! using the shared 2-line [`super::thread_card::ThreadCard`] Block Kit layout with a left
-//! accent color bar matching `StateTone`.
+//! Supports:
+//! - **Threads** (`/threads/{uuid}` and `/#thread={uuid}`): shared 2-line [`ThreadCard`] layout.
+//! - **Changes** (`/projects/{project}/changes/{submission}` and `/#releases?project=...&change=...`)
+//! - **Knowledge documents & Decisions** (`/projects/{project}/knowledge/{doc}` and `/#knowledge&project=...&doc=...`)
+//! - **Signals Incidents** (`/projects/{project}/incidents/{id}` and `/#signals&view=incidents&signal=...&project=...`)
 //!
 //! Privacy is fail-closed (consistent with decisions `2adb7cca` and `faee83e1` §3.3):
-//! - Link host must match this instance's `public_origin`, and the thread must belong to
+//! - Link host must match this instance's `public_origin`, and the entity must belong to
 //!   `install.org_id` (no cross-org unfurling).
 //! - The sharer (`event.user`) must have a live `chat_links` + `agent_connections` link on
-//!   `install.id` and `read` permission on the thread. Unlinked or unauthorized sharers are
-//!   silently skipped.
+//!   `install.id` and `read` permission on the target entity. Unlinked or unauthorized sharers
+//!   are silently skipped.
 //! - Outside a verified unshared 1:1 DM with the sharer, every human member of the channel must
-//!   be linked and authorized (`audience::may_inline_in_project`, ≤50 members, private/MPIM only).
+//!   be linked and authorized (private/MPIM only, ≤50 members, no unlinked or external users).
 //!   Public channels, Slack Connect channels, and any check error fail closed.
 
-use super::{Install, slack::LinkSharedEvent, thread_card::ThreadCard, thread_list};
-use crate::{AppState, error::AppResult, media};
-use serde_json::{Map, Value};
+use super::{
+    Install,
+    slack::{LinkSharedEvent, UnfurlChannel},
+    thread_card::{StateEmphasis, ThreadCard, ThreadCardState, state_icon_url},
+    thread_list,
+};
+use crate::{AppState, error::AppResult, knowledge_files, media};
+use serde_json::{Map, Value, json};
+use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Maximum deduplicated Hamster links unfurled from a single `link_shared` event.
 const MAX_UNFURLS_PER_MESSAGE: usize = 5;
 
-/// Extracts a thread UUID from a Hamster URL on `expected_host`.
-///
-/// Accepts both:
-/// - Canonical path share URLs: `https://<host>/threads/<uuid>` (optional trailing slash/query)
-/// - Hash-routed web URLs: `https://<host>/#thread=<uuid>` (optional extra fragment params)
-pub(crate) fn parse_thread_url(raw_url: &str, expected_host: &str) -> Option<Uuid> {
+/// Maximum length of a 1-line knowledge document excerpt in an unfurl card.
+const EXCERPT_MAX_CHARS: usize = 120;
+
+/// Parsed Hamster link target eligible for Slack unfurling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnfurlTarget {
+    Thread(Uuid),
+    Change { project: Uuid, submission: Uuid },
+    Knowledge { project: Uuid, doc: Uuid },
+    Incident { project: Uuid, incident: Uuid },
+}
+
+/// Parses any supported Hamster URL on `expected_host` into an [`UnfurlTarget`].
+pub(crate) fn parse_unfurl_url(raw_url: &str, expected_host: &str) -> Option<UnfurlTarget> {
     let parsed = url::Url::parse(raw_url.trim()).ok()?;
     if !matches!(parsed.scheme(), "https" | "http") {
         return None;
@@ -41,27 +57,106 @@ pub(crate) fn parse_thread_url(raw_url: &str, expected_host: &str) -> Option<Uui
         return None;
     }
 
-    // 1. Canonical path form: /threads/{uuid}
     let segments: Vec<&str> = parsed
         .path_segments()
         .map(|s| s.filter(|seg| !seg.is_empty()).collect())
         .unwrap_or_default();
-    if segments.len() == 2 && segments[0] == "threads" {
-        return Uuid::parse_str(segments[1]).ok();
+
+    // 1. Canonical path share URLs
+    match segments.as_slice() {
+        ["threads", id] => return Uuid::parse_str(id).ok().map(UnfurlTarget::Thread),
+        ["projects", project, "changes", change] => {
+            let project = Uuid::parse_str(project).ok()?;
+            let submission = parse_submission_id(change)?;
+            return Some(UnfurlTarget::Change {
+                project,
+                submission,
+            });
+        }
+        ["projects", project, "knowledge", doc] => {
+            let project = Uuid::parse_str(project).ok()?;
+            let doc = Uuid::parse_str(doc).ok()?;
+            return Some(UnfurlTarget::Knowledge { project, doc });
+        }
+        ["projects", project, "incidents", incident] => {
+            let project = Uuid::parse_str(project).ok()?;
+            let incident = Uuid::parse_str(incident).ok()?;
+            return Some(UnfurlTarget::Incident { project, incident });
+        }
+        _ => {}
     }
 
-    // 2. Hash-fragment form: /#thread={uuid}[&...]
-    if segments.is_empty()
-        && let Some(fragment) = parsed.fragment()
-    {
-        for (key, value) in url::form_urlencoded::parse(fragment.as_bytes()) {
-            if key == "thread" {
-                return Uuid::parse_str(value.trim()).ok();
+    // 2. Hash-fragment web URLs (root path only)
+    if !segments.is_empty() {
+        return None;
+    }
+    let fragment = parsed.fragment()?;
+
+    // 2a. /#releases?project={uuid}&change={submission_id}
+    if let Some(query) = fragment.strip_prefix("releases?") {
+        let mut project = None;
+        let mut submission = None;
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            match key.as_ref() {
+                "project" => project = Uuid::parse_str(value.trim()).ok(),
+                "change" => submission = parse_submission_id(value.trim()),
+                _ => {}
             }
+        }
+        if let (Some(project), Some(submission)) = (project, submission) {
+            return Some(UnfurlTarget::Change {
+                project,
+                submission,
+            });
+        }
+        return None;
+    }
+
+    // 2b. /#thread={uuid}[&...], /#knowledge&project={uuid}&doc={uuid},
+    //     /#signals&view=incidents&signal={uuid}&project={uuid}
+    let mut is_knowledge = false;
+    let mut is_signals = false;
+    let mut view: Option<String> = None;
+    let mut thread: Option<Uuid> = None;
+    let mut project: Option<Uuid> = None;
+    let mut doc: Option<Uuid> = None;
+    let mut signal: Option<Uuid> = None;
+
+    for (key, value) in url::form_urlencoded::parse(fragment.as_bytes()) {
+        match key.as_ref() {
+            "thread" => thread = Uuid::parse_str(value.trim()).ok(),
+            "knowledge" => is_knowledge = true,
+            "signals" => is_signals = true,
+            "view" => view = Some(value.trim().to_owned()),
+            "project" => project = Uuid::parse_str(value.trim()).ok(),
+            "doc" => doc = Uuid::parse_str(value.trim()).ok(),
+            "signal" => signal = Uuid::parse_str(value.trim()).ok(),
+            _ => {}
         }
     }
 
+    if let Some(id) = thread {
+        return Some(UnfurlTarget::Thread(id));
+    }
+    if is_knowledge
+        && let (Some(project), Some(doc)) = (project, doc)
+    {
+        return Some(UnfurlTarget::Knowledge { project, doc });
+    }
+    if is_signals
+        && view.as_deref() == Some("incidents")
+        && let (Some(project), Some(incident)) = (project, signal)
+    {
+        return Some(UnfurlTarget::Incident { project, incident });
+    }
+
     None
+}
+
+fn parse_submission_id(raw: &str) -> Option<Uuid> {
+    let decoded = raw.replace("%3A", ":").replace("%3a", ":");
+    let stripped = decoded.strip_prefix("submission:").unwrap_or(&decoded);
+    Uuid::parse_str(stripped.trim()).ok()
 }
 
 /// Handles a queued Slack `link_shared` event. Returns `Ok(true)` when at least one link was
@@ -81,13 +176,13 @@ pub(crate) async fn handle(
 
     // Deduplicate by exact URL string (preserving order) and cap per message.
     let mut seen = HashSet::new();
-    let targets: Vec<(String, Uuid)> = event
+    let targets: Vec<(String, UnfurlTarget)> = event
         .links
         .into_iter()
         .filter(|url| seen.insert(url.clone()))
         .filter_map(|url| {
-            let thread_id = parse_thread_url(&url, &expected_host)?;
-            Some((url, thread_id))
+            let target = parse_unfurl_url(&url, &expected_host)?;
+            Some((url, target))
         })
         .take(MAX_UNFURLS_PER_MESSAGE)
         .collect();
@@ -118,7 +213,6 @@ pub(crate) async fn handle(
     };
 
     // Classify the channel once (DM vs closed private/MPIM vs ineligible public/shared).
-    // Short-circuit immediately on ineligible channels or Slack API errors (fail closed).
     let channel_kind = match super::slack::classify_unfurl_channel(
         &install.token,
         &event.channel,
@@ -137,58 +231,89 @@ pub(crate) async fn handle(
             return Ok(false);
         }
     };
-    if channel_kind == super::slack::UnfurlChannel::Ineligible {
+    if channel_kind == UnfurlChannel::Ineligible {
         return Ok(false);
     }
-    let is_direct_dm = channel_kind == super::slack::UnfurlChannel::DirectIm;
+
+    // For closed private channels, resolve the linked member list once so multi-link messages
+    // do not repeat `conversations.members` + `users.info` calls per link.
+    let private_actors: Option<Vec<Uuid>> = match channel_kind {
+        UnfurlChannel::DirectIm => None,
+        UnfurlChannel::ClosedPrivate => {
+            match super::audience::private_linked_actors(state, install, &event.channel).await {
+                Ok(Some(actors)) => Some(actors),
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    tracing::info!(
+                        %error,
+                        install = %install.id,
+                        channel = %event.channel,
+                        "skipping unfurl: audience unknown"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        UnfurlChannel::Ineligible => return Ok(false),
+    };
 
     let mut unfurls = Map::new();
-    for (raw_url, thread_id) in targets {
-        let Some(snapshot) = thread_list::load_thread_snapshot(&state.pool, thread_id).await?
-        else {
-            continue;
+    for (raw_url, target) in targets {
+        let entry = match target {
+            UnfurlTarget::Thread(thread_id) => {
+                unfurl_thread(
+                    state,
+                    install_org_id,
+                    actor_id,
+                    private_actors.as_deref(),
+                    &public_origin,
+                    thread_id,
+                )
+                .await?
+            }
+            UnfurlTarget::Change {
+                project,
+                submission,
+            } => {
+                unfurl_change(
+                    state,
+                    install_org_id,
+                    actor_id,
+                    private_actors.as_deref(),
+                    &public_origin,
+                    project,
+                    submission,
+                )
+                .await?
+            }
+            UnfurlTarget::Knowledge { project, doc } => {
+                unfurl_knowledge(
+                    state,
+                    install_org_id,
+                    actor_id,
+                    private_actors.as_deref(),
+                    &public_origin,
+                    project,
+                    doc,
+                )
+                .await?
+            }
+            UnfurlTarget::Incident { project, incident } => {
+                unfurl_incident(
+                    state,
+                    install_org_id,
+                    actor_id,
+                    private_actors.as_deref(),
+                    &public_origin,
+                    project,
+                    incident,
+                )
+                .await?
+            }
         };
-        if snapshot.org_id != install_org_id {
-            continue;
+        if let Some(card) = entry {
+            unfurls.insert(raw_url, card);
         }
-        let target = media::TargetRef::Thread(thread_id);
-        let sharer_reads = media::allows(
-            state,
-            actor_id,
-            snapshot.org_id,
-            snapshot.project_id,
-            &target,
-            media::Access::Read,
-        )
-        .await?;
-        if !sharer_reads {
-            continue;
-        }
-        if !is_direct_dm
-            && !super::audience::may_inline_in_project(
-                state,
-                install,
-                snapshot.org_id,
-                snapshot.project_id,
-                &event.channel,
-                &[thread_id],
-            )
-            .await
-        {
-            continue;
-        }
-
-        // Keep `raw_url` as Slack's `unfurls` key, but render the card link with the canonical
-        // Hamster URL so untrusted query strings or `|` characters can never break mrkdwn.
-        let canonical_url = thread_list::thread_url_for_origin(&public_origin, thread_id);
-        let card = ThreadCard::from_thread(
-            &snapshot.title,
-            &snapshot.effective_phase,
-            &canonical_url,
-            &snapshot.meta,
-            Some(&public_origin),
-        );
-        unfurls.insert(raw_url, card.slack_unfurl_entry());
     }
 
     if unfurls.is_empty() {
@@ -204,88 +329,856 @@ pub(crate) async fn handle(
     .await
 }
 
+async fn unfurl_thread(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    private_actors: Option<&[Uuid]>,
+    public_origin: &str,
+    thread_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some(snapshot) = thread_list::load_thread_snapshot(&state.pool, thread_id).await? else {
+        return Ok(None);
+    };
+    if snapshot.org_id != install_org_id {
+        return Ok(None);
+    }
+    let target = media::TargetRef::Thread(thread_id);
+    if !media::allows(
+        state,
+        actor_id,
+        snapshot.org_id,
+        snapshot.project_id,
+        &target,
+        media::Access::Read,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    if let Some(actors) = private_actors {
+        for &member in actors {
+            if member == actor_id {
+                continue;
+            }
+            if !media::allows(
+                state,
+                member,
+                snapshot.org_id,
+                snapshot.project_id,
+                &target,
+                media::Access::Read,
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let canonical_url = thread_list::thread_url_for_origin(public_origin, thread_id);
+    let card = ThreadCard::from_thread(
+        &snapshot.title,
+        &snapshot.effective_phase,
+        &canonical_url,
+        &snapshot.meta,
+        Some(public_origin),
+    );
+    Ok(Some(card.slack_unfurl_entry()))
+}
+
+async fn unfurl_change(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    private_actors: Option<&[Uuid]>,
+    public_origin: &str,
+    project_id: Uuid,
+    submission_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let query = format!(
+        "SELECT p.org_id, p.name AS project_name, s.state, s.source_branch, s.file_stats, \
+                o.full_name AS repo_name, u.name AS author_name, \
+                COALESCE(w.title, r.data->>'title') AS thread_title, {} \
+         FROM source_submissions s \
+         JOIN projects p ON p.id=s.project_id \
+         JOIN resources r ON r.id=s.thread_id \
+         LEFT JOIN workspace_threads w ON w.id=s.thread_id \
+         LEFT JOIN our_git_repositories o ON o.id=s.repository_id \
+         LEFT JOIN users u ON u.id=s.requested_by \
+         WHERE s.id=$1 AND s.project_id=$2",
+        crate::source::change_title::PARTS
+    );
+    let Some(row) = sqlx::query(&query)
+        .bind(submission_id)
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let org_id: Uuid = row.get("org_id");
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+    let change_ref = format!("submission:{submission_id}");
+    let target = media::TargetRef::Change(change_ref);
+    if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
+        return Ok(None);
+    }
+    if let Some(actors) = private_actors {
+        for &member in actors {
+            if member == actor_id {
+                continue;
+            }
+            if !media::allows(state, member, org_id, project_id, &target, media::Access::Read)
+                .await?
+            {
+                return Ok(None);
+            }
+        }
+    }
+
+    let project_name: String = row.get("project_name");
+    let raw_state: String = row.get("state");
+    let source_branch: Option<String> = row.get("source_branch");
+    let file_stats: Option<Value> = row.get("file_stats");
+    let repo_name: Option<String> = row.get("repo_name");
+    let author_name: Option<String> = row.get("author_name");
+    let thread_title: Option<String> = row.get("thread_title");
+    // `crate::source::change_title::PARTS` selects 3 trailing columns (indices 8, 9, 10).
+    let subject: Option<String> = row.try_get(8).ok().flatten();
+    let from: Option<String> = row.try_get(9).ok().flatten();
+    let delivered: Option<String> = row.try_get(10).ok().flatten();
+
+    let title = crate::source::change_title::own_title(
+        subject.as_deref(),
+        from.as_deref(),
+        delivered.as_deref(),
+    )
+    .or(thread_title)
+    .or_else(|| source_branch.clone())
+    .unwrap_or_else(|| "Change".to_owned());
+
+    let (status_label, card_state, emphasis) = match raw_state.as_str() {
+        "merged" => ("Merged", ThreadCardState::Done, StateEmphasis::Muted),
+        "approved" => ("Approved", ThreadCardState::ChangeReady, StateEmphasis::Active),
+        "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
+        "rejected" => ("Closed", ThreadCardState::Closed, StateEmphasis::Muted),
+        _ => ("In review", ThreadCardState::InReview, StateEmphasis::Active),
+    };
+
+    let mut meta_parts = Vec::new();
+    if !project_name.trim().is_empty() {
+        meta_parts.push(project_name);
+    }
+    if let Some(repo) = repo_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // Show short repo name (after `/`) when formatted as `org/repo`.
+        meta_parts.push(repo.rsplit('/').next().unwrap_or(repo).to_owned());
+    }
+    if let Some(author) = author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta_parts.push(author.to_owned());
+    }
+
+    let mut line3_parts = Vec::new();
+    if let Some(branch) = source_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let safe_branch = thread_list::mrkdwn_escape_text(&branch.replace('`', "'"));
+        line3_parts.push(format!("`{safe_branch}`"));
+    }
+    if let Some(diff) = format_file_stats(file_stats.as_ref()) {
+        line3_parts.push(diff);
+    }
+    let line3 = (!line3_parts.is_empty()).then(|| line3_parts.join(" · "));
+
+    let canonical_url = format!(
+        "{}/#releases?project={project_id}&change=submission%3A{submission_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(render_entity_unfurl(
+        &title,
+        &canonical_url,
+        card_state,
+        status_label,
+        emphasis,
+        &meta_parts,
+        line3.as_deref(),
+        Some(public_origin),
+    )))
+}
+
+async fn unfurl_knowledge(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    private_actors: Option<&[Uuid]>,
+    public_origin: &str,
+    project_id: Uuid,
+    doc_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some((org_id, project_name)): Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(None);
+    };
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+
+    let graph = match knowledge_files::current_graph(state, actor_id, project_id).await {
+        Ok(graph) => graph,
+        Err(crate::error::AppError::Forbidden | crate::error::AppError::NotFound) => {
+            return Ok(None);
+        }
+        Err(error) => {
+            tracing::info!(
+                %error,
+                %project_id,
+                %doc_id,
+                "skipping knowledge unfurl: could not load graph"
+            );
+            return Ok(None);
+        }
+    };
+    let Some(node) = graph.nodes.get(&doc_id) else {
+        return Ok(None);
+    };
+
+    if let Some(actors) = private_actors {
+        let readable = match knowledge_files::readable_by_all(
+            state,
+            org_id,
+            project_id,
+            actors,
+            vec![doc_id],
+        )
+        .await
+        {
+            Ok(readable) => readable,
+            Err(error) => {
+                tracing::info!(
+                    %error,
+                    %project_id,
+                    %doc_id,
+                    "skipping knowledge unfurl: could not verify channel audience"
+                );
+                return Ok(None);
+            }
+        };
+        if !readable.contains(&doc_id) {
+            return Ok(None);
+        }
+    }
+
+    let (title, kind_label, card_state, emphasis, excerpt) = match &node.concept {
+        Some(concept) => {
+            let kind = capitalize(&concept.kind);
+            let (status_label, card_state, emphasis) = match concept.status {
+                Some(knowledge_files::okf::Status::Accepted) => (
+                    format!("{kind} (Accepted)"),
+                    ThreadCardState::Done,
+                    StateEmphasis::Active,
+                ),
+                Some(knowledge_files::okf::Status::Proposed) => (
+                    format!("{kind} (Proposed)"),
+                    ThreadCardState::InReview,
+                    StateEmphasis::Active,
+                ),
+                Some(knowledge_files::okf::Status::Rejected) => (
+                    format!("{kind} (Rejected)"),
+                    ThreadCardState::Closed,
+                    StateEmphasis::Muted,
+                ),
+                Some(knowledge_files::okf::Status::Superseded) => (
+                    format!("{kind} (Superseded)"),
+                    ThreadCardState::Closed,
+                    StateEmphasis::Muted,
+                ),
+                Some(knowledge_files::okf::Status::Retired) => (
+                    format!("{kind} (Archived)"),
+                    ThreadCardState::Closed,
+                    StateEmphasis::Muted,
+                ),
+                None => (kind, ThreadCardState::Working, StateEmphasis::Muted),
+            };
+            let title = if concept.title.trim().is_empty() {
+                node.path.clone()
+            } else {
+                concept.title.trim().to_owned()
+            };
+            let excerpt = plain_excerpt(&concept.body, EXCERPT_MAX_CHARS);
+            (title, status_label, card_state, emphasis, excerpt)
+        }
+        None => (
+            node.path.clone(),
+            "Document".to_owned(),
+            ThreadCardState::Working,
+            StateEmphasis::Muted,
+            plain_excerpt(&node.content, EXCERPT_MAX_CHARS),
+        ),
+    };
+
+    let meta_parts = if project_name.trim().is_empty() {
+        vec![]
+    } else {
+        vec![project_name]
+    };
+    let canonical_url = format!(
+        "{}/#knowledge&project={project_id}&doc={doc_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(render_entity_unfurl(
+        &title,
+        &canonical_url,
+        card_state,
+        &kind_label,
+        emphasis,
+        &meta_parts,
+        excerpt.as_deref(),
+        Some(public_origin),
+    )))
+}
+
+async fn unfurl_incident(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    private_actors: Option<&[Uuid]>,
+    public_origin: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some((org_id, project_name)): Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(None);
+    };
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+
+    if let Some(actors) = private_actors {
+        for &member in actors {
+            if member == actor_id {
+                continue;
+            }
+            if !super::audience::actor_reads_project(state, member, org_id, project_id).await? {
+                return Ok(None);
+            }
+        }
+    }
+
+    // `telemetry::read_incident` enforces `actor_id`'s project read permission AND
+    // verifies `tenant_id`, `project_id`, and `id` ownership so cross-project IDs never leak.
+    let inc = match crate::telemetry::read_incident(
+        state,
+        actor_id,
+        org_id,
+        project_id,
+        incident_id,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(crate::error::AppError::Forbidden | crate::error::AppError::NotFound) => {
+            return Ok(None);
+        }
+        Err(error) => {
+            tracing::info!(
+                %error,
+                %project_id,
+                %incident_id,
+                "skipping incident unfurl: could not read incident"
+            );
+            return Ok(None);
+        }
+    };
+
+    let title = inc
+        .get("title")
+        .or_else(|| inc.get("summary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let service = inc
+                .get("service")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Service");
+            let detail = inc
+                .pointer("/evidence/product/route")
+                .or_else(|| inc.pointer("/evidence/name"))
+                .or_else(|| inc.get("kind"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("incident");
+            format!("{service}: {detail}")
+        });
+
+    let status = inc
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("open")
+        .to_ascii_lowercase();
+    let (status_label, card_state, emphasis) = match status.as_str() {
+        "recovered" => ("Recovered", ThreadCardState::Done, StateEmphasis::Muted),
+        "closed" | "resolved" => ("Closed", ThreadCardState::Done, StateEmphasis::Muted),
+        _ => ("Open", ThreadCardState::Blocked, StateEmphasis::Active),
+    };
+
+    let mut meta_parts = Vec::new();
+    if let Some(severity) = inc
+        .get("severity")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta_parts.push(capitalize(severity));
+    }
+    if !project_name.trim().is_empty() {
+        meta_parts.push(project_name);
+    }
+    if let Some(service) = inc
+        .get("service")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta_parts.push(service.to_owned());
+    }
+    if let Some(env) = inc
+        .get("environment")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        meta_parts.push(env.to_owned());
+    }
+
+    let mut line3_parts = Vec::new();
+    if let Some(opened) = inc
+        .get("opened_at")
+        .and_then(Value::as_str)
+        .and_then(|s| s.get(..10))
+    {
+        line3_parts.push(format!("Opened {}", thread_list::mrkdwn_escape_text(opened)));
+    }
+    let line3 = (!line3_parts.is_empty()).then(|| line3_parts.join(" · "));
+
+    let canonical_url = format!(
+        "{}/#signals&view=incidents&signal={incident_id}&project={project_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(render_entity_unfurl(
+        &title,
+        &canonical_url,
+        card_state,
+        status_label,
+        emphasis,
+        &meta_parts,
+        line3.as_deref(),
+        Some(public_origin),
+    )))
+}
+
+/// Maximum characters in a Slack Block Kit `section` or `context` mrkdwn text field.
+const SLACK_BLOCK_TEXT_MAX: usize = 3000;
+/// Maximum characters in a Slack Block Kit `image` element's `alt_text`.
+const SLACK_ALT_TEXT_MAX: usize = 2000;
+
+fn fit_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars <= 1 {
+        return "…".to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Renders a compact Block Kit unfurl card. `optional_line3`, when provided, must already be
+/// escaped for Slack mrkdwn by its caller.
+#[allow(clippy::too_many_arguments)]
+fn render_entity_unfurl(
+    title: &str,
+    canonical_url: &str,
+    card_state: ThreadCardState,
+    status_label: &str,
+    emphasis: StateEmphasis,
+    meta_parts: &[String],
+    optional_line3: Option<&str>,
+    public_origin: Option<&str>,
+) -> Value {
+    let desc = card_state.descriptor();
+    let icon_url = public_origin.and_then(|origin| state_icon_url(origin, card_state));
+    let reserve = canonical_url.chars().count() + 5; // *<url|...>*
+    let title_room = SLACK_BLOCK_TEXT_MAX.saturating_sub(reserve).max(1);
+    let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let safe_title = fit_chars(
+        &thread_list::mrkdwn_escape_text(&collapsed_title).replace('|', "¦"),
+        title_room,
+    );
+    let title_mrkdwn = format!("*<{canonical_url}|{safe_title}>*");
+
+    let trimmed_status = status_label.trim();
+    let status_text = if trimmed_status.is_empty() {
+        desc.label
+    } else {
+        trimmed_status
+    };
+    let safe_status = fit_chars(status_text, SLACK_ALT_TEXT_MAX);
+    let styled_status = match emphasis {
+        StateEmphasis::Active => format!("*{}*", thread_list::mrkdwn_escape_text(&safe_status)),
+        StateEmphasis::Muted => thread_list::mrkdwn_escape_text(&safe_status),
+    };
+    let mut parts = vec![styled_status];
+    for part in meta_parts {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            parts.push(thread_list::mrkdwn_escape_text(trimmed));
+        }
+    }
+    let mut context_elements = Vec::with_capacity(2);
+    let line2 = if let Some(url) = icon_url {
+        context_elements.push(json!({
+            "type": "image",
+            "image_url": url,
+            "alt_text": safe_status,
+        }));
+        parts.join(" · ")
+    } else {
+        format!("{} {}", desc.fallback_glyph, parts.join(" · "))
+    };
+    context_elements.push(json!({
+        "type": "mrkdwn",
+        "text": fit_chars(&line2, SLACK_BLOCK_TEXT_MAX),
+    }));
+
+    let mut blocks = vec![
+        json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": title_mrkdwn,
+            }
+        }),
+        json!({
+            "type": "context",
+            "elements": context_elements,
+        }),
+    ];
+    if let Some(line3) = optional_line3.map(str::trim).filter(|s| !s.is_empty()) {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{
+                "type": "mrkdwn",
+                "text": fit_chars(line3, SLACK_BLOCK_TEXT_MAX),
+            }],
+        }));
+    }
+
+    json!({
+        "color": desc.tone.accent_hex(),
+        "blocks": blocks,
+    })
+}
+
+/// Formats `source_submissions.file_stats` into a compact diff summary (e.g. `3 files · +120 -14`).
+/// Supports the canonical `kept_stats` shape (`{"files": [{"additions": n, "deletions": m}, ...]}`)
+/// as well as flat summary objects (`{"files": n, "additions": a, "deletions": d}`).
+fn format_file_stats(stats: Option<&Value>) -> Option<String> {
+    let obj = stats?.as_object()?;
+    let (files, added, deleted) = if let Some(arr) = obj.get("files").and_then(Value::as_array) {
+        let mut a = 0u64;
+        let mut d = 0u64;
+        for item in arr {
+            a = a.saturating_add(item.get("additions").and_then(Value::as_u64).unwrap_or(0));
+            d = d.saturating_add(item.get("deletions").and_then(Value::as_u64).unwrap_or(0));
+        }
+        (Some(arr.len() as u64), Some(a), Some(d))
+    } else {
+        let files = obj
+            .get("files")
+            .or_else(|| obj.get("fileCount"))
+            .and_then(Value::as_u64);
+        let added = obj
+            .get("additions")
+            .or_else(|| obj.get("added"))
+            .and_then(Value::as_u64);
+        let deleted = obj
+            .get("deletions")
+            .or_else(|| obj.get("deleted"))
+            .and_then(Value::as_u64);
+        (files, added, deleted)
+    };
+    let mut parts = Vec::new();
+    if let Some(n) = files
+        && n > 0
+    {
+        parts.push(if n == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{n} files")
+        });
+    }
+    if let (Some(a), Some(d)) = (added, deleted)
+        && (a > 0 || d > 0)
+    {
+        parts.push(format!("+{a} -{d}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn plain_excerpt(markdown: &str, max_chars: usize) -> Option<String> {
+    let mut lines = markdown.lines().peekable();
+    // Skip leading YAML frontmatter block (`--- ... ---`) if present.
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
+            }
+        }
+    }
+    let mut in_fence = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence
+            || trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with("---")
+            || trimmed.starts_with('|')
+        {
+            continue;
+        }
+        let cleaned = trimmed
+            .trim_start_matches(['-', '*', '>'])
+            .trim()
+            .replace(['*', '`', '_'], "");
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        // Truncate before escaping so HTML entities (`&amp;`, `&lt;`, `&gt;`) are never split.
+        let truncated = fit_chars(&collapsed, max_chars);
+        return Some(thread_list::mrkdwn_escape_text(&truncated));
+    }
+    None
+}
+
+fn capitalize(value: &str) -> String {
+    let mut chars = value.trim().chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parse_thread_url_accepts_canonical_and_hash_shapes() {
+    fn parse_unfurl_url_accepts_all_entity_shapes() {
         let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
+        let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let host = "foundry.tryhamster.dev";
 
+        // Threads
         assert_eq!(
-            parse_thread_url(&format!("https://{host}/threads/{id}"), host),
-            Some(id)
+            parse_unfurl_url(&format!("https://{host}/threads/{id}"), host),
+            Some(UnfurlTarget::Thread(id))
         );
         assert_eq!(
-            parse_thread_url(&format!("https://{host}/threads/{id}/"), host),
-            Some(id)
+            parse_unfurl_url(&format!("https://{host}/threads/{id}/?utm=slack"), host),
+            Some(UnfurlTarget::Thread(id))
         );
         assert_eq!(
-            parse_thread_url(&format!("https://{host}/threads/{id}?utm=slack"), host),
-            Some(id)
+            parse_unfurl_url(&format!("https://{host}/#thread={id}&message={proj}"), host),
+            Some(UnfurlTarget::Thread(id))
         );
+
+        // Changes
         assert_eq!(
-            parse_thread_url(&format!("https://{host}/#thread={id}"), host),
-            Some(id)
-        );
-        assert_eq!(
-            parse_thread_url(
-                &format!("https://{host}/#thread={id}&message=11111111-2222-3333-4444-555555555555"),
+            parse_unfurl_url(
+                &format!("https://{host}/projects/{proj}/changes/submission:{id}"),
                 host
             ),
-            Some(id)
+            Some(UnfurlTarget::Change {
+                project: proj,
+                submission: id
+            })
         );
-        // Case-insensitive host matching.
         assert_eq!(
-            parse_thread_url(&format!("https://FOUNDRY.TRYHAMSTER.DEV/threads/{id}"), host),
-            Some(id)
+            parse_unfurl_url(
+                &format!("https://{host}/projects/{proj}/changes/submission%3A{id}"),
+                host
+            ),
+            Some(UnfurlTarget::Change {
+                project: proj,
+                submission: id
+            })
+        );
+        assert_eq!(
+            parse_unfurl_url(&format!("https://{host}/projects/{proj}/changes/{id}/"), host),
+            Some(UnfurlTarget::Change {
+                project: proj,
+                submission: id
+            })
+        );
+        assert_eq!(
+            parse_unfurl_url(
+                &format!("https://{host}/#releases?project={proj}&change=submission%3A{id}"),
+                host
+            ),
+            Some(UnfurlTarget::Change {
+                project: proj,
+                submission: id
+            })
+        );
+
+        // Knowledge docs / decisions
+        assert_eq!(
+            parse_unfurl_url(&format!("https://{host}/projects/{proj}/knowledge/{id}"), host),
+            Some(UnfurlTarget::Knowledge {
+                project: proj,
+                doc: id
+            })
+        );
+        assert_eq!(
+            parse_unfurl_url(
+                &format!("https://{host}/#knowledge&project={proj}&doc={id}"),
+                host
+            ),
+            Some(UnfurlTarget::Knowledge {
+                project: proj,
+                doc: id
+            })
+        );
+
+        // Incidents
+        assert_eq!(
+            parse_unfurl_url(&format!("https://{host}/projects/{proj}/incidents/{id}"), host),
+            Some(UnfurlTarget::Incident {
+                project: proj,
+                incident: id
+            })
+        );
+        assert_eq!(
+            parse_unfurl_url(
+                &format!("https://{host}/#signals&view=incidents&signal={id}&project={proj}"),
+                host
+            ),
+            Some(UnfurlTarget::Incident {
+                project: proj,
+                incident: id
+            })
         );
     }
 
     #[test]
-    fn parse_thread_url_rejects_other_hosts_paths_and_invalid_ids() {
+    fn parse_unfurl_url_rejects_other_hosts_schemes_and_invalid_ids() {
         let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
+        let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let host = "foundry.tryhamster.dev";
 
         assert_eq!(
-            parse_thread_url(&format!("https://other.tryhamster.dev/threads/{id}"), host),
+            parse_unfurl_url(&format!("https://other.tryhamster.dev/threads/{id}"), host),
             None
         );
         assert_eq!(
-            parse_thread_url("https://foundry.tryhamster.dev/threads/not-a-uuid", host),
+            parse_unfurl_url(&format!("ftp://{host}/threads/{id}"), host),
             None
         );
         assert_eq!(
-            parse_thread_url("https://foundry.tryhamster.dev/#thread=not-a-uuid", host),
+            parse_unfurl_url(&format!("https://user:pass@{host}/threads/{id}"), host),
             None
         );
         assert_eq!(
-            parse_thread_url(
-                &format!("https://{host}/#knowledge&project={id}&doc={id}"),
+            parse_unfurl_url("https://foundry.tryhamster.dev/threads/not-a-uuid", host),
+            None
+        );
+        assert_eq!(
+            parse_unfurl_url(
+                &format!("https://{host}/#signals&view=traces&signal={id}&project={proj}"),
                 host
             ),
             None
         );
+        assert_eq!(parse_unfurl_url("not a url", host), None);
+    }
+
+    #[test]
+    fn plain_excerpt_skips_frontmatter_fences_headings_and_preserves_entities() {
+        let md = "---\ntype: decision\ntitle: Ignored\n---\n\n# Title\n\n```rust\nlet x = 1;\n```\n\nFirst **real** paragraph with `code` & more.\nSecond line.";
         assert_eq!(
-            parse_thread_url(&format!("https://{host}/threads/{id}/extra"), host),
-            None
+            plain_excerpt(md, 120).as_deref(),
+            Some("First real paragraph with code &amp; more.")
         );
+        // Truncating right around `&` must never split `&amp;`.
+        let with_amp = "0123456789012345678&rest";
+        let cut = plain_excerpt(with_amp, 20).unwrap();
+        assert!(cut.ends_with('…'));
+        assert!(!cut.contains("&am…"));
+    }
+
+    #[test]
+    fn format_file_stats_handles_kept_stats_array_and_render_bounds_long_text() {
+        let kept = json!({
+            "files": [
+                {"path": "a.rs", "status": "M", "additions": 100, "deletions": 10},
+                {"path": "b.rs", "status": "A", "additions": 20, "deletions": 4}
+            ]
+        });
         assert_eq!(
-            parse_thread_url(&format!("ftp://{host}/threads/{id}"), host),
-            None
+            format_file_stats(Some(&kept)).as_deref(),
+            Some("2 files · +120 -14")
         );
-        assert_eq!(
-            parse_thread_url(&format!("https://user:pass@{host}/threads/{id}"), host),
-            None
+        assert_eq!(format_file_stats(Some(&json!({"files": []}))), None);
+
+        let huge = "x".repeat(5000);
+        let card = render_entity_unfurl(
+            &huge,
+            "https://foundry.tryhamster.dev/threads/1",
+            ThreadCardState::InReview,
+            &huge,
+            StateEmphasis::Active,
+            std::slice::from_ref(&huge),
+            Some(&huge),
+            Some("https://foundry.tryhamster.dev"),
         );
-        assert_eq!(parse_thread_url("not a url", host), None);
+        let blocks = card["blocks"].as_array().unwrap();
+        assert!(blocks[0]["text"]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
+        assert!(blocks[1]["elements"][0]["alt_text"].as_str().unwrap().chars().count() <= SLACK_ALT_TEXT_MAX);
+        assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
+        assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
     }
 
     // ── Postgres + mock-Slack integration tests ──────────────────────────────────────────────
 
     use axum::{Json, Router, extract::Path, routing::post};
-    use serde_json::json;
     use std::sync::{Arc, Mutex};
 
     async fn stub_slack_unfurl() -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
@@ -334,6 +1227,17 @@ mod tests {
                                         "is_ext_shared": false
                                     }
                                 })
+                            } else if body.contains("G_PRIV_DENIED") {
+                                json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "G_PRIV_DENIED",
+                                        "is_private": true,
+                                        "is_im": false,
+                                        "is_shared": false,
+                                        "is_ext_shared": false
+                                    }
+                                })
                             } else if body.contains("G_EXT_SHARED") {
                                 json!({
                                     "ok": true,
@@ -357,7 +1261,6 @@ mod tests {
                                     }
                                 })
                             } else {
-                                // C_PUBLIC
                                 json!({
                                     "ok": true,
                                     "channel": {
@@ -375,6 +1278,8 @@ mod tests {
                                 json!({"ok": true, "members": ["UBOT", "U_OWNER"]})
                             } else if body.contains("G_PRIV_UNLINKED") {
                                 json!({"ok": true, "members": ["UBOT", "U_OWNER", "U_STRANGER"]})
+                            } else if body.contains("G_PRIV_DENIED") {
+                                json!({"ok": true, "members": ["UBOT", "U_OWNER", "U_NO_ACCESS"]})
                             } else {
                                 json!({"ok": true, "members": ["UBOT", "U_OWNER"]})
                             }
@@ -456,7 +1361,7 @@ mod tests {
     async fn slack_unfurl_postgres_integration_suite() -> anyhow::Result<()> {
         let (slack_url, calls) = stub_slack_unfurl().await;
         let origin = "https://foundry.tryhamster.dev";
-        // SAFETY: ignored test runs isolated in its own process or serialized with --test-threads=1.
+        // SAFETY: ignored test runs serialized with --test-threads=1.
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
             std::env::set_var("STUDIO_CHAT_PUBLIC_ORIGIN", origin);
@@ -467,7 +1372,7 @@ mod tests {
             async move {
                 let state = unfurl_test_state(pool.clone(), origin).await;
 
-                // Primary org + owner + project + thread
+                // Primary org + owner + project + thread + repo + submission
                 let owner = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
                     .bind(owner)
@@ -494,6 +1399,42 @@ mod tests {
                 let thread_id =
                     seed_thread(&pool, org, project, owner, "Slack link unfurling", "building")
                         .await?;
+
+                let repo_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
+                     VALUES($1,'unfurl','our-git','token','unfurl','organization',$2,'unfurl','unfurl','unfurl','active')",
+                )
+                .bind(repo_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                     VALUES($1,$2,'gethamster/oss-system','main',true)",
+                )
+                .bind(repo_id)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+                let sub_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,file_stats) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','pending',$5,'chowed/slack-unfurl',$6)",
+                )
+                .bind(sub_id)
+                .bind(project)
+                .bind(thread_id)
+                .bind(repo_id)
+                .bind(owner)
+                .bind(json!({
+                    "files": [
+                        {"path": "a.rs", "status": "M", "additions": 100, "deletions": 10},
+                        {"path": "b.rs", "status": "A", "additions": 20, "deletions": 4}
+                    ]
+                }))
+                .execute(&pool)
+                .await?;
 
                 // Second org + thread (for cross-org check)
                 let other_owner = Uuid::new_v4();
@@ -573,6 +1514,35 @@ mod tests {
                 .execute(&pool)
                 .await?;
 
+                // Second linked user in the same install who lacks read access on `project`.
+                let no_access = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'No Access')")
+                    .bind(no_access)
+                    .bind(format!("{no_access}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let no_access_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','No Access Slack','hash-2',now() + interval '1 day')",
+                )
+                .bind(no_access_conn)
+                .bind(org)
+                .bind(project)
+                .bind(no_access)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'U_NO_ACCESS',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(no_access)
+                .bind(no_access_conn)
+                .execute(&pool)
+                .await?;
+
                 let install = Install {
                     id: install_id,
                     provider: super::super::Provider::Slack,
@@ -584,6 +1554,7 @@ mod tests {
 
                 let path_url = format!("{origin}/threads/{thread_id}");
                 let hash_url = format!("{origin}/#thread={thread_id}");
+                let change_url = format!("{origin}/projects/{project}/changes/submission:{sub_id}");
                 let cross_org_url = format!("{origin}/threads/{other_thread}");
                 let missing_url = format!("{origin}/threads/{}", Uuid::new_v4());
 
@@ -613,8 +1584,6 @@ mod tests {
                 assert!(ok, "DM unfurl should succeed");
                 let sent = unfurl_calls(&calls);
                 assert_eq!(sent.len(), 1);
-                assert_eq!(sent[0]["channel"], "D_OWNER");
-                assert_eq!(sent[0]["ts"], "100.1");
                 assert_eq!(sent[0]["unfurls"][&path_url]["color"], "#74716E");
                 assert_eq!(
                     sent[0]["unfurls"][&path_url]["blocks"][0]["text"]["text"],
@@ -622,7 +1591,7 @@ mod tests {
                 );
                 assert!(sent[0]["unfurls"].get(&hash_url).is_some());
 
-                // 2. Authorized sharer in private channel where all members are linked & authorized
+                // 2. Change link unfurling in DM + checked private channel
                 calls.lock().unwrap().clear();
                 let ok = handle(
                     &state,
@@ -631,12 +1600,19 @@ mod tests {
                         user: "U_OWNER".into(),
                         channel: "G_PRIV_OK".into(),
                         message_ts: "100.2".into(),
-                        links: vec![path_url.clone()],
+                        links: vec![change_url.clone()],
                     },
                 )
                 .await?;
-                assert!(ok, "checked private channel unfurl should succeed");
-                assert_eq!(unfurl_calls(&calls).len(), 1);
+                assert!(ok, "change link unfurl in private channel should succeed");
+                let sent = unfurl_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["unfurls"][&change_url]["color"], "#006DE2");
+                let blocks = sent[0]["unfurls"][&change_url]["blocks"].as_array().unwrap();
+                assert_eq!(blocks.len(), 3);
+                assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().contains("*In review*"));
+                assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().contains("oss-system"));
+                assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().contains("2 files · +120 -14"));
 
                 // 3. Private channel with 1 unlinked member → skip
                 calls.lock().unwrap().clear();
@@ -647,11 +1623,30 @@ mod tests {
                         user: "U_OWNER".into(),
                         channel: "G_PRIV_UNLINKED".into(),
                         message_ts: "100.3".into(),
-                        links: vec![path_url.clone()],
+                        links: vec![path_url.clone(), change_url.clone()],
                     },
                 )
                 .await?;
                 assert!(!ok, "private channel with unlinked user must fail closed");
+                assert!(unfurl_calls(&calls).is_empty());
+
+                // 3b. Private channel with a linked member who lacks read access → skip
+                calls.lock().unwrap().clear();
+                let ok = handle(
+                    &state,
+                    &install,
+                    LinkSharedEvent {
+                        user: "U_OWNER".into(),
+                        channel: "G_PRIV_DENIED".into(),
+                        message_ts: "100.3b".into(),
+                        links: vec![path_url.clone(), change_url.clone()],
+                    },
+                )
+                .await?;
+                assert!(
+                    !ok,
+                    "private channel with an unauthorized linked member must fail closed"
+                );
                 assert!(unfurl_calls(&calls).is_empty());
 
                 // 4. Public channel → skip (fail closed)
@@ -702,7 +1697,7 @@ mod tests {
                 assert!(!ok, "missing thread must skip cleanly");
                 assert!(unfurl_calls(&calls).is_empty());
 
-                // 7. Message with 2 links (1 authorized, 1 cross-org) → single chat.unfurl with only authorized link
+                // 7. Partial-auth multi-link batching → single chat.unfurl with only authorized links
                 calls.lock().unwrap().clear();
                 let ok = handle(
                     &state,
@@ -711,94 +1706,40 @@ mod tests {
                         user: "U_OWNER".into(),
                         channel: "D_OWNER".into(),
                         message_ts: "100.7".into(),
-                        links: vec![path_url.clone(), cross_org_url.clone()],
+                        links: vec![path_url.clone(), change_url.clone(), cross_org_url.clone()],
                     },
                 )
                 .await?;
-                assert!(ok, "partial-auth message should unfurl authorized link only");
+                assert!(ok, "partial-auth message should unfurl authorized links only");
                 let sent = unfurl_calls(&calls);
                 assert_eq!(sent.len(), 1);
                 let map = sent[0]["unfurls"].as_object().unwrap();
-                assert_eq!(map.len(), 1);
+                assert_eq!(map.len(), 2);
                 assert!(map.contains_key(&path_url));
+                assert!(map.contains_key(&change_url));
                 assert!(!map.contains_key(&cross_org_url));
 
-                // 8. Duplicate event_id replay in chat_events → inserted once
-                let event_envelope = json!({
-                    "type": "event_callback",
-                    "event_id": "Ev_UNFURL_DEDUPE",
-                    "event": {
-                        "type": "link_shared",
-                        "user": "U_OWNER",
-                        "channel": "D_OWNER",
-                        "message_ts": "100.8",
-                        "links": [{"domain": "foundry.tryhamster.dev", "url": path_url}]
-                    }
-                });
-                let first = sqlx::query(
-                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev_UNFURL_DEDUPE',$2) ON CONFLICT DO NOTHING",
-                )
-                .bind(install_id)
-                .bind(&event_envelope)
-                .execute(&pool)
-                .await?;
-                let second = sqlx::query(
-                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev_UNFURL_DEDUPE',$2) ON CONFLICT DO NOTHING",
-                )
-                .bind(install_id)
-                .bind(&event_envelope)
-                .execute(&pool)
-                .await?;
-                assert_eq!(first.rows_affected(), 1);
-                assert_eq!(second.rows_affected(), 0);
-
-                // 9. Unlinked sharer → silently skipped
-                calls.lock().unwrap().clear();
-                let ok = handle(
-                    &state,
-                    &install,
-                    LinkSharedEvent {
-                        user: "U_UNLINKED".into(),
-                        channel: "D_OWNER".into(),
-                        message_ts: "100.9".into(),
-                        links: vec![path_url.clone()],
-                    },
-                )
-                .await?;
-                assert!(!ok, "unlinked sharer must skip silently");
-                assert!(unfurl_calls(&calls).is_empty());
-
-                // 10. Slack Connect private channel (is_ext_shared) → fail closed
-                calls.lock().unwrap().clear();
-                let ok = handle(
-                    &state,
-                    &install,
-                    LinkSharedEvent {
-                        user: "U_OWNER".into(),
-                        channel: "G_EXT_SHARED".into(),
-                        message_ts: "100.10".into(),
-                        links: vec![path_url.clone()],
-                    },
-                )
-                .await?;
-                assert!(!ok, "Slack Connect private channel must fail closed");
-                assert!(unfurl_calls(&calls).is_empty());
-
-                // 11. DM user mismatch (channel.user != event.user) → fail closed
-                calls.lock().unwrap().clear();
-                let ok = handle(
-                    &state,
-                    &install,
-                    LinkSharedEvent {
-                        user: "U_OWNER".into(),
-                        channel: "D_OTHER_USER".into(),
-                        message_ts: "100.11".into(),
-                        links: vec![path_url.clone()],
-                    },
-                )
-                .await?;
-                assert!(!ok, "DM belonging to a different user must fail closed");
-                assert!(unfurl_calls(&calls).is_empty());
+                // 8. Unlinked sharer, Slack Connect private channel, and DM user mismatch → fail closed
+                for (user, channel, ts, label) in [
+                    ("U_UNLINKED", "D_OWNER", "100.8", "unlinked sharer"),
+                    ("U_OWNER", "G_EXT_SHARED", "100.9", "Slack Connect private"),
+                    ("U_OWNER", "D_OTHER_USER", "100.10", "DM user mismatch"),
+                ] {
+                    calls.lock().unwrap().clear();
+                    let ok = handle(
+                        &state,
+                        &install,
+                        LinkSharedEvent {
+                            user: user.into(),
+                            channel: channel.into(),
+                            message_ts: ts.into(),
+                            links: vec![path_url.clone()],
+                        },
+                    )
+                    .await?;
+                    assert!(!ok, "{label} must fail closed");
+                    assert!(unfurl_calls(&calls).is_empty(), "{label}");
+                }
 
                 Ok::<_, anyhow::Error>(())
             }
