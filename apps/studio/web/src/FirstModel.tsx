@@ -9,8 +9,8 @@ import { loadModelSettings, type ModelSettings } from './model-settings';
 import { LATER, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice, usableModelConnection } from './first-model.mjs';
 
 /**
- * Whether to ask this administrator for Chief's model: no usable model is connected and
- * they have not skipped the step. Answers `undefined` until model settings load, and
+ * Whether to ask this administrator for Chief’s model: Chief has no model yet, even with a
+ * connected provider, and they have not skipped the step. Answers `undefined` until model settings load, and
  * `false` when they cannot load, so a failed read never blocks Studio.
  */
 export function useFirstModelChoice(userId: string, canManageInstance: boolean) {
