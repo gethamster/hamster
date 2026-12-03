@@ -7,7 +7,6 @@ here. The caller supplies the accepted source/version and retains build evidence
 import argparse
 import ast
 import fcntl
-import getpass
 import hashlib
 import importlib.util
 import json
@@ -79,7 +78,7 @@ def environment(cache, jobs):
 
 def remapped(env, folders):
     """Rust records source paths for panic messages; map the builder's home, Cargo home
-    and build folders to neutral names so no binary names the person or Mac that built it.
+    and build folders to neutral names so binaries do not depend on where they were built.
     The last matching mapping wins, so more specific folders come later."""
     home = Path.home()
     cargo = Path(env.get('CARGO_HOME') or os.environ.get('CARGO_HOME') or home / '.cargo')
@@ -517,8 +516,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
             preparation_evidence = preparation.stage_inputs(checkout, preparation_inputs, preparation_sources,
                 payload / 'studio/lib/dependency-preparation', 'linux/arm64')
         inventory = assembly.files(payload); assembly.host_binaries(payload, inventory)
-        assembly.text_paths(payload, inventory, [str(folder) for folder in (source, work, cache, checkout, Path.home())],
-                            component, [getpass.getuser()])
+        assembly.text_secrets(payload, inventory, component)
         if component == 'system-helper':
             owning = verify_helper(payload, version, checkout, work, env, probe_command)
         require(assembly.files(payload) == inventory, 'Payload changed during verification')
