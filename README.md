@@ -14,7 +14,7 @@ Work happens in **threads**. A thread follows one piece of work from start to
 end, with its brief, discussion, decisions, evidence and changes. People and
 agents work on the same thread from wherever they are:
 
-- **people**, in the Studio web app, Slack or Microsoft Teams;
+- **people**, in the Hamster web app, Slack or Microsoft Teams;
 - **agent sessions on your own computer**: Claude Code, Codex, Cursor or
   Antigravity, with Grok Bot as a coordinator that starts and follows them;
 - **team agents**: Chief, the Slack and Teams bots, Dots (from ChatGPT) or Duet
@@ -25,7 +25,7 @@ agents work on the same thread from wherever they are:
 You review each change and decide whether it merges. Everything runs on your own
 machine or server, with the models you choose.
 
-<!-- TODO(Max): add a screenshot of a thread in Studio here (Chief on the left, delivery progress and preview on the right). -->
+<!-- TODO(Max): add a screenshot of a thread in Hamster here (Chief on the left, delivery progress and preview on the right). -->
 
 ## What you get
 
@@ -87,26 +87,46 @@ curl -fsSL https://dl.tryhamster.dev/install.sh | sh
 
 The script downloads the signed `system` command-line tool and checks its
 signature, checks that Docker is usable, then installs and starts Hamster OSS,
-with Chief's and the delivery sandboxes on your Docker. On a Mac it opens Studio
-in your browser; on Linux it prints Studio's address. Then:
+with Chief's and the delivery sandboxes on your Docker. On a Mac it opens
+Hamster in your browser; on Linux it prints its address. Then:
 
 1. Create the first account. It becomes the administrator of your installation.
-2. Choose Chief's model. Studio asks once: an OpenRouter key, an Anthropic or
+2. Choose Chief's model. Hamster asks once: an OpenRouter key, an Anthropic or
    OpenAI key, a Claude or ChatGPT subscription, or a local model through an
    OpenAI-compatible endpoint. It checks a key with its provider before saving
    it. You can skip this step and add a model later in **Settings → Providers**,
    then choose Chief's model in **Settings → Models**.
 3. Ask Chief something, then connect a repository and ask Chief for a change.
 
-On a server without a browser, forward Studio's port from your own computer
+On a server without a browser, forward Hamster's port from your own computer
 first, for example `ssh -L 17410:127.0.0.1:17410 you@server`, then open
-`http://127.0.0.1:17410`.
+`http://127.0.0.1:17410`. Whenever the browser does not open automatically (on
+Linux, over SSH, with `SYSTEM_NO_OPEN=1`, or from a non-interactive shell), read
+the one-time setup code from
+`~/.local/share/hamster-system/local/config/studio-identity/setup-token` and
+paste it on the account-creation page (or open
+`http://127.0.0.1:17410/#setup=<code>`).
 
-Useful options: `--track <name>` selects a release track, `--prefix <dir>`
-changes where the tool is installed (default `~/.local`),
-`SYSTEM_SKIP_INSTALL=1` installs only the tool, and `SYSTEM_NO_OPEN=1` keeps the
-browser closed. Run `system status`, `system stop` and `system start` to manage the
-installation afterwards.
+Useful options: pass flags to the piped script with `sh -s --` (for example
+`curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- --track early-release --prefix ~/hamster`),
+or set `SYSTEM_TRACK=<name>`, `SYSTEM_PREFIX=<dir>` (default `~/.local`),
+`SYSTEM_SKIP_INSTALL=1` (install only the CLI), or `SYSTEM_NO_OPEN=1` (keep the
+browser closed).
+
+Open a new terminal (or run `~/.local/bin/system` directly) if `system` is not
+on your `PATH` yet. Run `system status`, `system stop` and `system start` to
+manage the installation afterwards. Data and configuration live in
+`~/.local/share/hamster-system/local`; to uninstall, run `system stop`, then
+remove `~/.local/share/hamster-system/local` and `~/.local/bin/system`.
+
+### Self-hosting for a team
+
+The default install listens on `http://127.0.0.1:17410` for local use. To run
+Hamster OSS for a team on your own HTTPS domain behind a reverse proxy, set
+`STUDIO_PUBLIC_ORIGIN` in a private configuration file, configure trusted
+proxies if needed, and invite teammates from **Settings → People →
+Invitations**; see [docs/install.md](docs/install.md#self-hosting-on-your-own-domain)
+and [Invite the team](docs/install.md#invite-the-team).
 
 ### Update
 
@@ -201,8 +221,9 @@ Hamster OSS is built from four repositories:
 
 ## Join a thread from your own agent
 
-Connect Claude Code, Codex or another MCP client to your instance. Replace the
-address with your own instance's:
+Connect Claude Code, Codex or another MCP client to your instance. Use
+`http://127.0.0.1:17410/mcp` for a default local install, or replace the address
+with your hosted or custom-domain instance:
 
 ```sh
 # Claude Code: then run /mcp, pick the server and choose Authenticate
@@ -211,8 +232,10 @@ claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
 codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
 ```
 
-Studio also offers an **agent kit** for Claude Code, Codex, Cursor and
-Antigravity, and for Grok Bot as a coordinator. It installs the connection and
+Hamster also offers an **agent kit** for Claude Code, Codex, Cursor and
+Antigravity, and for Grok Bot as a coordinator. Once your client is connected
+over MCP, ask your agent to install the Hamster agent kit (it reads the setup
+steps from your instance). It installs the connection and
 **`hamster-oss`**, a skill that teaches your agent to work with the team:
 
 - **Find the right thread.** Before writing code, it checks whether someone is
@@ -245,7 +268,7 @@ ask Chief to start the next step on the same thread.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks to
 run and how to send a change. In short: install Rust (stable), Node 24,
 Python 3 and Docker, then build and test the component you are changing, for
-example the Studio web app:
+example the Hamster web app:
 
 ```sh
 npm --prefix apps/studio/web ci

@@ -41,12 +41,38 @@ identity configuration after setup. Removing that setting without configuring
 a replacement bootstrap owner revokes the recovery administrator's installation
 authority on restart; it does not reopen setup.
 
+### Self-hosting on your own domain
+
+A default local install listens on `http://127.0.0.1:17410`. To serve Hamster
+OSS to a team on your own HTTPS domain behind a reverse proxy (such as Caddy or
+nginx):
+
+1. Terminate TLS at your reverse proxy and forward traffic for your domain to
+   `http://127.0.0.1:17410` (preserving the `Host` header and WebSocket
+   upgrades).
+2. Create a `0600` JSON configuration file setting `STUDIO_PUBLIC_ORIGIN` to
+   your HTTPS origin, for example:
+
+   ```json
+   {
+     "STUDIO_PUBLIC_ORIGIN": "https://hamster.example.com"
+   }
+   ```
+
+3. Run `system install --config /private/path/system.json` on a fresh
+   installation so identity and Hamster both initialize with your HTTPS origin.
+   If Hamster runs its own proxy behind another proxy, also configure
+   `STUDIO_PROXY_TRUSTED_PROXIES` as described in
+   [Request limits behind a proxy](#request-limits-behind-a-proxy).
+4. Complete first-owner setup in the browser, then invite teammates as described
+   below.
+
 ### Invite the team
 
 Public sign-up remains closed.
 
 Invitations are by email address. A new account needs the identity provider to
-allow local password authentication. If it does not, Studio refuses the
+allow local password authentication. If it does not, Hamster refuses the
 invitation before it creates an account; an address that already has an
 account (for example, through single sign-on) can still be invited.
 
@@ -67,7 +93,7 @@ account (for example, through single sign-on) can still be invited.
    a teammate with an account signs in with it. They join
    the existing workspace with Editor and Executor access, not installation
    administration. Approval and Git access require separate roles.
-5. On later visits, the teammate signs in at the same Studio origin with their
+5. On later visits, the teammate signs in at the same Hamster origin with their
    email and password. Do not use the first-owner setup capability or ordinary
    account creation to join the team.
 
