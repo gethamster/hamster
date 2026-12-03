@@ -138,16 +138,34 @@ fn ready(name: &str, catalog: &Catalog) -> bool {
         )
         .is_ok()
     } else if let Some(url) = &check.http {
-        reqwest::blocking::Client::builder()
+        let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
-            .ok()
-            .and_then(|c| c.get(url).send().ok())
-            .is_some_and(|r| r.status().is_success())
+        else {
+            return false;
+        };
+        readiness_urls(url).iter().all(|url| {
+            client
+                .get(url)
+                .send()
+                .is_ok_and(|r| r.status().is_success())
+        })
     } else {
         false
     }
 }
+/// The URLs a readiness check must all answer. An S3 store's liveness check (RustFS, as
+/// MinIO's) answers before the store serves requests: on a first start its S3 API still
+/// refuses with "waiting for storage_quorum". Its cluster check answers only once the
+/// store has quorum, so a liveness URL also waits for it.
+fn readiness_urls(url: &str) -> Vec<String> {
+    match url.strip_suffix(LIVENESS_PATH) {
+        Some(base) => vec![url.to_owned(), format!("{base}{CLUSTER_PATH}")],
+        None => vec![url.to_owned()],
+    }
+}
+const LIVENESS_PATH: &str = "/minio/health/live";
+const CLUSTER_PATH: &str = "/minio/health/cluster";
 fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
     for init in catalog
         .initialise
@@ -607,6 +625,57 @@ fn owned(pid: u32, state: &Path) -> bool {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn an_object_store_liveness_check_also_waits_for_quorum() {
+        assert_eq!(
+            readiness_urls("http://127.0.0.1:17409/minio/health/live"),
+            [
+                "http://127.0.0.1:17409/minio/health/live",
+                "http://127.0.0.1:17409/minio/health/cluster"
+            ]
+        );
+        assert_eq!(
+            readiness_urls("http://127.0.0.1:17481/debug/ready"),
+            ["http://127.0.0.1:17481/debug/ready"]
+        );
+    }
+
+    #[test]
+    fn a_store_alive_without_quorum_is_not_ready() -> Result<()> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || {
+            // Liveness answers 200 while the cluster check refuses, as on a first start.
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 1024];
+                let read = stream.read(&mut request).unwrap();
+                let line = String::from_utf8_lossy(&request[..read]).to_string();
+                let status = if line.contains(CLUSTER_PATH) {
+                    "503 Service Unavailable"
+                } else {
+                    "200 OK"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let catalog: Catalog = serde_json::from_value(json!({
+            "schemaVersion":1,"order":["rustfs"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{},"services":{
+                "rustfs":{"artifact":"rustfs","role":"service","executable":"bin/rustfs",
+                "arguments":[],"ports":{"http":port},"stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
+            "readiness":{"rustfs":{"http":format!("http://127.0.0.1:{port}{LIVENESS_PATH}")}}
+        }))?;
+        assert!(!ready("rustfs", &catalog));
+        server.join().unwrap();
+        Ok(())
+    }
 
     fn release_catalog(http: u16, target: u16) -> Result<Catalog> {
         Ok(serde_json::from_value(json!({
