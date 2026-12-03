@@ -66,6 +66,7 @@ pub mod slack;
 pub mod surface;
 pub mod thread_card;
 pub mod thread_list;
+pub mod unfurl;
 pub mod update;
 pub mod worker;
 
@@ -938,17 +939,27 @@ pub(crate) struct AppAddress {
     /// Where the provider sends button clicks.
     pub actions_url: String,
     pub redirect_url: String,
+    /// Public HTTPS hostname for Slack `unfurl_domains`, omitted on local/non-HTTPS stacks.
+    pub public_host: Option<String>,
 }
 
 impl AppAddress {
     pub(crate) fn of(state: &AppState, provider: Provider, org: uuid::Uuid) -> Self {
         let origin = public_origin(state);
+        let public_host = thread_card::is_public_asset_origin(&origin)
+            .then(|| {
+                url::Url::parse(&origin)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            })
+            .flatten();
         Self {
             name: app_name(state.config.origin()),
             request_url: ingress::request_url(&origin, provider, org),
             command_url: ingress::command_url(&origin, provider, org),
             actions_url: ingress::actions_url(&origin, provider, org),
             redirect_url: app::redirect_url(&origin, provider),
+            public_host,
         }
     }
 }
