@@ -126,7 +126,7 @@ when the page gives one).
    Put `STUDIO_PROVIDER_SIGNIN=hosted` in `.env` first, so the Claude sign-in is the one
    hosted members get (a code to paste back), not a loopback listener only a local
    browser can reach.
-2. In oss-dashboard, build `cargo build -p dashboard-dev` and start
+2. In oss-dashboard (private), build `cargo build -p dashboard-dev` and start
    `dashboard-dev up --state-dir <dir> --tenant-origin http://localhost:<slot web port>`.
    Wait for `Ready: http://localhost:<port>`; that Vite origin also serves `/mcp` and OAuth.
    Without Stripe keys, funding uses an invitation code. Each run mints one with a new person,
