@@ -63,7 +63,7 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
         <Providers scope="instance" embedded onHeaderChange={setHeader} />
       </SettingsSection>
       <SettingsSection variant="step" label="2. Pick Chief’s model"
-        description={connected ? 'Chief and delivery use the default model unless you choose another one for them.' : 'Connect a provider first, then pick a model from it here.'}>
+        description={connected ? 'Default is the model for Discovery (Chief) and Delivery unless you choose another one below.' : 'Connect a provider first, then pick a model from it here.'}>
         {connected && <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} />}
       </SettingsSection>
       <div className="grid gap-2">
