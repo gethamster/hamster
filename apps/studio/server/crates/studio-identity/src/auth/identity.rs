@@ -1657,14 +1657,19 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         let secret = tokio::fs::read_to_string(path)
             .await
             .map_err(|_| AppError::Unavailable("Setup credential unavailable.".into()))?;
-        if secret.trim().is_empty()
-            || hash(secret.trim())
-                .as_bytes()
-                .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
-                .unwrap_u8()
-                != 1
-        {
+        if secret.trim().is_empty() {
             return Err(AppError::Forbidden);
+        }
+        if hash(secret.trim())
+            .as_bytes()
+            .ct_eq(hash(i.setup_token.as_deref().unwrap_or("")).as_bytes())
+            .unwrap_u8()
+            != 1
+        {
+            return Err(AppError::ForbiddenBecause(
+                "That setup code does not match the one in the setup-token file on the server."
+                    .into(),
+            ));
         }
     } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
