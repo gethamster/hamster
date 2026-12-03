@@ -1662,6 +1662,7 @@ mod tests {
             .bind(next_job.id).fetch_one(&state.pool).await?;
             assert_eq!(state_after_denial, ("thread_pending".to_owned(), None));
 
+            let other_job = crate::signal_discovery::load_job(&state, other_job.id).await?;
             tokio::try_join!(
                 record_incident(&state, &owner_grant, &next_job),
                 record_incident(&state, &owner_grant, &next_job),
@@ -1729,20 +1730,12 @@ mod tests {
             ).bind(project).fetch_one(&state.pool).await?;
             assert_eq!(counts, (1, 0));
 
-            // A platform incident shaped like the ones Signals opens for the hosted fleet:
-            // one of three installations failed, no trace, and Chief found nothing to act on.
-            let mut fleet = event("studio-mcp-401", Uuid::new_v4(), later);
-            fleet.payload["evidence"] = json!({
-                "fleet": {"cohort":"platform","outcome":"platform_error","operation":"mcp.http",
-                    "error_code":"401","track":"unknown","releases":["unknown"],
-                    "affected_installations":1,"reporting_installations":3},
-                "rule_id":"platform-fleet-errors","name":"hamster.platform.operations","type":"sum",
-                "unit":"1","scope":"system","environment":"production","service":"studio",
-                "aggregation":"sum","operator":"gte","threshold":3,"value":5,
-                "start":"2026-12-02T05:45:00Z","end":"2026-12-02T05:50:00Z"
-            });
             let mut tx = state.pool.begin().await?;
-            let fleet_job = insert_job(&mut tx, &event_job(org, project, fleet).unwrap()).await?;
+            let fleet_job = insert_job(
+                &mut tx,
+                &event_job(org, project, event("studio-mcp-401", Uuid::new_v4(), later)).unwrap(),
+            )
+            .await?;
             tx.commit().await?;
             let unsupported = parse_analysis(
                 r#"{"outcome":"insufficient_evidence","summary":"One installation reported MCP 401s; no traces or logs support a cause.",
@@ -1760,6 +1753,23 @@ mod tests {
             let threads: i64 = sqlx::query_scalar("SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'")
                 .bind(project).fetch_one(&state.pool).await?;
             assert_eq!(threads, 1);
+
+            let mut tx = state.pool.begin().await?;
+            let legacy = insert_job(
+                &mut tx,
+                &event_job(org, project, event("legacy", Uuid::new_v4(), later)).unwrap(),
+            )
+            .await?;
+            tx.commit().await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET state='thread_pending',analysis_outcome=NULL WHERE id=$1")
+                .bind(legacy.id).execute(&state.pool).await?;
+            let legacy = crate::signal_discovery::load_job(&state, legacy.id).await?;
+            record_incident(&state, &owner_grant, &legacy).await?;
+            let completed: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(legacy.id).fetch_one(&state.pool).await?;
+            assert!(completed.0 != "thread_pending" && completed.1.is_some(), "a job saved before outcomes were kept still gets its thread: {completed:?}");
             sqlx::query("UPDATE workspace_threads SET phase='released' WHERE id=$1")
                 .bind(thread)
                 .execute(&state.pool)
