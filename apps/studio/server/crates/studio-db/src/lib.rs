@@ -72,10 +72,26 @@ impl FromStr for MigrateMode {
 }
 
 /// Applies pending migrations under a bounded lock timeout.
+///
+/// A database a newer Studio already migrated is accepted when this build has nothing of
+/// its own to apply: a rolled-back installation then starts its previous Studio over the
+/// newer, additive schema, as verify mode does. This build never migrates under a schema
+/// it does not know, so it refuses when it has migrations pending as well.
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     let history = applied(pool).await?;
     let migrator = migrator(&history)?;
-    validate(&history, &migrator, Newer::Refused)?;
+    let ahead = validate(&history, &migrator, Newer::Accepted)?;
+    if !ahead.is_empty() {
+        let pending = unapplied(&history, &migrator);
+        if pending.is_empty() {
+            tracing::warn!(
+                versions = ?ahead,
+                "The database has migrations newer than this build; a newer Studio applied them"
+            );
+            return Ok(());
+        }
+        validate(&history, &migrator, Newer::Refused)?;
+    }
     let mut conn = pool.acquire().await?;
     // A cancelled migration must not return a connection with an advisory lock or a
     // partially executed transaction to the pool.
@@ -113,12 +129,17 @@ async fn pending_with(pool: &PgPool, newer: Newer) -> Result<Vec<i64>, Error> {
             "The database has migrations newer than this build; a newer Studio applied them"
         );
     }
-    Ok(migrator
+    Ok(unapplied(&applied, &migrator))
+}
+
+/// This build's migrations the database has not applied.
+fn unapplied(applied: &[Applied], migrator: &Migrator) -> Vec<i64> {
+    migrator
         .iter()
         .filter(|migration| migration.migration_type.is_up_migration())
         .map(|migration| migration.version)
         .filter(|version| !applied.iter().any(|row| row.0 == *version))
-        .collect())
+        .collect()
 }
 
 /// Brings the schema to this build according to `mode`.
@@ -450,6 +471,37 @@ mod tests {
             validate(&history, &build, Newer::Accepted),
             Err(Error::Migrate(MigrateError::VersionMissing(9_999)))
         ));
+    }
+
+    /// A rolled-back installation starts its previous Studio over the schema the newer
+    /// Studio migrated; a build with its own migrations pending still refuses to migrate
+    /// under it.
+    #[tokio::test]
+    async fn postgres_migrate_starts_over_a_newer_schema_and_never_migrates_under_it() {
+        test_util::isolated("newer_schema", |pool| async move {
+            let newest: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+                .fetch_one(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES($1,'newer studio',true,'\\x01',0)",
+            )
+            .bind(newest + 1)
+            .execute(&pool)
+            .await?;
+            migrate(&pool).await?;
+            // With one of its own migrations not yet applied, it refuses.
+            sqlx::query("DELETE FROM _sqlx_migrations WHERE version=$1")
+                .bind(newest)
+                .execute(&pool)
+                .await?;
+            assert!(matches!(
+                migrate(&pool).await,
+                Err(Error::Migrate(MigrateError::VersionMissing(version))) if version == newest + 1
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
