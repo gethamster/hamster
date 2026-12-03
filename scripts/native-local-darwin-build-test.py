@@ -140,6 +140,16 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((Path(report['payload']) / 'studio/lib/dependency-preparation/installation.json').is_file())
         receipt = builder.assembly.load(Path(report['receipt']))
         self.assertEqual(receipt['inputs'][-1], {'kind': 'verified-preparation-input'})
+        # Leaving preparation out needs a stated reason, which the receipt keeps.
+        self.work, self.output = self.root / 'work-without', self.root / 'output-without'
+        report = self.build('studio', without_preparation='no linux/arm64 worker build exists yet')
+        self.assertFalse((Path(report['payload']) / 'studio/lib/dependency-preparation').exists())
+        receipt = builder.assembly.load(Path(report['receipt']))
+        self.assertEqual(receipt['inputs'][0]['withoutPreparation'], 'no linux/arm64 worker build exists yet')
+        for component, reason in (('studio', ' '), ('agent', 'any reason')):
+            self.work, self.output = self.root / f'work-{component}', self.root / f'output-{component}'
+            with self.subTest(component=component), self.assertRaisesRegex(ValueError, 'stated reason'):
+                self.build(component, without_preparation=reason)
 
     def test_studio_receipt_is_consumed_by_real_complete_catalog_assembler(self):
         with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded','SCCACHE_DIR':'/private/cache','SCCACHE_CACHE_SIZE':'4G'}):

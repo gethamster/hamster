@@ -239,6 +239,43 @@ def foreign_links(root, name):
             if not link[1].startswith("@") and not link[1].startswith(SYSTEM_LINKS)]
 
 
+# A user's home folder in shipped text names the person whose Mac built it.
+HOME_FOLDER = re.compile(rb"/(?:Users|home)/[A-Za-z0-9._-]+/")
+
+
+def build_folders(receipt):
+    """Folders the owning build ran in, as its receipt's build steps record them."""
+    return sorted({step["cwd"] for item in receipt.get("inputs", []) if isinstance(item, dict)
+                   for step in item.get("buildSteps", []) or [] if isinstance(step, dict)
+                   and isinstance(step.get("cwd"), str) and step["cwd"].startswith("/")})
+
+
+def text_paths(root, inventory, folders=()):
+    """Refuse shipped text that names a folder the build ran in or a user's home folder.
+
+    pkg-config files and makefiles record their build prefix by absolute path, which
+    carries the builder's user name and means nothing on another Mac. Binary files
+    (Mach-O, or any file with a NUL byte in its first 8 KiB) are not text here."""
+    needles = set()
+    for folder in folders:
+        folder = folder.rstrip("/")
+        if len(folder) > 1:
+            needles.add(folder.encode())
+            if folder.startswith("/private/"):
+                needles.add(folder[len("/private"):].encode())
+            elif folder.startswith(("/tmp/", "/var/")):
+                needles.add(("/private" + folder).encode())
+    for name in inventory:
+        path = root / name
+        with path.open("rb") as stream:
+            head = stream.read(8192)
+        if head[:4] == b"\xcf\xfa\xed\xfe" or b"\0" in head:
+            continue
+        data = path.read_bytes()
+        require(not any(needle in data for needle in needles) and not HOME_FOLDER.search(data),
+                f"payload text file {name} names a build or home folder")
+
+
 def host_binaries(root, inventory):
     for name in inventory:
         with (root / name).open("rb") as stream:
@@ -321,6 +358,7 @@ def owning_payload(name, row, root, receipt, repository, catalog):
         for source in sources:
             source_identity(repository, row["source_commit"], source["sourceTree"])
     host_binaries(root, inventory)
+    text_paths(root, inventory, build_folders(receipt))
     application = None
     if name == "agent":
         package_path = catalog.get("applications", {}).get("agentPath")
