@@ -13,7 +13,10 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 9;
+pub(crate) const MANIFEST_VERSION: i64 = 10;
+/// The first manifest that receives `reaction_added` events (`reactions:read`) for negative
+/// calibration feedback on ambient brainstorm offer cards.
+pub(crate) const MANIFEST_VERSION_REACTIONS: i64 = 10;
 /// The first manifest that can upload thread videos into private 2-way sync channels
 /// (`files:write`). Older apps keep sign-in links.
 pub(crate) const MANIFEST_VERSION_FILES_WRITE: i64 = 9;
@@ -24,7 +27,7 @@ pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 15] = [
+const BOT_SCOPES: [&str; 16] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -33,6 +36,7 @@ const BOT_SCOPES: [&str; 15] = [
     "channels:history",
     "groups:history",
     "users:read",
+    "reactions:read",
     "reactions:write",
     "commands",
     // Since version 6: who is in a channel or group DM, for inline media
@@ -76,6 +80,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_FILES_WRITE && latest >= MANIFEST_VERSION_FILES_WRITE {
         notes.push("Videos shared on Hamster threads play inline in the synced Slack channel.");
     }
+    if installed < MANIFEST_VERSION_REACTIONS && latest >= MANIFEST_VERSION_REACTIONS {
+        notes.push("Negative reactions on brainstorm offer cards record calibration feedback.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -116,7 +123,7 @@ fn manifest(app: &AppAddress) -> Value {
         "settings": {
             "event_subscriptions": {
                 "request_url": request_url,
-                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups"]
+                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups", "reaction_added"]
             },
             "interactivity": {"is_enabled": true, "request_url": actions_url},
             "org_deploy_enabled": false,
@@ -1989,9 +1996,21 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 9 uploads thread videos (`files:write`). Version 8 reads shared files.
-        assert_eq!(MANIFEST_VERSION, 9);
-        assert_eq!(BOT_SCOPES.len(), 15);
+        // Version 10 adds `reactions:read` + `reaction_added`. Version 9 uploads thread videos (`files:write`).
+        assert_eq!(MANIFEST_VERSION, 10);
+        assert_eq!(BOT_SCOPES.len(), 16);
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reactions:read"))
+        );
+        assert!(
+            m["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reaction_added"))
+        );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
                 .as_array()
@@ -2011,12 +2030,13 @@ mod tests {
         assert!(writes_files(MANIFEST_VERSION_FILES_WRITE));
         assert!(!writes_files(MANIFEST_VERSION_FILES_WRITE - 1));
         assert!(!writes_files(0));
-        let v7_to_v9 = super::update_notes(7, MANIFEST_VERSION);
-        assert!(v7_to_v9.iter().any(|n| n.contains("thread list")));
-        assert!(v7_to_v9.iter().any(|n| n.contains("Videos")));
-        let v8_to_v9 = super::update_notes(8, MANIFEST_VERSION);
-        assert_eq!(v8_to_v9.len(), 1);
-        assert!(v8_to_v9[0].contains("Videos"));
+        let v7_to_v10 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v10.iter().any(|n| n.contains("thread list")));
+        assert!(v7_to_v10.iter().any(|n| n.contains("Videos")));
+        assert!(v7_to_v10.iter().any(|n| n.contains("reactions")));
+        let v9_to_v10 = super::update_notes(9, MANIFEST_VERSION);
+        assert_eq!(v9_to_v10.len(), 1);
+        assert!(v9_to_v10[0].contains("reactions"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");

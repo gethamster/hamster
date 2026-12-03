@@ -390,7 +390,7 @@ pub(crate) async fn suggest_teammates(
     let all_ids: Vec<Uuid> = member_rows.iter().map(|(id, _, _)| *id).collect();
     let readable: HashSet<Uuid> = state
         .authz
-        .filter_actors(org, project, all_ids, "read")
+        .filter_actors(org, project, all_ids.clone(), "read")
         .await?
         .into_iter()
         .collect();
@@ -402,19 +402,20 @@ pub(crate) async fn suggest_teammates(
         .map(|(id, name, _)| (*id, name.clone()))
         .collect();
 
-    // (a) Authors/deciders of related accepted decisions/features in the same `applies_to` domain.
-    let knowledge = knowledge_owner_suggestions(state, project, conversation_text, &names)
+    // (a) Authors/deciders of related accepted decisions/features in the same `applies_to` domain
+    //     (filtered to documents readable by all active org members to prevent private title leaks).
+    let knowledge = knowledge_owner_suggestions(state, org, project, &all_ids, conversation_text, &names)
         .await
         .unwrap_or_else(|error| {
-            tracing::debug!(%error, "offer_thread knowledge teammate suggestions skipped");
+            tracing::warn!(%error, "offer_thread knowledge teammate suggestions skipped");
             Vec::new()
         });
 
-    // (b) Owners of recently finished (Done / Closed) related threads.
+    // (b) Owners of recently finished (Done / Closed) non-private related threads.
     let threads = finished_thread_owner_suggestions(state, org, project, conversation_text, &names)
         .await
         .unwrap_or_else(|error| {
-            tracing::debug!(%error, "offer_thread finished-thread teammate suggestions skipped");
+            tracing::warn!(%error, "offer_thread finished-thread teammate suggestions skipped");
             Vec::new()
         });
 
@@ -436,7 +437,9 @@ pub(crate) async fn suggest_teammates(
 
 async fn knowledge_owner_suggestions(
     state: &AppState,
+    org: Uuid,
     project: Uuid,
+    all_members: &[Uuid],
     conversation_text: &str,
     names: &HashMap<Uuid, String>,
 ) -> AppResult<Vec<SuggestedTeammate>> {
@@ -501,6 +504,20 @@ async fn knowledge_owner_suggestions(
     if doc_ids.is_empty() {
         return Ok(Vec::new());
     }
+    // Keep only documents readable by every active org member so private knowledge titles
+    // are never surfaced on a public channel offer card.
+    let readable_docs = crate::knowledge_files::readable_by_all(
+        state,
+        org,
+        project,
+        all_members,
+        doc_ids.iter().map(|(id, _)| *id).collect(),
+    )
+    .await?;
+    doc_ids.retain(|(id, _)| readable_docs.contains(id));
+    if doc_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let file_ids: Vec<Uuid> = doc_ids.iter().map(|(id, _)| *id).collect();
     // Pull deciders from `knowledge_file_acceptances` and explicit `deciders` metadata.
     let acceptance_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -558,22 +575,28 @@ async fn finished_thread_owner_suggestions(
     conversation_text: &str,
     names: &HashMap<Uuid, String>,
 ) -> AppResult<Vec<SuggestedTeammate>> {
-    // Recently finished threads (Done/released/completed or explicitly Closed) with their owners.
-    let rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as(
+    // Recently finished non-private threads (Done/released/completed or explicitly Closed)
+    // with their owners. Private threads are excluded so their titles never leak to a channel.
+    let sql = format!(
         "SELECT r.id, t.title, t.brief, m.user_id \
          FROM resources r \
          JOIN workspace_threads t ON t.id = r.id \
          JOIN workspace_thread_members m ON m.thread_id = t.id AND m.role = 'owner' \
-         WHERE r.org_id = $1 AND r.project_id = $2 \
-           AND (t.phase IN ('released', 'completed', 'done') OR t.closed_at IS NOT NULL) \
+         LEFT JOIN thread_closeouts c ON c.thread_id = t.id \
+         LEFT JOIN thread_closures k ON k.thread_id = t.id \
+         LEFT JOIN team_work w ON w.thread_id = t.id \
+         WHERE r.org_id = $1 AND r.project_id = $2 AND r.kind = 'thread' AND NOT r.private \
+           AND (t.phase = 'released' OR c.kind = 'done' OR w.state = 'completed' OR ({closed_as}) IS NOT NULL) \
          ORDER BY r.updated_at DESC \
          LIMIT $3",
-    )
-    .bind(org)
-    .bind(project)
-    .bind(FINISHED_THREAD_POOL)
-    .fetch_all(&state.pool)
-    .await?;
+        closed_as = crate::workspace::lifecycle::closed_as_sql(),
+    );
+    let rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as(&sql)
+        .bind(org)
+        .bind(project)
+        .bind(FINISHED_THREAD_POOL)
+        .fetch_all(&state.pool)
+        .await?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -944,7 +967,11 @@ pub(crate) async fn handle_click(
         return Ok(true);
     }
 
-    // 4. Atomically claim the open offer before creating the thread (prevents double creation).
+    // 4. Atomically claim the open offer AND create the thread inside one transaction so
+    //    row-level locking prevents double creation while rolling back cleanly on failure.
+    let slack_link = slack_thread_permalink(&workspace_id, &conversation_id, &slack_thread_id);
+    let idea = format!("{brief}\n\nSlack thread: {slack_link}");
+    let mut tx = state.pool.begin().await?;
     let claimed = sqlx::query(
         "UPDATE chat_thread_offers SET state='started', acted_by=$2, acted_event_id=$3, updated_at=now() \
          WHERE id=$1 AND state='open'",
@@ -952,11 +979,12 @@ pub(crate) async fn handle_click(
     .bind(click.offer_id)
     .bind(active.actor_id)
     .bind(event_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected()
         == 1;
     if !claimed {
+        tx.rollback().await?;
         worker::tell(
             install,
             &message,
@@ -966,9 +994,6 @@ pub(crate) async fn handle_click(
         return Ok(true);
     }
 
-    let slack_link = slack_thread_permalink(&workspace_id, &conversation_id, &slack_thread_id);
-    let idea = format!("{brief}\n\nSlack thread: {slack_link}");
-    let mut tx = state.pool.begin().await?;
     let thread_id = workspace::create_thread_in_tx(
         state,
         &mut tx,
@@ -1681,6 +1706,61 @@ mod tests {
                 .await?;
                 assert_eq!(lbl5, "not_helpful");
                 assert_eq!(note5.as_deref(), Some("channel_muted_within_1h"));
+
+                // 7. finished_thread_owner_suggestions returns public Done/Closed thread owners
+                //    and strictly excludes private threads so private titles never leak.
+                let pub_done = Uuid::new_v4();
+                let priv_done = Uuid::new_v4();
+                for (tid, is_private, title, owner) in [
+                    (pub_done, false, "Webhook routing and dead-letter retries", max),
+                    (priv_done, true, "Secret webhook billing audit", bob),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) \
+                         VALUES($1,$2,$3,$3,'thread',$4,$5)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(is_private)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'released')",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
+                    )
+                    .bind(tid)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                }
+                let names = HashMap::from([
+                    (max, "Max Tuzzolino".to_owned()),
+                    (bob, "Bob Patel".to_owned()),
+                ]);
+                let finished_sugs = finished_thread_owner_suggestions(
+                    &state,
+                    org,
+                    project,
+                    "Let's build webhook routing and dead-letter retries for billing audit",
+                    &names,
+                )
+                .await?;
+                assert!(
+                    finished_sugs.iter().any(|s| s.member_id == max),
+                    "public finished thread owner must be suggested: {finished_sugs:?}"
+                );
+                assert!(
+                    !finished_sugs.iter().any(|s| s.member_id == bob || s.reason.contains("Secret")),
+                    "private finished thread must never leak: {finished_sugs:?}"
+                );
 
                 Ok(())
             }
