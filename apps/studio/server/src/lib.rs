@@ -184,6 +184,19 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
     })
 }
 
+/// Canonical path-based share URL for a thread (`/threads/{id}` → `/#thread={id}`).
+/// Uses a temporary redirect so OIDC login flows and SPA hash routing work unchanged.
+/// Non-UUID ids return 404 rather than a plain-text extractor 400.
+async fn redirect_thread_share(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Ok(uuid) = uuid::Uuid::parse_str(&id) else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    axum::response::Redirect::temporary(&format!("/#thread={uuid}")).into_response()
+}
+
 /// The web app. The identity provider's hosted login sends people to
 /// `{origin}/login?authRequest=`, and OAuth consent lands on `/agent-consent`,
 /// so those paths answer as the app with 200; other unknown paths still serve
@@ -191,6 +204,8 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
 fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Router<S> {
     let index = ServeFile::new(web_dir.join("index.html"));
     Router::new()
+        .route("/threads/{id}", get(redirect_thread_share))
+        .route("/threads/{id}/", get(redirect_thread_share))
         .route_service("/login", index.clone())
         .route_service("/agent-consent", index.clone())
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
@@ -291,6 +306,27 @@ mod web_routes_tests {
                 .expect("response");
             assert_eq!(response.status(), status, "{uri}");
         }
+        let id = uuid::Uuid::new_v4();
+        for uri in [format!("/threads/{id}"), format!("/threads/{id}/")] {
+            let redirect = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(&uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT, "{uri}");
+            assert_eq!(
+                redirect.headers().get(axum::http::header::LOCATION).unwrap(),
+                &format!("/#thread={id}")
+            );
+        }
+        let invalid = super::web_routes::<()>(dir.path())
+            .oneshot(
+                Request::get("/threads/not-a-uuid")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
     }
 }
 

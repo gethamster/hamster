@@ -117,6 +117,61 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
     Ok(())
 }
 
+/// Attaches Block Kit unfurl cards to links in a Slack message via `chat.unfurl`.
+/// Uses JSON POST directly so nested `unfurls[url].blocks` payloads serialize cleanly.
+/// Returns `Ok(false)` when Slack reports `message_not_found` (e.g. deleted before worker ran).
+pub(crate) async fn unfurl(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    unfurls: Value,
+) -> AppResult<bool> {
+    let body = json!({
+        "channel": channel,
+        "ts": ts,
+        "unfurls": unfurls,
+    });
+    let sent = reqwest::Client::new()
+        .post(format!("{}/chat.unfurl", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, channel, ts, "chat.unfurl network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, channel, ts, "chat.unfurl non-2xx HTTP response");
+        return Err(slack_refused("chat.unfurl", status));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, channel, ts, "chat.unfurl unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(
+        code,
+        "message_not_found"
+            | "cannot_find_message"
+            | "cannot_find_channel"
+            | "cannot_unfurl_url"
+            | "cannot_unfurl_message"
+            | "not_in_channel"
+            | "missing_scope"
+    ) {
+        tracing::info!(slack_error = code, channel, ts, "chat.unfurl skipped");
+        return Ok(false);
+    }
+    tracing::warn!(slack_error = code, channel, ts, "chat.unfurl refused");
+    Err(slack_refused("chat.unfurl", code))
+}
+
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
     AppError::Unavailable(format!("Slack refused {method} ({error})."))
 }

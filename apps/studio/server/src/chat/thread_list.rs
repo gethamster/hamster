@@ -2116,6 +2116,80 @@ async fn user_name(pool: &PgPool, user_id: Uuid) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// Loaded thread state and metadata used to render a [`super::thread_card::ThreadCard`]
+/// for both mirrored thread-list parents and Slack link unfurls.
+#[derive(Debug, Clone)]
+pub(crate) struct ThreadSnapshot {
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub title: String,
+    pub effective_phase: String,
+    pub meta: ParentMeta,
+}
+
+/// Loads a thread's title, phase, and live [`ParentMeta`] from Postgres, or `None` if the
+/// thread does not exist.
+pub(crate) async fn load_thread_snapshot(
+    pool: &sqlx::PgPool,
+    thread_id: Uuid,
+) -> AppResult<Option<ThreadSnapshot>> {
+    let Some(record) = sqlx::query(
+        "SELECT r.org_id, r.project_id, t.title, t.phase, \
+                p.name AS project_name, \
+                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
+                cu.name AS creator_name, \
+                w.state AS work_state, \
+                COALESCE(k.state = 'closed', false) AS is_closed \
+         FROM resources r \
+         JOIN workspace_threads t ON t.id=r.id \
+         LEFT JOIN projects p ON p.id=r.project_id \
+         LEFT JOIN team_work w ON w.thread_id=r.id \
+         LEFT JOIN thread_closures k ON k.thread_id=r.id \
+         LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
+         WHERE r.id=$1 AND r.project_id IS NOT NULL",
+    )
+    .bind(thread_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let org_id: Uuid = record.get("org_id");
+    let project_id: Uuid = record.get("project_id");
+    let title: String = record.get("title");
+    let phase: String = record.get("phase");
+    let project_name: Option<String> = record.get("project_name");
+    let multi_project: bool = record.get("multi_project");
+    let creator_name: Option<String> = record.get("creator_name");
+    let work_state: Option<String> = record.get("work_state");
+    let is_closed: bool = record.get("is_closed");
+    let waiting_on = load_waiting_on(
+        pool,
+        thread_id,
+        &Value::Null,
+        is_closed,
+        work_state.as_deref(),
+    )
+    .await;
+    let closed = is_closed || phase == "closed";
+    let meta = ParentMeta {
+        project_name: multi_project.then_some(project_name).flatten(),
+        starter: creator_name,
+        state: work_state,
+        waiting_on,
+        closed,
+        change: None,
+    };
+    let effective_phase = if closed { "closed".to_owned() } else { phase };
+    Ok(Some(ThreadSnapshot {
+        org_id,
+        project_id,
+        title,
+        effective_phase,
+        meta,
+    }))
+}
+
 async fn load_waiting_on(
     pool: &PgPool,
     thread_id: Uuid,
@@ -4566,58 +4640,18 @@ pub(crate) async fn reopen_parent(
         return Ok(None);
     }
     clear_stop_notices(&state.pool, install.id, channel_id).await?;
-    let Some(record) = sqlx::query(
-        "SELECT t.title, t.phase, \
-                p.name AS project_name, \
-                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
-                cu.name AS creator_name, \
-                w.state AS work_state, \
-                COALESCE(k.state = 'closed', false) AS is_closed \
-         FROM resources r \
-         JOIN workspace_threads t ON t.id=r.id \
-         LEFT JOIN projects p ON p.id=r.project_id \
-         LEFT JOIN team_work w ON w.thread_id=r.id \
-         LEFT JOIN thread_closures k ON k.thread_id=r.id \
-         LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
-         WHERE r.id=$1",
-    )
-    .bind(resource)
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    let Some(snapshot) = load_thread_snapshot(&state.pool, resource).await? else {
         return Ok(None);
-    };
-    let title: String = record.get("title");
-    let phase: String = record.get("phase");
-    let project_name: Option<String> = record.get("project_name");
-    let multi_project: bool = record.get("multi_project");
-    let creator_name: Option<String> = record.get("creator_name");
-    let work_state: Option<String> = record.get("work_state");
-    let is_closed: bool = record.get("is_closed");
-    let waiting_on = load_waiting_on(
-        &state.pool,
-        resource,
-        &Value::Null,
-        is_closed,
-        work_state.as_deref(),
-    )
-    .await;
-    let meta = ParentMeta {
-        project_name: multi_project.then_some(project_name).flatten(),
-        starter: creator_name,
-        state: work_state,
-        waiting_on,
-        closed: is_closed || phase == "closed",
-        change: None,
-    };
-    let effective_phase = if meta.closed {
-        "closed"
-    } else {
-        phase.as_str()
     };
     let public_origin = super::public_origin(state);
     let url = thread_url_for_origin(&public_origin, resource);
-    let card = channel_parent_card(&title, effective_phase, &url, &meta, Some(&public_origin));
+    let card = channel_parent_card(
+        &snapshot.title,
+        &snapshot.effective_phase,
+        &url,
+        &snapshot.meta,
+        Some(&public_origin),
+    );
     let hash = card.render_hash();
     let ts = fresh_parent(state, install, channel_id, resource, &card, &hash).await?;
     Ok(Some(ts))
