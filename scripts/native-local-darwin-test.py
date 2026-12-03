@@ -338,6 +338,33 @@ class PackagingTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def test_shipped_text_naming_a_build_or_home_folder_is_rejected(self):
+        root, receipt = self.changed_payload()
+        work = "/private/tmp/builder-x/work-postgres"
+        value = json.loads(receipt.read_text())
+        value["inputs"][0]["buildSteps"] = [{"cwd": work, "command": ["make"]}]
+
+        def text(name, data):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+            value["files"] = recipe.files(root)
+            receipt.write_text(json.dumps(value))
+
+        cases = (("lib/pkgconfig/libpq.pc", b"prefix=/tmp/builder-x/work-postgres/postgres-prefix\n"),
+                 ("lib/pkgconfig/libpq.pc", b"prefix=" + work.encode() + b"/postgres-prefix\n"),
+                 ("share/notes.txt", b"built in /Users/someone/src/system\n"))
+        for index, (name, data) in enumerate(cases):
+            with self.subTest(data=data):
+                text(name, data)
+                with self.assertRaisesRegex(ValueError, "names a build or home folder"):
+                    recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs,
+                                    self.root / f"text-{index}")
+        # Relative prefixes, plain temporary-folder mentions and binary bytes stay.
+        (root / "share/notes.txt").unlink()
+        text("lib/pkgconfig/libpq.pc", b"prefix=${pcfiledir}/../..\nexample log: /private/tmp/demo.log\n")
+        text("share/blob.bin", b"\0" + work.encode())
+        recipe.assemble(self.manifest, "general-release", self.catalog, self.baseline, self.inputs, self.root / "text-ok")
+
     def test_new_archives_have_deterministic_bytes(self):
         self.changed_payload()
         outputs = [self.root / "one", self.root / "two"]
