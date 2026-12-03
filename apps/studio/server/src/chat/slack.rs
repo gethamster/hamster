@@ -13,7 +13,10 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 9;
+pub(crate) const MANIFEST_VERSION: i64 = 10;
+/// The first manifest that receives `reaction_added` events (`reactions:read`) for negative
+/// calibration feedback on ambient brainstorm offer cards.
+pub(crate) const MANIFEST_VERSION_REACTIONS: i64 = 10;
 /// The first manifest that can upload thread videos into private 2-way sync channels
 /// (`files:write`). Older apps keep sign-in links.
 pub(crate) const MANIFEST_VERSION_FILES_WRITE: i64 = 9;
@@ -24,7 +27,7 @@ pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 15] = [
+const BOT_SCOPES: [&str; 16] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -33,6 +36,7 @@ const BOT_SCOPES: [&str; 15] = [
     "channels:history",
     "groups:history",
     "users:read",
+    "reactions:read",
     "reactions:write",
     "commands",
     // Since version 6: who is in a channel or group DM, for inline media
@@ -76,6 +80,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_FILES_WRITE && latest >= MANIFEST_VERSION_FILES_WRITE {
         notes.push("Videos shared on Hamster threads play inline in the synced Slack channel.");
     }
+    if installed < MANIFEST_VERSION_REACTIONS && latest >= MANIFEST_VERSION_REACTIONS {
+        notes.push("Negative reactions on brainstorm offer cards record calibration feedback.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -116,7 +123,7 @@ fn manifest(app: &AppAddress) -> Value {
         "settings": {
             "event_subscriptions": {
                 "request_url": request_url,
-                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups"]
+                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups", "reaction_added"]
             },
             "interactivity": {"is_enabled": true, "request_url": actions_url},
             "org_deploy_enabled": false,
@@ -1118,6 +1125,187 @@ pub(crate) fn note_progress_blocks(text: &str, status: &str) -> Vec<Value> {
     ]
 }
 
+/// Plain-text notification fallback for a brainstorm-to-thread offer card.
+pub(crate) fn offer_card_fallback(title: &str, brief: &str) -> String {
+    format!("Start a {PRODUCT_NAME} thread for \"{title}\"? {brief}")
+}
+
+/// Compact list of first names for the "Start & loop in [names]" button label.
+fn offer_loop_in_names(suggestions: &[super::ambient::offer::SuggestedTeammate]) -> String {
+    let first_names: Vec<String> = suggestions
+        .iter()
+        .map(|s| {
+            s.name
+                .split_whitespace()
+                .next()
+                .unwrap_or(s.name.as_str())
+                .to_owned()
+        })
+        .collect();
+    match first_names.as_slice() {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} & {b}"),
+        [rest @ .., last] => format!("{} & {last}", rest.join(", ")),
+    }
+}
+
+/// Block Kit offer card for an ambient Slack brainstorm (b2f9c5f0).
+/// Shows draft title, 1–2 sentence brief, optional suggested teammates with 1-line reasons,
+/// and simple opt-in buttons.
+pub(crate) fn offer_card_blocks(
+    offer_id: uuid::Uuid,
+    title: &str,
+    brief: &str,
+    suggestions: &[super::ambient::offer::SuggestedTeammate],
+) -> Vec<Value> {
+    use super::ambient::offer::{OfferAction, action_value};
+
+    let mut blocks = vec![
+        context(format!("New idea from this thread · {PRODUCT_NAME}")),
+        json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": api::bounded_section(&format!(
+                    "*{}*\n{}",
+                    escaped(&cut(title, 200)),
+                    escaped(&cut(brief, 1000))
+                )),
+            }
+        }),
+    ];
+    if !suggestions.is_empty() {
+        let lines: Vec<String> = suggestions
+            .iter()
+            .map(|s| {
+                format!(
+                    "• *{}* — {}",
+                    escaped(&cut(&s.name, 80)),
+                    escaped(&cut(&s.reason, 160))
+                )
+            })
+            .collect();
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": api::bounded_section(&format!(
+                    "*Suggested teammates to loop in:*\n{}",
+                    lines.join("\n")
+                )),
+            }
+        }));
+    }
+    let elements = if suggestions.is_empty() {
+        vec![
+            json!({
+                "type": "button",
+                "action_id": "offer_start_only",
+                "style": "primary",
+                "text": {"type": "plain_text", "text": cut(&format!("Start {PRODUCT_NAME} thread"), LABEL_MAX)},
+                "value": action_value(offer_id, OfferAction::StartOnly),
+            }),
+            json!({
+                "type": "button",
+                "action_id": "offer_dismiss",
+                "text": {"type": "plain_text", "text": "Not now"},
+                "value": action_value(offer_id, OfferAction::Dismiss),
+            }),
+        ]
+    } else {
+        let loop_label = cut(
+            &format!("Start & loop in {}", offer_loop_in_names(suggestions)),
+            LABEL_MAX,
+        );
+        vec![
+            json!({
+                "type": "button",
+                "action_id": "offer_start_loop",
+                "style": "primary",
+                "text": {"type": "plain_text", "text": loop_label},
+                "value": action_value(offer_id, OfferAction::StartLoop),
+            }),
+            json!({
+                "type": "button",
+                "action_id": "offer_start_only",
+                "text": {"type": "plain_text", "text": "Start thread only"},
+                "value": action_value(offer_id, OfferAction::StartOnly),
+            }),
+            json!({
+                "type": "button",
+                "action_id": "offer_dismiss",
+                "text": {"type": "plain_text", "text": "Not now"},
+                "value": action_value(offer_id, OfferAction::Dismiss),
+            }),
+        ]
+    };
+    blocks.push(json!({"type": "actions", "elements": elements}));
+    blocks
+}
+
+/// In-place updated offer card after a participant starts the Hamster thread.
+/// Replaces the offer buttons with an **Open in Hamster** link button and shows who was looped in.
+pub(crate) fn offer_card_started_blocks(
+    title: &str,
+    thread_url: &str,
+    looped_in_names: &[String],
+) -> Vec<Value> {
+    let mut body = format!("*{}*", escaped(&cut(title, 200)));
+    if !looped_in_names.is_empty() {
+        let names = looped_in_names
+            .iter()
+            .map(|n| escaped(n))
+            .collect::<Vec<_>>()
+            .join(", ");
+        body.push_str(&format!("\nLooped in: {names}"));
+    }
+    vec![
+        context(format!("Thread started in {PRODUCT_NAME}")),
+        json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(&body)},
+        }),
+        json!({
+            "type": "actions",
+            "elements": [{
+                "type": "button",
+                "action_id": "open_link",
+                "text": {"type": "plain_text", "text": format!("Open in {PRODUCT_NAME}")},
+                "url": thread_url,
+            }],
+        }),
+    ]
+}
+
+/// In-place updated offer card after a participant clicks **Not now**.
+pub(crate) fn offer_card_dismissed_blocks(title: &str) -> Vec<Value> {
+    vec![context(format!(
+        "Not started · {} · Dismissed",
+        escaped(&cut(title, 120))
+    ))]
+}
+
+/// Extracts `(channel_id, message_ts, reaction)` from a Slack `reaction_added` event callback
+/// when the reaction targets a message.
+pub(crate) fn reaction_added(envelope: &Value) -> Option<(String, String, String)> {
+    let event = &envelope["event"];
+    if event["type"].as_str() != Some("reaction_added") {
+        return None;
+    }
+    let item = &event["item"];
+    if item["type"].as_str() != Some("message") {
+        return None;
+    }
+    let channel = item["channel"].as_str()?.trim();
+    let ts = item["ts"].as_str()?.trim();
+    let reaction = event["reaction"].as_str()?.trim();
+    if channel.is_empty() || ts.is_empty() || reaction.is_empty() {
+        return None;
+    }
+    Some((channel.to_owned(), ts.to_owned(), reaction.to_owned()))
+}
+
 /// Prompt: a settled prompt's message, as (fallback text, blocks): keeps the card's full top
 /// content (context header, full statement/body, quoted message/note, rationale, source), then one
 /// line with the answer, who gave it and when. No actions block, so buttons are gone.
@@ -1808,9 +1996,21 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 9 uploads thread videos (`files:write`). Version 8 reads shared files.
-        assert_eq!(MANIFEST_VERSION, 9);
-        assert_eq!(BOT_SCOPES.len(), 15);
+        // Version 10 adds `reactions:read` + `reaction_added`. Version 9 uploads thread videos (`files:write`).
+        assert_eq!(MANIFEST_VERSION, 10);
+        assert_eq!(BOT_SCOPES.len(), 16);
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reactions:read"))
+        );
+        assert!(
+            m["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reaction_added"))
+        );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
                 .as_array()
@@ -1830,12 +2030,13 @@ mod tests {
         assert!(writes_files(MANIFEST_VERSION_FILES_WRITE));
         assert!(!writes_files(MANIFEST_VERSION_FILES_WRITE - 1));
         assert!(!writes_files(0));
-        let v7_to_v9 = super::update_notes(7, MANIFEST_VERSION);
-        assert!(v7_to_v9.iter().any(|n| n.contains("thread list")));
-        assert!(v7_to_v9.iter().any(|n| n.contains("Videos")));
-        let v8_to_v9 = super::update_notes(8, MANIFEST_VERSION);
-        assert_eq!(v8_to_v9.len(), 1);
-        assert!(v8_to_v9[0].contains("Videos"));
+        let v7_to_v10 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v10.iter().any(|n| n.contains("thread list")));
+        assert!(v7_to_v10.iter().any(|n| n.contains("Videos")));
+        assert!(v7_to_v10.iter().any(|n| n.contains("reactions")));
+        let v9_to_v10 = super::update_notes(9, MANIFEST_VERSION);
+        assert_eq!(v9_to_v10.len(), 1);
+        assert!(v9_to_v10[0].contains("reactions"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
@@ -1948,5 +2149,99 @@ mod tests {
             caption: "Shot 50".into(),
         });
         assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
+    }
+
+    #[test]
+    fn offer_card_renders_with_and_without_suggestions_and_in_place_updates() {
+        use super::super::ambient::offer::SuggestedTeammate;
+
+        let offer_id = uuid::Uuid::new_v4();
+        let suggestions = vec![
+            SuggestedTeammate {
+                member_id: uuid::Uuid::new_v4(),
+                name: "Max Tuzzolino".into(),
+                reason: "authored the Slack ambient spec".into(),
+            },
+            SuggestedTeammate {
+                member_id: uuid::Uuid::new_v4(),
+                name: "Andrew Somervell".into(),
+                reason: "owns related thread on webhook routing".into(),
+            },
+        ];
+
+        // With suggestions: shows suggestion section + 3 buttons.
+        let with_sug = offer_card_blocks(
+            offer_id,
+            "Webhook dead-letter replay queue",
+            "Persist failed billing webhooks with exponential backoff and a manual replay trigger.",
+            &suggestions,
+        );
+        assert_eq!(with_sug.len(), 4);
+        let rendered = json!(with_sug).to_string();
+        assert!(rendered.contains("New idea from this thread · Hamster"));
+        assert!(rendered.contains("Webhook dead-letter replay queue"));
+        assert!(rendered.contains("Max Tuzzolino"));
+        assert!(rendered.contains("authored the Slack ambient spec"));
+        assert!(rendered.contains("Start & loop in Max & Andrew"));
+        assert!(rendered.contains("Start thread only"));
+        assert!(rendered.contains("Not now"));
+        assert!(rendered.contains(&format!("offer:{offer_id}:start_loop")));
+        assert!(rendered.contains(&format!("offer:{offer_id}:start_only")));
+        assert!(rendered.contains(&format!("offer:{offer_id}:dismiss")));
+
+        // Without suggestions: omits suggestion section and shows 2 buttons.
+        let without_sug = offer_card_blocks(
+            offer_id,
+            "Webhook dead-letter replay queue",
+            "Persist failed billing webhooks with exponential backoff.",
+            &[],
+        );
+        assert_eq!(without_sug.len(), 3);
+        let rendered_no = json!(without_sug).to_string();
+        assert!(!rendered_no.contains("Suggested teammates"));
+        assert!(rendered_no.contains("Start Hamster thread"));
+        assert!(rendered_no.contains("Not now"));
+        assert!(!rendered_no.contains("start_loop"));
+
+        // Started state: shows Open in Hamster link and looped-in names, no offer buttons.
+        let started = offer_card_started_blocks(
+            "Webhook dead-letter replay queue",
+            "https://foundry.tryhamster.dev/#thread=123",
+            &["Max Tuzzolino".into(), "Andrew Somervell".into()],
+        );
+        let started_json = json!(started).to_string();
+        assert!(started_json.contains("Open in Hamster"));
+        assert!(started_json.contains("https://foundry.tryhamster.dev/#thread=123"));
+        assert!(started_json.contains("Looped in: Max Tuzzolino, Andrew Somervell"));
+        assert!(!started_json.contains("offer_start_"));
+
+        // Dismissed state: compact muted context, no buttons.
+        let dismissed = offer_card_dismissed_blocks("Webhook dead-letter replay queue");
+        assert_eq!(dismissed.len(), 1);
+        assert_eq!(dismissed[0]["type"], "context");
+        assert!(json!(dismissed).to_string().contains("Dismissed"));
+    }
+
+    #[test]
+    fn reaction_added_extracts_message_reactions_only() {
+        let valid = json!({
+            "event": {
+                "type": "reaction_added",
+                "reaction": "thumbsdown",
+                "item": {"type": "message", "channel": "C123", "ts": "1700.1"}
+            }
+        });
+        assert_eq!(
+            reaction_added(&valid),
+            Some(("C123".into(), "1700.1".into(), "thumbsdown".into()))
+        );
+        let file_item = json!({
+            "event": {
+                "type": "reaction_added",
+                "reaction": "thumbsdown",
+                "item": {"type": "file", "file": "F1"}
+            }
+        });
+        assert!(reaction_added(&file_item).is_none());
     }
 }
