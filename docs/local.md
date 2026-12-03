@@ -26,7 +26,9 @@ application databases, installation receipts, and transcripts outside Git.
 
 A package rebuild does not transfer existing conversations to a new authored
 runtime. Preserve their original application revision, session ownership, and
-state until the supported owner migration succeeds. Health checks establish
+state until the supported owner migration succeeds; for native installations,
+that is the signed update's in-place owner migration in
+[native updates](native-updates.md). Health checks establish
 service availability, not model execution, tenant isolation, or a completed
 release. Qualification must include the actual user journey and failure recovery.
 
