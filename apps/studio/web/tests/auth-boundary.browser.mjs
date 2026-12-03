@@ -388,7 +388,7 @@ try {
         await owner.page.getByRole('button', { name: 'Create an account', exact: true }).click();
       }
       await owner.page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
-      const tokenField = owner.page.getByLabel('Setup token', { exact: true });
+      const tokenField = owner.page.getByLabel('Setup code', { exact: true });
       assert.equal(await tokenField.inputValue(), hash ? setupToken : '');
       if (!hash) await tokenField.fill(setupToken);
       else assert.equal(new URL(owner.page.url()).hash, '');
