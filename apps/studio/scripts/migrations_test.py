@@ -137,5 +137,27 @@ class NewMigration(unittest.TestCase):
                 migrations.create(SimpleNamespace(name="1 bad!"), now=NOW)
 
 
+
+class RollbackSafetyTest(unittest.TestCase):
+    HISTORY = migrations.studio_rollback.statements(
+        "CREATE TABLE chat_decisions (id uuid PRIMARY KEY, "
+        "suggested_mode text CHECK (suggested_mode IN ('reply', 'react', 'stay_silent')))")
+
+    def test_additive_migrations_and_widened_checks_pass(self):
+        added = {"20261204000000_offers.sql": "CREATE TABLE offers (id uuid PRIMARY KEY);\n"
+                 "ALTER TABLE chat_decisions ADD COLUMN note text;\n"
+                 "ALTER TABLE chat_decisions DROP CONSTRAINT chat_decisions_suggested_mode_check;\n"
+                 "ALTER TABLE chat_decisions ADD CONSTRAINT chat_decisions_suggested_mode_check "
+                 "CHECK (suggested_mode IN ('reply', 'react', 'stay_silent', 'offer_thread')) NOT VALID;"}
+        self.assertEqual(migrations.rollback_problems(added, self.HISTORY), [])
+
+    def test_a_destructive_migration_fails_unless_it_says_so(self):
+        drop = "ALTER TABLE chat_decisions DROP COLUMN suggested_mode;"
+        problems = migrations.rollback_problems({"20261204000000_drop.sql": drop}, self.HISTORY)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not rollback-safe", problems[0])
+        marked = "-- not rollback-safe: the contract step after no Studio reads it\n" + drop
+        self.assertEqual(migrations.rollback_problems({"20261204000000_drop.sql": marked}, self.HISTORY), [])
+
 if __name__ == "__main__":
     unittest.main()
