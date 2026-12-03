@@ -117,24 +117,66 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
     Ok(())
 }
 
-/// Attaches Block Kit unfurl cards to links in a Slack message via `chat.unfurl`.
-/// Uses JSON POST directly so nested `unfurls[url].blocks` payloads serialize cleanly.
-/// Returns `Ok(false)` when Slack reports `message_not_found` (e.g. deleted before worker ran).
+/// Attaches Block Kit unfurl cards (and optional Work Object `metadata.entities`) to links in
+/// a Slack message via `chat.unfurl`. Uses JSON POST directly so nested payloads serialize
+/// cleanly. Returns `Ok(false)` on permanent non-retryable Slack refusals.
 pub(crate) async fn unfurl(
     token: &str,
     channel: &str,
     ts: &str,
     unfurls: Value,
+    metadata: Option<Value>,
 ) -> AppResult<bool> {
-    let body = json!({
+    let has_metadata = metadata.is_some();
+    let mut body = json!({
         "channel": channel,
         "ts": ts,
         "unfurls": unfurls,
     });
+    if let Some(meta) = metadata {
+        body["metadata"] = meta;
+    }
+    let answer = post_unfurl(token, channel, ts, &body).await?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    // If Work Object metadata was rejected by Slack (e.g., workspace without Work Objects or
+    // schema mismatch), retry once with classic Block Kit unfurls only so previews still render.
+    if has_metadata
+        && matches!(
+            code,
+            "error_processing_metadata"
+                | "invalid_arguments"
+                | "cannot_parse_attachment"
+                | "invalid_metadata"
+                | "invalid_blocks"
+                | "invalid_entity_payload"
+        )
+    {
+        tracing::warn!(
+            slack_error = code,
+            response_metadata = ?answer.get("response_metadata"),
+            channel,
+            ts,
+            "chat.unfurl rejected Work Object metadata; retrying with classic unfurls only"
+        );
+        body.as_object_mut().and_then(|obj| obj.remove("metadata"));
+        let retry = post_unfurl(token, channel, ts, &body).await?;
+        if retry["ok"] == json!(true) {
+            return Ok(true);
+        }
+        let retry_code = retry["error"].as_str().unwrap_or("unknown");
+        return classify_unfurl_error(retry_code, channel, ts);
+    }
+    classify_unfurl_error(code, channel, ts)
+}
+
+async fn post_unfurl(token: &str, channel: &str, ts: &str, body: &Value) -> AppResult<Value> {
     let sent = reqwest::Client::new()
         .post(format!("{}/chat.unfurl", base()))
         .bearer_auth(token)
-        .json(&body)
+        .json(body)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -147,14 +189,13 @@ pub(crate) async fn unfurl(
         tracing::warn!(%status, channel, ts, "chat.unfurl non-2xx HTTP response");
         return Err(slack_refused("chat.unfurl", status));
     }
-    let answer: Value = sent.json().await.map_err(|error| {
+    sent.json().await.map_err(|error| {
         tracing::warn!(%error, channel, ts, "chat.unfurl unreadable JSON response");
         AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
-    })?;
-    if answer["ok"] == json!(true) {
-        return Ok(true);
-    }
-    let code = answer["error"].as_str().unwrap_or("unknown");
+    })
+}
+
+fn classify_unfurl_error(code: &str, channel: &str, ts: &str) -> AppResult<bool> {
     if matches!(
         code,
         "message_not_found"
@@ -170,6 +211,73 @@ pub(crate) async fn unfurl(
     }
     tracing::warn!(slack_error = code, channel, ts, "chat.unfurl refused");
     Err(slack_refused("chat.unfurl", code))
+}
+
+/// Populates Slack's Work Object side panel (Flexpane) in response to `entity_details_requested`
+/// via `entity.presentDetails`.
+pub(crate) async fn present_entity_details(
+    token: &str,
+    trigger_id: &str,
+    metadata: Value,
+) -> AppResult<bool> {
+    let body = json!({
+        "trigger_id": trigger_id,
+        "metadata": metadata,
+    });
+    let sent = reqwest::Client::new()
+        .post(format!("{}/entity.presentDetails", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "entity.presentDetails network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, "entity.presentDetails non-2xx HTTP response");
+        return Err(slack_refused("entity.presentDetails", status));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, "entity.presentDetails unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(
+        code,
+        "expired_trigger_id" | "trigger_exchanged" | "missing_scope" | "invalid_arguments"
+    ) {
+        tracing::info!(slack_error = code, "entity.presentDetails skipped");
+        return Ok(false);
+    }
+    tracing::warn!(slack_error = code, "entity.presentDetails refused");
+    Err(slack_refused("entity.presentDetails", code))
+}
+
+/// Opens a 1:1 DM with `user_id` via `conversations.open` and posts a Block Kit message.
+pub(crate) async fn send_dm_blocks(
+    token: &str,
+    user_id: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<()> {
+    let opened = call(token, "conversations.open", json!({ "users": user_id })).await?;
+    let Some(channel) = opened["channel"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(AppError::Unavailable(
+            "Slack did not return a direct message channel.".into(),
+        ));
+    };
+    post_blocks(token, channel, None, text, blocks).await?;
+    Ok(())
 }
 
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
