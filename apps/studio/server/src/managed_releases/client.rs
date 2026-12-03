@@ -136,16 +136,66 @@ impl Client {
 /// Releases did not take a preparation request, with the HTTP status when it answered.
 /// The status does not say whether the same request can succeed later: Releases
 /// answers 502 for a preparation it will never take and 400 when its store is busy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NotTaken(pub(crate) Option<u16>);
+/// A 502 from a newer Releases names why it could not verify the source.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct NotTaken {
+    pub(crate) status: Option<u16>,
+    /// The `reason` of a `source_unverified` refusal, when Releases sent one.
+    pub(crate) reason: Option<String>,
+}
+
+/// The reason Releases gives when the branch tip moved after Studio read it.
+const MOVED_TIP: &str = "no longer the selected branch tip";
+
+impl NotTaken {
+    pub(crate) fn answered(status: u16) -> Self {
+        Self {
+            status: Some(status),
+            reason: None,
+        }
+    }
+
+    /// Whether Releases refused because the branch tip moved after Studio read it.
+    /// `None` when it cannot say: a 502 from an older Releases that names no reason.
+    pub(crate) fn tip_moved(&self) -> Option<bool> {
+        match (self.status, &self.reason) {
+            (Some(502), Some(reason)) => Some(reason.contains(MOVED_TIP)),
+            (Some(502), None) => None,
+            _ => Some(false),
+        }
+    }
+}
 
 impl std::fmt::Display for NotTaken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(status) => write!(formatter, "Releases did not take the request ({status})"),
-            None => formatter.write_str("Releases did not answer the request"),
+        match (self.status, &self.reason) {
+            (Some(status), Some(reason)) => write!(
+                formatter,
+                "Releases did not take the request ({status}: {reason})"
+            ),
+            (Some(status), None) => {
+                write!(formatter, "Releases did not take the request ({status})")
+            }
+            (None, _) => formatter.write_str("Releases did not answer the request"),
         }
     }
+}
+
+/// The reason in a refusal body `{error:"source_unverified",reason}`. Releases bounds
+/// it and never puts a credential or a URL query in it.
+async fn refusal_reason(mut response: reqwest::Response) -> Option<String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len().saturating_add(chunk.len()) > 4096 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let refusal: Value = serde_json::from_slice(&body).ok()?;
+    if refusal["error"] != "source_unverified" {
+        return None;
+    }
+    refusal["reason"].as_str().map(str::to_owned)
 }
 
 fn preparation_base() -> Option<String> {
@@ -160,7 +210,7 @@ impl Client {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
-            .map_err(|_| NotTaken(None))?
+            .map_err(|_| NotTaken::default())?
             .push("preparations");
         let response = self
             .http
@@ -169,11 +219,15 @@ impl Client {
             .json(request)
             .send()
             .await
-            .map_err(|_| NotTaken(None))?;
+            .map_err(|_| NotTaken::default())?;
         if !response.status().is_success() {
-            return Err(NotTaken(Some(response.status().as_u16())));
+            let status = response.status().as_u16();
+            return Err(NotTaken {
+                status: Some(status),
+                reason: refusal_reason(response).await,
+            });
         }
-        response.json().await.map_err(|_| NotTaken(None))
+        response.json().await.map_err(|_| NotTaken::default())
     }
 
     /// Retire one slot, or every slot of one repository when `slot` is `None`.
@@ -428,6 +482,26 @@ mod tests {
             )
             .route(
                 "/v1/managed/tenant/tip-moved/preparations",
+                post(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"error":"source_unverified","message":"later",
+                            "reason":"preparation source is no longer the selected branch tip","broker_status":null})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/managed/tenant/unreachable/preparations",
+                post(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"error":"source_unverified","message":"later",
+                            "reason":"source credential broker denied this source (HTTP 404 from /scope)","broker_status":404})),
+                    )
+                }),
+            )
+            .route(
+                "/v1/managed/tenant/older/preparations",
                 post(|| async { StatusCode::BAD_GATEWAY }),
             )
             .route(
@@ -452,17 +526,25 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = |project| Client::new(&endpoint, "tenant", project, "fixture").unwrap();
         let request = json!({});
-        assert_eq!(
-            client("too-large").prepare(&request).await.unwrap_err(),
-            NotTaken(Some(400))
-        );
-        assert_eq!(
-            client("tip-moved").prepare(&request).await.unwrap_err(),
-            NotTaken(Some(502))
-        );
+        let too_large = client("too-large").prepare(&request).await.unwrap_err();
+        assert_eq!(too_large, NotTaken::answered(400));
+        assert_eq!(too_large.tip_moved(), Some(false));
+        let moved = client("tip-moved").prepare(&request).await.unwrap_err();
+        assert_eq!(moved.status, Some(502));
+        assert_eq!(moved.tip_moved(), Some(true));
+        let unreachable = client("unreachable").prepare(&request).await.unwrap_err();
+        assert_eq!(unreachable.tip_moved(), Some(false));
+        assert!(unreachable.to_string().contains("broker denied"));
+        // An older Releases names no reason: whether the tip moved is not known.
+        let older = client("older").prepare(&request).await.unwrap_err();
+        assert_eq!(older, NotTaken::answered(502));
+        assert_eq!(older.tip_moved(), None);
         // No Releases at this address at all.
         let nowhere = Client::new("http://127.0.0.1:9", "tenant", "project", "fixture").unwrap();
-        assert_eq!(nowhere.prepare(&request).await.unwrap_err(), NotTaken(None));
+        assert_eq!(
+            nowhere.prepare(&request).await.unwrap_err(),
+            NotTaken::default()
+        );
         assert_eq!(
             client("project").prepare(&request).await.unwrap()["id"],
             "build"
