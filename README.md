@@ -123,10 +123,11 @@ remove `~/.local/share/hamster-system/local` and `~/.local/bin/system`.
 
 The default install listens on `http://127.0.0.1:17410` for local use. To run
 Hamster OSS for a team on your own HTTPS domain behind a reverse proxy, set
-`STUDIO_PUBLIC_ORIGIN` in a private configuration file, configure trusted
-proxies if needed, and invite teammates from **Settings → People →
-Invitations**; see [docs/install.md](docs/install.md#self-hosting-on-your-own-domain)
-and [Invite the team](docs/install.md#invite-the-team).
+`STUDIO_PUBLIC_ORIGIN` in a private configuration file, route both the app and
+OIDC endpoints at your reverse proxy, and invite teammates from **Settings →
+People → Invitations**; see
+[docs/install.md](docs/install.md#self-hosting-on-your-own-domain) and
+[Invite the team](docs/install.md#invite-the-team).
 
 ### Update
 

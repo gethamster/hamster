@@ -43,13 +43,19 @@ authority on restart; it does not reopen setup.
 
 ### Self-hosting on your own domain
 
-A default local install listens on `http://127.0.0.1:17410`. To serve Hamster
-OSS to a team on your own HTTPS domain behind a reverse proxy (such as Caddy or
-nginx):
+A default local install listens on `http://127.0.0.1:17410` (with its identity
+service on `http://127.0.0.1:17481`). To serve Hamster OSS to a team on your
+own HTTPS domain behind a reverse proxy (such as Caddy or nginx):
 
-1. Terminate TLS at your reverse proxy and forward traffic for your domain to
-   `http://127.0.0.1:17410` (preserving the `Host` header and WebSocket
-   upgrades).
+1. Terminate TLS at your reverse proxy and configure routing for your domain:
+   - Forward `/.well-known/openid-configuration`, `/oauth/v2/*`, `/oidc/v1/*`,
+     and `/idps/*` to `http://127.0.0.1:17481`, preserving the `Host` header,
+     setting `X-Forwarded-Proto: https`, and stripping
+     `x-zitadel-instance-host` and `x-zitadel-public-host`.
+   - Block `/admin/v1/*`, `/management/v1/*`, `/system/v1/*`, `/v2/*`, and
+     `/debug/*` (return `404`) so identity administration APIs are not exposed.
+   - Forward all other paths (including WebSocket upgrades) to
+     `http://127.0.0.1:17410`, preserving the `Host` header.
 2. Create a `0600` JSON configuration file setting `STUDIO_PUBLIC_ORIGIN` to
    your HTTPS origin, for example:
 
@@ -61,9 +67,9 @@ nginx):
 
 3. Run `system install --config /private/path/system.json` on a fresh
    installation so identity and Hamster both initialize with your HTTPS origin.
-   If Hamster runs its own proxy behind another proxy, also configure
-   `STUDIO_PROXY_TRUSTED_PROXIES` as described in
-   [Request limits behind a proxy](#request-limits-behind-a-proxy).
+   Note that `system install` does not run Studio's built-in nginx proxy, so
+   handle per-client rate limiting at your reverse proxy (see
+   [Request limits behind a proxy](#request-limits-behind-a-proxy)).
 4. Complete first-owner setup in the browser, then invite teammates as described
    below.
 
