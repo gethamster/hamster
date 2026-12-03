@@ -433,7 +433,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
               </> : newPassword && passwordHint}
               hintError={!!passwordError || policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
-            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
+            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup code" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
             <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
