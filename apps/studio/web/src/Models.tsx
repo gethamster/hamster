@@ -193,7 +193,8 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[selected.connectionId,unavailable,catalogAttempt]);
-  const options=models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}));
+  // The trigger shows the model's name; the list adds its ID under it, and search matches either.
+  const options:{value:string;label:string;description?:string}[]=models.map(model=>({value:model.id,label:model.name,description:model.name===model.id?undefined:model.id}));
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
   const fallbackProvider=inherited?.provider==='vertex'?'Vertex AI':inherited?.provider;
@@ -241,7 +242,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
             const next={connectionId,modelId:connectionId?(options.models.find(model=>connectionId===options.platformConnectionId||model.libraryId===options.connections.find(item=>item.id===connectionId)?.libraryId)?.id??''):''};
             onApply(next);
           }}/></div>}/>
-        {selected.connectionId?<SettingsRow label="Model" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.modelId} options={models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}))} ariaLabel="Decisions model" disabled={busy}
+        {selected.connectionId?<SettingsRow label="Model" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.modelId} options={models.map(model=>({value:model.id,label:model.name,description:model.name===model.id?undefined:model.id}))} ariaLabel="Decisions model" disabled={busy}
           onChange={modelId=>onApply({...selected,modelId})}/></div>}/>
           :<SettingsRow label="Model" description={options.models[0]?`${options.models[0].name} · ${options.models[0].id}`:'No decision model'}/>}
         <SettingsRow label="Billing" description={source}/>

@@ -4,7 +4,6 @@ import { PageHeader } from './components/PageHeader';
 import { SettingsNote, SettingsSection } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Providers, type ProvidersHeader } from './Providers';
-import { PanelContentHeader } from './components/PanelContentHeader';
 import { Models } from './Models';
 import { loadModelSettings, type ModelSettings } from './model-settings';
 import { LATER, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice, usableModelConnection } from './first-model.mjs';
@@ -51,17 +50,21 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
   const done = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (chosen) done.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [chosen]);
 
+  // Providers names its own view; on the list it is the step's heading, inside a provider it leads back to the list.
+  const providerView = header && typeof header.title !== 'string' ? header.title : null;
+
   return <PageContent width="standard">
     <PageHeader title="Choose Chief’s model" />
-    <div className="grid gap-8">
-      <SettingsSection label="1. Connect a model"
-        description="Chief needs a model to answer. Connect one for the whole instance: an OpenRouter key, an Anthropic or OpenAI key, a Claude or ChatGPT subscription, or a local model through an OpenAI-compatible endpoint. Studio checks a key with its provider before it saves it.">
-        <PanelContentHeader title={header?.title ?? 'Providers'} actions={header?.actions} />
+    <div className="grid gap-10">
+      <SettingsSection variant="step" label="1. Connect a model provider" actions={!providerView && header?.actions}
+        description="Use an API key, a Claude or ChatGPT subscription, or a local model. Studio checks a key with its provider before it saves it.">
+        {providerView && <div className="mb-2 px-(--card-inset)">{providerView}</div>}
         <Providers scope="instance" embedded onHeaderChange={setHeader} />
       </SettingsSection>
-      {connected && <SettingsSection label="2. Choose Chief’s model" description="Pick the provider and model. The default model applies to Chief and to delivery unless you set them apart.">
-        <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} />
-      </SettingsSection>}
+      <SettingsSection variant="step" label="2. Pick Chief’s model"
+        description={connected ? 'Chief and delivery use the default model unless you choose another one for them.' : 'Connect a provider first, then pick a model from it here.'}>
+        {connected && <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} />}
+      </SettingsSection>
       <div className="grid gap-2">
         <div className="flex flex-wrap gap-2">
           <Button ref={done} disabled={!chosen} onClick={onDone}>Done</Button>
