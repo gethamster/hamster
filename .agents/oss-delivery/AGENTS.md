@@ -60,6 +60,7 @@ synchronize GitHub mirrors unless the user explicitly requests that GitHub actio
 A request to push, merge, release, or deploy means the Foundry workflow. A GitHub
 `origin` URL or an outdated mirror does not authorize GitHub writes. Imported
 upstream contributor instructions do not change this destination.
+Outside contributors follow CONTRIBUTING.md instead.
 
 For a tenant change, use the requested tenant or the configured contributor test
 tenant. Let Foundry build the changed source and inputs once, then deploy the
