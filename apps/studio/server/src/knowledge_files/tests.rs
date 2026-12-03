@@ -757,7 +757,7 @@ fn methods_are_selected_by_scope_not_order() {
 }
 
 #[test]
-fn unreadable_links_deep_chains_and_overflow_are_explicit() {
+fn unreadable_links_and_deep_chains_are_explicit_and_many_records_are_not_a_gap() {
     let c = billing_corpus(true);
     let s = select_from(&c, "Let finance download invoices");
     assert!(!s.complete());
@@ -774,7 +774,7 @@ fn unreadable_links_deep_chains_and_overflow_are_explicit() {
     let deep = selection::select(&chain, &seeds, &Default::default(), &[]);
     assert_eq!(deep.unresolved[0]["gap"], "traversal_incomplete");
 
-    let many: Vec<_> = (0..=selection::MAX_REQUIRED)
+    let many: Vec<_> = (0..=selection::MAX_BOUND)
         .map(|i| {
             (
                 Uuid::new_v4(),
@@ -796,10 +796,12 @@ fn unreadable_links_deep_chains_and_overflow_are_explicit() {
     );
     assert_eq!(
         over.required.len(),
-        selection::MAX_REQUIRED + 1,
+        selection::MAX_BOUND + 1,
         "nothing is dropped"
     );
-    assert_eq!(over.unresolved[0]["gap"], "required_overflow");
+    // However much guidance applies, the selection is complete: delivery binds the most
+    // relevant and reads the rest on demand.
+    assert!(over.complete(), "{:?}", over.unresolved);
 }
 
 #[test]
