@@ -32,9 +32,9 @@ def configure(project, detail, sre, pins):
             or {row['name'] for row in checks} != set(build['configuration']['required_checks'])
             or any(row['passed'] is not True for row in checks)):
         raise ValueError('Worker build lacks required check evidence')
-    workers = [row for row in outcome['artifacts'] if row['name'] == 'releases']
-    if len(workers) != 1:
-        raise ValueError('Worker receipt must contain one releases executable')
+    workers = [row for row in outcome['artifacts'] if row['name'] in {'releases', 'LICENSE'}]
+    if len(workers) != 2 or {row['name'] for row in workers} != {'releases', 'LICENSE'}:
+        raise ValueError('Worker receipt must contain one releases executable and its LICENSE')
     if sre['tenant_id'] != source['tenant_id'] or sre['commit_sha'] != pins['sre']['commit']:
         raise ValueError('Controller requires the pinned same-tenant SRE source observation')
     canonical = json.dumps({'build': build, 'result': receipt}, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
