@@ -53,6 +53,13 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
           const outcome=failedReadOutcome(cause,{shown:current.loaded,started:false});
           return outcome==="refused"?{value:empty(),loaded:false,error:userMessage(cause)}:outcome==="in-place"?{...current,error:userMessage(cause)}:current;
         });
+        // A 503 says Chief's workspace is still starting, waking or recovering. Read again until
+        // it answers, so its status line goes away when the workspace has started, also where
+        // nothing else asks for this read again (`poll: false`).
+        if(cause instanceof ApiError&&cause.status===503){
+          recoveryAttempts++;
+          recoveryTimer=window.setTimeout(()=>void load(),Math.min(recoveryAttempts,5)*1000);
+        }
       }
     });
     void load();const timer=poll?window.setInterval(()=>{if(!document.hidden)void load();},3000):undefined;

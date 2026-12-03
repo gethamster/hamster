@@ -10,6 +10,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -301,18 +302,40 @@ fn containerd_store(cli: &Path) -> Result<bool> {
     .contains("io.containerd.snapshotter"))
 }
 
+/// The tag an owner image gets, so a dangling-image prune (`docker image prune`)
+/// keeps it: Docker loads a saved image without a tag. Sandbox access tags an image
+/// it loads the same way (`local_tag` in `system-sandbox-access`).
+fn local_tag(image: &str) -> Option<String> {
+    let hex = image.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("hamster-local/sandbox:{hex}"))
+}
+
+/// Tags an owner image in Docker. A failed tag is reported and does not stop the
+/// start: the image runs, and sandbox access loads it again if it is removed.
+fn tag_image(cli: &Path, image: &str) {
+    if let Some(tag) = local_tag(image)
+        && let Err(error) = docker(cli, &["image", "tag", image, &tag])
+    {
+        eprintln!("Could not tag the sandbox image {image}: {error:#}");
+    }
+}
+
 /// Loaded owner images: `images.json` maps `thread-minion` and `team-workspace`
 /// to a saved image tar, its image ID and, optionally, the manifest digest of
 /// the saved image. Docker's classic image store names a loaded image by its
 /// image ID; the containerd image store (the default for new Docker Engine
-/// installs) names it by its manifest digest. Returns the names this Docker uses
-/// for the thread and workspace images, and the thread image's archive when it is
-/// left unloaded for its first sandbox (`lazy_thread`).
+/// installs) names it by its manifest digest. Each image in Docker gets its
+/// [`local_tag`]. Returns the names this Docker uses for the thread and workspace
+/// images and, when sandbox access loads images itself (`access_loads`), the
+/// archive of each image it loads when a sandbox needs it: the thread image, left
+/// unloaded for its first sandbox, and the workspace image, loaded again if it
+/// leaves Docker.
 fn load_images(
     cli: &Path,
     images: &Path,
-    lazy_thread: bool,
-) -> Result<(String, String, Option<PathBuf>)> {
+    access_loads: bool,
+) -> Result<(String, String, BTreeMap<String, PathBuf>)> {
     let index: Value = serde_json::from_slice(&fs::read(images.join("images.json"))?)
         .context("invalid sandbox image index")?;
     let digest = |value: &Value| {
@@ -322,7 +345,7 @@ fn load_images(
             .map(str::to_owned)
     };
     let mut ids = Vec::new();
-    let mut thread_archive = None;
+    let mut archives = BTreeMap::new();
     for name in ["thread-minion", "team-workspace"] {
         let entry = &index[name];
         let accepted: Vec<String> = [digest(&entry["id"]), digest(&entry["manifest"])]
@@ -342,29 +365,35 @@ fn load_images(
                 .with_context(|| format!("{name} image file missing"))?,
         );
         let found = match present(cli) {
-            Some(id) => id.clone(),
-            None if lazy_thread && name == "thread-minion" => {
+            Some(id) => {
+                tag_image(cli, id);
+                id.clone()
+            }
+            None if access_loads && name == "thread-minion" => {
                 // Docker names the image by its manifest digest in the containerd
                 // store, by its configuration ID otherwise.
-                let reference = match containerd_store(cli)? {
+                match containerd_store(cli)? {
                     true => digest(&entry["manifest"]),
                     false => digest(&entry["id"]),
                 }
-                .with_context(|| format!("{name} image reference missing"))?;
-                thread_archive = Some(tar);
-                reference
+                .with_context(|| format!("{name} image reference missing"))?
             }
             None => {
                 eprintln!("Loading the {name} sandbox image into Docker…");
                 docker(cli, &["load", "--quiet", "--input", &tar.to_string_lossy()])?;
-                present(cli)
+                let id = present(cli)
                     .with_context(|| format!("{name} image identity differs after load"))?
-                    .clone()
+                    .clone();
+                tag_image(cli, &id);
+                id
             }
         };
+        if access_loads {
+            archives.insert(found.clone(), tar);
+        }
         ids.push(found);
     }
-    Ok((ids[0].clone(), ids[1].clone(), thread_archive))
+    Ok((ids[0].clone(), ids[1].clone(), archives))
 }
 
 fn openssl(args: &[&str]) -> Result<()> {
@@ -467,7 +496,7 @@ fn prepare(options: &Options) -> Result<Value> {
         "openshell-driver-docker must sit beside {}",
         gateway.display()
     );
-    let (thread_image, workspace_image, thread_archive) = load_images(
+    let (thread_image, workspace_image, archives) = load_images(
         &cli,
         options.images.as_deref().context("--images is required")?,
         options.access.as_deref().is_some_and(access_loads_images),
@@ -580,10 +609,11 @@ enable_bind_mounts = false
         "admin_client_cert_file": tls.join("operator/tls.crt"),
         "admin_client_key_file": tls.join("operator/tls.key"),
     });
-    if let Some(archive) = &thread_archive {
-        // About 7.5 GB in Docker that only deliveries need: the first one loads it.
+    if !archives.is_empty() {
+        // The thread image is about 7.5 GB in Docker that only deliveries need: the
+        // first one loads it. A workspace image removed from Docker is loaded again.
         access["local_images"] = json!({"docker_cli": cli, "docker_socket": socket,
-            "archives": {&thread_image: archive}});
+            "archives": archives});
     }
     private_file(
         &root.join("access.json"),
