@@ -11,7 +11,7 @@ use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
 mod liveness;
-pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
+pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
 /// How long a `create discovery` ask, or a read of a working ask, holds the call open for the
@@ -969,8 +969,16 @@ async fn invocation_with(
             // `startedThreads` is filled below, from what the invocation started.
         }
         _ => {
-            let facts =
-                liveness::facts(state, id, &deliveries, ask, range.is_some(), created).await?;
+            let facts = liveness::facts(
+                state,
+                id,
+                &deliveries,
+                ask,
+                events,
+                range.is_some(),
+                created,
+            )
+            .await?;
             match liveness::verdict(&facts, chrono::Utc::now()) {
                 liveness::Verdict::Failed(error) => {
                     for (field, content) in lost(events, error) {

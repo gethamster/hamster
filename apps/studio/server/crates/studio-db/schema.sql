@@ -7543,6 +7543,12 @@ CREATE INDEX memory_evidence_run ON public.memory_evidence USING btree (run_id) 
 CREATE INDEX memory_suppressions_owner ON public.memory_suppressions USING btree (org_id, owner_id) WHERE (restored_at IS NULL);
 
 --
+-- Name: model_call_permits_open_by_conversation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX model_call_permits_open_by_conversation ON public.model_call_permits USING btree (conversation_id, deadline) WHERE (completion IS NULL);
+
+--
 -- Name: model_connection_default; Type: INDEX; Schema: public; Owner: -
 --
 
