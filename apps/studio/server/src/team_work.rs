@@ -2502,10 +2502,15 @@ async fn delegate_thread(
                 .await?
         }
     };
+    // The drafted scope is keyed by the request's content as well as the conversation. A
+    // refused start (guidance that cannot bind, a task too long) leaves no thread, and the
+    // retry often rewords the request: keyed by the conversation alone, its scope collided
+    // with the one the refused attempt published, and every retry was refused as "already
+    // used this request with different content". The same request replays the same scope.
     let (binding, work) = scoped_work(
         state,
         &grant,
-        &format!("{conversation}:{op}"),
+        &format!("{conversation}:{op}:{fingerprint}"),
         title,
         message,
         scope,
