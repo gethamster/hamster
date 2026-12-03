@@ -34,8 +34,9 @@ const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
 
-/** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. */
-export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void}) {
+/** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. `roleNames`
+ * renames a role's group for a page that speaks plainer words than Settings. */
+export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved, roleNames}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void; roleNames?:Partial<Record<ModelRole,string>>}) {
   const [settings,setSettings] = useState<ModelSettings>();
   const [selectedScope,setScope] = useState<ProviderScope>('personal');
   const scope = fixedScope ?? selectedScope;
@@ -131,7 +132,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
-          return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
+          return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={roleNames?.[role.id]??role.name} scope={scope} selected={selected}
             saveError={errorRole===role.id?error:undefined}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
@@ -217,9 +218,9 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
         {reasoning&&<ReasoningRow name={name} disabled={disabled} {...reasoning}/>}
       </DividedList>
     </SettingsSection>
-    {saveError&&<p id={errorId} role="alert" className="px-(--card-inset) text-sm text-destructive">{saveError}</p>}
-    {unavailableMessage&&<p role="status" className="px-(--card-inset) text-sm text-muted-foreground">{unavailableMessage}</p>}
-    {error&&<div role="alert" className="flex flex-wrap items-center gap-2 px-(--card-inset) text-sm text-destructive"><span>{error}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>setCatalogAttempt(value=>value+1)}>Try again</Button>}</div>}
+    {saveError&&<p id={errorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
+    {unavailableMessage&&<p role="status" className="text-sm text-muted-foreground">{unavailableMessage}</p>}
+    {error&&<div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive"><span>{error}</span>{retryable&&<Button size="sm" variant="secondary" onClick={()=>setCatalogAttempt(value=>value+1)}>Try again</Button>}</div>}
   </section>;
 }
 
@@ -248,7 +249,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
         <SettingsRow label="Billing" description={source}/>
       </DividedList>
     </SettingsSection>
-    {saveError&&<p id={errorId} role="alert" className="px-(--card-inset) text-sm text-destructive">{saveError}</p>}
+    {saveError&&<p id={errorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
   </section>;
 }
 

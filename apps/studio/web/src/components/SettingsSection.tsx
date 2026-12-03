@@ -20,7 +20,7 @@ export function SettingsSection({ label, description, actions, variant = "group"
   const Heading = step ? "h2" : "h3";
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
     className={cn("grid min-w-0", step ? "gap-1" : "gap-2", className)}>
-    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
+    {(label || actions) && <div data-slot="settings-section-heading" className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
       {label && <Heading id={id} className={cn("m-0 min-w-0", step ? "text-base font-semibold text-foreground" : "text-sm font-medium text-muted-foreground")}>{label}</Heading>}
       {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 [&>.panel-add-action]:m-0">{actions}</div>}
     </div>}

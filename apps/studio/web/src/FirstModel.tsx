@@ -32,6 +32,9 @@ export function useFirstModelChoice(userId: string, canManageInstance: boolean) 
   return { needed: checkModel ? needed : false, finish: () => setNeeded(false) };
 }
 
+// The first-run page names the jobs by what they do, not by their Settings names.
+const stepRoleNames = { discovery: 'Chief', delivery: 'Delivery (coding work)' } as const;
+
 /** First-run step: connect a model and choose the one Chief uses, or skip with the way back. */
 export function FirstModel({ userId, onDone }: { userId: string; onDone: () => void }) {
   const [settings, setSettings] = useState<ModelSettings>();
@@ -55,7 +58,8 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
 
   return <PageContent width="standard">
     <PageHeader title="Choose Chief’s model" />
-    <div className="grid gap-10">
+    {/* One left edge: headings, sentences and group labels line up with the cards. */}
+    <div className="grid gap-10 [&_[data-slot=settings-note]]:px-0 [&_[data-slot=settings-section-heading]]:px-0">
       <SettingsSection variant="step" label="1. Connect a provider" actions={!providerView && header?.actions}
         description="Use an API key, a Claude or ChatGPT subscription, or a local model. Studio checks a key with its provider before it saves it.">
         {/* Inside a step, the provider view's own title reads below the step heading, at body size. */}
@@ -63,8 +67,8 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
         <Providers scope="instance" embedded onHeaderChange={setHeader} />
       </SettingsSection>
       <SettingsSection variant="step" label="2. Pick Chief’s model"
-        description={connected ? 'Default is the model for Discovery (Chief) and Delivery unless you choose another one below.' : 'Connect a provider first, then pick a model from it here.'}>
-        {connected && <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} />}
+        description={connected ? 'Default is the model for Chief and for delivery (coding work) unless you choose another one below.' : 'Connect a provider first, then pick a model from it here.'}>
+        {connected && <Models scope="instance" embedded onOpenProviders={() => undefined} onSaved={setSettings} roleNames={stepRoleNames} />}
       </SettingsSection>
       <div className="grid gap-2">
         <div className="flex flex-wrap gap-2">
