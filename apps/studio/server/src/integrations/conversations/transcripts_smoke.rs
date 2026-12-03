@@ -1099,3 +1099,64 @@ async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> any
     })
     .await
 }
+
+/// Thread work tracking compares delivered messages with those the agent received. Past
+/// 2 MiB the history page holds none of the early `message.received` events, so the count
+/// comes from the whole store, a re-delivered event (same `meta.id`) counted once.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real Pg, no harness reachable; no model calls"]
+async fn postgres_received_messages_are_counted_past_one_history_page() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("transcripts_received", |pool| async move {
+        let (actor, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Person A')")
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        let org = authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'conversation',$3)")
+            .bind(conversation)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,'received','system-agent')")
+            .bind(conversation)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'long-session')")
+            .bind(conversation)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let insert = |index: i64, event: Value| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,1,$2,$3)")
+                    .bind(conversation)
+                    .bind(index)
+                    .bind(event)
+                    .execute(&pool)
+                    .await
+            }
+        };
+        insert(0, json!({"type":"message.received","meta":{"id":"m1"}})).await?;
+        insert(1, json!({"type":"message.received","meta":{"id":"m1"}})).await?;
+        insert(2, json!({"type":"message.received"})).await?;
+        // About 3 MiB of random reasoning after them: more than one page.
+        let filler: String = (0..512).map(|_| Uuid::new_v4().simple().to_string()).collect();
+        for index in 3..200_i64 {
+            insert(index, json!({"type":"reasoning.appended","meta":{"id":format!("r{index}")},"data":{"text":filler}})).await?;
+        }
+        insert(200, json!({"type":"session.waiting","meta":{"id":"w"}})).await?;
+        let page = events(&pool, conversation, None).await?;
+        assert!(page.before.is_some(), "the page is cut off");
+        assert!(page.events.iter().all(|e| e["type"] != "message.received"));
+        assert_eq!(received_messages(&pool, conversation).await?, 2);
+        Ok(())
+    })
+    .await
+}
