@@ -172,6 +172,8 @@ class IdentityInstaller(unittest.TestCase):
                         start.return_value.pid=8
                         owned=boot.native_start(argparse.Namespace(native_binary=binary,foreground=True),root,{"ZITADEL_EXTERNALSECURE":"false"},True)
                     start.assert_called_once()
+                    # Its lifecycle owner stops the launcher's process group, so the server joins it.
+                    self.assertFalse(start.call_args.kwargs["start_new_session"])
                     self.assertEqual((owned["pid"],owned["signature"]),(8,"beside"))
                     self.assertEqual(json.loads((root/"native-process.json").read_text())["pid"],7)
             # A one-off launch still reuses the recorded process of its own build.

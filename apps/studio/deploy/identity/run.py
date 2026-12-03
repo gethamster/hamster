@@ -158,7 +158,7 @@ def native_start(args, state: Path, environment: dict, initialized: bool) -> dic
     clean = {key: value for key, value in os.environ.items() if not key.startswith("ZITADEL_")}
     log = os.open(state / "identity.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
-        child = subprocess.Popen(command, env=clean | environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        child = subprocess.Popen(command, env=clean | environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=not getattr(args, "foreground", False))
     finally:
         os.close(log)
     deadline = time.monotonic() + 5
