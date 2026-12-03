@@ -137,7 +137,10 @@ python3 /absolute/install/bin/native_package.py launch \
 
 The launcher verifies package hashes and compiler/source/SDK/platform identities
 on every launch, then verifies or installs the exact application snapshot under
-`STATE_DIR/applications/<nativeDeploymentId>/app`. Package files stay unchanged.
+`STATE_DIR/applications/<nativeDeploymentId>/<application revision>/app`. Package
+files stay unchanged. Packages that share a binary and compiled source graph but
+differ in other authored files have the same deployment identity, so the
+application revision keeps their snapshots apart across updates and rollbacks.
 Adam's OAuth vault, sandbox and other runtime state stay in that private runtime
 application. Frozen compiled/discovery files remain read-only and are checked
 again before every launch. The helper enforces `ADAM_FROZEN_ARTIFACTS=1`, the exact
