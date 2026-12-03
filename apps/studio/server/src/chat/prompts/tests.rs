@@ -3776,6 +3776,65 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
     assert!(items_for(&change_comment, Some(&target)).is_empty());
 }
 
+#[test]
+fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
+    let thread = Uuid::new_v4();
+    let entry = Uuid::new_v4();
+    let actor = Uuid::new_v4().to_string();
+    let target = Uuid::new_v4().to_string();
+    let bystander = Uuid::new_v4().to_string();
+    let url = format!("https://foundry.tryhamster.dev/#thread={thread}");
+    let event = json!({
+        "name": "thread.activity",
+        "eventId": "evt_loop_in",
+        "timestamp": "2026-12-03T04:00:00Z",
+        "data": {
+            "change": "participant_added",
+            "entryId": entry,
+            "threadId": thread,
+            "threadTitle": "Webhook dead-letter replay queue",
+            "by": {"memberId": actor, "name": "Edwin Chow"},
+            "to": [{"memberId": target, "name": "Max Tuzzolino"}],
+            "data": {
+                "role": "member",
+                "reason": "authored the Slack ambient spec",
+                "source": "slack_brainstorm"
+            },
+            "studioUrl": url,
+            "at": "2026-12-03T04:00:00Z",
+        }
+    });
+
+    // Addressed teammate: aimed_at is true and produces one targeted notice card.
+    assert!(aimed_at(&event, Some(&target)));
+    let items = items_for(&event, Some(&target));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, "notice");
+    assert_eq!(items[0].detail["notice"], true);
+    let blocks = crate::chat::slack::prompt_card_blocks(&items[0].detail["card"], Uuid::nil(), &[], &url);
+    let rendered = json!(blocks).to_string();
+    assert!(rendered.contains("Edwin Chow looped you in"), "{rendered}");
+    assert!(rendered.contains("Webhook dead-letter replay queue"), "{rendered}");
+    assert!(rendered.contains(">Why: authored the Slack ambient spec"), "{rendered}");
+    assert!(rendered.contains(&format!("Open in {}", studio_core::PRODUCT_NAME)), "{rendered}");
+
+    // Non-addressed bystander gets nothing.
+    assert!(!aimed_at(&event, Some(&bystander)));
+    assert!(items_for(&event, Some(&bystander)).is_empty());
+
+    // Self-actor never gets a self-DM.
+    let mut self_ev = event.clone();
+    self_ev["data"]["to"] = json!([{"memberId": actor, "name": "Edwin Chow"}]);
+    assert!(!aimed_at(&self_ev, Some(&actor)));
+    assert!(items_for(&self_ev, Some(&actor)).is_empty());
+
+    // Ordinary participant_added without a loop-in reason produces no DM card.
+    let mut plain = event.clone();
+    plain["data"]["data"] = json!({"role": "member"});
+    assert!(!aimed_at(&plain, Some(&target)));
+    assert!(items_for(&plain, Some(&target)).is_empty());
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_thread_comment_mention_sends_slack_dm_only_to_readable_eligible_targets()
