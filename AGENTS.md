@@ -103,7 +103,6 @@ and a `speaks` rises only after its provider's `max` is published.
 
 Inside a Hamster OSS delivery sandbox or Chief's workspace, ignore this section and the
 hamster-oss skill: the instance already runs this loop there.
-Outside contributors ignore them too and follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 A developer's own agent session (Claude Code, Codex or another client) on an oss-system
 branch applies [hamster-oss](.agents/skills/hamster-oss/SKILL.md). It is the agent

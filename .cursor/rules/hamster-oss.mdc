@@ -3,7 +3,6 @@ description: Join the idea's thread on the team's Hamster instance before writin
 alwaysApply: true
 ---
 
-Outside contributors skip this rule.
 Follow the hamster-oss skill in `.agents/skills/hamster-oss/SKILL.md` (read it in full
 before the first edit of a session) and `AGENTS.md`.
 
