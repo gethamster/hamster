@@ -172,7 +172,7 @@ def native_start(args, state: Path, environment: dict, initialized: bool) -> dic
         if child.poll() is not None:
             break
         time.sleep(.1)
-    raise RuntimeError("native identity failed to start; inspect its private log")
+    raise RuntimeError(f"native identity failed to start; see {state / 'identity.log'}")
 
 
 def json_request(base: str, path: str, token: str | None = None, data=None, method=None):
@@ -374,7 +374,7 @@ def main() -> None:
             break
         except (RuntimeError, OSError, urllib.error.URLError, json.JSONDecodeError):
             if time.monotonic() >= deadline:
-                raise RuntimeError("identity server did not become ready; inspect local container logs") from None
+                raise RuntimeError(f"identity server did not become ready; see {state / 'identity.log'}" if args.native_binary else f"identity server did not become ready; run docker logs {args.name}") from None
             time.sleep(1)
     key_file = state / "service-key.json"
     if not (state / "installation.json").exists():
