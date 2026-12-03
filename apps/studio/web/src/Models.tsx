@@ -34,8 +34,9 @@ const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
 
-/** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. */
-export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void}) {
+/** `onSaved` receives the settings as saved after each model change, for a page that shows their effect. `roleNames`
+ * renames a role's group for a page that speaks plainer words than Settings. */
+export function Models({onOpenProviders, scope: fixedScope, embedded = false, onSaved, roleNames}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean; onSaved?:(settings:ModelSettings)=>void; roleNames?:Partial<Record<ModelRole,string>>}) {
   const [settings,setSettings] = useState<ModelSettings>();
   const [selectedScope,setScope] = useState<ProviderScope>('personal');
   const scope = fixedScope ?? selectedScope;
@@ -131,7 +132,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
-          return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
+          return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={roleNames?.[role.id]??role.name} scope={scope} selected={selected}
             saveError={errorRole===role.id?error:undefined}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
@@ -193,7 +194,8 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
   },[selected.connectionId,unavailable,catalogAttempt]);
-  const options=models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}));
+  // The trigger shows the model's name; the list adds its ID under it, and search matches either.
+  const options:{value:string;label:string;description?:string}[]=models.map(model=>({value:model.id,label:model.name,description:model.name===model.id?undefined:model.id}));
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
   const fallbackProvider=inherited?.provider==='vertex'?'Vertex AI':inherited?.provider;
@@ -241,7 +243,7 @@ function DecisionsChoice({options,selected,busy,saving,onApply,saveError}: {opti
             const next={connectionId,modelId:connectionId?(options.models.find(model=>connectionId===options.platformConnectionId||model.libraryId===options.connections.find(item=>item.id===connectionId)?.libraryId)?.id??''):''};
             onApply(next);
           }}/></div>}/>
-        {selected.connectionId?<SettingsRow label="Model" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.modelId} options={models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}))} ariaLabel="Decisions model" disabled={busy}
+        {selected.connectionId?<SettingsRow label="Model" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.modelId} options={models.map(model=>({value:model.id,label:model.name,description:model.name===model.id?undefined:model.id}))} ariaLabel="Decisions model" disabled={busy}
           onChange={modelId=>onApply({...selected,modelId})}/></div>}/>
           :<SettingsRow label="Model" description={options.models[0]?`${options.models[0].name} · ${options.models[0].id}`:'No decision model'}/>}
         <SettingsRow label="Billing" description={source}/>
