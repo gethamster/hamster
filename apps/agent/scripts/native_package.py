@@ -689,7 +689,14 @@ def private_directory(path):
 
 def runtime_snapshot(root, state, manifest):
     private_directory(state)
-    app = safe_path(state, "applications/" + manifest["artifacts"]["nativeDeploymentId"] + "/app")
+    # The deployment identity covers only the binary and compiled source graph, so
+    # packages that differ in other authored files share it. Each application
+    # revision gets its own snapshot; otherwise an in-place update finds the previous
+    # package's snapshot and refuses it.
+    revision = manifest["application"]["revision"]
+    require(re.fullmatch(r"source:[0-9a-f]{64}", revision), "Invalid application revision")
+    app = safe_path(state, "applications/" + manifest["artifacts"]["nativeDeploymentId"]
+                    + "/" + revision.split(":", 1)[1] + "/app")
     if not app.exists():
         app.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = app.parent / "app.pending"

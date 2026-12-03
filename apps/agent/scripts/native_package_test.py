@@ -511,6 +511,56 @@ class PrivateRuntimePathTests(unittest.TestCase):
             package.validate_private_path(base / "state", installed, helper)
 
 
+class RuntimeSnapshotRevisionTests(unittest.TestCase):
+    """Packages that share a binary and compiled graph but not their authored files."""
+
+    @staticmethod
+    def packaged(base, name, build_rs):
+        root = base / name
+        (root / "app/.adam/compile").mkdir(parents=True)
+        (root / "app/.adam/discovery").mkdir(parents=True)
+        (root / "app/build.rs").write_text(build_rs)
+        (root / "app/Cargo.toml").write_text("[package]\n")
+        files = {"app/build.rs": package.digest(root / "app/build.rs"),
+                 "app/Cargo.toml": package.digest(root / "app/Cargo.toml")}
+        packaged = {name[4:]: sha for name, sha in files.items()}
+        manifest = {"application": {"revision": "source:" + package.source_digest(packaged)},
+                    "artifacts": {"nativeDeploymentId": "build:016240288aaa812b546b64a93214dbf2"},
+                    "source": {"packagedFiles": packaged},
+                    "files": files}
+        return root, manifest
+
+    @staticmethod
+    def authored(app, generated=False):
+        return {path.relative_to(app).as_posix(): package.digest(path)
+                for path in sorted(app.rglob("*")) if path.is_file() and ".adam" not in path.parts}
+
+    def test_an_in_place_update_and_its_rollback_each_start_from_their_own_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(package, "source_files", side_effect=self.authored):
+            base = pathlib.Path(temporary).resolve()
+            state = base / "state"
+            previous = self.packaged(base, "previous", "fn main() {}\n")
+            current = self.packaged(base, "current", "fn main() { /* writable */ }\n")
+            self.assertEqual(previous[1]["artifacts"], current[1]["artifacts"])
+            self.assertNotEqual(previous[1]["application"], current[1]["application"])
+            for root, manifest in (previous, current, previous, current):
+                app = package.runtime_snapshot(root, state, manifest)
+                self.assertEqual((app / "build.rs").read_bytes(), (root / "app/build.rs").read_bytes())
+            self.assertEqual(2, len(list((state / "applications").rglob("build.rs"))))
+
+    def test_a_snapshot_changed_after_installation_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(package, "source_files", side_effect=self.authored):
+            base = pathlib.Path(temporary).resolve()
+            root, manifest = self.packaged(base, "current", "fn main() {}\n")
+            app = package.runtime_snapshot(root, base / "state", manifest)
+            (app / "build.rs").chmod(0o600)
+            (app / "build.rs").write_text("fn main() { changed() }\n")
+            with self.assertRaisesRegex(ValueError, "Private authored snapshot disagrees"):
+                package.runtime_snapshot(root, base / "state", manifest)
+
+
 class NativeDeploymentIdentityTests(unittest.TestCase):
     def test_owner_may_be_absent_only_in_explicit_unconfigured_mode(self):
         manifest = {"application": {"revision": "source:test"}}
