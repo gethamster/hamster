@@ -119,9 +119,12 @@ pub async fn run(
             "Resolve cutover blockers before applying: {}",
             blockers.join(", ")
         );
-        let receipt = apply(&mut tx, &plan, &digest).await?;
+        let (receipt, archived_our_git) = apply(&mut tx, &plan, &digest).await?;
         Authorization::bump_in_tx(&mut tx, org, actor, org, ACTION, receipt.clone()).await?;
         tx.commit().await?;
+        for id in archived_our_git {
+            crate::source::export_cache::remove(id).await;
+        }
         return Ok(receipt);
     }
 
@@ -308,7 +311,7 @@ async fn release_blockers(plan: &Plan) -> Result<Vec<String>> {
     Ok(blockers.into_iter().flatten().collect())
 }
 
-async fn apply(tx: &mut PgConnection, plan: &Plan, digest: &str) -> Result<Value> {
+async fn apply(tx: &mut PgConnection, plan: &Plan, digest: &str) -> Result<(Value, Vec<Uuid>)> {
     let org = plan.organization_id;
     let mut destinations = BTreeMap::new();
     for name in ["System", "Platform"] {
@@ -346,11 +349,16 @@ async fn apply(tx: &mut PgConnection, plan: &Plan, digest: &str) -> Result<Value
         .collect::<Vec<_>>();
     sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND id=ANY($2) AND archived_at IS NULL")
         .bind(org).bind(&ids).execute(&mut *tx).await?;
+    let archived_our_git: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM our_git_repositories WHERE project_id=ANY($1)")
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?;
     crate::team_work::workspace::archive_in_tx(tx, &ids).await?;
     crate::team_work::delivery_archive::archive_in_tx(tx, &ids).await?;
     let receipt = json!({"applied":true,"confirmation":digest,"plan":plan,"projects":destinations});
     verify_applied(tx, org, &receipt).await?;
-    Ok(receipt)
+    Ok((receipt, archived_our_git))
 }
 
 async fn carry_git_access(tx: &mut PgConnection, org: Uuid, old: Uuid, new: Uuid) -> Result<()> {

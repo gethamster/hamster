@@ -27,6 +27,19 @@ fixtures = module('mac_component_fixtures', 'native-local-darwin-test.py')
 MACHO = fixtures.MACHO
 
 
+class RemapTests(unittest.TestCase):
+    def test_rust_paths_name_no_home_cargo_home_or_build_folder(self):
+        with patch.object(Path, 'home', return_value=Path('/Users/builder')):
+            env = builder.remapped({'RUSTFLAGS': '-C target-cpu=apple-m1', 'CARGO_HOME': '/Users/builder/.cargo'},
+                                   [('work', Path('/Users/builder/build/work'))])
+        self.assertNotIn('RUSTFLAGS', env)
+        self.assertEqual(env['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'), [
+            '-C', 'target-cpu=apple-m1',
+            '--remap-path-prefix=/Users/builder=~',
+            '--remap-path-prefix=/Users/builder/.cargo=/cargo',
+            '--remap-path-prefix=/Users/builder/build/work=/build/work'])
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -140,6 +153,16 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((Path(report['payload']) / 'studio/lib/dependency-preparation/installation.json').is_file())
         receipt = builder.assembly.load(Path(report['receipt']))
         self.assertEqual(receipt['inputs'][-1], {'kind': 'verified-preparation-input'})
+        # Leaving preparation out needs a stated reason, which the receipt keeps.
+        self.work, self.output = self.root / 'work-without', self.root / 'output-without'
+        report = self.build('studio', without_preparation='no linux/arm64 worker build exists yet')
+        self.assertFalse((Path(report['payload']) / 'studio/lib/dependency-preparation').exists())
+        receipt = builder.assembly.load(Path(report['receipt']))
+        self.assertEqual(receipt['inputs'][0]['withoutPreparation'], 'no linux/arm64 worker build exists yet')
+        for component, reason in (('studio', ' '), ('agent', 'any reason')):
+            self.work, self.output = self.root / f'work-{component}', self.root / f'output-{component}'
+            with self.subTest(component=component), self.assertRaisesRegex(ValueError, 'stated reason'):
+                self.build(component, without_preparation=reason)
 
     def test_studio_receipt_is_consumed_by_real_complete_catalog_assembler(self):
         with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded','SCCACHE_DIR':'/private/cache','SCCACHE_CACHE_SIZE':'4G'}):
@@ -266,6 +289,30 @@ class BuildTests(unittest.TestCase):
         self.output.rmdir()
         with self.assertRaisesRegex(ValueError,'Supported component'): self.build('not-supported')
         self.assertEqual(self.calls,[])
+
+    def test_postgres_relocation_links_each_file_to_its_own_lib_folder(self):
+        prefix = '/private/tmp/build/work-postgres/postgres-prefix'
+        prefixes = {prefix, '/tmp/build/work-postgres/postgres-prefix'}
+        libpq = prefix + '/lib/libpq.5.dylib'
+        system = ('load', '/usr/lib/libSystem.B.dylib')
+        self.assertEqual(builder.relocation('bin/initdb', [('load', libpq), system], prefixes),
+                         ['-change', libpq, '@rpath/libpq.5.dylib', '-add_rpath', '@loader_path/../lib'])
+        self.assertEqual(builder.relocation('lib/libecpg.6.dylib',
+                                            [('id', prefix + '/lib/libecpg.6.dylib'),
+                                             ('load', prefix + '/lib/libpgtypes.3.dylib'), system], prefixes),
+                         ['-id', '@rpath/libecpg.6.dylib', '-change', prefix + '/lib/libpgtypes.3.dylib',
+                          '@rpath/libpgtypes.3.dylib', '-add_rpath', '@loader_path'])
+        self.assertEqual(builder.relocation('lib/postgresql/libpqwalreceiver.dylib',
+                                            [('load', '/tmp/build/work-postgres/postgres-prefix/lib/libpq.5.dylib'),
+                                             ('rpath', prefix + '/lib')], prefixes),
+                         ['-change', '/tmp/build/work-postgres/postgres-prefix/lib/libpq.5.dylib',
+                          '@rpath/libpq.5.dylib', '-delete_rpath', prefix + '/lib', '-add_rpath', '@loader_path/..'])
+        # Nothing to change for a program that links only macOS, or already relocated.
+        self.assertEqual(builder.relocation('bin/postgres', [system], prefixes), [])
+        self.assertEqual(builder.relocation('bin/psql', [('load', '@rpath/libpq.5.dylib'),
+                                                         ('rpath', '@loader_path/../lib')], prefixes), [])
+        with self.assertRaisesRegex(ValueError, 'outside lib'):
+            builder.relocation('bin/odd', [('load', prefix + '/share/odd.dylib')], prefixes)
 
     def test_busy_cache_never_overwrites_another_build(self):
         self.cache.mkdir()

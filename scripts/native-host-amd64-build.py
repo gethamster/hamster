@@ -384,6 +384,10 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
            "SOURCE_DATE_EPOCH": capture(["git", "show", "-s", "--format=%ct", "HEAD"], source)}
     if name == "studio":
         env["GIT_SHA"] = source_input["sourceCommit"]
+    if name == "walgit":
+        # Walgit's release profile keeps full debug info: 373 MB per binary instead of
+        # 88 MB. Symbol names stay, so backtraces still name functions.
+        env["CARGO_PROFILE_RELEASE_STRIP"] = "debuginfo"
     if not package_only:
         for cwd, argv in commands(name, component.get("execution")):
             run([argument.format(target=target, source=source, packages=packages) for argument in argv], source / cwd, env)

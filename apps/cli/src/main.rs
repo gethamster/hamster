@@ -89,6 +89,19 @@ fn run() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    // `system signals on|off`: Signals telemetry (ClickHouse, ClickStack, MongoDB).
+    if args.first().map(String::as_str) == Some("signals") {
+        let action = match args.get(1).map(String::as_str) {
+            Some("on") => "signals-on",
+            Some("off") => "signals-off",
+            _ => bail!("usage: system signals on|off"),
+        };
+        let mut forwarded = vec![action.to_owned()];
+        forwarded.extend(args[2..].iter().cloned());
+        let report = system_setup::install::run(&forwarded)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if args
         .first()
         .is_some_and(|action| matches!(action.as_str(), "install" | "start" | "stop" | "status"))

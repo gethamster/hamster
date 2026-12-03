@@ -12,7 +12,13 @@ test('an administrator without a usable model is asked to choose one', () => {
   assert.equal(needsModelChoice(settings()), true)
   assert.equal(needsModelChoice(settings({ connections: [connection({ usable: false })] })), true)
   assert.equal(needsModelChoice(settings({ connections: [connection({ capability: 'build' })] })), true)
-  assert.equal(needsModelChoice(settings({ connections: [connection()] })), false)
+})
+
+test('a connected provider without a chosen Chief model still asks, so a reload keeps the step', () => {
+  assert.equal(needsModelChoice(settings({ connections: [connection()] })), true)
+  const chosen = [{ scope: 'instance', role: 'system', connectionId: 'c1', modelId: 'm' }]
+  assert.equal(needsModelChoice(settings({ connections: [connection()], defaults: chosen })), false)
+  assert.equal(needsModelChoice(settings({ connections: [connection()], installationDefault })), false)
 })
 
 test('members and missing settings are never asked', () => {

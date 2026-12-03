@@ -570,7 +570,31 @@ fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
         }
         Ok(fs::write(&record, serde_json::to_vec(&hold)?)?)
     };
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("installation.json"))?)?;
+    let studio = receipt["catalog"]["profile"]["services"]["studio"]["environment"]["STUDIO_BIND"]
+        .as_str()
+        .context("Studio listener")?
+        .to_owned();
+    let health = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_millis(200))
+        .no_proxy()
+        .build()?;
     let held = |id: &str| -> Result<()> {
+        // Replacement services start asynchronously. Observe the fixture's
+        // sign-in hold before asking the updater to preserve it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !health
+            .get(format!("http://{studio}/health"))
+            .send()
+            .is_ok_and(|response| response.headers().contains_key("x-system-rollout-hold"))
+        {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "Studio did not advertise its sign-in hold"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let before = processes(&fixture.state)?;
         let error = engine
             .apply(&uri(id), &full, &none)
@@ -588,12 +612,6 @@ fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
         );
         Ok(())
     };
-    let receipt: Value =
-        serde_json::from_slice(&fs::read(fixture.state.join("installation.json"))?)?;
-    let studio = receipt["catalog"]["profile"]["services"]["studio"]["environment"]["STUDIO_BIND"]
-        .as_str()
-        .context("Studio listener")?
-        .to_owned();
     fs::write(&sign_in, "540")?;
     let health = reqwest::blocking::Client::builder()
         .no_proxy()

@@ -2116,6 +2116,80 @@ async fn user_name(pool: &PgPool, user_id: Uuid) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// Loaded thread state and metadata used to render a [`super::thread_card::ThreadCard`]
+/// for both mirrored thread-list parents and Slack link unfurls.
+#[derive(Debug, Clone)]
+pub(crate) struct ThreadSnapshot {
+    pub org_id: Uuid,
+    pub project_id: Uuid,
+    pub title: String,
+    pub effective_phase: String,
+    pub meta: ParentMeta,
+}
+
+/// Loads a thread's title, phase, and live [`ParentMeta`] from Postgres, or `None` if the
+/// thread does not exist.
+pub(crate) async fn load_thread_snapshot(
+    pool: &sqlx::PgPool,
+    thread_id: Uuid,
+) -> AppResult<Option<ThreadSnapshot>> {
+    let Some(record) = sqlx::query(
+        "SELECT r.org_id, r.project_id, t.title, t.phase, \
+                p.name AS project_name, \
+                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
+                cu.name AS creator_name, \
+                w.state AS work_state, \
+                COALESCE(k.state = 'closed', false) AS is_closed \
+         FROM resources r \
+         JOIN workspace_threads t ON t.id=r.id \
+         LEFT JOIN projects p ON p.id=r.project_id \
+         LEFT JOIN team_work w ON w.thread_id=r.id \
+         LEFT JOIN thread_closures k ON k.thread_id=r.id \
+         LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
+         WHERE r.id=$1 AND r.project_id IS NOT NULL",
+    )
+    .bind(thread_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let org_id: Uuid = record.get("org_id");
+    let project_id: Uuid = record.get("project_id");
+    let title: String = record.get("title");
+    let phase: String = record.get("phase");
+    let project_name: Option<String> = record.get("project_name");
+    let multi_project: bool = record.get("multi_project");
+    let creator_name: Option<String> = record.get("creator_name");
+    let work_state: Option<String> = record.get("work_state");
+    let is_closed: bool = record.get("is_closed");
+    let waiting_on = load_waiting_on(
+        pool,
+        thread_id,
+        &Value::Null,
+        is_closed,
+        work_state.as_deref(),
+    )
+    .await;
+    let closed = is_closed || phase == "closed";
+    let meta = ParentMeta {
+        project_name: multi_project.then_some(project_name).flatten(),
+        starter: creator_name,
+        state: work_state,
+        waiting_on,
+        closed,
+        change: None,
+    };
+    let effective_phase = if closed { "closed".to_owned() } else { phase };
+    Ok(Some(ThreadSnapshot {
+        org_id,
+        project_id,
+        title,
+        effective_phase,
+        meta,
+    }))
+}
+
 async fn load_waiting_on(
     pool: &PgPool,
     thread_id: Uuid,
@@ -2551,7 +2625,14 @@ async fn show_in_list_with_cache(
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
-        let (mut images, videos, other) = activity_images(state, install, &event["data"]).await;
+        let (mut images, mut videos, mut other) =
+            activity_images(state, install, &event["data"]).await;
+        if !videos.is_empty()
+            && !may_upload_videos_to_channel(state, install, list_channel, thread_id).await
+        {
+            other.push_str(&video_fallback_links(&public, &videos));
+            videos.clear();
+        }
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
         for image in &mut images {
             image.url = for_slack(&public, &image.url);
@@ -2788,6 +2869,9 @@ async fn show_in_list_with_cache(
                 if !reply.videos.is_empty() {
                     let mut failed_videos = Vec::new();
                     for video in &reply.videos {
+                        if !is_media_active_on_thread(&state.pool, thread_id, video.id).await? {
+                            continue;
+                        }
                         match upload_video_to_thread(
                             state,
                             install,
@@ -2800,9 +2884,9 @@ async fn show_in_list_with_cache(
                         .await
                         {
                             Ok(slack_file_id) => {
-                                record_mirrored_video(
-                                    &state.pool,
-                                    install.id,
+                                persist_or_cleanup_uploaded_video(
+                                    state,
+                                    install,
                                     thread_id,
                                     video.id,
                                     list_channel,
@@ -3029,6 +3113,126 @@ fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
         out.push_str(&studio_media_line(origin, &video.id.to_string(), label));
     }
     out
+}
+
+/// Enforces the 4-part private-channel audience rule (`super::audience::may_inline_in_project`)
+/// before natively uploading thread videos into a Slack 2-way sync channel:
+/// 1. Private channel or group DM,
+/// 2. Not shared outside the workspace (no Slack Connect),
+/// 3. At most 50 members (`conversations.members`),
+/// 4. Every human member (excluding app/bots) has a live chat link and can read `thread_id`.
+/// Fails closed (`false`) on any missing org/project or Slack/DB error.
+async fn may_upload_videos_to_channel(
+    state: &AppState,
+    install: &super::Install,
+    list_channel: &str,
+    thread_id: Uuid,
+) -> bool {
+    let owner: Option<(Uuid, Option<Uuid>)> = match sqlx::query_as(
+        "SELECT r.org_id, r.project_id \
+         FROM resources r \
+         JOIN chat_installs i ON i.id=$2 AND i.org_id=r.org_id AND i.revoked_at IS NULL \
+         WHERE r.id=$1 AND r.kind='thread'",
+    )
+    .bind(thread_id)
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(owner) => owner,
+        Err(error) => {
+            tracing::warn!(%error, %thread_id, install = %install.id, "video upload channel check failed to load thread owner; falling back to link");
+            return false;
+        }
+    };
+    let Some((org_id, Some(project_id))) = owner else {
+        return false;
+    };
+    super::audience::may_inline_in_project(
+        state,
+        install,
+        org_id,
+        project_id,
+        list_channel,
+        &[thread_id],
+    )
+    .await
+}
+
+/// Whether `media_id` is still actively attached to `thread_id` and ready.
+async fn is_media_active_on_thread(
+    pool: &PgPool,
+    thread_id: Uuid,
+    media_id: Uuid,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(\
+             SELECT 1 FROM media_attachments a \
+             JOIN media m ON m.id = a.media_id \
+             WHERE a.target_kind = 'thread' \
+               AND a.target_id = $1 \
+               AND a.media_id = $2 \
+               AND a.removed_at IS NULL \
+               AND m.state = 'ready'\
+         )",
+    )
+    .bind(thread_id.to_string())
+    .bind(media_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Records an uploaded Slack video file in `slack_thread_list_media`, cleaning up the Slack file
+/// best-effort if the DB insert fails or if `media::detach` committed concurrently while the
+/// upload was in flight.
+async fn persist_or_cleanup_uploaded_video(
+    state: &AppState,
+    install: &super::Install,
+    thread_id: Uuid,
+    media_id: Uuid,
+    list_channel: &str,
+    slack_file_id: &str,
+) -> AppResult<()> {
+    if let Err(db_err) = record_mirrored_video(
+        &state.pool,
+        install.id,
+        thread_id,
+        media_id,
+        list_channel,
+        slack_file_id,
+    )
+    .await
+    {
+        if let Err(cleanup_err) =
+            super::slack::api::delete_file(&install.token, slack_file_id).await
+        {
+            tracing::warn!(
+                %cleanup_err,
+                %db_err,
+                file_id = slack_file_id,
+                %thread_id,
+                %media_id,
+                "failed to delete orphaned Slack file after slack_thread_list_media insert error"
+            );
+        }
+        return Err(db_err);
+    }
+    match is_media_active_on_thread(&state.pool, thread_id, media_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            cleanup_mirrored_media(state, thread_id, media_id).await;
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                file_id = slack_file_id,
+                %thread_id,
+                %media_id,
+                "failed to recheck video attachment after upload; continuing"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Streams a ready thread video from object storage directly into the Slack thread via
@@ -4436,58 +4640,18 @@ pub(crate) async fn reopen_parent(
         return Ok(None);
     }
     clear_stop_notices(&state.pool, install.id, channel_id).await?;
-    let Some(record) = sqlx::query(
-        "SELECT t.title, t.phase, \
-                p.name AS project_name, \
-                (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
-                cu.name AS creator_name, \
-                w.state AS work_state, \
-                COALESCE(k.state = 'closed', false) AS is_closed \
-         FROM resources r \
-         JOIN workspace_threads t ON t.id=r.id \
-         LEFT JOIN projects p ON p.id=r.project_id \
-         LEFT JOIN team_work w ON w.thread_id=r.id \
-         LEFT JOIN thread_closures k ON k.thread_id=r.id \
-         LEFT JOIN users cu ON cu.id=COALESCE(w.actor_id, r.creator_id) \
-         WHERE r.id=$1",
-    )
-    .bind(resource)
-    .fetch_optional(&state.pool)
-    .await?
-    else {
+    let Some(snapshot) = load_thread_snapshot(&state.pool, resource).await? else {
         return Ok(None);
-    };
-    let title: String = record.get("title");
-    let phase: String = record.get("phase");
-    let project_name: Option<String> = record.get("project_name");
-    let multi_project: bool = record.get("multi_project");
-    let creator_name: Option<String> = record.get("creator_name");
-    let work_state: Option<String> = record.get("work_state");
-    let is_closed: bool = record.get("is_closed");
-    let waiting_on = load_waiting_on(
-        &state.pool,
-        resource,
-        &Value::Null,
-        is_closed,
-        work_state.as_deref(),
-    )
-    .await;
-    let meta = ParentMeta {
-        project_name: multi_project.then_some(project_name).flatten(),
-        starter: creator_name,
-        state: work_state,
-        waiting_on,
-        closed: is_closed || phase == "closed",
-        change: None,
-    };
-    let effective_phase = if meta.closed {
-        "closed"
-    } else {
-        phase.as_str()
     };
     let public_origin = super::public_origin(state);
     let url = thread_url_for_origin(&public_origin, resource);
-    let card = channel_parent_card(&title, effective_phase, &url, &meta, Some(&public_origin));
+    let card = channel_parent_card(
+        &snapshot.title,
+        &snapshot.effective_phase,
+        &url,
+        &snapshot.meta,
+        Some(&public_origin),
+    );
     let hash = card.render_hash();
     let ts = fresh_parent(state, install, channel_id, resource, &card, &hash).await?;
     Ok(Some(ts))
@@ -9330,6 +9494,351 @@ pub(super) mod tests {
                     assert_eq!(log[0].0, "chat.delete");
                     assert_eq!(log[0].1.get("ts").map(String::as_str), Some("1700.fb"));
                 }
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_video_upload_four_part_check_and_orphan_guard()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, body::Bytes, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let params: HashMap<String, String> =
+                    url::form_urlencoded::parse(&body).into_owned().collect();
+                let channel = params.get("channel").cloned().unwrap_or_default();
+                let user = params.get("user").cloned().unwrap_or_default();
+                recorded.lock().unwrap().push((method.clone(), params));
+                match method.as_str() {
+                    "conversations.info" => match channel.as_str() {
+                        "C_PUB" => Json(json!({
+                            "ok": true,
+                            "channel": {"id": "C_PUB", "is_channel": true, "is_private": false}
+                        })),
+                        "C_EXT" => Json(json!({
+                            "ok": true,
+                            "channel": {"id": "C_EXT", "is_private": true, "is_ext_shared": true}
+                        })),
+                        other => Json(json!({
+                            "ok": true,
+                            "channel": {"id": other, "is_private": true, "is_ext_shared": false}
+                        })),
+                    },
+                    "conversations.members" => match channel.as_str() {
+                        "C_OK" => Json(json!({
+                            "ok": true,
+                            "members": ["UBOT", "U_OWNER", "U_OTHER_BOT"]
+                        })),
+                        "C_UNLINKED" => Json(json!({
+                            "ok": true,
+                            "members": ["UBOT", "U_OWNER", "U_STRANGER"]
+                        })),
+                        "C_NOREAD" => Json(json!({
+                            "ok": true,
+                            "members": ["UBOT", "U_OWNER", "U_NOACCESS"]
+                        })),
+                        "C_BIG" => {
+                            let big: Vec<String> = (0..51).map(|i| format!("U_BIG_{i}")).collect();
+                            Json(json!({"ok": true, "members": big}))
+                        }
+                        _ => Json(json!({"ok": true, "members": []})),
+                    },
+                    "users.info" => match user.as_str() {
+                        "U_OTHER_BOT" => Json(json!({
+                            "ok": true,
+                            "user": {"id": "U_OTHER_BOT", "is_bot": true}
+                        })),
+                        other => Json(json!({
+                            "ok": true,
+                            "user": {"id": other, "is_bot": false}
+                        })),
+                    },
+                    "files.delete" => Json(json!({"ok": true})),
+                    other => panic!("unexpected mock Slack method: {other}"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let slack_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-proj");
+        }
+
+        let result = studio_db::test_util::isolated("slack_video_4part_orphan", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Owner')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+                    .bind(thread_id)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Video Check','Check 4-part rule','building')")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+
+                // A second user who is NOT in the org/project (cannot read `thread_id`).
+                let no_access = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'NoAccess')")
+                    .bind(no_access)
+                    .bind(format!("{no_access}@example.test"))
+                    .execute(&pool)
+                    .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'C_OK')")
+                    .bind(install_id)
+                    .bind(org)
+                    .bind(&token_ref)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+
+                let owner_conn = Uuid::new_v4();
+                sqlx::query("INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Owner Slack','h1',now() + interval '1 day')")
+                    .bind(owner_conn)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OWNER',$3,$4)")
+                    .bind(Uuid::new_v4())
+                    .bind(install_id)
+                    .bind(owner)
+                    .bind(owner_conn)
+                    .execute(&pool)
+                    .await?;
+
+                let no_access_conn = Uuid::new_v4();
+                sqlx::query("INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','NoAccess Slack','h2',now() + interval '1 day')")
+                    .bind(no_access_conn)
+                    .bind(org)
+                    .bind(project)
+                    .bind(no_access)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_NOACCESS',$3,$4)")
+                    .bind(Uuid::new_v4())
+                    .bind(install_id)
+                    .bind(no_access)
+                    .bind(no_access_conn)
+                    .execute(&pool)
+                    .await?;
+
+                let install = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                };
+
+                // --- Part A: 4-part channel check for native video uploads ---
+                assert!(
+                    may_upload_videos_to_channel(&state, &install, "C_OK", thread_id).await,
+                    "private non-shared channel <=50 members where all humans are linked readers must allow video upload"
+                );
+                assert!(
+                    !may_upload_videos_to_channel(&state, &install, "C_PUB", thread_id).await,
+                    "public channel must fail closed"
+                );
+                assert!(
+                    !may_upload_videos_to_channel(&state, &install, "C_EXT", thread_id).await,
+                    "Slack Connect channel must fail closed"
+                );
+                assert!(
+                    !may_upload_videos_to_channel(&state, &install, "C_BIG", thread_id).await,
+                    "channel with >50 members must fail closed"
+                );
+                assert!(
+                    !may_upload_videos_to_channel(&state, &install, "C_UNLINKED", thread_id).await,
+                    "channel with an unlinked human must fail closed"
+                );
+                assert!(
+                    !may_upload_videos_to_channel(&state, &install, "C_NOREAD", thread_id).await,
+                    "channel with a linked member lacking thread read access must fail closed"
+                );
+
+                // --- Part B: DB insert failure cleans up orphaned Slack file ---
+                calls.lock().unwrap().clear();
+                let bogus_install = Install {
+                    id: Uuid::new_v4(), // FK violation on slack_thread_list_media.install_id
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-test".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES,
+                };
+                let vid_fk = Uuid::new_v4();
+                let err = persist_or_cleanup_uploaded_video(
+                    &state,
+                    &bogus_install,
+                    thread_id,
+                    vid_fk,
+                    "C_OK",
+                    "F_ORPHAN_FK",
+                )
+                .await;
+                assert!(err.is_err(), "FK violation must propagate DB error");
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "must call files.delete for orphaned file: {log:?}");
+                    assert_eq!(log[0].0, "files.delete");
+                    assert_eq!(log[0].1.get("file").map(String::as_str), Some("F_ORPHAN_FK"));
+                }
+
+                // --- Part C: Concurrent media::detach during upload triggers immediate cleanup ---
+                calls.lock().unwrap().clear();
+                let vid_race = Uuid::new_v4();
+                let sha_race = "d".repeat(64);
+                let obj_race = json!({"store": "test", "key": format!("media/{vid_race}"), "version": "v1", "sha256": &sha_race});
+                sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'video','video/mp4',256,$5,'Race video',$6,'ready',now())")
+                    .bind(vid_race)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(&sha_race)
+                    .bind(&obj_race)
+                    .execute(&pool)
+                    .await?;
+                let att_race = Uuid::new_v4();
+                sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by,removed_at,removed_by) VALUES($1,$2,'thread',$3,'upload',$4,now(),$4)")
+                    .bind(att_race)
+                    .bind(vid_race)
+                    .bind(thread_id.to_string())
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                persist_or_cleanup_uploaded_video(
+                    &state,
+                    &install,
+                    thread_id,
+                    vid_race,
+                    "C_OK",
+                    "F_RACE_DETACH",
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "concurrent detach must trigger immediate files.delete: {log:?}");
+                    assert_eq!(log[0].0, "files.delete");
+                    assert_eq!(log[0].1.get("file").map(String::as_str), Some("F_RACE_DETACH"));
+                }
+                let remaining: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1",
+                )
+                .bind(vid_race)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(remaining, 0, "tracking row must be cleaned up after concurrent detach");
+
+                // --- Part D: Active video attachment persists cleanly without files.delete ---
+                calls.lock().unwrap().clear();
+                let vid_ok = Uuid::new_v4();
+                let sha_ok = "e".repeat(64);
+                let obj_ok = json!({"store": "test", "key": format!("media/{vid_ok}"), "version": "v1", "sha256": &sha_ok});
+                sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'video','video/mp4',256,$5,'Active video',$6,'ready',now())")
+                    .bind(vid_ok)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(&sha_ok)
+                    .bind(&obj_ok)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) VALUES($1,$2,'thread',$3,'upload',$4)")
+                    .bind(Uuid::new_v4())
+                    .bind(vid_ok)
+                    .bind(thread_id.to_string())
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                persist_or_cleanup_uploaded_video(
+                    &state,
+                    &install,
+                    thread_id,
+                    vid_ok,
+                    "C_OK",
+                    "F_ACTIVE_OK",
+                )
+                .await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "active video must not be deleted"
+                );
+                let kept: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media WHERE media_id=$1 AND slack_file_id='F_ACTIVE_OK'",
+                )
+                .bind(vid_ok)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(kept, 1, "active video tracking row must be persisted");
+
                 Ok(())
             }
         })

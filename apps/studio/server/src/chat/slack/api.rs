@@ -117,6 +117,61 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
     Ok(())
 }
 
+/// Attaches Block Kit unfurl cards to links in a Slack message via `chat.unfurl`.
+/// Uses JSON POST directly so nested `unfurls[url].blocks` payloads serialize cleanly.
+/// Returns `Ok(false)` when Slack reports `message_not_found` (e.g. deleted before worker ran).
+pub(crate) async fn unfurl(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    unfurls: Value,
+) -> AppResult<bool> {
+    let body = json!({
+        "channel": channel,
+        "ts": ts,
+        "unfurls": unfurls,
+    });
+    let sent = reqwest::Client::new()
+        .post(format!("{}/chat.unfurl", base()))
+        .bearer_auth(token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, channel, ts, "chat.unfurl network error");
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
+        })?;
+    let status = sent.status();
+    if !status.is_success() {
+        tracing::warn!(%status, channel, ts, "chat.unfurl non-2xx HTTP response");
+        return Err(slack_refused("chat.unfurl", status));
+    }
+    let answer: Value = sent.json().await.map_err(|error| {
+        tracing::warn!(%error, channel, ts, "chat.unfurl unreadable JSON response");
+        AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
+    })?;
+    if answer["ok"] == json!(true) {
+        return Ok(true);
+    }
+    let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(
+        code,
+        "message_not_found"
+            | "cannot_find_message"
+            | "cannot_find_channel"
+            | "cannot_unfurl_url"
+            | "cannot_unfurl_message"
+            | "not_in_channel"
+            | "missing_scope"
+    ) {
+        tracing::info!(slack_error = code, channel, ts, "chat.unfurl skipped");
+        return Ok(false);
+    }
+    tracing::warn!(slack_error = code, channel, ts, "chat.unfurl refused");
+    Err(slack_refused("chat.unfurl", code))
+}
+
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
     AppError::Unavailable(format!("Slack refused {method} ({error})."))
 }
@@ -1746,5 +1801,69 @@ mod tests {
                 .contains("cant_delete_message")
         );
         assert_eq!(seen.lock().unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn delete_file_and_delete_message_retry_transient_429() {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{HeaderValue, StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+        let file_hits = Arc::new(AtomicUsize::new(0));
+        let msg_hits = Arc::new(AtomicUsize::new(0));
+        let fh = file_hits.clone();
+        let mh = msg_hits.clone();
+        let app = Router::new().fallback(move |uri: Uri, _body: Bytes| {
+            let fh = fh.clone();
+            let mh = mh.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/');
+                let counter = match method {
+                    "files.delete" => &fh,
+                    "chat.delete" => &mh,
+                    other => panic!("unexpected Slack method: {other}"),
+                };
+                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let mut resp = (StatusCode::TOO_MANY_REQUESTS, "").into_response();
+                    resp.headers_mut()
+                        .insert("retry-after", HeaderValue::from_static("0"));
+                    resp
+                } else {
+                    (StatusCode::OK, r#"{"ok":true}"#).into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let file_res = delete_file("xoxb-secret", "F_RETRY").await;
+        let msg_res = delete_message("xoxb-secret", "C1", "1700.9").await;
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert_eq!(file_res.unwrap(), DeleteOutcome::Deleted);
+        assert_eq!(msg_res.unwrap(), DeleteOutcome::Deleted);
+        assert_eq!(file_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(msg_hits.load(Ordering::SeqCst), 2);
     }
 }

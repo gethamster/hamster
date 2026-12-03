@@ -14,6 +14,8 @@ metadata:
 
 # Network egress
 
+oss-sre is private. Outside contributors follow CONTRIBUTING.md instead.
+
 Sandboxes and build sandboxes have no general internet access. Each host they may
 reach is listed in oss-sre or in System's own sandbox policies, and the lists ship
 with releases: hosted tenants get System's thread and workspace policies through

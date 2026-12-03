@@ -201,6 +201,13 @@ pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
                 && addressed_to(data, viewer)
                 && data["by"]["memberId"].as_str() != viewer
         }
+        ("thread.activity", "participant_added") => {
+            addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer
+                && data["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty())
+        }
         _ => false,
     }
 }
@@ -470,6 +477,61 @@ pub(crate) fn items_for(event: &Value, viewer: Option<&str>) -> Vec<Item> {
                     "link": link,
                     "options": [],
                     "freeform": true,
+                    "card": card,
+                }),
+            }]
+        }
+        // An explicit opt-in teammate loop-in from a Slack brainstorm (b2f9c5f0):
+        // one targeted notice card with the thread title, who looped them in, the 1-line reason,
+        // and an Open in Hamster link. Never sent to non-addressed members or the actor themselves.
+        ("thread.activity", "participant_added")
+            if addressed_to(data, viewer)
+                && data["by"]["memberId"].as_str() != viewer
+                && data["data"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty()) =>
+        {
+            let Some(thread) = uuid(&data["threadId"]) else {
+                return Vec::new();
+            };
+            let entry_id = data["entryId"].as_str().unwrap_or_default();
+            if entry_id.is_empty() {
+                return Vec::new();
+            }
+            let by = data["by"]["name"]
+                .as_str()
+                .map(flat)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "A teammate".to_owned());
+            let reason = flat(data["data"]["reason"].as_str().unwrap_or_default());
+            let thread_title = data["threadTitle"]
+                .as_str()
+                .map(flat)
+                .filter(|t| !t.is_empty());
+            let text = match &thread_title {
+                Some(title) => format!("{by} looped you into \"{title}\" ({reason})."),
+                None => format!("{by} looped you into a {PRODUCT_NAME} thread ({reason})."),
+            };
+            let mut card = json!({
+                "kind": "loop_in",
+                "context": format!("{by} looped you in"),
+                "at": at(&data["at"]).or_else(|| at(&event["timestamp"])),
+                "why": reason,
+                "open": format!("Open in {PRODUCT_NAME}"),
+            });
+            if let Some(title) = thread_title {
+                card["title"] = json!(title);
+            }
+            vec![Item {
+                kind: "notice",
+                target: thread,
+                request: entry_id.chars().take(512).collect(),
+                detail: json!({
+                    "text": text,
+                    "link": link,
+                    "options": [],
+                    "freeform": false,
+                    "notice": true,
                     "card": card,
                 }),
             }]
@@ -826,9 +888,14 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
-    // Enrich comment-mention cards with the thread's title so Slack shows "on <url|title>".
+    // Enrich comment-mention and loop-in cards with the thread's title from workspace_threads.
     for item in &mut items {
-        if item.kind == "comment_mention" && item.detail["card"].get("thread").is_none() {
+        let needs_mention_title =
+            item.kind == "comment_mention" && item.detail["card"].get("thread").is_none();
+        let needs_loop_in_title = item.kind == "notice"
+            && item.detail["card"]["kind"] == "loop_in"
+            && item.detail["card"].get("title").is_none();
+        if needs_mention_title || needs_loop_in_title {
             if let Ok(Some(title)) =
                 sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
                     .bind(item.target)
@@ -837,12 +904,17 @@ pub(crate) async fn record(
             {
                 let title = flat(&title);
                 if !title.is_empty() {
-                    let link = item.detail["link"].as_str().unwrap_or_default();
-                    item.detail["card"]["thread"] = if link.is_empty() {
-                        json!({"title": title})
-                    } else {
-                        json!({"title": title, "url": link})
-                    };
+                    if needs_mention_title {
+                        let link = item.detail["link"].as_str().unwrap_or_default();
+                        item.detail["card"]["thread"] = if link.is_empty() {
+                            json!({"title": title})
+                        } else {
+                            json!({"title": title, "url": link})
+                        };
+                    }
+                    if needs_loop_in_title {
+                        item.detail["card"]["title"] = json!(title);
+                    }
                 }
             }
         }
@@ -1968,15 +2040,24 @@ async fn digest_reply_context(
     Ok((!reads.is_empty()).then(|| digest_context(&reads)))
 }
 
-/// Messages in the member's inbox, in any state, that a quoted phrase names.
-pub(crate) async fn inbox_quotes(
+/// Most bytes of inbox quotes a new ask carries, well under the conversation's message limit
+/// (`conversations::MESSAGE_MAX`), so the speaker's words and the thread still fit.
+pub(crate) const INBOX_CONTEXT_MAX: usize = 8_000;
+
+const INBOX_CONTEXT_LEAD: &str = "Context: the person quoted a line. These are messages in their inbox, in any state, \
+     whose words match, newest first. They stay as they are until the person asks you to reply or mark \
+     one seen.\n";
+const INBOX_CONTEXT_TAIL: &str = "\n\nThe person's message:";
+
+/// Messages in the member's inbox, in any state, that one of `phrases` names, each once.
+pub(crate) async fn inbox_matches(
     state: &AppState,
     grant: &Grant,
-    text: &str,
-) -> AppResult<Option<String>> {
+    phrases: &[String],
+) -> AppResult<Vec<Value>> {
     let mut reads = Vec::new();
-    for phrase in quoted_phrases(text) {
-        let listed = worker::run(state, grant, "messages.list", inbox_lookup_args(&phrase)).await?;
+    for phrase in phrases {
+        let listed = worker::run(state, grant, "messages.list", inbox_lookup_args(phrase)).await?;
         let Some(messages) = listed["messages"].as_array() else {
             continue;
         };
@@ -1990,14 +2071,51 @@ pub(crate) async fn inbox_quotes(
             reads.push(message.clone());
         }
     }
-    Ok((!reads.is_empty()).then(|| {
-        format!(
-            "Context: the person quoted a line. These are messages in their inbox, in any state, \
-             whose words match. They stay as they are until the person asks you to reply or mark \
-             one seen.\n{}\n\nThe person's message:",
-            quoted_message_lines(&reads)
-        )
-    }))
+    Ok(reads)
+}
+
+/// The inbox quotes as context of at most `budget` bytes: newest first, the oldest dropped
+/// first, and the newest one's text shortened when even it alone does not fit. `None` when
+/// nothing matched or nothing fits.
+pub(crate) fn inbox_context(mut reads: Vec<Value>, budget: usize) -> Option<String> {
+    let budget = budget.min(INBOX_CONTEXT_MAX);
+    let frame = INBOX_CONTEXT_LEAD.len() + INBOX_CONTEXT_TAIL.len();
+    let room = budget.checked_sub(frame)?;
+    // ISO 8601 times sort as text; a message without one sorts last.
+    reads.sort_by(|a, b| b["sentAt"].as_str().cmp(&a["sentAt"].as_str()));
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for read in reads {
+        let line = quoted_message_lines(std::slice::from_ref(&read));
+        let joiner = if kept.is_empty() { 0 } else { 2 };
+        if used + joiner + line.len() <= room {
+            used += joiner + line.len();
+            kept.push(read);
+        } else if kept.is_empty() {
+            kept.push(shortened(read, line.len() - room));
+            break;
+        } else {
+            break;
+        }
+    }
+    let lines = quoted_message_lines(&kept);
+    (!kept.is_empty() && lines.len() <= room)
+        .then(|| format!("{INBOX_CONTEXT_LEAD}{lines}{INBOX_CONTEXT_TAIL}"))
+}
+
+/// `read` with its body shorter by at least `over` bytes (plus room for the mark and for the
+/// quote marks its new lines get), cut at a character boundary.
+fn shortened(mut read: Value, over: usize) -> Value {
+    const MARK: &str = " …";
+    let body = read["body"].as_str().unwrap_or_default();
+    let newlines = body.matches('\n').count() * 2;
+    let keep = body.len().saturating_sub(over + MARK.len() + newlines);
+    let keep = (0..=keep)
+        .rev()
+        .find(|i| body.is_char_boundary(*i))
+        .unwrap_or(0);
+    read["body"] = Value::String(format!("{}{MARK}", &body[..keep]));
+    read
 }
 
 /// Who `read` replies to, when the member can read that message. Unreadable, the line stays bare.

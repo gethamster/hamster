@@ -412,7 +412,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(String, InstallOptions)> {
         .first()
         .ok_or_else(|| anyhow::anyhow!("expected installation command"))?
         .clone();
-    if !["install", "start", "stop", "status"].contains(&action.as_str()) {
+    if ![
+        "install",
+        "start",
+        "stop",
+        "status",
+        "signals-on",
+        "signals-off",
+    ]
+    .contains(&action.as_str())
+    {
         bail!("unknown installation command");
     }
     let mut scope = "local".to_owned();

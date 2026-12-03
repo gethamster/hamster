@@ -384,12 +384,149 @@ fn studio_agent_owner_is_preserved_and_changes_are_held() {
     let mut current = Applied::from_release(&release, installed.clone());
     current.authored_owner_revision = Some("owner-a".into());
     let selected = BTreeSet::from(["agent".into()]);
-    assert!(admit_owner(&installed, Some(&current), &installed, &selected).is_ok());
+    assert_eq!(
+        admit_owner(&installed, None, Some(&current), &installed, &selected).expect("same"),
+        None
+    );
     let changed = json!({"applications":{"manifest":{"applications":{"agent":{"standalone":{"sourceRevision":"owner-b"}}}}}});
-    assert!(admit_owner(&changed, Some(&current), &installed, &selected).is_err());
-    assert!(admit_owner(&changed, None, &installed, &selected).is_err());
+    // Only a signed release that names the new owner authorizes the migration.
+    assert!(admit_owner(&changed, None, Some(&current), &installed, &selected).is_err());
+    assert!(
+        admit_owner(
+            &changed,
+            Some("owner-c"),
+            Some(&current),
+            &installed,
+            &selected
+        )
+        .is_err()
+    );
+    assert_eq!(
+        admit_owner(
+            &changed,
+            Some("owner-b"),
+            Some(&current),
+            &installed,
+            &selected
+        )
+        .expect("signed migration"),
+        Some(OwnerMigration {
+            from: "owner-a".into(),
+            to: "owner-b".into()
+        })
+    );
+    // A migration needs a known owner to replace.
+    let unknown = json!({"applications":{}});
+    assert!(admit_owner(&changed, Some("owner-b"), None, &unknown, &selected).is_err());
+    // An update that leaves the Agent alone migrates nothing.
+    assert_eq!(
+        admit_owner(&changed, None, Some(&current), &installed, &BTreeSet::new())
+            .expect("unselected"),
+        None
+    );
     let ambiguous = json!({"applications":{"manifest":{"applications":{"agent":{"local":{"sourceRevision":"owner-a"},"standalone":{"sourceRevision":"owner-b"}}}}}});
-    assert!(admit_owner(&ambiguous, None, &ambiguous, &selected).is_err());
+    assert!(admit_owner(&ambiguous, Some("owner-b"), None, &ambiguous, &selected).is_err());
+}
+
+/// The exact signed releases: a Linux install of 2 Dec 2026 updating to the next one.
+/// Their Agents have different authored owners, which held every such install.
+fn published(day: &str) -> (ReleaseManifest, Value) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let key =
+        std::fs::read_to_string(root.join("../../distribution/native/release-public-key.pem"))
+            .expect("release key");
+    let fixtures = root.join("src/host_update/plan/fixtures");
+    let envelope = std::fs::read(fixtures.join(format!("{day}-manifest.json"))).expect("manifest");
+    let release = super::super::verify::verify_envelope(&envelope, &key).expect("signed release");
+    let raw = std::fs::read(fixtures.join(format!("{day}-catalog.json"))).expect("catalog");
+    use sha2::Digest;
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&raw)),
+        release.catalog.sha256,
+        "catalog is the one the release signs"
+    );
+    (release, serde_json::from_slice(&raw).expect("catalog json"))
+}
+
+#[test]
+fn a_2_december_install_migrates_its_agent_owner_to_the_next_release() {
+    let (old_release, old_catalog) = published("2026-12-02");
+    let (new_release, new_catalog) = published("2026-12-03");
+    let from = "source:ac7ffa9a75f4b9b014ed285a107fcaffecadfeaf399aa82b849fa71fe56858d2";
+    let to = "source:5765842896f8fbd1c1f4f523c6de3f72281ee16b50ba151bcf79a466cfd9ca63";
+    assert_eq!(
+        old_release.compatibility.authored_owner_revision.as_deref(),
+        Some(from)
+    );
+    assert_eq!(
+        new_release.compatibility.authored_owner_revision.as_deref(),
+        Some(to)
+    );
+    let current = Applied::from_release(&old_release, old_catalog.clone());
+    let selection = Selection {
+        schema_version: 1,
+        highest_generation: old_release.generation,
+        current: Some(current.clone()),
+        ..Selection::default()
+    };
+    let plan = build(
+        &new_release,
+        &new_catalog,
+        &selection,
+        &old_catalog,
+        &Request::default(),
+    )
+    .expect("the signed owner change is an admitted migration");
+    assert_eq!(
+        plan.owner_migration,
+        Some(OwnerMigration {
+            from: from.into(),
+            to: to.into()
+        })
+    );
+    for service in ["agent", "sandbox-owner", "studio"] {
+        assert!(
+            plan.services.iter().any(|name| name == service),
+            "{service} restarts"
+        );
+    }
+    let applied = applied(&new_release, &plan, &selection.current, &old_catalog);
+    assert_eq!(applied.authored_owner_revision.as_deref(), Some(to));
+
+    // Rolling back crosses the same migration in reverse.
+    assert!(
+        rollback_services(&applied, &current, &old_release, &new_catalog)
+            .expect("reverse migration")
+            .iter()
+            .any(|name| name == "agent")
+    );
+
+    // Studio alone keeps the installed owner, so a release for another owner stays held.
+    assert!(
+        build(
+            &new_release,
+            &new_catalog,
+            &selection,
+            &old_catalog,
+            &Request {
+                artifact: Some(("studio".into(), ArtifactKind::Application)),
+            },
+        )
+        .is_err()
+    );
+    // Without the release naming its owner, the same change is still refused.
+    let mut unsigned = new_release.clone();
+    unsigned.compatibility.authored_owner_revision = None;
+    assert!(
+        build(
+            &unsigned,
+            &new_catalog,
+            &selection,
+            &old_catalog,
+            &Request::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]

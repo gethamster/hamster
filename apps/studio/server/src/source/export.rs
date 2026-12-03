@@ -932,7 +932,7 @@ pub(super) async fn run_with(
     let mut last_oob_check = tokio::time::Instant::now();
     let mut next_fallback = tokio::time::Instant::now() + fallback_tick;
 
-    export_cache::schedule_sweep_if_due(Duration::ZERO);
+    export_cache::schedule_sweep_if_due(Duration::ZERO, Some(state.pool.clone()));
 
     loop {
         // Register the wake listener *before* querying Postgres so a `wake()`
@@ -1025,8 +1025,12 @@ pub(super) async fn run_with(
             });
         }
 
-        // Run periodic cache maintenance (idle-TTL and LRU size-cap eviction) in the background.
-        export_cache::schedule_sweep_if_due(export_cache::sweep_interval());
+        // Run periodic cache maintenance (orphan pruning, idle-TTL, and LRU size-cap eviction)
+        // in the background.
+        export_cache::schedule_sweep_if_due(
+            export_cache::sweep_interval(),
+            Some(state.pool.clone()),
+        );
 
         let now = tokio::time::Instant::now();
         if next_fallback <= now {

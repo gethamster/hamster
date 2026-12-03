@@ -6,21 +6,25 @@ import { StatusRegion } from "./StatusRegion";
 import { Button } from "./ui/button";
 
 /** A group on a Settings page: a small muted label naming the group, then its card (`DividedList card` or a
- * `settingsFormClass` form). Consecutive sections keep a gap between them. */
-export function SettingsSection({ label, description, actions, className, children, ...props }: Omit<ComponentPropsWithoutRef<"section">, "children"> & {
+ * `settingsFormClass` form). Consecutive sections keep a gap between them. A `step` is one numbered step of a
+ * setup page: its heading reads above the groups inside it, and its description is body text. */
+export function SettingsSection({ label, description, actions, variant = "group", className, children, ...props }: Omit<ComponentPropsWithoutRef<"section">, "children"> & {
   label?: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
-  children: ReactNode;
+  variant?: "group" | "step";
+  children?: ReactNode;
 }) {
   const id = useId();
+  const step = variant === "step";
+  const Heading = step ? "h2" : "h3";
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
-    className={cn("grid min-w-0 gap-2", className)}>
-    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
-      {label && <h3 id={id} className="m-0 min-w-0 text-sm font-medium text-muted-foreground">{label}</h3>}
-      {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
+    className={cn("grid min-w-0", step ? "gap-1" : "gap-2", className)}>
+    {(label || actions) && <div data-slot="settings-section-heading" className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
+      {label && <Heading id={id} className={cn("m-0 min-w-0", step ? "text-base font-semibold text-foreground" : "text-sm font-medium text-muted-foreground")}>{label}</Heading>}
+      {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 [&>.panel-add-action]:m-0">{actions}</div>}
     </div>}
-    {description && <SettingsNote className="mb-1 text-xs">{description}</SettingsNote>}
+    {description && <SettingsNote className={step ? "mb-2" : "mb-1 text-xs"}>{description}</SettingsNote>}
     {children}
   </section>;
 }

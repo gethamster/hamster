@@ -32,8 +32,9 @@ impl DeploymentProfile {
 }
 
 /// What this build's configuration accepts beyond the first release, one name a line
-/// for `sandbox-access --capabilities`: `owner-sizes` is an owner placement's `sizes`.
-pub const CAPABILITIES: &[&str] = &["owner-sizes"];
+/// for `sandbox-access --capabilities`: `owner-sizes` is an owner placement's `sizes`,
+/// `local-images` is [`Config::local_images`].
+pub const CAPABILITIES: &[&str] = &["owner-sizes", "local-images"];
 
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
@@ -198,6 +199,11 @@ pub struct Config {
     /// Absent, every tenant uses it.
     #[serde(default)]
     pub tenant_issuer_transport_namespaces: Option<BTreeSet<String>>,
+    /// Local installs only: owner images kept as archives and loaded into Docker by
+    /// the first sandbox created from them ([`crate::local_image`]). Absent, every
+    /// owner image must already be in the runtime.
+    #[serde(default)]
+    pub local_images: Option<crate::local_image::LocalImages>,
     /// Expected audience of the provisioner's Google ID token. May be empty when
     /// `local_provisioner_token_file` is set, which replaces the Google path.
     #[serde(default)]
@@ -543,6 +549,18 @@ impl Config {
         }
         let local = self.deployment_profile == DeploymentProfile::Local;
         validate_image(&self.sandbox_image, local)?;
+        if let Some(images) = &self.local_images {
+            ensure!(
+                local
+                    && images.docker_cli.is_absolute()
+                    && images.docker_socket.is_absolute()
+                    && images.archives.iter().all(|(image, archive)| {
+                        archive.is_absolute()
+                            && self.placements().any(|placement| placement.image == image)
+                    }),
+                "local_images needs the local profile, absolute paths and an owner placement image for each archive"
+            );
+        }
         if let Some(repository) = &self.owner_image_repository {
             ensure!(
                 self.deployment_profile == DeploymentProfile::Hosted
@@ -1430,6 +1448,24 @@ mod local_provisioner_tests {
             image_read: None,
             ..fixture.app.config.as_ref().clone()
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_local_install_loads_placement_images_on_first_use() {
+        let mut config = local().await;
+        let image = config.thread_image().expect("thread placement").to_owned();
+        let images = |image: &str| crate::local_image::LocalImages {
+            docker_cli: "/usr/bin/docker".into(),
+            docker_socket: "/var/run/docker.sock".into(),
+            archives: [(image.to_owned(), "/state/thread-minion.tar.gz".into())].into(),
+        };
+        config.local_images = Some(images(&image));
+        config.validate().expect("a local placement image");
+        config.local_images = Some(images("sha256:not-a-placement"));
+        assert!(config.validate().is_err(), "an archive for no placement");
+        config.local_images = Some(images(&image));
+        config.deployment_profile = DeploymentProfile::Standalone;
+        assert!(config.validate().is_err(), "a Standalone deployment");
     }
 
     #[tokio::test]
