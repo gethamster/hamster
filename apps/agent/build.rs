@@ -32,5 +32,11 @@ fn main() {
         .map(|candidate| manifest.join(candidate))
         .find(|path| path.is_file())
         .expect("the agent kit's thread-writing rules (apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md)");
-    std::fs::copy(&source, out.join("thread-writing.md")).expect("copy the thread-writing rules");
+    let rules = std::fs::read(&source).expect("read the thread-writing rules");
+    let target = out.join("thread-writing.md");
+    // A previous copy may have inherited the packaged source's read-only mode.
+    if target.exists() {
+        std::fs::remove_file(&target).expect("replace the generated thread-writing rules");
+    }
+    std::fs::write(&target, rules).expect("write the thread-writing rules");
 }
