@@ -28,6 +28,7 @@
     "apps/studio",
     "dagger.json",
     "distribution/dependency-preparation",
+    "distribution/payload-privacy-allow.json",
     "packages/dependency-preparation",
     "packages/github-authority",
     "packages/identity",
@@ -42,6 +43,7 @@
     "scripts/native-local-darwin-build.py",
     "scripts/native-local-darwin.py",
     "scripts/native_catalog.py",
+    "scripts/payload_privacy.py",
     "scripts/preparation-python.py"
   ]
 }

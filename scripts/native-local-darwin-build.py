@@ -7,6 +7,7 @@ here. The caller supplies the accepted source/version and retains build evidence
 import argparse
 import ast
 import fcntl
+import getpass
 import hashlib
 import importlib.util
 import json
@@ -74,6 +75,20 @@ def environment(cache, jobs):
     require(type(jobs) is int and 1 <= jobs <= 32, 'Build jobs must be between 1 and 32')
     return {**{name: os.environ[name] for name in ENVIRONMENT if name in os.environ},
             'CARGO_TARGET_DIR': str(cache), 'CARGO_BUILD_JOBS': str(jobs), 'CARGO_INCREMENTAL': '0'}
+
+
+def remapped(env, folders):
+    """Rust records source paths for panic messages; map the builder's home, Cargo home
+    and build folders to neutral names so no binary names the person or Mac that built it.
+    The last matching mapping wins, so more specific folders come later."""
+    home = Path.home()
+    cargo = Path(env.get('CARGO_HOME') or os.environ.get('CARGO_HOME') or home / '.cargo')
+    flags = [flag for flag in (env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f')
+                               if 'CARGO_ENCODED_RUSTFLAGS' in env else env.get('RUSTFLAGS', '').split()) if flag]
+    mappings = [(home, '~'), (cargo, '/cargo')] + [(Path(folder), '/build/' + label) for label, folder in folders]
+    flags += [f'--remap-path-prefix={folder}={label}' for folder, label in mappings]
+    env = {name: value for name, value in env.items() if name != 'RUSTFLAGS'}
+    return {**env, 'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join(flags)}
 
 
 ADAM = 'https://github.com/gethamster/adam.git'
@@ -460,7 +475,7 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
     if component == 'zitadel' and upstream_archive is not None:
         (work / 'identity').mkdir()
         copy_plain(upstream_archive, work / 'identity/source.tar.gz')
-    env = environment(cache, jobs)
+    env = remapped(environment(cache, jobs), [('cache', cache), ('work', work), ('source', checkout)])
     if component == 'studio':
         env['GIT_SHA'] = commit
         env.update(adam_source(work, preparation_sources))
@@ -502,7 +517,8 @@ def build_locked(component, source, commit, tree, version, work, cache, output,
             preparation_evidence = preparation.stage_inputs(checkout, preparation_inputs, preparation_sources,
                 payload / 'studio/lib/dependency-preparation', 'linux/arm64')
         inventory = assembly.files(payload); assembly.host_binaries(payload, inventory)
-        assembly.text_paths(payload, inventory, [str(folder) for folder in (source, work, cache, checkout)])
+        assembly.text_paths(payload, inventory, [str(folder) for folder in (source, work, cache, checkout, Path.home())],
+                            component, [getpass.getuser()])
         if component == 'system-helper':
             owning = verify_helper(payload, version, checkout, work, env, probe_command)
         require(assembly.files(payload) == inventory, 'Payload changed during verification')
