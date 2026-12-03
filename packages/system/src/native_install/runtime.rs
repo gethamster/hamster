@@ -92,6 +92,11 @@ fn alive(p: &Process) -> bool {
     if signature(p.pid).is_some_and(|actual| actual == p.signature) {
         return true;
     }
+    if let (Some(start), Some(exe)) = (started(p.pid), executable(p.pid))
+        && same_process(&p.signature, &start, &exe)
+    {
+        return true;
+    }
     // Early unpublished receipts recorded command titles. Accept only the same birth and
     // exact kernel executable recorded as their first command word; titles may change.
     let Some(start) = started(p.pid) else {
@@ -103,6 +108,15 @@ fn alive(p: &Process) -> bool {
     p.signature
         .strip_prefix(&start)
         .is_some_and(|command| command.split_whitespace().next() == exe.to_str())
+}
+/// The recorded process, still running an executable that was replaced on disk since it
+/// started. An OS package upgrade does that to a system interpreter, such as the
+/// `python3` that runs a launcher: Linux then names the running file `<path> (deleted)`.
+/// The start time still identifies the process, so the replacement does not stop it.
+fn same_process(recorded: &str, start: &str, exe: &Path) -> bool {
+    let exe = exe.to_string_lossy();
+    exe.strip_suffix(" (deleted)")
+        .is_some_and(|path| recorded == format!("{start}|{path}"))
 }
 fn read(state: &Path) -> Result<BTreeMap<String, Process>> {
     let path = paths::under(state, "processes.json")?;
@@ -426,7 +440,31 @@ fn launch_selected(
             thread::sleep(Duration::from_millis(200));
         }
     }
-    status(catalog, state)
+    settled(catalog, state, selected)
+}
+/// The report after starting `selected`: each of them must be the recorded process and
+/// ready. A service this start left alone counts when its own readiness check answers,
+/// so an old process record it cannot match (see `same_process`) fails no update.
+fn settled(catalog: &Catalog, state: &Path, selected: &[String]) -> Result<Value> {
+    let mut report = status(catalog, state)?;
+    let mut healthy = true;
+    for (name, service) in report["services"]
+        .as_object_mut()
+        .context("native status services missing")?
+    {
+        if service["off"] == true || service["ready"] == true {
+            continue;
+        }
+        if !selected.contains(name) && catalog.readiness.contains_key(name) && ready(name, catalog)
+        {
+            service["ready"] = json!(true);
+            service["readyByCheck"] = json!(true);
+            continue;
+        }
+        healthy = false;
+    }
+    report["ready"] = json!(healthy);
+    Ok(report)
 }
 /// Loopback Studio address with the installation's port offset already applied.
 pub(super) fn studio_url(catalog: &Catalog) -> Option<String> {
@@ -1162,5 +1200,29 @@ mod identity_tests {
         assert!(!owned(left[0], state.path()));
         unsafe { libc::kill(left[0] as i32, libc::SIGKILL) };
         Ok(())
+    }
+
+    #[test]
+    fn a_process_whose_interpreter_was_upgraded_is_still_the_recorded_one() {
+        let start = "linux:4f4d62e0-f187-4285-829a-617447c324b1:669812";
+        let recorded = format!("{start}|/usr/bin/python3.12");
+        let replaced = Path::new("/usr/bin/python3.12 (deleted)");
+        assert!(same_process(&recorded, start, replaced));
+        // Another process, or another executable, is not.
+        assert!(!same_process(
+            &recorded,
+            "linux:4f4d62e0-f187-4285-829a-617447c324b1:1",
+            replaced
+        ));
+        assert!(!same_process(
+            &recorded,
+            start,
+            Path::new("/usr/bin/python3.13 (deleted)")
+        ));
+        assert!(!same_process(
+            &recorded,
+            start,
+            Path::new("/usr/bin/python3.12")
+        ));
     }
 }
