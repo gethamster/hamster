@@ -106,11 +106,18 @@ class CatalogInputs(unittest.TestCase):
             'source': {'tenant_id': 'tenant', 'project_id': 'releases-arm', 'commit_sha': 'a' * 40},
             'configuration': {'platform': 'linux/arm64', 'required_checks': ['test']}},
             'result': {'outcome': {'status': 'succeeded', 'checks': [{'name': 'test', 'passed': True}],
-                'artifacts': [{'name': 'releases', 'sha256': 'd' * 64, 'size': 12}]}}}
+                'artifacts': [{'name': 'releases', 'sha256': 'd' * 64, 'size': 12},
+                              {'name': 'LICENSE', 'sha256': 'e' * 64, 'size': 20}]}}}
         sre = {'tenant_id': 'tenant', 'commit_sha': 'b' * 40}
         result = wiring.configure(project, detail, sre, pins)
         self.assertEqual(result['source'], project['source'])
         self.assertEqual(result['artifact_inputs']['components'], {'preserved': True})
+        self.assertEqual({row['name'] for row in result['artifact_inputs']['preparation-worker']['artifacts']},
+                         {'releases', 'LICENSE'})
+        missing_license = copy.deepcopy(detail)
+        missing_license['result']['outcome']['artifacts'].pop()
+        with self.assertRaisesRegex(ValueError, 'LICENSE'):
+            wiring.configure(project, missing_license, sre, pins)
         self.assertEqual(result['revision'], 10)
         self.assertFalse(result['follow_artifact_inputs'])
         self.assertFalse(result['follow_source_inputs'])
