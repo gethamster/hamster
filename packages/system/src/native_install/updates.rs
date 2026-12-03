@@ -1,7 +1,7 @@
 //! Adapt the existing user-owned native runtime to the shared update transaction.
 use super::{
     Catalog, Receipt, configure, native_profile, paths, read_receipt, recorded_offset, runtime,
-    validate, validate_historical, write_json,
+    studio_snapshot, validate, validate_historical, write_json,
 };
 use crate::install::{InstallOptions, ReleaseSource};
 use anyhow::{Context, Result, ensure};
@@ -419,9 +419,22 @@ pub(crate) fn transition(
         }
         Ok(())
     })();
+    // The rollback of an update that copied the Studio database restores the copy below;
+    // any other update that replaces Studio copies it first, and refuses before anything
+    // stops when the copy would not fit.
+    let rollback = studio_snapshot_rollback(&previous.catalog, &next, services, &state);
+    let rendered = rendered.and_then(|()| match &rollback {
+        Ok(true) => Ok(()),
+        Ok(false) => studio_snapshot::admit(&previous.catalog, &next, services, &state),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
+    });
     if let Err(error) = rendered {
         original.restore()?;
         return Err(error);
+    }
+    let rollback = rollback?;
+    if !rollback {
+        studio_snapshot::take(&previous.catalog, &next, services, &state)?;
     }
     // Configuration is rendered completely before stopping an owned process. A durable
     // engine journal makes the following transition recoverable after interruption.
@@ -449,6 +462,9 @@ pub(crate) fn transition(
         runtime::stop_selected(&old, &state, &retired.iter().cloned().collect::<Vec<_>>())?;
     }
     runtime::stop_selected(&previous.catalog, &state, &existing)?;
+    if rollback {
+        studio_snapshot::restore(&previous.catalog, &next, &state)?;
+    }
     configure::write(&next, &state)?;
     write_json(
         &state.join("installation.json"),
@@ -518,8 +534,20 @@ fn record_staging(state: &Path, catalog: &Catalog) -> Result<()> {
 
 /// Reclaim only updater-created extracted artifacts not referenced by the shared engine.
 /// The caller holds the installation maintenance lease throughout selection and cleanup.
+fn studio_snapshot_rollback(
+    current: &Catalog,
+    next: &Catalog,
+    services: &[String],
+    state: &Path,
+) -> Result<bool> {
+    Ok(services.iter().any(|name| name == "studio")
+        && studio_snapshot::rolls_back(current, next, state)?)
+}
+
 pub(crate) fn cleanup(state: &Path, retained: &BTreeSet<String>) -> Result<()> {
     let state = paths::state(state, false)?;
+    // A committed update no longer needs its copy of the Studio database.
+    studio_snapshot::discard(&state)?;
     ensure!(
         retained.iter().all(|id| digest_id(id)),
         "invalid retained artifact identity"
