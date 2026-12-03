@@ -69,6 +69,13 @@ if [ -n "$missing" ]; then
   fi
   exit 1
 fi
+# On a Mac without the Command Line Tools, /usr/bin/python3 is a stub that opens an
+# install dialog when called, so check for the tools instead of calling it.
+if [ "$PLATFORM" = darwin-arm64 ] && [ "$(command -v python3)" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
+  echo "install: python3 on this Mac needs Apple's Command Line Tools." >&2
+  echo "install: run xcode-select --install, then run this installer again." >&2
+  exit 1
+fi
 
 # OpenShell's sandboxes confine each workload with Landlock ABI v3 (Linux 6.2 or
 # later, with Landlock enabled). Ask the kernel for its Landlock version before

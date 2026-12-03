@@ -595,6 +595,7 @@ class InstallScriptTests(unittest.TestCase):
 if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
 """)
         self.command("openssl", "#!/bin/sh\nexit 0\n")
+        self.command("xcode-select", "#!/bin/sh\nexit 0\n")
         self.command("curl", """#!/bin/sh
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -731,6 +732,16 @@ esac
         self.assertIn("has no build for linux-arm64", result.stderr)
         self.assertIn("This track has builds for linux-amd64.", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
+
+    def test_a_mac_without_command_line_tools_is_told_before_python3_runs(self):
+        self.command("xcode-select", "#!/bin/sh\nexit 2\n")
+        self.mac_catalog(OSS + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
+        with mock.patch.object(os, "defpath", "/usr/bin:/bin"):
+            result = self.run_install(system="Darwin", machine="arm64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("python3 on this Mac needs Apple's Command Line Tools", result.stderr)
+        self.assertIn("run xcode-select --install", result.stderr)
+        self.assertFalse(self.log.exists())
 
     def mac_catalog(self, uri):
         value = json.loads(self.catalog.read_bytes())
