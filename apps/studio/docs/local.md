@@ -15,7 +15,7 @@ providers are configured. No Dashboard account is required.
 
 Follow [the identity deployment guide](../deploy/identity/README.md) to prepare
 the installation's identity service and its private configuration. The first
-owner uses a setup token when the installation requires one. Later local signups receive separate
+owner uses a setup code when the installation requires one. Later local signups receive separate
 workspaces and do not gain installation administration or existing team access.
 Hosted instances offer direct password and passkey sign-in when their identity
 policy enables the method. The identity must already have instance access or a

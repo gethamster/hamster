@@ -48,7 +48,7 @@ async fn postgres_local_signup_keeps_workspaces_and_installation_authority_separ
             email: email.into(), name: None, password: "fixture-current-password".into(),
             login_token: "fixture-binding".into(), setup_token: token.map(str::to_owned),
         };
-        assert!(matches!(register(&state, z, input("owner@example.test", None)).await, Err(AppError::Forbidden)));
+        assert!(matches!(register(&state, z, input("owner@example.test", None)).await, Err(AppError::ForbiddenBecause(_))));
         assert!(users.lock().await.is_empty(), "failed first-owner proof must create no identity");
         assert_eq!(register(&state, z, input("owner@example.test", Some("disposable-first-owner-setup-token"))).await?.status(), StatusCode::OK);
         assert_eq!(register(&state, z, input("member@example.test", None)).await?.status(), StatusCode::OK);
