@@ -411,13 +411,22 @@ pub(crate) async fn suggest_teammates(
             Vec::new()
         });
 
-    // (b) Owners of recently finished (Done / Closed) non-private related threads.
-    let threads = finished_thread_owner_suggestions(state, org, project, conversation_text, &names)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "offer_thread finished-thread teammate suggestions skipped");
-            Vec::new()
-        });
+    // (b) Owners of recently finished (Done / Closed) related threads readable by all active
+    //     org members (matching `ambient/retrieve.rs::thread_candidates` so restricted titles
+    //     never leak onto a public Slack channel).
+    let threads = finished_thread_owner_suggestions(
+        state,
+        org,
+        project,
+        &all_ids,
+        conversation_text,
+        &names,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "offer_thread finished-thread teammate suggestions skipped");
+        Vec::new()
+    });
 
     // (c) Linked teammates explicitly named in the brainstorm who haven't spoken yet.
     let linked_members: Vec<(Uuid, String, Option<String>)> = member_rows
@@ -572,11 +581,13 @@ async fn finished_thread_owner_suggestions(
     state: &AppState,
     org: Uuid,
     project: Uuid,
+    all_members: &[Uuid],
     conversation_text: &str,
     names: &HashMap<Uuid, String>,
 ) -> AppResult<Vec<SuggestedTeammate>> {
     // Recently finished non-private threads (Done/released/completed or explicitly Closed)
-    // with their owners. Private threads are excluded so their titles never leak to a channel.
+    // with their owners, filtered through `authz.filter_visible` across all active org members
+    // so restricted-project or private titles never leak to a public Slack channel.
     let sql = format!(
         "SELECT r.id, t.title, t.brief, m.user_id \
          FROM resources r \
@@ -591,12 +602,29 @@ async fn finished_thread_owner_suggestions(
          LIMIT $3",
         closed_as = crate::workspace::lifecycle::closed_as_sql(),
     );
-    let rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as(&sql)
+    let mut rows: Vec<(Uuid, String, String, Uuid)> = sqlx::query_as(&sql)
         .bind(org)
         .bind(project)
         .bind(FINISHED_THREAD_POOL)
         .fetch_all(&state.pool)
         .await?;
+    if rows.is_empty() || all_members.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut visible: HashSet<Uuid> = rows.iter().map(|(id, _, _, _)| *id).collect();
+    for member in all_members {
+        if visible.is_empty() {
+            break;
+        }
+        let ids: Vec<Uuid> = visible.iter().copied().collect();
+        visible = state
+            .authz
+            .filter_visible(*member, org, ids, "read")
+            .await?
+            .into_iter()
+            .collect();
+    }
+    rows.retain(|(id, _, _, _)| visible.contains(id));
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -1749,6 +1777,7 @@ mod tests {
                     &state,
                     org,
                     project,
+                    &[alice, bob, max],
                     "Let's build webhook routing and dead-letter retries for billing audit",
                     &names,
                 )
@@ -1760,6 +1789,20 @@ mod tests {
                 assert!(
                     !finished_sugs.iter().any(|s| s.member_id == bob || s.reason.contains("Secret")),
                     "private finished thread must never leak: {finished_sugs:?}"
+                );
+                // Including an org member without project read access hides restricted threads too.
+                let restricted_sugs = finished_thread_owner_suggestions(
+                    &state,
+                    org,
+                    project,
+                    &[alice, bob, max, outsider],
+                    "Let's build webhook routing and dead-letter retries for billing audit",
+                    &names,
+                )
+                .await?;
+                assert!(
+                    restricted_sugs.is_empty(),
+                    "threads unreadable by any org member must not leak to public channels: {restricted_sugs:?}"
                 );
 
                 Ok(())
