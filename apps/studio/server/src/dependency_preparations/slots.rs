@@ -105,7 +105,7 @@ impl Passes {
 /// every such request is made again.
 pub(super) fn unrequested(error: NotTaken) -> Value {
     let status = error
-        .0
+        .status
         .map(|status| format!(" ({status})"))
         .unwrap_or_default();
     json!({"request":"unavailable","result":{"outcome":{"status":"failed",
