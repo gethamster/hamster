@@ -103,7 +103,33 @@ async fn execute(
             axum::Json(serde_json::json!({"error":{"message":"Model request outcome unknown.","type":crate::contract::OUTCOME_UNKNOWN}})),
         )
             .into_response(),
+        Err(Denied::RateLimited(wait)) => rate_limited(wait),
     }
+}
+/// The provider rate limited the call: a 429 typed [`crate::contract::PROVIDER_RATE_LIMITED`].
+/// The provider's wait, when it gave one, is in `error.retryAfterMs` (the owner's relay
+/// forwards the body but not headers) and in `Retry-After`, rounded up to whole seconds.
+/// A client that reads neither treats it as before: a provider error it may retry.
+fn rate_limited(wait: Option<std::time::Duration>) -> Response {
+    let millis = wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
+    let mut error = serde_json::json!({
+        "message": "The model provider is rate limiting calls.",
+        "type": crate::contract::PROVIDER_RATE_LIMITED,
+    });
+    if let Some(millis) = millis {
+        error["retryAfterMs"] = millis.into();
+    }
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        axum::Json(serde_json::json!({ "error": error })),
+    )
+        .into_response();
+    if let Some(millis) = millis {
+        response
+            .headers_mut()
+            .insert("retry-after", millis.div_ceil(1000).into());
+    }
+    response
 }
 /// Why the broker streamed no provider response.
 enum Denied {
@@ -115,6 +141,9 @@ enum Denied {
     /// without an event stream. A 502 marked [`crate::contract::OUTCOME_UNKNOWN`] so no
     /// client replays a possibly paid call.
     OutcomeUnknown,
+    /// The provider rate limited the call (a 429, or a 503 with `Retry-After`), with the
+    /// wait it asked for. It did not run the call, which settles failed.
+    RateLimited(Option<std::time::Duration>),
 }
 impl From<StatusCode> for Denied {
     fn from(status: StatusCode) -> Self {
@@ -347,10 +376,8 @@ async fn admit(
             }
             let response = response?;
             timing.stage("model.upstream_headers", upstream_started);
-            timing.number(
-                "http.response.status_code",
-                response.status().as_u16() as f64,
-            );
+            timing.status(response.status().as_u16());
+            timing.response_id(crate::upstream::generation_id(response.headers()));
             if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
                 return Ok::<_, anyhow::Error>(response);
             }
@@ -404,7 +431,17 @@ async fn admit(
         // safe. A success without an event stream may be a completed, billed call this
         // broker cannot relay or measure: its outcome is unknown and it is never replayed.
         let answered_success = response.status().is_success();
-        drop(response);
+        let status = response.status().as_u16();
+        let wait = crate::upstream::retry_after(response.headers(), SystemTime::now());
+        let rate_limited = crate::upstream::rate_limited(status, wait);
+        let provider_code = if answered_success {
+            drop(response);
+            None
+        } else {
+            let body = crate::upstream::error_body(response).await;
+            timing.response_id(body.id);
+            body.code
+        };
         if answered_success {
             timing.failure("unknown", "invalid_stream");
             stream::complete(
@@ -418,7 +455,27 @@ async fn admit(
             .await;
             return Err(Denied::OutcomeUnknown);
         }
-        timing.failure("failed", "provider_error");
+        if let Some(wait) = wait {
+            timing.retry_after(wait);
+        }
+        timing.failure(
+            "failed",
+            if rate_limited {
+                "provider_rate_limited"
+            } else {
+                "provider_error"
+            },
+        );
+        // The provider's own words stay out of the log; its error code and the
+        // generation id (in the `model_call` line) let its support find the call.
+        tracing::warn!(
+            call_id = %lease.call_id,
+            provider = %lease.provider,
+            status,
+            provider_code = provider_code.as_deref().unwrap_or(""),
+            trace_id = %timing.trace_id(),
+            "provider_error"
+        );
         stream::complete(
             &tenant,
             &lease,
@@ -428,6 +485,9 @@ async fn admit(
             timing.error_code(),
         )
         .await;
+        if rate_limited {
+            return Err(Denied::RateLimited(wait));
+        }
         return Err(StatusCode::BAD_GATEWAY.into());
     }
     cancel_guard.disarm();

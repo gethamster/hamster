@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
+pub(crate) use system_model_federation::{OUTCOME_UNKNOWN, PROVIDER_RATE_LIMITED};
 
 #[derive(Serialize)]
 pub(crate) struct ClaimRequest<'a> {

@@ -54,9 +54,9 @@
       }
     },
     "model-broker-api": {
-      "summary": "The agent and the thread owner's model relay send provider calls to the model broker (/openai/v1/responses, /anthropic/v1/messages, /openrouter/v1/chat/completions, /tuara/v1/chat/completions, /google/v1/models).",
+      "summary": "The agent and the thread owner's model relay send provider calls to the model broker (/openai/v1/responses, /anthropic/v1/messages, /openrouter/v1/chat/completions, /tuara/v1/chat/completions, /google/v1/models). Level 2: a provider rate limit (429, or 503 with Retry-After) is a 429 typed model_provider_rate_limited with error.retryAfterMs, where level 1 gave a plain 502; a level 1 client retries either.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "agent": {"speaks": 1}
       }
