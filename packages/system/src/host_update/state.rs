@@ -10,6 +10,7 @@ use std::{
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -162,8 +163,22 @@ impl State {
     }
 }
 pub struct MaintenanceLease(File);
+/// How long a person's command waits for the lease. The background update poll holds it
+/// for each check (tens of seconds, every minute), so a command that gave up at once
+/// was refused about half the time while nothing was wrong.
+const LEASE_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 90 });
+const LEASE_RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 250 });
 impl MaintenanceLease {
+    /// The lease for a person's command: it waits a bounded time for a running check.
     pub fn acquire(state_dir: &Path) -> Result<Self> {
+        Self::acquire_within(state_dir, LEASE_PATIENCE)
+    }
+    /// The lease for the background poll: a busy lease means another operation runs
+    /// now, and the next poll tries again.
+    pub fn try_acquire(state_dir: &Path) -> Result<Self> {
+        Self::acquire_within(state_dir, Duration::ZERO)
+    }
+    fn acquire_within(state_dir: &Path, patience: Duration) -> Result<Self> {
         crate::native_profile::paths::state(state_dir, false)?;
         let path = crate::native_profile::paths::under(state_dir, ".maintenance.lock")?;
         let file = OpenOptions::new()
@@ -173,9 +188,23 @@ impl MaintenanceLease {
             .write(true)
             .mode(0o600)
             .open(path)?;
-        file.try_lock_exclusive()
-            .context("another host maintenance operation is active")?;
-        Ok(Self(file))
+        let deadline = Instant::now() + patience;
+        let mut told = false;
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => return Ok(Self(file)),
+                Err(_) if Instant::now() + LEASE_RETRY < deadline => {
+                    if !told {
+                        eprintln!("System is waiting for another update operation to finish.");
+                        told = true;
+                    }
+                    std::thread::sleep(LEASE_RETRY);
+                }
+                Err(error) => {
+                    return Err(error).context("another host maintenance operation is active");
+                }
+            }
+        }
     }
 }
 impl Drop for MaintenanceLease {
@@ -243,7 +272,25 @@ mod tests {
         let canonical = t.path().canonicalize().expect("canonical");
         let a = MaintenanceLease::acquire(&canonical).expect("first");
         assert!(MaintenanceLease::acquire(&canonical).is_err());
+        assert!(MaintenanceLease::try_acquire(&canonical).is_err());
         drop(a);
         assert!(MaintenanceLease::acquire(&canonical).is_ok());
+    }
+    #[test]
+    fn a_command_waits_for_a_running_check_but_the_poll_does_not() {
+        let t = tempfile::tempdir().expect("dir");
+        let canonical = t.path().canonicalize().expect("canonical");
+        let check = MaintenanceLease::try_acquire(&canonical).expect("poll");
+        let released = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(check);
+        });
+        let started = Instant::now();
+        assert!(MaintenanceLease::try_acquire(&canonical).is_err());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let command = MaintenanceLease::acquire(&canonical).expect("waits for the check");
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        released.join().expect("released");
+        drop(command);
     }
 }
