@@ -19,7 +19,7 @@ pub(crate) use selection::{
 };
 use serde_json::{Value, json};
 pub use settings::router;
-pub(crate) use settings::{Save, catalog_for, save_default, settings_for};
+pub(crate) use settings::{Save, catalog_for, chief_has_model, save_default, settings_for};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 fn tenant() -> AppResult<String> {
