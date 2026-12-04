@@ -24,6 +24,7 @@ pub mod media;
 pub mod model_access;
 pub mod onboarding_events;
 pub mod our_git_child;
+pub mod our_git_listener;
 pub mod platform_telemetry;
 pub mod project_cutover;
 pub mod provider_models;

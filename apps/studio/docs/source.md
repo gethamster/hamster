@@ -369,6 +369,18 @@ private addresses. Loopback, link-local, wildcard, and multicast addresses are
 not valid credential destinations. Existing sandbox-access configuration must
 point to an OpenShell installation supporting the `our-git` provider profile.
 
+A local installation's public origin is on loopback, which thread sandboxes cannot
+reach. `STUDIO_GIT_LISTEN` names a private address and port of this machine on the
+container network the sandboxes use, such as `192.168.139.3:17411` (OrbStack's
+`bridge100` on a Mac, `docker0` on Linux). Studio then opens a second listener
+there that serves only `/git/`, with the same checks as `/git/` on its own
+listener; every other path answers 404. With a loopback public origin and no
+`STUDIO_OUR_GIT_URL`, that listener is the Our Git base, and its address is the
+one a sandbox's credential may reach unless `STUDIO_OUR_GIT_ALLOWED_IPS` says
+otherwise. Studio refuses a wildcard, loopback, link-local or public address for
+it, and runs without the listener when it cannot bind it. The native installer
+sets it when the machine has such a bridge.
+
 
 Source lists read the native Our Git branch and commit-metadata APIs. Studio's
 own Our Git traffic (these API reads, and every Git fetch and `ls-remote` it

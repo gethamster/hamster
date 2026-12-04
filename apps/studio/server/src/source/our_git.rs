@@ -52,25 +52,59 @@ pub(super) fn installation_base() -> AppResult<url::Url> {
 
 /// Where this installation's Our Git is, as configured: an installation that holds an Our
 /// Git credential serves it under `/git/` on its public origin. `STUDIO_OUR_GIT_URL` names
-/// another address instead, as local development does. `None` without either: this
+/// another address instead, as local development does. A public origin on loopback, which
+/// thread sandboxes cannot reach, uses the Git listener on the sandbox bridge instead
+/// ([`crate::our_git_listener`]). `None` without a credential or a named address: this
 /// installation has no Our Git.
 pub(super) fn configured_base() -> Option<String> {
     let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
     default_base(
         set("STUDIO_OUR_GIT_URL"),
         set("STUDIO_PUBLIC_ORIGIN"),
+        crate::our_git_listener::address(),
         ["STUDIO_OUR_GIT_MERGE_TOKEN", "STUDIO_OUR_GIT_ENROLL_TOKEN"]
             .iter()
             .any(|name| set(name).is_some()),
     )
 }
 
-fn default_base(named: Option<String>, origin: Option<String>, credential: bool) -> Option<String> {
+fn default_base(
+    named: Option<String>,
+    origin: Option<String>,
+    listen: Option<std::net::SocketAddr>,
+    credential: bool,
+) -> Option<String> {
     named.or_else(|| {
-        origin
-            .filter(|_| credential)
-            .map(|origin| format!("{}/git/", origin.trim_end_matches('/')))
+        let origin = origin.filter(|_| credential)?;
+        Some(match listen.filter(|_| loopback_origin(&origin)) {
+            Some(listen) => format!("http://{listen}/git/"),
+            None => format!("{}/git/", origin.trim_end_matches('/')),
+        })
     })
+}
+
+fn loopback_origin(origin: &str) -> bool {
+    url::Url::parse(origin).is_ok_and(|url| loopback(&url))
+}
+
+/// The addresses a sandbox's Our Git credential may reach: `STUDIO_OUR_GIT_ALLOWED_IPS`, else
+/// the Git listener's own address when the Our Git address is that listener.
+fn allowed_ips(base: &url::Url) -> Option<String> {
+    if let Ok(addresses) = studio_core::env::var("STUDIO_OUR_GIT_ALLOWED_IPS") {
+        return Some(addresses);
+    }
+    listener_ips(base, crate::our_git_listener::address())
+}
+
+fn listener_ips(base: &url::Url, listen: Option<std::net::SocketAddr>) -> Option<String> {
+    let listen = listen?;
+    let host = match base.host()? {
+        url::Host::Ipv4(ip) => std::net::IpAddr::V4(ip),
+        url::Host::Ipv6(ip) => std::net::IpAddr::V6(ip),
+        url::Host::Domain(_) => return None,
+    };
+    (host == listen.ip() && base.port() == Some(listen.port()))
+        .then(|| serde_json::json!([listen.ip().to_string()]).to_string())
 }
 
 pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
@@ -420,7 +454,7 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
         .join(&format!("{}.git", input.full_name))
         .map_err(|_| AppError::Invalid("Use a repository name of 1–64 letters, numbers, hyphens, or underscores, starting with a letter or number.".into()))?;
     let mut public = BTreeMap::from([("remote".into(), remote.to_string())]);
-    if let Ok(addresses) = studio_core::env::var("STUDIO_OUR_GIT_ALLOWED_IPS") {
+    if let Some(addresses) = allowed_ips(&base) {
         public.insert("allowedIps".into(), addresses);
     }
     Ok(public)
