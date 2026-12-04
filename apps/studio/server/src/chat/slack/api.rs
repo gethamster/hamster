@@ -620,7 +620,13 @@ pub(crate) async fn update_mrkdwn(
     ts: &str,
     text: &str,
 ) -> AppResult<bool> {
-    let body = json!({"channel": channel, "ts": ts, "text": bounded(text)});
+    let body = json!({
+        "channel": channel,
+        "ts": ts,
+        "text": bounded(text),
+        "unfurl_links": false,
+        "unfurl_media": false,
+    });
     let response = request(token, "chat.update", body).await?;
     update_outcome(&response)
 }
@@ -662,14 +668,33 @@ pub(crate) async fn update_blocks(
 fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value {
     if blocks.is_empty() {
         if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
-            json!({"channel": channel, "ts": ts, "markdown_text": text})
+            json!({
+                "channel": channel,
+                "ts": ts,
+                "markdown_text": text,
+                "unfurl_links": false,
+                "unfurl_media": false,
+            })
         } else {
             let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text));
-            json!({"channel": channel, "ts": ts, "text": text})
+            json!({
+                "channel": channel,
+                "ts": ts,
+                "text": text,
+                "unfurl_links": false,
+                "unfurl_media": false,
+            })
         }
     } else {
         let text = bounded(&plain(text));
-        json!({"channel": channel, "ts": ts, "text": text, "blocks": blocks})
+        json!({
+            "channel": channel,
+            "ts": ts,
+            "text": text,
+            "blocks": blocks,
+            "unfurl_links": false,
+            "unfurl_media": false,
+        })
     }
 }
 
@@ -1151,6 +1176,8 @@ mod tests {
         assert_eq!(md["channel"], "C9");
         assert_eq!(md["ts"], "1.1");
         assert_eq!(md["markdown_text"], short);
+        assert_eq!(md["unfurl_links"], false);
+        assert_eq!(md["unfurl_media"], false);
         assert!(md.get("text").is_none());
         assert!(md.get("blocks").is_none());
 
@@ -1161,6 +1188,8 @@ mod tests {
         let mrkdwn = update_body("C9", "1.1", &long, Vec::new());
         assert!(mrkdwn.get("markdown_text").is_none());
         assert!(mrkdwn.get("blocks").is_none());
+        assert_eq!(mrkdwn["unfurl_links"], false);
+        assert_eq!(mrkdwn["unfurl_media"], false);
         let mrkdwn_text = mrkdwn["text"].as_str().expect("long update text");
         assert!(
             mrkdwn_text.contains(&format!("<{url}|Open in Hamster>")),
@@ -1173,6 +1202,8 @@ mod tests {
         assert!(with_blocks.get("markdown_text").is_none());
         assert_eq!(with_blocks["text"], "Title\nStatus\nOpen in Hamster");
         assert_eq!(with_blocks["blocks"], json!(blocks));
+        assert_eq!(with_blocks["unfurl_links"], false);
+        assert_eq!(with_blocks["unfurl_media"], false);
     }
 
     static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1475,6 +1506,16 @@ mod tests {
         assert!(
             !update_fields.contains_key("markdown_text"),
             "chat.update for root card must use Slack mrkdwn text, not markdown_text: {update_fields:?}"
+        );
+        assert_eq!(
+            update_fields.get("unfurl_links").map(String::as_str),
+            Some("false"),
+            "chat.update must disable link unfurling: {update_fields:?}"
+        );
+        assert_eq!(
+            update_fields.get("unfurl_media").map(String::as_str),
+            Some("false"),
+            "chat.update must disable media unfurling: {update_fields:?}"
         );
     }
 
