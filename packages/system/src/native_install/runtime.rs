@@ -740,7 +740,7 @@ fn command_line(pid: u32) -> Option<String> {
 
 /// The command line `launch::command` would start the service with.
 fn launch_line(catalog: &Catalog, state: &Path, name: &str) -> Option<String> {
-    let command = native_profile::launch::command(&catalog.profile, name, state).ok()?;
+    let command = native_profile::launch::command_unverified(&catalog.profile, name, state).ok()?;
     let mut parts = vec![command.get_program().to_string_lossy().into_owned()];
     parts.extend(
         command
@@ -791,6 +791,18 @@ fn stop_unrecorded(
         })
         .collect();
     let own_line = launch_line(catalog, state, name);
+    // Another service that is stopping too and runs from the same artifact stops the
+    // processes that run exactly as it launches them, so its report names them.
+    let stopping_lines: Vec<String> = catalog
+        .order
+        .iter()
+        .filter(|other| other.as_str() != name && selected.contains(other))
+        .filter(|other| {
+            Footprint::of(catalog, state, other).is_some_and(|other| other.root == footprint.root)
+        })
+        .filter_map(|other| launch_line(catalog, state, other))
+        .filter(|line| Some(line) != own_line.as_ref())
+        .collect();
     let sibling_lines: Vec<Option<String>> = siblings
         .iter()
         .map(|other| launch_line(catalog, state, other))
@@ -803,6 +815,10 @@ fn stop_unrecorded(
         .iter()
         .copied()
         .filter(|(pid, group)| !claimed(*pid, *group) && footprint.matches(*pid, *group, &table))
+        .filter(|(pid, _)| {
+            stopping_lines.is_empty()
+                || command_line(*pid).is_none_or(|line| !stopping_lines.contains(&line))
+        })
         .filter(|(pid, _)| {
             if siblings.is_empty() {
                 return true;
@@ -1293,6 +1309,47 @@ mod identity_tests {
     #[cfg(target_os = "linux")]
     fn spawn_shared(state: &Path) -> Result<std::process::Child> {
         spawn_sleeper(&state.join("artifacts/abc/bin/sleep"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shared_artifact_process_is_reported_by_the_stopping_service_it_runs_as() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        fs::create_dir_all(state_path.join("artifacts/abc/bin"))?;
+        fs::copy("/bin/sleep", state_path.join("artifacts/abc/bin/sleep"))?;
+        let service = |seconds: &str| {
+            json!({"artifact":"svc","role":"service","executable":"bin/sleep",
+            "arguments":[seconds],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]})
+        };
+        let catalog: Catalog = serde_json::from_value(json!({
+            "schemaVersion":1,"order":["two","one"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{"svc":{
+                "archive":"svc.tar.gz","sha256":"abc","bytes":1,
+                "platform":{"os":"linux","architecture":"x86_64"},"sourceCommit":"x"}},
+            "services":{"one":service("301"),"two":service("302")}},
+            "readiness":{}
+        }))?;
+        // Only "two" runs, unrecorded; "one" is swept first and must leave it to "two".
+        let path = state_path.join("artifacts/abc/bin/sleep");
+        let mut two = loop {
+            match Command::new(&path).arg("302").process_group(0).spawn() {
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                other => break other?,
+            }
+        };
+        let report = stop_selected(&catalog, &state_path, &["one".into(), "two".into()]);
+        let gone = two.try_wait()?.is_some() || {
+            thread::sleep(Duration::from_millis(200));
+            two.try_wait()?.is_some()
+        };
+        let _ = two.kill();
+        let _ = two.wait();
+        assert!(gone, "the process is still running");
+        assert_eq!(report?["services"], json!(["two"]));
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

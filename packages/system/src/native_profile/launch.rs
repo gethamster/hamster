@@ -37,6 +37,17 @@ pub(crate) fn command_with_artifacts(
 ) -> Result<Command> {
     command_checked(profile, name, state, artifacts, archive::verify)
 }
+/// The command a service launches with, without verifying its artifact again: only to
+/// recognise a process that runs as the service, never to start one.
+pub(crate) fn command_unverified(profile: &Profile, name: &str, state: &Path) -> Result<Command> {
+    command_checked(
+        profile,
+        name,
+        state,
+        &state.join("artifacts"),
+        |_, _| Ok(()),
+    )
+}
 fn command_checked(
     profile: &Profile,
     name: &str,
