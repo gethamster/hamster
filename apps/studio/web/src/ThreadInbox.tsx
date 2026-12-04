@@ -4,12 +4,16 @@ import { ListDisplay } from "./components/ListDisplay";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 
-/** The statuses the threads page filters by. A thread has no type: every thread is listed the same way. */
+/** The statuses the threads page filters by. A thread has no type: every thread is listed the same way. Open is every
+ * status but Done and Closed. */
 export const THREAD_STATUS_FILTERS = [
+  { value: "open", label: "Open" },
   { value: "needs_you", label: "Needs you" }, { value: "waiting", label: "Waiting" }, { value: "in_progress", label: "In progress" },
   { value: "idle", label: "Idle" }, { value: "not_started", label: "Not started" }, { value: "failed", label: "Failed" },
   { value: "done", label: "Done" }, { value: "closed", label: "Closed" }, { value: "Pinned", label: "Pinned" },
 ];
+/** The page opens on the threads still open; the filter reaches the finished ones. */
+export const DEFAULT_THREAD_FILTER = ["open"];
 /** How the threads page can group its rows. */
 export const THREAD_GROUPS = ["None", "Status"];
 /** How the threads page can sort its rows; the table's column headers sort too, and stacked phone rows have none. */

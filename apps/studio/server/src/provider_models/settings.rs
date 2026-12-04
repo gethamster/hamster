@@ -284,6 +284,10 @@ pub(crate) async fn catalog_for(
     let models = match row.get::<String, _>("library_id").as_str() {
         "openrouter" => catalog::openrouter().await?,
         "codex" => crate::providers::codex_models(),
+        "openai-compatible" => {
+            let config: Value = row.get("public_config");
+            catalog::local_compatible(config["endpoint"].as_str().unwrap_or_default()).await?
+        }
         _ => Vec::new(),
     };
     Ok(json!({"models":models}))

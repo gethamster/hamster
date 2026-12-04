@@ -30,6 +30,15 @@ pub fn validate_profile_for_scope(
     bytes: &[u8],
     execution_scope: crate::ExecutionScope,
 ) -> Result<(), String> {
+    validate_profile_for_reach(bytes, execution_scope, crate::EndpointReach::Public)
+}
+
+/// [`validate_profile_for_scope`] on an installation whose endpoints may reach `reach`.
+pub fn validate_profile_for_reach(
+    bytes: &[u8],
+    execution_scope: crate::ExecutionScope,
+    reach: crate::EndpointReach,
+) -> Result<(), String> {
     let descriptor = descriptor("ProviderProfile")?;
     let message = DynamicMessage::decode(descriptor.clone(), bytes)
         .map_err(|_| "Invalid provider profile.")?;
@@ -55,7 +64,7 @@ pub fn validate_profile_for_scope(
             .ok_or("Missing provider configuration.")?,
     )
     .map_err(|_| "Invalid provider configuration.")?;
-    let expected = crate::resolve_for_scope(library, method, id, &public, execution_scope)?;
+    let expected = crate::resolve_for_reach(library, method, id, &public, execution_scope, reach)?;
     let encoded = encode("ProviderProfile", &expected.profile)?;
     let expected = DynamicMessage::decode(descriptor, encoded.as_slice())
         .map_err(|_| "Invalid provider profile.")?;

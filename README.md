@@ -94,8 +94,10 @@ Hamster in your browser; on Linux it prints its address. Then:
 2. Choose Chief's model. Hamster asks once: an OpenRouter key, an Anthropic or
    OpenAI key, a Claude or ChatGPT subscription, or a local model through an
    OpenAI-compatible endpoint. It checks a key with its provider before saving
-   it. You can skip this step and add a model later in **Settings → Providers**,
-   then choose Chief's model in **Settings → Models**.
+   it. A local model server such as Ollama works at its own address, for example
+   `http://127.0.0.1:11434/v1`. You can skip this step and add a model later:
+   open **Settings → Inference** under Instance, connect one on **Connections**,
+   then choose Chief's model on **Models**.
 3. Ask Chief something, then connect a repository and ask Chief for a change.
 
 On a server without a browser, forward Hamster's port from your own computer

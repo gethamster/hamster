@@ -368,3 +368,75 @@ fn studio_writes_fixed_profile_providers_but_never_reads_or_imports_their_profil
         assert!(import(json!({"id": id, "displayName": id})).is_err());
     }
 }
+
+/// A model server on the installation's own computer is a local or standalone choice.
+/// A hosted tenant refuses it at both the profile and the provider that uses it.
+#[test]
+fn a_loopback_model_endpoint_is_accepted_only_off_hosted_installations() {
+    use system_provider_library::{EndpointReach, ExecutionScope};
+    let public: BTreeMap<String, String> =
+        [("endpoint".into(), "http://127.0.0.1:11434/v1".into())].into();
+    assert!(
+        system_provider_library::resolve("openai-compatible", "api-key", ID, &public).is_err(),
+        "the default reach is public"
+    );
+    let local = system_provider_library::resolve_for_reach(
+        "openai-compatible",
+        "api-key",
+        ID,
+        &public,
+        ExecutionScope::Process,
+        EndpointReach::Host,
+    )
+    .expect("a loopback endpoint resolves where the host is reachable");
+    assert_eq!(
+        local.profile["endpoints"][0]["host"],
+        system_provider_library::HOST_ALIAS
+    );
+    assert_eq!(local.profile["endpoints"][0]["port"], 11434);
+    assert!(local.profile["endpoints"][0].get("allowedIps").is_none());
+    assert_eq!(
+        local.config["OPENAI_BASE_URL"],
+        "http://host.openshell.internal:11434/v1"
+    );
+    let send = |method: &str, body: Json, reach: EndpointReach| {
+        let mut body = body;
+        body["workspaceScope"] = json!({"workspace": WORKSPACE});
+        let bytes = wire::encode(&format!("{method}Request"), &body).map_err(anyhow::Error::msg)?;
+        Policy::for_caller(
+            method,
+            WORKSPACE,
+            Caller::Studio,
+            None,
+            OwnerRules {
+                endpoint_reach: reach,
+                ..Default::default()
+            },
+        )?
+        .accept(&bytes)
+    };
+    let profile = json!({"profiles": [{"profile": local.profile}], "requestId": REQUEST_ID});
+    let provider = json!({
+        "provider": {
+            "metadata": {"name": connection_name(ID)},
+            "type": profile_name(ID),
+            "profileWorkspace": WORKSPACE,
+            "config": local.config,
+            "credentials": {"OPENAI_API_KEY": "synthetic-test-key"}
+        },
+        "requestId": REQUEST_ID
+    });
+    for reach in [EndpointReach::Host, EndpointReach::Public] {
+        let hosted = reach == EndpointReach::Public;
+        assert_eq!(
+            send("ImportProviderProfiles", profile.clone(), reach).is_err(),
+            hosted,
+            "profile, hosted: {hosted}"
+        );
+        assert_eq!(
+            send("CreateProvider", provider.clone(), reach).is_err(),
+            hosted,
+            "provider, hosted: {hosted}"
+        );
+    }
+}

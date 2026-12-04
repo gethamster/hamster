@@ -61,6 +61,11 @@ try {
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await close.evaluate(element => element === document.activeElement), true, 'Cancel returns focus to the row action');
+  // The page opens on open threads; the status filter's All statuses brings the finished ones back.
+  assert.equal(await page.getByRole('button', { name: 'Closed thread', exact: true }).count(), 0, 'A closed thread is not listed by default');
+  await page.getByRole('combobox', { name: 'Filter thread status', exact: true }).click();
+  await page.getByRole('option', { name: 'All statuses', exact: true }).click();
+  await page.keyboard.press('Escape');
   const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Reopen thread', exact: true });
   await reopen.click();
   const reopenDialog = page.getByRole('dialog', { name: 'Reopen this thread' });

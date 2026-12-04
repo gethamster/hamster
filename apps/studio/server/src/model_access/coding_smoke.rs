@@ -144,6 +144,7 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         let selection = crate::provider_models::Selection {
             provider: "openrouter".into(),
             model_id: "fixture/model".into(),
+            base_url: None,
             context_window_tokens: None,
             connection_id: Uuid::new_v4(),
             connection_revision: 1,
