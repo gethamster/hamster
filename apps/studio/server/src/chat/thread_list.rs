@@ -2250,6 +2250,8 @@ pub(crate) async fn project_with_cache(
     if name != "thread.updated" && name != "thread.activity" {
         return Ok(());
     }
+    // The Slack conversation a thread started from gets its review-worthy activity first.
+    super::origin_mirror::project(state, &event).await?;
     let data = &event["data"];
     let Some(thread_id) = data["threadId"]
         .as_str()
@@ -2401,7 +2403,7 @@ pub(crate) async fn project_with_cache(
 }
 
 /// Slack errors that will not clear on a retry and must not wedge the durable sweep cursor.
-fn is_permanent_list_error(error: &AppError) -> bool {
+pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
     let text = error.to_string();
     posting_problem(&text).is_some()
         || super::slack::api::lost_thread(error)
@@ -2424,9 +2426,9 @@ enum ReplyKind {
 
 /// A thread video item that can be uploaded natively to Slack (`files:write`, manifest v9+).
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct VideoRef {
-    id: Uuid,
-    caption: String,
+pub(crate) struct VideoRef {
+    pub(crate) id: Uuid,
+    pub(crate) caption: String,
 }
 
 #[derive(Debug)]
@@ -3097,7 +3099,7 @@ fn video_initial_comment(origin: &str, actor_name: &str, id: Uuid, caption: &str
 }
 
 /// Sign-in link lines for videos that could not be uploaded natively (identical to v8 fallback).
-fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
+pub(crate) fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
     let mut out = String::new();
     for video in videos {
         let label = video.caption.trim();
@@ -3556,7 +3558,7 @@ async fn post_grouped_image_reply(
     Ok((ts, false))
 }
 
-async fn post_reply(
+pub(crate) async fn post_reply(
     install: &super::Install,
     channel: &str,
     parent_ts: &str,
@@ -4137,7 +4139,7 @@ fn activity_media_from_payload_with_videos(
 
 /// Inline images, native-uploadable videos (when `files:write` is available), and other-file
 /// links for one timeline entry.
-async fn activity_images(
+pub(crate) async fn activity_images(
     state: &AppState,
     install: &super::Install,
     data: &Value,
@@ -4297,6 +4299,48 @@ pub(crate) async fn ensure_list_feed(
             drop_list_feed(state, install_id).await?;
         }
     }
+    create_feed(state, install_id, actor, home_project).await
+}
+
+/// Whether a thread started from a Slack conversation of this install.
+pub(crate) async fn has_origins(pool: &PgPool, install: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads \
+         WHERE connection_id=$1 AND origin_channel IS NOT NULL AND origin_thread IS NOT NULL)",
+    )
+    .bind(install)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Makes sure the install's event feed runs for a thread that started from one of its Slack
+/// conversations (`origin_mirror`). An install with a sync channel already has the feed; one
+/// without gets it as `actor`, the member who started the thread, homed in `project`.
+pub(crate) async fn ensure_origin_feed(
+    state: &AppState,
+    install_id: Uuid,
+    actor: Uuid,
+    project: Uuid,
+) -> AppResult<()> {
+    if let Some(connection) = list_connection(&state.pool, install_id).await?
+        && crate::agent_access::home_grant(state, connection).await.is_ok()
+    {
+        crate::system_mcp::events::thread_list_feed::sync_connection_projects(
+            &state.pool,
+            &[connection],
+        )
+        .await?;
+        return crate::system_mcp::events::thread_list_feed::ensure(state).await;
+    }
+    create_feed(state, install_id, actor, project).await
+}
+
+async fn create_feed(
+    state: &AppState,
+    install_id: Uuid,
+    actor: Uuid,
+    home_project: Uuid,
+) -> AppResult<()> {
     let grant = crate::agent_access::create_internal(
         state,
         actor,
@@ -4789,7 +4833,8 @@ async fn set(
                 }
             }
         }
-    } else {
+    } else if !has_origins(&state.pool, install_id).await? {
+        // Slack conversations threads started from still need the feed.
         drop_list_feed(&state, install_id).await?;
     }
 
@@ -4840,7 +4885,7 @@ fn welcomes_list(previous: Option<&str>, chosen: &str) -> bool {
     previous != Some(chosen)
 }
 
-async fn active_install(pool: &PgPool, org: Uuid, provider: super::Provider) -> AppResult<Uuid> {
+pub(crate) async fn active_install(pool: &PgPool, org: Uuid, provider: super::Provider) -> AppResult<Uuid> {
     sqlx::query_scalar(
         "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
     )

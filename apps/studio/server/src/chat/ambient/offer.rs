@@ -1124,6 +1124,24 @@ pub(crate) async fn handle_click(
         }
     }
 
+    // The Slack thread becomes the thread's origin, as an ask's does (`worker::remember_deliveries`):
+    // its live status card and review-worthy activity post there, and replies come back as
+    // comments (`origin_mirror`, `worker::origin_comment`). The first origin of a Slack thread stays.
+    sqlx::query(
+        "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) \
+         SELECT $1,$2,$3,$4 || ':' || $5,t.id,$7,ARRAY[$7]::uuid[],t.phase || ':' || t.revision,$4,$5 \
+         FROM workspace_threads t WHERE t.id=$6 ON CONFLICT DO NOTHING",
+    )
+    .bind(org_id)
+    .bind(install.id)
+    .bind(&workspace_id)
+    .bind(&conversation_id)
+    .bind(&slack_thread_id)
+    .bind(thread_id)
+    .bind(active.actor_id)
+    .execute(&mut *tx)
+    .await?;
+
     sqlx::query(
         "UPDATE chat_thread_offers SET hamster_thread_id=$2, looped_in=$3, updated_at=now() WHERE id=$1",
     )
@@ -1133,6 +1151,16 @@ pub(crate) async fn handle_click(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if let Err(error) = crate::chat::thread_list::ensure_origin_feed(
+        state,
+        install.id,
+        active.actor_id,
+        project_id,
+    )
+    .await
+    {
+        tracing::warn!(%error, offer_id = %click.offer_id, "origin conversation feed not started yet");
+    }
 
     // Run standard overlap check (144ffc24) — never fails the thread creation.
     let _ = Box::pin(overlap::check_thread(

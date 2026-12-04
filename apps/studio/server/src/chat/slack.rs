@@ -458,6 +458,24 @@ fn closed_audience(channel: &Value) -> bool {
         && !flag("is_pending_ext_shared")
 }
 
+/// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
+/// one `conversations.info` call. Fails closed: an error answers `true`.
+pub(crate) async fn shared_outside(token: &str, conversation: &str) -> bool {
+    match api::call(token, "conversations.info", json!({ "channel": conversation })).await {
+        Ok(info) => {
+            let flag = |name: &str| info["channel"][name] == json!(true);
+            flag("is_shared")
+                || flag("is_ext_shared")
+                || flag("is_org_shared")
+                || flag("is_pending_ext_shared")
+        }
+        Err(error) => {
+            tracing::info!(%error, "conversation sharing unknown: treated as shared");
+            true
+        }
+    }
+}
+
 /// Channel eligibility for Slack link unfurling, determined by one `conversations.info` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnfurlChannel {

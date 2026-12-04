@@ -67,6 +67,15 @@ export const saveChatThreadList = (
     },
   );
 
+/** Whether threads started from a Slack conversation post back there and take replies from it. */
+export const loadOriginFeedback = (org: string, signal?: AbortSignal) =>
+  request<{ enabled: boolean }>(`/api/v1/admin/organizations/${org}/chat/slack/origin-feedback`, { signal });
+export const saveOriginFeedback = (org: string, enabled: boolean) =>
+  request<{ enabled: boolean }>(`/api/v1/admin/organizations/${org}/chat/slack/origin-feedback`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled }),
+  });
+
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
   request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken, projectId }) });
