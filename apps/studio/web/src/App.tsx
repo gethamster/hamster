@@ -490,16 +490,14 @@ function WorkspaceApp() {
   const visible:ListItem[]=sortThreads(listItems.filter(row=>matchingIds.has(row.id)),sort);
   shownRef.current=visible.length;
   // While no loaded thread is open, the Open list keeps loading pages until one is, the list ends, or it has read 500 threads
-  // on its own; past that a further page waits for the person's Load more. Each page is asked for once, so a failed page
-  // stops the loading and leaves Load more to try it again, and the claim is taken only when the load really starts: another
-  // loader holding the page (a narrowed list asks for the same one) leaves the cursor for the scan to ask for next time.
+  // on its own; past that a further page waits for the person's Load more.
   const capped=openOnly&&!visible.length&&items.length>=THREAD_POLL_LIMIT&&!!nextCursor&&!query.trim()&&!owners.length;
   const findingOpen=section==="Threads"&&openOnly&&!visible.length&&loaded&&!!nextCursor&&!listFailure&&!openFailure&&!capped;
   // The scan asks the next page whenever it is the reader and nothing is in flight. Nothing is claimed: a load that settles
   // re-runs this through `loadingMore` and `nextCursor`, so it asks again after a page it was not holding, and a page it fails
   // on stops it through `openFailure` alone.
   useEffect(()=>{if(!findingOpen||loadingMore||loadingMoreRef.current)return;void loadMore(false);},[findingOpen,loadingMore,nextCursor]);
-  const searchingOpen=findingOpen&&loadingMore;
+  const searchingOpen=findingOpen;
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
   function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
@@ -643,7 +641,7 @@ function WorkspaceApp() {
                   the stop at 500 and a failed page leave the rest to the person. A press still reads, and every other list keeps its own loading. */}
               {nextCursor && <LoadMore busy={loadingMore} automatic={!openOnly || !!visible.length} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
-              {loaded && !nextCursor && !listFailure && !openFailure && !visible.length && (openOnly && listItems.length
+              {loaded && !nextCursor && !listFailure && !(openFailure&&openOnly) && !visible.length && (openOnly && listItems.length
                 ? <EmptyList message={query.trim() || owners.length ? "No matching open threads." : "No open threads."} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />
                 : listItems.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter(DEFAULT_THREAD_FILTER); setOwners([]); } }} />
