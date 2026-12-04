@@ -47,6 +47,7 @@ pub mod workspace;
 
 use axum::{Router, extract::DefaultBodyLimit, routing::get};
 use tower_http::{
+    compression::{CompressionLayer, Predicate, predicate::SizeAbove},
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
@@ -245,6 +246,105 @@ async fn redirect_incident_share(
     .into_response()
 }
 
+/// Allowlist predicate for HTTP response compression: compresses only known
+/// text/script/structured MIME types above 256 bytes, so streaming (`text/event-stream`,
+/// `application/x-ndjson`), range-dependent media (`video/*`), Git smart HTTP
+/// (`application/x-git-*`), and pre-compressed/binary payloads (`application/gzip`,
+/// `application/octet-stream`, `image/*`) pass through untouched.
+#[derive(Clone, Copy)]
+struct CompressibleContentType;
+
+impl Predicate for CompressibleContentType {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: http_body::Body,
+    {
+        if !SizeAbove::new(256).should_compress(response) {
+            return false;
+        }
+        let Some(content_type) = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return false;
+        };
+        let mime = content_type.split(';').next().unwrap_or("").trim();
+        is_compressible_mime(mime)
+    }
+}
+
+fn is_compressible_mime(mime: &str) -> bool {
+    const ALLOWED: &[&str] = &[
+        "text/html",
+        "text/plain",
+        "text/css",
+        "text/xml",
+        "text/javascript",
+        "application/json",
+        "application/javascript",
+        "application/xml",
+        "application/xml+rss",
+        "image/svg+xml",
+        "application/wasm",
+    ];
+    ALLOWED
+        .iter()
+        .any(|allowed| mime.eq_ignore_ascii_case(allowed))
+        || mime
+            .len()
+            .checked_sub(5)
+            .is_some_and(|i| mime.as_bytes()[i..].eq_ignore_ascii_case(b"+json"))
+        || mime
+            .len()
+            .checked_sub(4)
+            .is_some_and(|i| mime.as_bytes()[i..].eq_ignore_ascii_case(b"+xml"))
+}
+
+/// Compress HTTP responses with gzip/brotli using an explicit MIME allowlist.
+fn compression_layer() -> CompressionLayer<CompressibleContentType> {
+    CompressionLayer::new().compress_when(CompressibleContentType)
+}
+
+/// Cache Vite-hashed `/assets/*` bundles immutably for one year and keep HTML
+/// entrypoints (`index.html`, SPA routes) on `no-cache` so clients revalidate.
+async fn web_cache_control(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let is_hashed_asset = request.uri().path().starts_with("/assets/");
+    let mut response = next.run(request).await;
+    if response
+        .headers()
+        .contains_key(axum::http::header::CACHE_CONTROL)
+    {
+        return response;
+    }
+    let status = response.status();
+    if is_hashed_asset
+        && matches!(
+            status,
+            axum::http::StatusCode::OK | axum::http::StatusCode::NOT_MODIFIED
+        )
+    {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|content_type| content_type.starts_with("text/html"))
+    {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        );
+    }
+    response
+}
+
 /// The web app. The identity provider's hosted login sends people to
 /// `{origin}/login?authRequest=`, and OAuth consent lands on `/agent-consent`,
 /// so those paths answer as the app with 200; other unknown paths still serve
@@ -282,6 +382,7 @@ fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Ro
         .route_service("/agent-consent", index.clone())
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
         .layer(axum::middleware::from_fn(http::spa_headers))
+        .layer(axum::middleware::from_fn(web_cache_control))
 }
 
 pub fn router(state: AppState) -> Router {
@@ -333,6 +434,7 @@ pub fn router(state: AppState) -> Router {
         .merge(intelligence::router())
         .merge(workspace::router())
         .merge(web_routes(&state.config.web_dir))
+        .layer(compression_layer())
         .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
@@ -484,6 +586,355 @@ mod web_routes_tests {
             assert!(csp.contains("object-src 'none'"), "{uri}: {csp}");
             assert!(csp.contains("base-uri 'none'"), "{uri}: {csp}");
             assert!(csp.contains("img-src 'self' data: blob:"), "{uri}: {csp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn static_assets_are_immutable_and_html_is_no_cache() {
+        let dir = tempfile::tempdir().expect("web dir");
+        std::fs::create_dir_all(dir.path().join("assets")).expect("assets dir");
+        std::fs::write(
+            dir.path().join("index.html"),
+            "<!doctype html><div id=root></div>",
+        )
+        .expect("index");
+        std::fs::write(
+            dir.path().join("assets/app-D4x2aB1c.js"),
+            "export const boot = () => 'studio';",
+        )
+        .expect("js");
+        std::fs::write(
+            dir.path().join("assets/app-D4x2aB1c.css"),
+            "body { margin: 0; font-family: sans-serif; }",
+        )
+        .expect("css");
+
+        let app = super::web_routes::<()>(dir.path());
+        for asset in ["/assets/app-D4x2aB1c.js", "/assets/app-D4x2aB1c.css"] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(asset).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{asset}");
+            assert_eq!(
+                response.headers()[axum::http::header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable",
+                "{asset}"
+            );
+            assert_eq!(
+                response.headers()[axum::http::header::X_FRAME_OPTIONS],
+                "DENY",
+                "{asset}"
+            );
+        }
+
+        for html_path in ["/", "/index.html", "/login", "/agent-consent"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(html_path)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{html_path}");
+            assert_eq!(
+                response.headers()[axum::http::header::CACHE_CONTROL],
+                "no-cache",
+                "{html_path}"
+            );
+            assert_eq!(
+                response.headers()[axum::http::header::X_FRAME_OPTIONS],
+                "DENY",
+                "{html_path}"
+            );
+        }
+
+        let missing = app
+            .clone()
+            .oneshot(
+                Request::get("/assets/missing.js")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing.headers()[axum::http::header::CACHE_CONTROL],
+            "no-cache",
+            "missing asset 404 must never be cached as immutable"
+        );
+    }
+
+    #[tokio::test]
+    async fn compression_layer_compresses_json_js_css_with_gzip_and_brotli() {
+        use axum::{Router, http::header, routing::get};
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().expect("web dir");
+        std::fs::create_dir_all(dir.path().join("assets")).expect("assets dir");
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>app").expect("index");
+        let js_payload = "export const message = 'studio performance optimization';\n".repeat(40);
+        let css_payload = ".studio-panel { display: flex; gap: 8px; padding: 12px; }\n".repeat(40);
+        std::fs::write(dir.path().join("assets/bundle-abc123.js"), &js_payload).expect("js");
+        std::fs::write(dir.path().join("assets/bundle-abc123.css"), &css_payload).expect("css");
+
+        let json_payload = serde_json::json!({
+            "items": (0..40).map(|i| serde_json::json!({
+                "id": i,
+                "title": "Hot path Studio API payload for compression check",
+                "status": "active"
+            })).collect::<Vec<_>>()
+        })
+        .to_string();
+        let json_for_route = json_payload.clone();
+
+        let app = Router::new()
+            .route(
+                "/api/sample",
+                get(move || {
+                    let body = json_for_route.clone();
+                    async move { ([(header::CONTENT_TYPE, "application/json")], body) }
+                }),
+            )
+            .merge(super::web_routes::<()>(dir.path()))
+            .layer(super::compression_layer());
+
+        for (uri, raw_len, expected_text) in [
+            ("/api/sample", json_payload.len(), json_payload.as_str()),
+            (
+                "/assets/bundle-abc123.js",
+                js_payload.len(),
+                js_payload.as_str(),
+            ),
+            (
+                "/assets/bundle-abc123.css",
+                css_payload.len(),
+                css_payload.as_str(),
+            ),
+        ] {
+            for encoding in ["gzip", "br"] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::get(uri)
+                            .header(header::ACCEPT_ENCODING, encoding)
+                            .body(Body::empty())
+                            .expect("request"),
+                    )
+                    .await
+                    .expect("response");
+                assert_eq!(response.status(), StatusCode::OK, "{uri} ({encoding})");
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(header::CONTENT_ENCODING)
+                        .and_then(|v| v.to_str().ok()),
+                    Some(encoding),
+                    "{uri} ({encoding})"
+                );
+                if uri.starts_with("/assets/") {
+                    assert_eq!(
+                        response.headers()[header::CACHE_CONTROL],
+                        "public, max-age=31536000, immutable",
+                        "{uri} ({encoding})"
+                    );
+                    assert_eq!(
+                        response.headers()[header::X_FRAME_OPTIONS],
+                        "DENY",
+                        "{uri} ({encoding})"
+                    );
+                    assert!(
+                        response
+                            .headers()
+                            .contains_key(header::CONTENT_SECURITY_POLICY),
+                        "{uri} ({encoding}) preserves CSP"
+                    );
+                }
+                let cache_control = response.headers().get(header::CACHE_CONTROL).cloned();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .expect("body");
+                assert!(
+                    bytes.len() < raw_len,
+                    "{uri} ({encoding}): compressed {} >= raw {}",
+                    bytes.len(),
+                    raw_len
+                );
+                println!(
+                    "{uri} [{encoding}]: raw={}B -> compressed={}B ({:.1}% reduction), cache-control={:?}",
+                    raw_len,
+                    bytes.len(),
+                    (1.0 - (bytes.len() as f64 / raw_len as f64)) * 100.0,
+                    cache_control
+                );
+                if encoding == "gzip" {
+                    let mut decoded = String::new();
+                    flate2::read::GzDecoder::new(&bytes[..])
+                        .read_to_string(&mut decoded)
+                        .expect("valid gzip");
+                    assert_eq!(decoded, expected_text, "{uri} gzip round-trip");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn compression_layer_skips_sse_and_ndjson_streams_without_buffering() {
+        use axum::{Router, http::header, routing::get};
+        use futures::StreamExt;
+
+        for (path, content_type, first_chunk, second_chunk) in [
+            (
+                "/stream/sse",
+                "text/event-stream",
+                "data: {\"event\":\"first\",\"padding\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n\n",
+                "data: {\"event\":\"second\"}\n\n",
+            ),
+            (
+                "/stream/ndjson",
+                "application/x-ndjson",
+                "{\"type\":\"delta\",\"text\":\"streaming chunk without buffering padding 1234567890\"}\n",
+                "{\"type\":\"done\"}\n",
+            ),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::io::Error>>(2);
+            tx.send(Ok(first_chunk.to_owned())).await.unwrap();
+
+            let rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rx)));
+            let ct = content_type;
+            let app = Router::new()
+                .route(
+                    path,
+                    get(move || {
+                        let rx = rx.clone();
+                        async move {
+                            let rx = rx.lock().unwrap().take().expect("single stream request");
+                            (
+                                [(header::CONTENT_TYPE, ct)],
+                                Body::from_stream(async_stream_channel(rx)),
+                            )
+                        }
+                    }),
+                )
+                .layer(super::compression_layer());
+
+            let response = app
+                .oneshot(
+                    Request::get(path)
+                        .header(header::ACCEPT_ENCODING, "br, gzip")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(
+                response.headers().get(header::CONTENT_ENCODING).is_none(),
+                "{path} must not be compressed"
+            );
+
+            let mut stream = response.into_body().into_data_stream();
+            // First chunk must arrive immediately while the sender is still open (proves no buffering).
+            let data = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                .await
+                .expect("first chunk must not block on stream EOF")
+                .expect("some chunk")
+                .expect("ok chunk");
+            assert_eq!(data.as_ref(), first_chunk.as_bytes(), "{path} first chunk");
+
+            tx.send(Ok(second_chunk.to_owned())).await.unwrap();
+            drop(tx);
+
+            let data2 = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                .await
+                .expect("second chunk")
+                .expect("some chunk")
+                .expect("ok chunk");
+            assert_eq!(
+                data2.as_ref(),
+                second_chunk.as_bytes(),
+                "{path} second chunk"
+            );
+        }
+    }
+
+    fn async_stream_channel(
+        rx: tokio::sync::mpsc::Receiver<Result<String, std::io::Error>>,
+    ) -> impl futures::Stream<Item = Result<String, std::io::Error>> {
+        futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        })
+    }
+
+    #[tokio::test]
+    async fn compression_layer_skips_video_archives_binary_and_git_streams() {
+        use axum::{Router, http::header, routing::get};
+
+        let payload = "a".repeat(2048);
+        for (path, content_type, with_accept_ranges) in [
+            ("/media/clip.mp4", "video/mp4", true),
+            ("/agent-kit.tar.gz", "application/gzip", false),
+            ("/artifacts/bin", "application/octet-stream", false),
+            (
+                "/git/upload-pack",
+                "application/x-git-upload-pack-result",
+                false,
+            ),
+        ] {
+            let body = payload.clone();
+            let app = Router::new()
+                .route(
+                    path,
+                    get(move || {
+                        let body = body.clone();
+                        async move {
+                            let mut response =
+                                ([(header::CONTENT_TYPE, content_type)], body).into_response();
+                            if with_accept_ranges {
+                                response.headers_mut().insert(
+                                    header::ACCEPT_RANGES,
+                                    axum::http::HeaderValue::from_static("bytes"),
+                                );
+                            }
+                            response
+                        }
+                    }),
+                )
+                .layer(super::compression_layer());
+
+            use axum::response::IntoResponse;
+            let response = app
+                .oneshot(
+                    Request::get(path)
+                        .header(header::ACCEPT_ENCODING, "br, gzip")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(
+                response.headers().get(header::CONTENT_ENCODING).is_none(),
+                "{path} ({content_type}) must not be compressed"
+            );
+            if with_accept_ranges {
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(header::ACCEPT_RANGES)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("bytes"),
+                    "{path} must preserve Accept-Ranges: bytes"
+                );
+            }
+            let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("body");
+            assert_eq!(bytes.len(), payload.len(), "{path} length preserved");
         }
     }
 }

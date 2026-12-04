@@ -1,4 +1,5 @@
-//! Signals telemetry on a native install: ClickHouse, ClickStack and MongoDB.
+//! Signals telemetry on a native install: ClickHouse, ClickStack, MongoDB and the
+//! Signals collector.
 //!
 //! They hold about 1 GB of memory and only Signals' trace, error and metric views use
 //! them, so a new local install starts with them off (`system signals on` starts them).
@@ -8,8 +9,15 @@
 //! telemetry is off instead of failing. The small Signals service keeps running.
 use super::*;
 
-/// The services Signals telemetry is made of, as native catalogs name them.
-pub(super) const SERVICES: [&str; 4] = ["clickhouse", "clickstack", "clickstack-api", "mongodb"];
+/// The services Signals telemetry is made of, as native catalogs name them. The
+/// collector writes to ClickHouse and stops when ClickHouse is not running.
+pub(super) const SERVICES: [&str; 5] = [
+    "clickhouse",
+    "clickstack",
+    "clickstack-api",
+    "mongodb",
+    "signals-collector",
+];
 const CHOICE: &str = "config/signals-telemetry.json";
 
 /// Whether Signals telemetry runs on this install.
@@ -88,7 +96,9 @@ pub(super) fn switch(catalog: &Catalog, state: &Path, enabled: bool) -> Result<V
     }
     let mut selected = studio.to_vec();
     if enabled {
-        eprintln!("Starting Signals telemetry (ClickHouse, ClickStack and MongoDB)…");
+        eprintln!(
+            "Starting Signals telemetry (ClickHouse, ClickStack, MongoDB and the collector)…"
+        );
         selected.extend(services);
     }
     let mut report = runtime::start_selected(catalog, state, &selected)?;
@@ -112,6 +122,31 @@ mod tests {
         assert!(on(&local)?, "a recorded choice is never replaced");
         choose_for_new_install(&tenant, "tenant")?;
         assert!(on(&tenant)?);
+        Ok(())
+    }
+
+    #[test]
+    fn telemetry_off_also_stops_the_signals_collector() -> Result<()> {
+        let artifact = json!({"archive":"a.tar.gz","sha256":"1".repeat(64),"bytes":1,"platform":{"os":"linux","architecture":"x86_64"},"sourceCommit":"2".repeat(40)});
+        let service = json!({"artifact":"a","role":"service","executable":"a","arguments":[],"ports":{},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+        let order = ["clickhouse", "signals-collector", "signals", "studio"];
+        let services: serde_json::Map<String, Value> = order
+            .iter()
+            .map(|name| ((*name).to_owned(), service.clone()))
+            .collect();
+        let catalog: Catalog = serde_json::from_value(
+            json!({"schemaVersion":1,"profile":{"schemaVersion":1,"name":"telemetry","artifacts":{"a":artifact},"services":services},"order":order,"files":[]}),
+        )?;
+        let state = tempfile::tempdir()?;
+        let state = state.path().canonicalize()?;
+        choose(&state, false)?;
+        assert_eq!(
+            off_services(&catalog, &state)?,
+            ["clickhouse", "signals-collector"],
+            "Signals itself keeps running"
+        );
+        choose(&state, true)?;
+        assert!(off_services(&catalog, &state)?.is_empty());
         Ok(())
     }
 }

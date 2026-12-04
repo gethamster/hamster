@@ -7,6 +7,7 @@ architecture-specific paths. It never downloads an unverified distribution.
 """
 import argparse
 from native_catalog import retire_publishers
+import native_signals
 import copy
 import gzip
 import hashlib
@@ -285,6 +286,7 @@ def assemble_into(reference, plan, components, output, version):
     require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
     catalog = architecture_paths(retire_publishers(reference))
     preparation_catalog(catalog, components / 'studio')
+    native_signals.configure_catalog(catalog, native_signals.components_ready(components))
     require(set(plan["components"]) == set(catalog["profile"]["artifacts"]), "Producer must cover the complete catalog")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     output.mkdir(parents=True)
