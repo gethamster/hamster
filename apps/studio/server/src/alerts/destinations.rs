@@ -68,7 +68,7 @@ fn validate(input: &Input, sender: &Sender) -> AppResult<()> {
             "Give the destination a name of up to 100 characters.",
         ));
     }
-    if input.url.len() > 2048 || sender.check_url(&input.url).is_err() {
+    if input.url.len() > 2048 || sender.check_destination(&input.url).is_err() {
         return Err(invalid("Use a public HTTPS URL for the bot endpoint."));
     }
     let url = url::Url::parse(&input.url)
