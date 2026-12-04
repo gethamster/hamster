@@ -132,7 +132,9 @@ recommends work; an incident with insufficient evidence, or whose analysis could
 not complete, keeps its outcome on the incident alone. Joining does not change the thread's opening text. Studio keeps the
 outcome of each analysis, including when it could not complete one. The incident
 page shows that saved outcome: work recommended, insufficient evidence, could
-not complete, or not recorded. The Discovery thread opens with the analysis,
+not complete, or not recorded, with Chief's first summary paragraph under a
+recommended or insufficient-evidence outcome whether the incident opened its
+thread, joined one, or opened none. The Discovery thread opens with the analysis,
 not the brief attached to an earlier recorded merge. Chief's analysis of an
 incident gets the error groups Signals stored when it opened (for an application
 incident, its route, error types, releases, source revisions, and trace IDs) and

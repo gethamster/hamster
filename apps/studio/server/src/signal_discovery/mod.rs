@@ -265,7 +265,8 @@ pub(crate) struct IncidentLink {
     /// Saved `no_start_reason`: why Start work started nothing, when it would have.
     pub no_start_reason: Option<&'static str>,
     /// The summary sentence of Chief's saved analysis, without its observations and
-    /// hypotheses, when the analysis completed but opened no thread.
+    /// hypotheses, when it recommended work or found insufficient evidence, whether or not
+    /// the incident opened a thread.
     pub analysis_summary: Option<String>,
 }
 
@@ -353,10 +354,7 @@ pub(crate) async fn incident_link(
         analysis_outcome,
         no_start_reason,
         analysis_summary: summary
-            .filter(|_| {
-                thread.is_none()
-                    && matches!(analysis_outcome, "insufficient_evidence" | "suggested")
-            })
+            .filter(|_| matches!(analysis_outcome, "insufficient_evidence" | "suggested"))
             .and_then(|summary| {
                 let text = summary.split("\n\nObservations\n").next()?;
                 let text = text.split("\n\nHypotheses\n").next()?;
