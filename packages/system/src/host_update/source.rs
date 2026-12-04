@@ -444,12 +444,15 @@ pub(super) fn public_tracks<S: Storage + ?Sized>(
 }
 
 /// Public artifacts never receive metadata, GitHub, or publication credentials.
-pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
-    super::model::public_object(uri)?;
-    let client = Client::builder()
+pub(super) fn public_client() -> Result<Client> {
+    Ok(Client::builder()
         .redirect(Policy::none())
         .no_proxy()
-        .build()?;
+        .build()?)
+}
+pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+    super::model::public_object(uri)?;
+    let client = public_client()?;
     download_public_at(&client, Url::parse(uri)?, limit, output)
 }
 
@@ -461,11 +464,15 @@ fn download_public_at(
 ) -> Result<bool> {
     let timeout = Duration::from_secs(300u64.saturating_add(limit.div_ceil(1024 * 1024)).min(3600));
     let response = client
-        .get(uri)
+        .get(uri.clone())
         .header(reqwest::header::USER_AGENT, "hamster-releases/1")
         .timeout(timeout)
         .send()
-        .context("public release download unavailable")?;
+        .with_context(|| {
+            format!(
+                "public release download unavailable: cannot reach {uri}; this download does not use a proxy, so a host whose only route is a proxy cannot install or update from the public origin"
+            )
+        })?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(false);
     }
