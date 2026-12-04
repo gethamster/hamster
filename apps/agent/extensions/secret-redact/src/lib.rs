@@ -97,7 +97,7 @@ static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
 });
 
 /// Returns `true` when `token` looks like a credential rather than an ordinary English word
-/// (for example "authentication", "credentials", or "authorization").
+/// (for example "authentication", "credentials", "Authentication", or "authorization").
 fn looks_like_bearer_token(token: &str) -> bool {
     let has_digit_or_symbol = token
         .bytes()
@@ -105,9 +105,9 @@ fn looks_like_bearer_token(token: &str) -> bool {
     if has_digit_or_symbol {
         return true;
     }
-    let has_upper = token.bytes().any(|b| b.is_ascii_uppercase());
+    let has_inner_upper = token.bytes().skip(1).any(|b| b.is_ascii_uppercase());
     let has_lower = token.bytes().any(|b| b.is_ascii_lowercase());
-    (has_upper && has_lower) || token.len() >= 24
+    (has_inner_upper && has_lower) || token.len() >= 24
 }
 
 /// Redact high-precision credential patterns from `input`, returning `Cow::Borrowed` when
@@ -125,10 +125,12 @@ pub fn redact_secrets(input: &str) -> Cow<'_, str> {
         let mut changed = false;
         let replaced = BARE_BEARER_PATTERN.replace_all(&current, |caps: &Captures<'_>| {
             let prefix = &caps[1];
-            let token = &caps[2];
-            if looks_like_bearer_token(token) {
+            let raw_token = &caps[2];
+            let trimmed = raw_token.trim_end_matches('.');
+            let trailing_dots = &raw_token[trimmed.len()..];
+            if trimmed.len() >= 8 && looks_like_bearer_token(trimmed) {
                 changed = true;
-                format!("{prefix}{MASK}")
+                format!("{prefix}{MASK}{trailing_dots}")
             } else {
                 caps[0].to_owned()
             }
@@ -238,8 +240,9 @@ mod tests {
             // Rust & TypeScript code snippets with words like token, key, session_id, auth, password, pwd
             "pub fn post(token: &str, session_id: Uuid, authorization: Option<String>) -> AppResult<()> { let api_key = cfg.primary_key; }",
             "const res = await fetch(url, { credentials: 'include', headers: { accept: 'application/json' } });",
-            // Ordinary prose mentioning bearer/cookie/password/pwd
+            // Ordinary prose mentioning bearer/cookie/password/pwd (including sentence punctuation and Title Case)
             "The endpoint uses bearer authentication and bearer credentials over HTTPS; cookies: enabled; pwd: /workspace.",
+            "Use bearer authentication. Bearer Authentication and Bearer Credentials stay readable.",
             // Normal hashes and base64 digests
             "sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6",
             "Content-Digest: sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
@@ -269,6 +272,10 @@ mod tests {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
         assert!(out.contains("build passed") && out.contains("github.com/o/r"));
+        assert_eq!(
+            redact_secrets("Use Bearer tok_9876543210."),
+            "Use Bearer [redacted]."
+        );
 
         for (log, secret) in [
             (r#"{\"password\":\"esc-fixture\",\"a\":1}"#, "esc-fixture"),

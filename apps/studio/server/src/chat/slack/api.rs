@@ -147,9 +147,13 @@ pub(crate) async fn unfurl(
     token: &str,
     channel: &str,
     ts: &str,
-    unfurls: Value,
-    metadata: Option<Value>,
+    mut unfurls: Value,
+    mut metadata: Option<Value>,
 ) -> AppResult<bool> {
+    redact_json_strings(&mut unfurls);
+    if let Some(meta) = metadata.as_mut() {
+        redact_json_strings(meta);
+    }
     let has_metadata = metadata.is_some();
     let mut body = json!({
         "channel": channel,
@@ -241,8 +245,9 @@ fn classify_unfurl_error(code: &str, channel: &str, ts: &str) -> AppResult<bool>
 pub(crate) async fn present_entity_details(
     token: &str,
     trigger_id: &str,
-    metadata: Value,
+    mut metadata: Value,
 ) -> AppResult<bool> {
+    redact_json_strings(&mut metadata);
     let body = json!({
         "trigger_id": trigger_id,
         "metadata": metadata,
@@ -2109,5 +2114,24 @@ mod tests {
         assert!(updated_text.contains(safe_code));
         assert!(!updated_section.contains(slack) && !updated_section.contains(anthropic));
         assert!(updated_section.contains(safe_link));
+
+        // Work Object / unfurl metadata redacts string values while preserving URL keys
+        let mut unfurls = json!({
+            "https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993": {
+                "blocks": [{
+                    "type": "section",
+                    "text": { "type": "mrkdwn", "text": format!("Preview {gh} {safe_code}") }
+                }]
+            }
+        });
+        redact_json_strings(&mut unfurls);
+        let preview =
+            unfurls["https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"]
+                ["blocks"][0]["text"]["text"]
+                .as_str()
+                .unwrap();
+        assert!(!preview.contains(&gh));
+        assert!(preview.contains("[redacted]"));
+        assert!(preview.contains(safe_code));
     }
 }
