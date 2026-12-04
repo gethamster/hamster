@@ -182,6 +182,12 @@ pub(super) fn studio_environment(input: &Environment) -> Result<Environment> {
             "/run/studio-local-setup-token".into(),
         );
     }
+    // The container cannot see the host's key file, so its environment carries the keys.
+    if let Some(path) = result.remove("STUDIO_SECRETS_KEYS_FILE") {
+        let keys = std::fs::read_to_string(&path)
+            .map_err(|error| anyhow::anyhow!("app secret key file unavailable: {}", error.kind()))?;
+        result.insert("STUDIO_SECRETS_KEYS".into(), keys.trim().into());
+    }
     result
         .entry("STUDIO_RUNTIME_OWNER_ALIASES_JSON".into())
         .or_insert_with(|| "[]".into());

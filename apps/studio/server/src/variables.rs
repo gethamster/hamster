@@ -21,6 +21,8 @@ pub(crate) mod agent;
 mod environment;
 mod preview_links;
 mod resolution;
+pub(crate) mod sealed;
+pub(crate) mod secret_move;
 pub(crate) mod secret_store;
 mod secrets;
 #[cfg(test)]
@@ -28,6 +30,14 @@ mod tests;
 pub(crate) use resolution::{
     binding_snapshot, build_secrets_snapshot, build_snapshot, delivery_snapshot,
 };
+
+/// Connects app secret storage to the server's pool, logs which keys it has and starts the
+/// background re-encryption after a key rotation. Every process that serves Studio calls it.
+pub fn start_app_secrets(pool: &sqlx::PgPool) {
+    sealed::register(pool);
+    sealed::report_configuration();
+    sealed::start_rotation(pool.clone());
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -55,6 +65,19 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/{id}",
             delete(remove),
         )
+        .route("/api/v1/admin/secret-keys", get(secret_keys))
+}
+
+/// Per key ID, how many app secrets use it, so an operator can see a key is unused before
+/// removing it. Counts only, for installation admins.
+async fn secret_keys(State(state): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
+    let issuer = crate::auth::identity::IdentityConfig::from_env()?
+        .ok_or(AppError::Forbidden)?
+        .issuer;
+    if !crate::auth::identity::installation_admin(&state.pool, &user, &issuer).await? {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(sealed::key_report(&state.pool).await?))
 }
 
 #[derive(Deserialize)]

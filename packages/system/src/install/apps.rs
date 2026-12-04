@@ -28,6 +28,8 @@ pub(crate) mod local_auth;
 mod owner_compat;
 #[path = "apps_retained_docker.rs"]
 mod retained_docker;
+#[path = "apps_secrets_key.rs"]
+pub(crate) mod secrets_key;
 #[path = "apps_service_identity.rs"]
 pub(crate) mod service_identity;
 #[derive(Serialize, Deserialize)]
@@ -463,6 +465,13 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
         studio_env.insert("STUDIO_SMOKE_TOKEN".into(), token.clone());
     }
     maintenance_authority(&values, &mut studio_env)?;
+    private_directory(&directory(p))?;
+    studio_env.insert(
+        secrets_key::SETTING.into(),
+        secrets_key::ensure(&directory(p))?
+            .to_string_lossy()
+            .into_owned(),
+    );
     let native_state = directory(p).join("native");
     let mut native_env = Environment::from([
         (
@@ -577,6 +586,13 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
         r.rustfs_oidc_config = Some(path);
     }
     maintenance_authority(&values, &mut r.studio_env)?;
+    // Installs from before encrypted app secrets get their key on the first refresh.
+    r.studio_env.insert(
+        secrets_key::SETTING.into(),
+        secrets_key::ensure(&directory(p))?
+            .to_string_lossy()
+            .into_owned(),
+    );
     let mut local_values = values.clone();
     for key in local_auth::KEYS {
         if !local_values.contains_key(*key)
