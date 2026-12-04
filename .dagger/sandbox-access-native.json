@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "checks": {
+    "test": [
+      [
+        "cargo",
+        "test",
+        "--locked",
+        "--release",
+        "--manifest-path",
+        "packages/sandbox-access/Cargo.toml",
+        "config::"
+      ]
+    ]
+  },
+  "build": [
+    [
+      "cargo",
+      "build",
+      "--locked",
+      "--release",
+      "--manifest-path",
+      "packages/sandbox-access/Cargo.toml",
+      "--bin",
+      "system-sandbox-access"
+    ],
+    [
+      "python3",
+      "scripts/package-sandbox-access.py",
+      "--platform",
+      "darwin-arm64",
+      "--output",
+      "dist-native-sandbox-access"
+    ]
+  ],
+  "artifacts": "dist-native-sandbox-access",
+  "source_paths": [
+    ".cargo",
+    ".dagger/pyproject.toml",
+    ".dagger/sandbox-access-native.json",
+    ".dagger/src",
+    "LICENSE",
+    "apps/agent/extensions/sandbox-network-profile",
+    "apps/agent/extensions/sandbox-placement-policy",
+    "apps/agent/extensions/service-lifecycle",
+    "apps/studio/server/examples/team-workspace/policy.yaml",
+    "apps/studio/server/examples/thread-minion/github-installation.profile.yaml",
+    "apps/studio/server/examples/thread-minion/github-user.profile.yaml",
+    "apps/studio/server/examples/thread-minion/hosted-vertex.profile.yaml",
+    "apps/studio/server/examples/thread-minion/policy.yaml",
+    "dagger.json",
+    "packages/github-authority",
+    "packages/identity",
+    "packages/platform-telemetry",
+    "packages/provider-library",
+    "packages/sandbox-access",
+    "packages/sandbox-credential-relay",
+    "scripts/package-sandbox-access.py"
+  ]
+}
