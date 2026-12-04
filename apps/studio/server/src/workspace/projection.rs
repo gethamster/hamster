@@ -28,7 +28,7 @@ const THREAD_ACTIONS: [&str; 8] = [
 ];
 
 pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
+    let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name,(p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL) AS backend_provisioned FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -37,6 +37,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let project_id: Option<Uuid> = row.get("project_id");
     let thread_version: i64 = row.get("version");
     let thread_data: Value = row.get("data");
+    let backend_provisioned: bool = row.get("backend_provisioned");
     // Evaluate read + action permissions once up front; only re-evaluate after a
     // live remote backend refresh that could outlast a grant change.
     let mut permissions = state
@@ -231,9 +232,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         .map(|r| r.get::<Uuid, _>("id"))
         .filter(|context| readable.contains(context))
         .collect();
-    let mut conv_target_ids =
-        Vec::with_capacity(1 + doc_ids.len() + readable_discussion_ids.len());
-    conv_target_ids.push(id);
+    let mut conv_target_ids: Vec<Uuid> =
+        Vec::with_capacity(doc_ids.len() + readable_discussion_ids.len());
     conv_target_ids.extend(&doc_ids);
     conv_target_ids.extend(&readable_discussion_ids);
 
@@ -414,8 +414,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         // Reviewed versions are exact knowledge revisions of the same file.
         // Historical `versions[].body` is not rendered on the thread detail poll path
         // (the web UI fetches historical revisions lazily via the knowledge versions API),
-        // so reuse the already-loaded body when the revision matches and avoid S3 fetches
-        // for older revisions on every 3s poll.
+        // so reuse the already-loaded body for the current version and emit `null` for
+        // unfetched historical revisions instead of `""` or per-revision S3 fetches.
         let mut reviewed: Vec<(Uuid, i64, chrono::DateTime<chrono::Utc>)> =
             reviewed_versions_by_doc
                 .remove(&doc_id)
@@ -424,27 +424,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 .map(|((cp, ver), at)| (cp, ver, at))
                 .collect();
         reviewed.sort_by_key(|(cp, _, at)| (*at, *cp));
-        let current_rev = doc["knowledgeRevision"].as_str().unwrap_or("");
-        let versions = reviewed
-            .into_iter()
-            .map(|(revision, doc_ver, at)| {
-                let body = if revision.to_string() == current_rev {
-                    doc["body"].clone()
-                } else {
-                    json!("")
-                };
-                json!({
-                    "id": revision,
-                    "checkpointId": revision,
-                    "revision": revision,
-                    "version": doc_ver,
-                    "title": doc["title"],
-                    "body": body,
-                    "at": at,
-                })
-            })
-            .collect::<Vec<_>>();
-        doc["versions"] = json!(versions);
+        doc["versions"] = json!(project_artifact_versions(&doc, current, reviewed));
         doc["reviewEvents"] = json!(review_events_by_doc.remove(&doc_id).unwrap_or_default());
         doc["conversationId"] = json!(conversations_by_target.get(&doc_id).copied());
         artifacts.push(doc);
@@ -478,32 +458,24 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             || json!([]),
             |evidence| evidence["artifactVersions"].clone(),
         );
-        if evidence.is_some() {
+        if evidence.is_some() || backend_provisioned {
             remote_refreshed = true;
-            match crate::integrations::project_thread(state, actor, id).await {
-                Ok(patch) => {
-                    if let Some(object) = patch.as_object() {
-                        for (key, value) in object {
-                            if key == "backend" {
-                                merge_backend_projection(&mut result["backend"], value)
-                            } else {
-                                result[key] = value.clone();
-                            }
+        }
+        match crate::integrations::project_thread(state, actor, id).await {
+            Ok(patch) => {
+                if let Some(object) = patch.as_object() {
+                    for (key, value) in object {
+                        if key == "backend" {
+                            merge_backend_projection(&mut result["backend"], value)
+                        } else {
+                            result[key] = value.clone();
                         }
                     }
                 }
-                Err(error) => {
-                    result["backend"] = json!({"status":"unavailable","error":match error{AppError::Unavailable(s)=>s,_=>"Connected services are unavailable.".into()}})
-                }
             }
-        } else if let Some(conversation) = conversations_by_target.get(&id).copied()
-            && state
-                .authz
-                .check(actor, org, conversation, "read")
-                .await
-                .is_ok()
-        {
-            result["conversationId"] = json!(conversation);
+            Err(error) => {
+                result["backend"] = json!({"status":"unavailable","error":match error{AppError::Unavailable(s)=>s,_=>"Connected services are unavailable.".into()}})
+            }
         }
     } else {
         result["backend"] = json!({"status":"restricted","error":"Source artifacts for this execution are restricted."});
@@ -544,16 +516,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             Some(questions) => questions,
             None => project_questions(&state.pool, id).await?,
         };
-        project_delivery(
-            state,
-            actor,
-            org,
-            id,
-            &thread_data,
-            thread_version,
-            &mut result,
-        )
-        .await?;
+        project_delivery(state, actor, org, id, &mut result).await?;
     }
     let phase = result["phase"].as_str().unwrap_or("discovery");
     // The questions projected above, so none without source access.
@@ -769,21 +732,56 @@ fn artifact_ids(versions: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Build the `versions` array for a projected artifact.
+/// Reuses the already-loaded `doc["body"]` for the current revision (matching
+/// `knowledgeRevision`, or falling back to `doc_ver == current_version` when
+/// `knowledgeRevision` is missing) and emits `null` for unfetched historical
+/// revisions so consumers never misread an unfetched body as an empty deletion.
+fn project_artifact_versions(
+    doc: &Value,
+    current_version: i64,
+    reviewed: Vec<(Uuid, i64, chrono::DateTime<chrono::Utc>)>,
+) -> Vec<Value> {
+    let current_rev = doc["knowledgeRevision"]
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok());
+    reviewed
+        .into_iter()
+        .map(|(revision, doc_ver, at)| {
+            let is_current = match current_rev {
+                Some(rev) => revision == rev,
+                None => doc_ver == current_version,
+            };
+            let body = if is_current && !doc["body"].is_null() {
+                doc["body"].clone()
+            } else {
+                Value::Null
+            };
+            json!({
+                "id": revision,
+                "checkpointId": revision,
+                "revision": revision,
+                "version": doc_ver,
+                "title": doc["title"],
+                "body": body,
+                "at": at,
+            })
+        })
+        .collect()
+}
+
 /// Cache service-issued immutable preview identities for the UI's revision history.
 /// The cache is presentation evidence; it does not authorize promotion.
-async fn project_delivery(
+pub(super) async fn project_delivery(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     id: Uuid,
-    initial_data: &Value,
-    initial_version: i64,
     result: &mut Value,
 ) -> AppResult<()> {
     let backend = result["backend"].clone();
     let checkpoint = &backend["checkpoint"];
     let preview = &backend["preview"];
-    let mut refreshed_resource: Option<(Value, i64)> = None;
     if let (Some(preview_id), Some(validation), Some(commit)) = (
         preview["preview_id"].as_str(),
         preview["validation_id"].as_str(),
@@ -798,7 +796,7 @@ async fn project_delivery(
             .fetch_one(&mut *tx)
             .await?;
         let mut data: Value = stored.get("data");
-        let mut version: i64 = stored.get("version");
+        let version: i64 = stored.get("version");
         let mut versions = data["backendVersions"]
             .as_array()
             .cloned()
@@ -826,16 +824,18 @@ async fn project_delivery(
             .bind(&data)
             .execute(&mut *tx)
             .await?;
-            version += 1;
         }
         tx.commit().await?;
         crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
-        refreshed_resource = Some((data, version));
     }
-    let (data, version) = match refreshed_resource {
-        Some((data, version)) => (data, version),
-        None => (initial_data.clone(), initial_version),
-    };
+    // Always re-read `resources.data` and `version` after the live refresh so a poll
+    // never returns a stale `version` or `backendVersions` written concurrently.
+    let stored = sqlx::query("SELECT data,version FROM resources WHERE id=$1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    let data: Value = stored.get("data");
+    let version: i64 = stored.get("version");
     let stored_versions = data["backendVersions"]
         .as_array()
         .cloned()
@@ -1324,5 +1324,40 @@ mod lifecycle_tests {
                 "{phase} {execution:?} {attention} access={access} asked={asked}"
             );
         }
+    }
+
+    #[test]
+    fn project_artifact_versions_uses_null_for_historical_and_handles_missing_knowledge_revision() {
+        let rev1 = Uuid::new_v4();
+        let rev2 = Uuid::new_v4();
+        let rev3 = Uuid::new_v4();
+        let t1 = chrono::Utc::now();
+        let t2 = t1 + chrono::Duration::seconds(1);
+        let t3 = t1 + chrono::Duration::seconds(2);
+        let reviewed = vec![(rev1, 1, t1), (rev2, 2, t2), (rev3, 3, t3)];
+
+        // Normal case: `knowledgeRevision` present matches rev3; older versions get `null` (never `""`).
+        let doc_with_rev = json!({
+            "title": "Design Doc",
+            "knowledgeRevision": rev3,
+            "body": "Current v3 body",
+        });
+        let versions = project_artifact_versions(&doc_with_rev, 3, reviewed.clone());
+        assert_eq!(versions.len(), 3);
+        assert!(versions[0]["body"].is_null());
+        assert!(versions[1]["body"].is_null());
+        assert_eq!(versions[2]["body"], json!("Current v3 body"));
+
+        // Fallback case: `knowledgeRevision` missing/null still preserves the current version's body
+        // via `doc_ver == current_version`, and keeps historical versions `null`.
+        let doc_without_rev = json!({
+            "title": "Design Doc",
+            "body": "Current v3 body",
+        });
+        let fallback_versions = project_artifact_versions(&doc_without_rev, 3, reviewed);
+        assert_eq!(fallback_versions.len(), 3);
+        assert!(fallback_versions[0]["body"].is_null());
+        assert!(fallback_versions[1]["body"].is_null());
+        assert_eq!(fallback_versions[2]["body"], json!("Current v3 body"));
     }
 }

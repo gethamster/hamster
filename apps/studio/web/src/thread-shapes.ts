@@ -156,7 +156,7 @@ export interface ArtifactDetail extends ArtifactSummary {
   at: string;
   messages: ThreadMessage[];
   producer: string;
-  versions: { id: string; checkpointId: string; revision: string; version: number; title: string | null; body: string; at: string }[];
+  versions: { id: string; checkpointId: string; revision: string; version: number; title: string | null; body?: string | null; at: string }[];
   reviewEvents: { id: string; reviewerId: string | null; version: number; status: string; comment: string; at: string }[];
   conversationId: string | null;
   /** The knowledge file it shows. */
