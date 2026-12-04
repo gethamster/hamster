@@ -48,9 +48,10 @@ impl Checkout {
 
     async fn mirror(remote: &str) -> AppResult<(Self, bool)> {
         let token = our_git_token()?;
-        let lease = git_mirror::lock(remote).await;
+        let lease = git_mirror::lock(remote).await?;
         let warm = git_mirror::is_initialized_bare(lease.path());
         if !warm {
+            git_mirror::ensure_disk_headroom(lease.root(), lease.key()).await?;
             git_mirror::init_bare(lease.path()).await?;
         }
         let checkout = Self {
@@ -62,7 +63,7 @@ impl Checkout {
     }
 
     pub async fn fetch(remote: &str, base: &str, branch: &str) -> AppResult<Self> {
-        let (checkout, warm) = Self::mirror(remote).await?;
+        let (mut checkout, warm) = Self::mirror(remote).await?;
         checkout
             .fetch_refs_with_recovery(
                 warm,
@@ -73,7 +74,8 @@ impl Checkout {
                 true,
             )
             .await?;
-        checkout.finish_mirror_fetch().await;
+        checkout.prune_local_ref("refs/heads/tip").await;
+        checkout.finish_mirror_fetch(!warm).await;
         Ok(checkout)
     }
 
@@ -100,48 +102,101 @@ impl Checkout {
         #[cfg(not(test))]
         let _ = count_branch_fetch;
 
-        match self.fetch_with(&[], refspecs).await {
+        if let Storage::Mirror(lease) = &self.storage {
+            git_mirror::ensure_disk_headroom(lease.root(), lease.key()).await?;
+        }
+
+        let depth_arg = match git_mirror::fetch_depth() {
+            0 => None,
+            depth => Some(format!("--depth={depth}")),
+        };
+        let mut options: Vec<&str> = vec!["--prune"];
+        if !warm
+            && let Some(depth) = depth_arg.as_deref()
+        {
+            options.push(depth);
+        }
+
+        match self.fetch_with_stderr(&options, refspecs).await? {
             Ok(()) => Ok(()),
-            Err(error @ AppError::Unavailable(_)) => Err(error),
-            Err(error) => {
+            Err(stderr) => {
                 let Storage::Mirror(lease) = &self.storage else {
-                    return Err(error);
+                    return Err(AppError::Conflict(
+                        "Our Git revision changed or could not be read. Refresh before retrying."
+                            .into(),
+                    ));
                 };
-                if !warm {
-                    return Err(error);
+                if !warm || !is_local_mirror_corruption(&stderr) {
+                    return Err(AppError::Conflict(
+                        "Our Git revision changed or could not be read. Refresh before retrying."
+                            .into(),
+                    ));
                 }
                 tracing::warn!(
                     mirror_key = %lease.key(),
-                    "source git mirror fetch failed; wiping mirror and retrying once"
+                    stderr = %stderr.trim().chars().take(300).collect::<String>(),
+                    "source git mirror appears locally corrupted; wiping mirror and retrying once"
                 );
                 git_mirror::init_bare(lease.path()).await?;
-                self.fetch_with(&[], refspecs).await
+                let mut cold_options: Vec<&str> = vec!["--prune"];
+                if let Some(depth) = depth_arg.as_deref() {
+                    cold_options.push(depth);
+                }
+                match self.fetch_with_stderr(&cold_options, refspecs).await? {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(AppError::Conflict(
+                        "Our Git revision changed or could not be read. Refresh before retrying."
+                            .into(),
+                    )),
+                }
             }
         }
     }
 
-    async fn finish_mirror_fetch(&self) {
-        if let Storage::Mirror(lease) = &self.storage {
+    async fn prune_local_ref(&self, reference: &str) {
+        let _ = self.exit(&["update-ref", "-d", reference], None, None).await;
+    }
+
+    async fn finish_mirror_fetch(&mut self, cold: bool) {
+        if let Storage::Mirror(lease) = &mut self.storage {
             git_mirror::touch_last_used(lease.path(), git_mirror::now_unix_secs()).await;
-            let _ = git_mirror::maybe_gc(lease).await;
+            let _ = git_mirror::record_use_and_check_gc_due(lease).await;
+            if cold {
+                lease.mark_immediate_sweep();
+            }
         }
     }
 
     /// Fetch `refspecs` from origin. Our Git that can't be reached for a moment (a 5xx, a
     /// dropped connection) is tried twice more before the read reports it unavailable.
     async fn fetch_with(&self, options: &[&str], refspecs: &[&str]) -> AppResult<()> {
+        match self.fetch_with_stderr(options, refspecs).await? {
+            Ok(()) => Ok(()),
+            Err(_) => Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            )),
+        }
+    }
+
+    async fn fetch_with_stderr(
+        &self,
+        options: &[&str],
+        refspecs: &[&str],
+    ) -> AppResult<Result<(), String>> {
         let mut args = vec!["fetch", "--quiet", "--no-tags"];
         args.extend_from_slice(options);
         args.push("origin");
         args.extend_from_slice(refspecs);
         let mut wait = Duration::from_millis(500);
         for attempt in 1..=FETCH_ATTEMPTS {
-            match self.run(&args, None, None).await {
+            match self.exit_with_stderr(&args, None, None).await {
                 Err(AppError::Unavailable(_)) if attempt < FETCH_ATTEMPTS => {
                     tokio::time::sleep(wait).await;
                     wait *= 4;
                 }
-                outcome => return outcome.map(|_| ()),
+                Err(error) => return Err(error),
+                Ok((0, _, _)) => return Ok(Ok(())),
+                Ok((_, _, stderr)) => return Ok(Err(stderr)),
             }
         }
         unreachable!("the last attempt returns")
@@ -152,33 +207,35 @@ impl Checkout {
         base: &str,
         branch: &str,
     ) -> AppResult<Option<Self>> {
-        let (checkout, mut warm) = Self::mirror(remote).await?;
+        let (mut checkout, mut warm) = Self::mirror(remote).await?;
         let reference = format!("refs/heads/{branch}");
-        let refs = match checkout
-            .run(&["ls-remote", "--heads", "origin", &reference], None, None)
-            .await
+        let (code, refs, stderr) = checkout
+            .exit_with_stderr(&["ls-remote", "--heads", "origin", &reference], None, None)
+            .await?;
+        let refs = if code == 0 {
+            refs
+        } else if let Storage::Mirror(lease) = &checkout.storage
+            && warm
+            && is_local_mirror_corruption(&stderr)
         {
-            Ok(refs) => refs,
-            Err(error @ AppError::Unavailable(_)) => return Err(error),
-            Err(error) => {
-                if let Storage::Mirror(lease) = &checkout.storage
-                    && warm
-                {
-                    tracing::warn!(
-                        mirror_key = %lease.key(),
-                        "source git mirror ls-remote failed; wiping mirror and retrying once"
-                    );
-                    git_mirror::init_bare(lease.path()).await?;
-                    warm = false;
-                    checkout
-                        .run(&["ls-remote", "--heads", "origin", &reference], None, None)
-                        .await?
-                } else {
-                    return Err(error);
-                }
-            }
+            tracing::warn!(
+                mirror_key = %lease.key(),
+                stderr = %stderr.trim().chars().take(300).collect::<String>(),
+                "source git mirror ls-remote hit local corruption; wiping mirror and retrying once"
+            );
+            git_mirror::init_bare(lease.path()).await?;
+            warm = false;
+            checkout
+                .run(&["ls-remote", "--heads", "origin", &reference], None, None)
+                .await?
+        } else {
+            return Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            ));
         };
         if refs.is_empty() {
+            // Prune any stale submission ref from a prior branch fetch without touching the mirror.
+            checkout.prune_local_ref("refs/heads/submission").await;
             return Ok(None);
         }
         checkout
@@ -191,7 +248,8 @@ impl Checkout {
                 true,
             )
             .await?;
-        checkout.finish_mirror_fetch().await;
+        checkout.prune_local_ref("refs/heads/tip").await;
+        checkout.finish_mirror_fetch(!warm).await;
         Ok(Some(checkout))
     }
     /// The commits `branches` point at on `remote`, by branch name, read with `ls-remote`,
@@ -261,6 +319,16 @@ impl Checkout {
         input: Option<&str>,
         date: Option<&str>,
     ) -> AppResult<(i32, String)> {
+        let (code, stdout, _) = self.exit_with_stderr(args, input, date).await?;
+        Ok((code, stdout))
+    }
+
+    async fn exit_with_stderr(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        date: Option<&str>,
+    ) -> AppResult<(i32, String, String)> {
         let mut command = self.command();
         command
             .args(args)
@@ -292,8 +360,8 @@ impl Checkout {
             })?
             .map_err(|e| AppError::Internal(e.into()))?;
         let code = output.status.code().unwrap_or(-1);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         if code != 0 {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             let command = args.first().copied().unwrap_or_default();
             // Git's own words, so a failure says which step failed and why. The credential is
             // sent as a header from the environment, so it is never in this text.
@@ -312,13 +380,11 @@ impl Checkout {
             if !said.is_empty() {
                 tracing::debug!(command, code, stderr = %said, "A Git step answered no");
             }
-        }
-        if code != 0 {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            return Ok((code, text));
+            return Ok((code, text, stderr));
         }
         String::from_utf8(output.stdout)
-            .map(|value| (0, value.trim().to_owned()))
+            .map(|value| (0, value.trim().to_owned(), stderr))
             .map_err(|e| AppError::Internal(e.into()))
     }
 }
@@ -388,6 +454,61 @@ impl Checkout {
 
 /// How many times a fetch is tried before Our Git is reported unavailable.
 const FETCH_ATTEMPTS: u32 = 3;
+
+/// Whether a failed `git` command's stderr indicates genuine local mirror corruption
+/// (broken `HEAD`/`config`, corrupt packfiles/objects, stale `.lock` files) rather than
+/// a normal remote/caller error (missing remote ref, 401/403/404, invalid refspec, or
+/// network/timeout failure).
+///
+/// Only genuine local corruption may wipe and re-initialize a repository's mirror.
+pub(super) fn is_local_mirror_corruption(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    if [
+        "couldn't find remote ref",
+        "not a valid refspec",
+        "invalid refspec",
+        "the requested url returned error: 4",
+        "authentication failed",
+        "repository not found",
+        "permission denied",
+        "remote rejected",
+        "non-fast-forward",
+    ]
+    .iter()
+    .any(|non_corrupt| lower.contains(non_corrupt))
+    {
+        return false;
+    }
+
+    if lower.contains(".lock")
+        && (lower.contains("unable to create") || lower.contains("file exists"))
+    {
+        return true;
+    }
+
+    [
+        "not a git repository",
+        "bad config",
+        "corrupt",
+        "bad object",
+        "invalid object",
+        "broken link",
+        "unable to read",
+        "packfile",
+        "index-pack failed",
+        "inflate returned",
+        "data stream error",
+        "loose object",
+        "object file",
+        "bad default revision",
+        "missing blob",
+        "missing tree",
+        "missing commit",
+        "cannot lock ref",
+    ]
+    .iter()
+    .any(|sign| lower.contains(sign))
+}
 
 /// Whether a failed `command` failed to reach Our Git rather than answering: a 5xx, a dropped
 /// or refused connection, or a timeout. A refused push lease or a missing ref is an answer.
@@ -489,12 +610,12 @@ pub(crate) async fn branch_subjects(
             "Studio cannot use this branch name. Enter a different branch.".into(),
         ));
     }
-    let (checkout, warm) = Checkout::mirror(remote).await?;
+    let (mut checkout, warm) = Checkout::mirror(remote).await?;
     let spec = format!("+refs/heads/{branch}:refs/heads/tip");
     checkout
         .fetch_refs_with_recovery(warm, &[&spec], false)
         .await?;
-    checkout.finish_mirror_fetch().await;
+    checkout.finish_mirror_fetch(!warm).await;
     let log = checkout
         .run(
             &[
@@ -1087,6 +1208,237 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_none());
+
+        server.abort();
+    }
+
+    #[test]
+    fn corruption_detection_only_matches_genuine_local_corruption() {
+        // Non-corruption errors must NEVER trigger a mirror wipe.
+        assert!(!is_local_mirror_corruption(
+            "fatal: couldn't find remote ref refs/heads/does-not-exist\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "fatal: couldn't find remote ref refs/heads/typo-branch\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "fatal: invalid refspec '+refs/heads/bad..name:refs/heads/submission'\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "remote: Repository not found.\nfatal: repository 'https://x/y.git/' not found\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "fatal: Authentication failed for 'https://x/y.git/'\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "error: The requested URL returned error: 403\n"
+        ));
+        assert!(!is_local_mirror_corruption(
+            "error: The requested URL returned error: 404\n"
+        ));
+
+        // Genuine local repository/object/pack/config/lockfile corruption MUST trigger recovery.
+        assert!(is_local_mirror_corruption(
+            "fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
+        assert!(is_local_mirror_corruption(
+            "fatal: bad config line 1 in file ./config\n"
+        ));
+        assert!(is_local_mirror_corruption(
+            "error: object file objects/ab/cd is empty\nfatal: loose object abcd is corrupt\n"
+        ));
+        assert!(is_local_mirror_corruption(
+            "fatal: packfile objects/pack/pack-123.pack cannot be accessed\n"
+        ));
+        assert!(is_local_mirror_corruption(
+            "fatal: Unable to create '/cache/abc/packed-refs.lock': File exists.\n"
+        ));
+        assert!(is_local_mirror_corruption(
+            "error: bad object 1234567890abcdef\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn missing_branch_leaves_mirror_intact_without_cold_refetch() {
+        let (repo_root, bare, _work, base_sha, branch_sha) =
+            build_multi_commit_bare_repo(30, 16 * 1024);
+        let mirror_root = tempfile::tempdir().unwrap();
+        let token = "secret-missing-branch-token";
+        let _env_lock = TEST_ENV_LOCK.lock().await;
+        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+            "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
+        ]);
+        unsafe {
+            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", token);
+            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirror_root.path());
+        }
+
+        let (remote, server, bytes_sent, _requests) =
+            serve_git_http(repo_root.path().to_path_buf(), bare.clone(), token).await;
+
+        // 1. Cold fetch warms the mirror.
+        bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mirror_path = {
+            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+                .await
+                .unwrap();
+            assert_eq!(
+                checkout
+                    .run(&["rev-parse", "refs/heads/base"], None, None)
+                    .await
+                    .unwrap(),
+                base_sha
+            );
+            checkout.path().to_path_buf()
+        };
+        let cold_bytes = bytes_sent.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(cold_bytes > 50_000, "cold fetch should transfer pack data");
+
+        // Plant a sentinel file inside the mirror to prove the directory is NOT wiped.
+        let sentinel = mirror_path.join(".mirror-intact-sentinel");
+        std::fs::write(&sentinel, "still-here").unwrap();
+        let head_meta_before = std::fs::metadata(mirror_path.join("HEAD")).unwrap();
+
+        // 2. Requesting a missing/mistyped branch returns Conflict but leaves the mirror intact.
+        let err = match Checkout::fetch(&remote, "main", "branch-that-does-not-exist").await {
+            Err(err) => err,
+            Ok(_) => panic!("expected Conflict for missing branch"),
+        };
+        assert!(
+            matches!(err, AppError::Conflict(_)),
+            "expected Conflict for missing remote ref, got {err:?}"
+        );
+        assert!(
+            sentinel.exists(),
+            "missing remote ref must NOT wipe the mirror directory"
+        );
+        let head_meta_after = std::fs::metadata(mirror_path.join("HEAD")).unwrap();
+        assert_eq!(
+            head_meta_before.modified().unwrap(),
+            head_meta_after.modified().unwrap(),
+            "mirror HEAD should remain untouched after missing branch request"
+        );
+
+        // 3. Next valid fetch is still warm (no cold re-fetch).
+        bytes_sent.store(0, std::sync::atomic::Ordering::SeqCst);
+        {
+            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+                .await
+                .unwrap();
+            assert_eq!(
+                checkout
+                    .run(&["rev-parse", "refs/heads/submission"], None, None)
+                    .await
+                    .unwrap(),
+                branch_sha
+            );
+        }
+        let warm_bytes = bytes_sent.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            warm_bytes * 20 < cold_bytes,
+            "expected warm fetch ({warm_bytes} B) after missing-branch error to avoid cold re-fetch ({cold_bytes} B)"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cold_fetch_respects_depth_bound_and_prunes_force_pushed_or_deleted_refs() {
+        let (repo_root, bare, work, _base_sha, _branch_sha) =
+            build_multi_commit_bare_repo(25, 4 * 1024);
+        let mirror_root = tempfile::tempdir().unwrap();
+        let token = "secret-depth-prune-token";
+        let _env_lock = TEST_ENV_LOCK.lock().await;
+        let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+            "STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR",
+            "STUDIO_SOURCE_GIT_MIRROR_FETCH_DEPTH",
+        ]);
+        unsafe {
+            std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", token);
+            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_CACHE_DIR", mirror_root.path());
+            std::env::set_var("STUDIO_SOURCE_GIT_MIRROR_FETCH_DEPTH", "5");
+        }
+
+        let (remote, server, _bytes_sent, _requests) =
+            serve_git_http(repo_root.path().to_path_buf(), bare.clone(), token).await;
+
+        // 1. Cold fetch with depth=5 should bound commit history to <= 5 commits on base.
+        let old_branch_sha = {
+            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+                .await
+                .unwrap();
+            let count: usize = checkout
+                .run(&["rev-list", "--count", "refs/heads/base"], None, None)
+                .await
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                count <= 5,
+                "expected cold fetch depth bound <= 5 commits, got {count}"
+            );
+            assert!(
+                checkout.path().join("shallow").exists(),
+                "shallow boundary file should exist when repo exceeds depth bound"
+            );
+            checkout
+                .run(&["rev-parse", "refs/heads/submission"], None, None)
+                .await
+                .unwrap()
+        };
+
+        // 2. Force-push feature/cache-test to a rewritten commit (replacing old_branch_sha).
+        run_local_git(&work, &["reset", "--hard", "HEAD~1"]);
+        std::fs::write(work.join("feature.txt"), "rewritten force-push content\n").unwrap();
+        run_local_git(&work, &["add", "feature.txt"]);
+        run_local_git(&work, &["commit", "--quiet", "-m", "rewritten feature commit"]);
+        let rewritten_sha = run_local_git(&work, &["rev-parse", "HEAD"]);
+        assert_ne!(rewritten_sha, old_branch_sha);
+        run_local_git(
+            &work,
+            &[
+                "push",
+                "--force",
+                "--quiet",
+                bare.to_str().unwrap(),
+                "feature/cache-test:refs/heads/feature/cache-test",
+            ],
+        );
+
+        {
+            let checkout = Checkout::fetch(&remote, "main", "feature/cache-test")
+                .await
+                .unwrap();
+            let got = checkout
+                .run(&["rev-parse", "refs/heads/submission"], None, None)
+                .await
+                .unwrap();
+            assert_eq!(got, rewritten_sha);
+        }
+
+        // 3. Delete the remote branch; fetch_if_exists returns None and prunes stale submission ref.
+        run_local_git(
+            &work,
+            &[
+                "push",
+                "--quiet",
+                bare.to_str().unwrap(),
+                ":refs/heads/feature/cache-test",
+            ],
+        );
+        let gone = Checkout::fetch_if_exists(&remote, "main", "feature/cache-test")
+            .await
+            .unwrap();
+        assert!(gone.is_none());
+
+        let mirror_path = git_mirror::mirror_dir(mirror_root.path(), &git_mirror::mirror_key(&remote));
+        let refs_output = run_local_git(&mirror_path, &["for-each-ref", "--format=%(refname)"]);
+        assert!(
+            !refs_output.lines().any(|line| line == "refs/heads/submission"),
+            "deleted branch ref should be pruned from mirror; refs={refs_output}"
+        );
 
         server.abort();
     }
