@@ -70,6 +70,7 @@
     "test:agent-connections": "node tests/agent-connections.browser.mjs",
     "test:slack-direct-messages": "node tests/slack-direct-messages.browser.mjs",
     "test:thread-table": "node tests/thread-table.browser.mjs",
+    "test:virtual-lists": "node tests/virtual-lists.browser.mjs",
     "test:html-media": "node tests/html-media.browser.mjs"
   },
   "dependencies": {

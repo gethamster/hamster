@@ -88,6 +88,7 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
     estimateRowHeight: SPAN_ROW_HEIGHT,
     overscan: 15,
     containerRef: waterfallRef,
+    resetKey: traceId,
   });
 
   async function copyLink() {
@@ -115,16 +116,17 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
       empty={spans.data && !spans.items.length ? "No spans found in this time range." : undefined}>
       {first && <>
         <div className="signal-waterfall-heading"><h3>Spans</h3><span>{signalDuration(end)}</span></div>
-        <ol ref={waterfallRef} className="signal-waterfall" aria-label="Span waterfall">
+        <ol ref={waterfallRef} className="signal-waterfall [overflow-anchor:none]" aria-label="Span waterfall">
           {spanWindow.topPad > 0 && <li aria-hidden="true" style={{ height: spanWindow.topPad }} />}
-          {rows.slice(spanWindow.start, spanWindow.end).map(({ key, depth, span }) => {
+          {rows.slice(spanWindow.start, spanWindow.end).map(({ key, depth, span }, offsetIndex) => {
+            const index = spanWindow.start + offsetIndex;
             const offset = offsets.get(key) ?? 0;
             const style = {
               "--span-depth": Math.min(depth, 8),
               "--span-offset": `${100 * offset / duration}%`,
               "--span-width": `${100 * span.duration_ms / duration}%`,
             } as CSSProperties;
-            return <li key={key} style={style}>
+            return <li key={key} data-virtual-index={index} style={style}>
               <button type="button" className="signal-span" aria-pressed={!!selectedSpan && key === traceSpanKey(selectedSpan)} onClick={() => onSelect(span)}>
                 <span className="signal-span-name"><strong>{span.operation || span.span_id}</strong><span>{span.service}</span></span>
                 <span className="signal-span-timing"><span className={`signal-span-bar${span.status === "error" ? " is-error" : ""}`} aria-hidden="true"><i /></span>

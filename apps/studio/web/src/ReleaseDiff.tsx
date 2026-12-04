@@ -38,6 +38,7 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
     estimateRowHeight: DIFF_LINE_HEIGHT,
     overscan: 30,
     containerRef: preRef,
+    resetKey: selected?.path ?? null,
   });
   const [picking, setPicking] = useState(false);
   const picker = files.length > 1 && selected;
@@ -61,11 +62,11 @@ export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChan
     {files.length > 0 && <nav aria-label="Changed files" className={`grid content-start gap-0.5 overflow-auto border-b p-2 [&>*]:min-w-0 @max-3xl/diff:max-h-40 @3xl/diff:max-h-136 @3xl/diff:border-r @3xl/diff:border-b-0 ${picker ? '@max-3xl/diff:hidden' : ''}`}>{rows}</nav>}
     <div className="min-w-0">
       {selected && <h3 className={`m-0 border-b px-4 py-2.5 text-xs font-medium wrap-anywhere ${picker ? '@max-3xl/diff:hidden' : ''}`}>{selected.path}</h3>}
-      {text ? <pre ref={preRef} className="m-0 max-h-136 overflow-auto py-3 font-mono text-xs leading-relaxed [tab-size:4]" tabIndex={0} aria-label={selected ? `Diff for ${selected.path}` : 'Source diff'}><code className="block w-max min-w-full">
+      {text ? <pre ref={preRef} className="m-0 max-h-136 overflow-auto [overflow-anchor:none] py-3 font-mono text-xs leading-relaxed [tab-size:4]" tabIndex={0} aria-label={selected ? `Diff for ${selected.path}` : 'Source diff'}><code className="block w-max min-w-full">
         {diffWindow.topPad > 0 && <span aria-hidden="true" className="block" style={{ height: diffWindow.topPad }} />}
         {rawLines.slice(diffWindow.start, diffWindow.end).map((line, offset) => {
           const index = diffWindow.start + offset;
-          return <span key={index} className={`block min-h-lh px-4 whitespace-pre ${lineClass(line) ?? ''}`}>{line}{'\n'}</span>;
+          return <span key={index} data-virtual-index={index} className={`block min-h-lh px-4 whitespace-pre ${lineClass(line) ?? ''}`}>{line}{'\n'}</span>;
         })}
         {diffWindow.bottomPad > 0 && <span aria-hidden="true" className="block" style={{ height: diffWindow.bottomPad }} />}
       </code></pre>

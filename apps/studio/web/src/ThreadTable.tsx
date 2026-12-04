@@ -134,19 +134,21 @@ function ThreadTableGroupBody({
     estimateRowHeight: THREAD_TABLE_ROW_HEIGHT,
     overscan: 12,
     containerRef: tbodyRef,
+    resetKey: label,
   });
   const renderedRows = isFolded ? [] : shown.slice(window.start, window.end);
   return <TableBody ref={tbodyRef} aria-label={label ? `${label} threads` : undefined}
-    className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
+    className="thread-list-group [overflow-anchor:none] [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
     {label && <tr className="@max-xl/table:block"><th colSpan={columns} scope="colgroup" className="px-2 pt-4 pb-2 text-left font-sans text-label font-medium tracking-wider text-muted-foreground uppercase @max-xl/table:block">
       <Button type="button" variant="ghost" size="xs" className="uppercase" aria-expanded={!isFolded} onClick={onToggleFold}>
         {isFolded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{label}<span className="font-normal">{rows.length}</span>
       </Button>
     </th></tr>}
     {!isFolded && window.topPad > 0 && <tr aria-hidden="true" className="pointer-events-none"><td colSpan={columns} style={{ height: window.topPad, padding: 0, border: 0 }} /></tr>}
-    {renderedRows.map(row => {
+    {renderedRows.map((row, offsetIndex) => {
+      const index = window.start + offsetIndex;
       const updated = formatUpdated(row.updatedAt);
-      return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
+      return <TableRow key={row.id} data-virtual-index={index} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
         <TableCell className="min-w-0">
           <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
             <TableTitleText>{row.title}</TableTitleText>
