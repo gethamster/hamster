@@ -224,6 +224,12 @@ http {{
   access_log /dev/stdout main if=$log_access;
   keepalive_timeout 65;
   server_tokens off;
+  gzip on;
+  gzip_vary on;
+  gzip_proxied any;
+  gzip_comp_level 5;
+  gzip_min_length 256;
+  gzip_types text/plain text/css text/xml application/json application/javascript text/javascript application/xml application/xml+rss image/svg+xml application/wasm;
   client_body_temp_path {directory}/client;
   proxy_temp_path {directory}/proxy;
   fastcgi_temp_path {directory}/fastcgi;
