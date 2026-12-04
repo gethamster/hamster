@@ -641,6 +641,13 @@ esac
         self.assertIn("/releases/v2.0.0/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
 
+    def test_a_mistyped_track_is_told_the_catalog_has_no_such_track(self):
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1", SYSTEM_TRACK="early")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("install: the release catalog has no track 'early'; it has early-release, general-release.", result.stderr)
+        self.assertNotIn("has no build for", result.stderr)
+        self.assertNotIn("/releases/", self.log.read_text())
+
     def test_environment_selects_track_and_prefix_and_names_the_product(self):
         prefix = self.root / "prefix"
         result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
@@ -668,7 +675,9 @@ esac
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
                                   SUPABUILD_TEST_UNAME_R="4.4.0-26100-Microsoft")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("4.4.0-26100-Microsoft, which is WSL1", result.stderr)
+        self.assertIn("this Linux kernel (4.4.0-26100-Microsoft) does not offer Landlock version 3", result.stderr)
+        self.assertIn("install: this is WSL1, which runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help.", result.stderr)
+        self.assertEqual(result.stderr.count("4.4.0-26100-Microsoft"), 1, result.stderr)
         self.assertIn("use a Linux machine with Linux 6.2 or later with Landlock enabled", result.stderr)
         self.assertNotIn("WSL2", result.stderr)
         self.assertNotIn("lsm=", result.stderr)
@@ -764,6 +773,16 @@ esac
         self.assertIn("has no build for linux-arm64", result.stderr)
         self.assertIn("This track has builds for linux-amd64.", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
+
+    def test_a_terminal_under_rosetta_is_told_to_run_the_installer_natively(self):
+        self.command("sysctl", "#!/bin/sh\necho 1\n")
+        result = self.run_install(system="Darwin", machine="x86_64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("this terminal runs under Rosetta on an Apple silicon Mac", result.stderr)
+        self.assertIn("curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh", result.stderr)
+        self.assertNotIn("supported platforms are darwin-arm64 and linux-amd64", result.stderr)
+        self.assertNotIn("linux-arm64", result.stderr)
+        self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
 
     def test_an_unsupported_platform_is_told_the_two_platforms_that_have_builds(self):
         result = self.run_install(system="Darwin", machine="x86_64")
