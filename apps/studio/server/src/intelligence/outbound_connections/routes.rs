@@ -7,6 +7,8 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -149,10 +151,32 @@ async fn challenge(
     } else {
         "authorize"
     };
+    Ok(challenge_response(
+        &label,
+        &purpose,
+        id,
+        &previous,
+        previous_decision,
+    ))
+}
+
+/// Renders the outbound-connection challenge page with clickjacking protection and a strict
+/// SHA-256 script-hash CSP so only this page's inline handler can execute.
+fn challenge_response(
+    label: &str,
+    purpose: &str,
+    id: Uuid,
+    previous: &str,
+    previous_decision: &str,
+) -> Response {
     // This page carries no OAuth state, token, or framework hook. The POST is the only
     // authenticated action that can reveal the exact provider URL to its credential owner.
+    let script = format!(
+        "const requestId='{id}', previous='{previous}', previousDecision='{previous_decision}'; let pending=false;function operation(decision){{if(previous && decision===previousDecision)return previous;const key='outbound:'+requestId+':'+decision;let id=sessionStorage.getItem(key);if(!id){{id=crypto.randomUUID();sessionStorage.setItem(key,id);}}return id;}}async function respond(decision){{if(pending)return;pending=true;try{{const session=await fetch('/auth/session').then(r=>r.json());const response=await fetch('/api/v1/outbound-connections/'+requestId+'/challenge',{{method:'POST',headers:{{'Content-Type':'application/json','X-Studio-CSRF':session.csrfToken}},body:JSON.stringify({{decision,operationId:operation(decision)}})}});const value=await response.json();if(!response.ok)throw Error(value.error||'This connection is unavailable.');if(value.authorizationUrl)window.location.assign(value.authorizationUrl);else document.getElementById('status').textContent='Connection '+value.state+'.';}}catch(error){{document.getElementById('status').textContent=error.message;}}finally{{pending=false;}}}}document.getElementById('connect').onclick=()=>respond('authorize');document.getElementById('deny').onclick=()=>respond('deny');document.getElementById('revoke').onclick=()=>respond('revoke');"
+    );
+    let script_hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
     let html = format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect {label}</title><main><h1>Connect {label}</h1><p>{purpose}</p><button id="connect">Authorize connection</button><button id="deny">Decline</button><button id="revoke">Revoke</button><p id="status" role="status"></p></main><script>const requestId='{id}', previous='{previous}', previousDecision='{previous_decision}'; let pending=false;function operation(decision){{if(previous && decision===previousDecision)return previous;const key='outbound:'+requestId+':'+decision;let id=sessionStorage.getItem(key);if(!id){{id=crypto.randomUUID();sessionStorage.setItem(key,id);}}return id;}}async function respond(decision){{if(pending)return;pending=true;try{{const session=await fetch('/auth/session').then(r=>r.json());const response=await fetch('/api/v1/outbound-connections/'+requestId+'/challenge',{{method:'POST',headers:{{'Content-Type':'application/json','X-Studio-CSRF':session.csrfToken}},body:JSON.stringify({{decision,operationId:operation(decision)}})}});const value=await response.json();if(!response.ok)throw Error(value.error||'This connection is unavailable.');if(value.authorizationUrl)window.location.assign(value.authorizationUrl);else document.getElementById('status').textContent='Connection '+value.state+'.';}}catch(error){{document.getElementById('status').textContent=error.message;}}finally{{pending=false;}}}}document.getElementById('connect').onclick=()=>respond('authorize');document.getElementById('deny').onclick=()=>respond('deny');document.getElementById('revoke').onclick=()=>respond('revoke');</script></html>"#
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect {label}</title><main><h1>Connect {label}</h1><p>{purpose}</p><button id="connect">Authorize connection</button><button id="deny">Decline</button><button id="revoke">Revoke</button><p id="status" role="status"></p></main><script>{script}</script></html>"#
     );
     let mut response = Html(html).into_response();
     response
@@ -161,7 +185,18 @@ async fn challenge(
     response
         .headers_mut()
         .insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    Ok(response)
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        format!(
+            "default-src 'none'; script-src 'sha256-{script_hash}'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+        )
+        .parse()
+        .expect("challenge CSP header"),
+    );
+    response
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -376,4 +411,48 @@ async fn deliver_decline(state: &AppState, actor: Uuid, row: &PgRow) -> AppResul
     }
     sqlx::query("UPDATE intelligence_outbound_connections SET decline_delivered_at=coalesce(decline_delivered_at,now()) WHERE id=$1 AND state IN('denied','revoked')").bind(id).execute(&state.pool).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod challenge_header_tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn challenge_response_sets_clickjacking_and_matching_script_hash_csp() {
+        let id = Uuid::new_v4();
+        let response = challenge_response(
+            "Linear",
+            "Allow System to read this source in your private conversation.",
+            id,
+            "op-123",
+            "authorize",
+        );
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("utf-8 CSP")
+            .to_owned();
+        assert!(csp.contains("default-src 'none'"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert!(csp.contains("connect-src 'self'"), "{csp}");
+        assert!(csp.contains("base-uri 'none'"), "{csp}");
+        assert!(csp.contains("object-src 'none'"), "{csp}");
+
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        let script = html
+            .split("<script>")
+            .nth(1)
+            .and_then(|rest| rest.split("</script>").next())
+            .expect("inline script");
+        let expected_hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+        assert!(
+            csp.contains(&format!("script-src 'sha256-{expected_hash}'")),
+            "CSP script hash must match inline script: {csp}"
+        );
+    }
 }

@@ -140,3 +140,76 @@ fn service_routes_do_not_share_an_address_window() {
     assert!(super::counted("/git/owner/repo.git/info/refs"));
     assert!(super::counted("/internalish"));
 }
+
+#[tokio::test]
+async fn spa_headers_sets_clickjacking_and_csp_while_boundary_keeps_stricter_consent_policy() {
+    use axum::{Router, routing::get};
+    use tower::ServiceExt;
+
+    let app = Router::new()
+        .route("/", get(|| async { "<!doctype html>app" }))
+        .route("/login", get(|| async { "<!doctype html>login" }))
+        .route("/agent-consent", get(|| async { "<!doctype html>consent" }))
+        .layer(axum::middleware::from_fn(spa_headers))
+        .route(
+            "/api/v1/media/1",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_SECURITY_POLICY,
+                        "sandbox allow-scripts; frame-ancestors 'self'",
+                    )],
+                    "html-shell",
+                )
+            }),
+        )
+        .layer(axum::middleware::from_fn(boundary));
+
+    for path in ["/", "/login"] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY", "{path}");
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            SPA_CONTENT_SECURITY_POLICY,
+            "{path}"
+        );
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff",
+            "{path}"
+        );
+    }
+
+    let consent = app
+        .clone()
+        .oneshot(Request::get("/agent-consent").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(consent.headers()[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(consent.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(consent.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        consent.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .starts_with("default-src 'none';"),
+        "consent route must keep stricter policy"
+    );
+
+    let media = app
+        .oneshot(Request::get("/api/v1/media/1").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        media.headers().get(header::X_FRAME_OPTIONS).is_none(),
+        "HTML media route must remain frameable by HtmlFrame"
+    );
+    assert_eq!(
+        media.headers()[header::CONTENT_SECURITY_POLICY],
+        "sandbox allow-scripts; frame-ancestors 'self'"
+    );
+}

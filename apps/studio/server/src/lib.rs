@@ -281,6 +281,7 @@ fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Ro
         .route_service("/login", index.clone())
         .route_service("/agent-consent", index.clone())
         .fallback_service(ServeDir::new(web_dir).not_found_service(index))
+        .layer(axum::middleware::from_fn(http::spa_headers))
 }
 
 pub fn router(state: AppState) -> Router {
@@ -453,6 +454,36 @@ mod web_routes_tests {
                 .await
                 .expect("response");
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{bad_uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_routes_emit_spa_csp_and_clickjacking_headers() {
+        let dir = tempfile::tempdir().expect("web dir");
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>app").expect("index");
+        for uri in ["/", "/login?authRequest=V2_1"] {
+            let response = super::web_routes::<()>(dir.path())
+                .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::X_FRAME_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("DENY"),
+                "{uri}"
+            );
+            let csp = response
+                .headers()
+                .get(axum::http::header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok())
+                .expect("CSP header");
+            assert!(csp.contains("frame-ancestors 'none'"), "{uri}: {csp}");
+            assert!(csp.contains("object-src 'none'"), "{uri}: {csp}");
+            assert!(csp.contains("base-uri 'none'"), "{uri}: {csp}");
+            assert!(csp.contains("img-src 'self' data: blob:"), "{uri}: {csp}");
         }
     }
 }
