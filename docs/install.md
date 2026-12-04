@@ -107,6 +107,56 @@ account (for example, through single sign-on) can still be invited.
    email and password. Do not use the first-owner setup capability or ordinary
    account creation to join the team.
 
+### Optional integrations
+
+Settings shows some integrations as not set up on a new install. This is what
+each one needs on a native install (`system install`).
+
+#### Signals telemetry
+
+A new local install starts with Signals telemetry off, because ClickHouse,
+ClickStack and MongoDB use about 1 GB of memory. To turn it on, run:
+
+```sh
+system signals on
+```
+
+Every project of your organization without a repository of its own then uses
+this install's own Signals. You do not connect
+anything: the Signals page and alerts include each project.
+`system signals off` stops the telemetry services again and keeps their data.
+
+An install from before this connection existed gets it the next time
+`system update` installs a new release.
+
+#### GitHub
+
+A native install has no GitHub App, so Settings → Instance → Source says
+"No GitHub app configured". Keep your projects' code in Built-in Git, this install's
+own Git server: Settings → Project → Source creates a repository and shows its
+clone address. A native install cannot connect a GitHub App yet.
+
+Installations that run Studio with their own environment (for example on
+Kubernetes) connect a GitHub App in one of two ways: give sandbox access the
+App, or set `STUDIO_GITHUB_APP_ID`, `STUDIO_GITHUB_APP_SLUG`,
+`STUDIO_GITHUB_CLIENT_ID`, `STUDIO_GITHUB_CLIENT_SECRET` and
+`STUDIO_GITHUB_PRIVATE_KEY` (or `STUDIO_GITHUB_PRIVATE_KEY_FILE`) on Studio
+together. See [Source](../apps/studio/docs/source.md).
+
+#### Slack, Teams and project secrets
+
+Slack and Teams apps, project secrets and Git export tokens need credential
+storage. Hamster keeps those values outside its database, in Google Secret
+Manager. A native install has no credential storage yet, so Settings →
+Organization → Agents says a Slack app cannot be connected.
+
+Installations that run Studio with their own environment set up credential
+storage with `STUDIO_PROJECT_SECRETS_GCLOUD` (the absolute path of the Google
+Cloud CLI) and `STUDIO_PROJECT_SECRETS_PROJECT` (the Google Cloud project that
+keeps the secrets), or with `STUDIO_PROJECT_SECRETS_SECRET`
+(`projects/<project>/secrets/<secret>`, one secret that keeps each value as a
+version). See [Source](../apps/studio/docs/source.md).
+
 ### Request limits behind a proxy
 
 Studio limits requests for each client address. Where Studio runs its own proxy

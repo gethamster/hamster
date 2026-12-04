@@ -61,7 +61,7 @@ try {
   assert.deepEqual(unconnected.errors, []);
   await unconnected.page.close();
   const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
-  await unconfigured.telemetry.getByText('Not configured', { exact: true }).waitFor();
+  await unconfigured.telemetry.getByText('This project has no Signals connection', { exact: false }).waitFor();
   assert.equal(await unconfigured.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, 'Without Signals there is nothing to add');
   await unconfigured.page.close();
   console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');

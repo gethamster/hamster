@@ -28,6 +28,7 @@ import { authorizeInPopup } from './authorization-window.mjs';
 import { toast } from './components/ui/sonner';
 import { runAction, type RunActionOptions } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
+import { SetupGuideLink } from './components/SetupGuideLink';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -129,7 +130,7 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
     {!embedded && <PanelContentHeader title="GitHub account" />}
     {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data&&!loadError.refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void refresh()}>Try again</Button>}</div>}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub account" />}
-    {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
+    {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? <GitHubSetupNote />} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
@@ -202,13 +203,18 @@ export function GitHubAppSettings() {
     {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data && !loadError.refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => void refresh()}>Try again</Button>}</div>}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub app" />}
     {(!data || (!data.app && !data.available)) && returnError && <p role="alert" className="text-sm text-destructive">{returnError}</p>}
-    {data && !data.app && !data.available && <SettingsStatus label="No GitHub app configured" />}
+    {data && !data.app && !data.available && <SettingsStatus label="No GitHub app configured" description={<GitHubSetupNote />} />}
     {data && <GitHubAppSection data={data} created={created} returnError={returnError} onSwitched={async next => {
       if (mounted.current) { loaded.current = true; setData(next); }
       settingsCache.removeQueries({ queryKey: settingsKey('github') });
       return refresh(failure => reloadWarning('GitHub app', 'github-app:reload', failure));
     }} />}
   </section>;
+}
+
+/** Why GitHub cannot be connected here, and where to keep code instead. */
+function GitHubSetupNote() {
+  return <>This installation has no GitHub app. Keep your code in Built-in Git under Project → Source. <SetupGuideLink section="github">How to connect GitHub</SetupGuideLink></>;
 }
 
 const switchedNotice = 'Every member must connect GitHub again.';
@@ -411,7 +417,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub" rows={projectId ? 1 : 2} />}
-    {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
+    {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? <GitHubSetupNote />} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {!projectId && <>
