@@ -15,13 +15,13 @@ async function open(total,statusOf){
  const context=await browser.newContext({viewport:{width:1280,height:900}});
  const page=await context.newPage();
  page.setDefaultTimeout(20000);
- const errors=[], lists=[], control={fail:false, hold:null};page.on('pageerror',error=>errors.push(error.message));
+ const errors=[], lists=[], control={fail:false, hold:null, reached:null};page.on('pageerror',error=>errors.push(error.message));
  const summary=index=>{const key=statusOf(index);return {id:`t${index}`,orgId:'org-1',projectId:'project-1',project:'Studio',version:1,runId:null,title:`Thread ${index}`,brief:'',summary:'',phase:'discovery',revision:0,stage:label[key],state:label[key],pinned:false,viewerId:'owner',teamWork:{attention:{stage:label[key],state:label[key],waitingFor:null,status:{key,label:label[key]}}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]}};};
  await page.route('**/api/**',route=>reply(route,[]));
  await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture'}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'}]}));
  await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
   const url=new URL(route.request().url());lists.push(url.search);
-  if(control.hold)await control.hold;
+  if(control.hold){control.reached?.();await control.hold}
   if(control.fail&&url.searchParams.has('cursor'))return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture page failed.'})}).catch(()=>{});
   const start=Number(url.searchParams.get('cursor')??0), end=Math.min(start+Number(url.searchParams.get('limit')),total);
   return reply(route,{threads:Array.from({length:end-start},(_,i)=>summary(start+i)),nextCursor:end<total?String(end):null});
@@ -168,9 +168,12 @@ try{
   await page.goto(`${base}tests/thread-list.html`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
   let release;control.hold=new Promise(done=>{release=done});
+  const reached=new Promise(done=>{control.reached=done});
   await page.goto(`${base}tests/thread-list.html`);
+  // The list's request is held here, which is the state the pulse is for, so the case waits on the request itself and never on the text.
+  await reached;
   await page.getByText('Loading threads…').first().waitFor();
-  release();control.hold=null;
+  release();control.hold=null;control.reached=null;
   await page.getByText('No open threads.',{exact:true}).waitFor();
   console.log('A reload whose cache holds only finished threads showed the loading pulse, then the empty state.');
   assert.deepEqual(errors,[]);await close();
