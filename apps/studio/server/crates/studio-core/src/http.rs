@@ -76,11 +76,65 @@ pub fn client_address(request: &Request) -> Option<IpAddr> {
 /// The /64 network part of an IPv6 address.
 const IPV6_NETWORK: u128 = u128::MAX << 64;
 
+const WINDOW_DURATION: Duration = Duration::from_secs(60);
+const MAX_TRACKED_CLIENTS: usize = 4096;
+const MAX_REQUESTS_PER_WINDOW: u32 = 3000;
+
 struct Window {
     started: Instant,
     count: u32,
 }
-static WINDOWS: OnceLock<Mutex<HashMap<IpAddr, Window>>> = OnceLock::new();
+
+struct RateLimitTable {
+    windows: HashMap<IpAddr, Window>,
+    last_sweep: Instant,
+    #[cfg(test)]
+    sweeps: usize,
+}
+
+impl RateLimitTable {
+    fn new(now: Instant) -> Self {
+        Self {
+            windows: HashMap::new(),
+            last_sweep: now,
+            #[cfg(test)]
+            sweeps: 0,
+        }
+    }
+
+    fn admit(&mut self, client: IpAddr, now: Instant) -> bool {
+        let elapsed_since_sweep = now.saturating_duration_since(self.last_sweep);
+        let periodic_sweep = elapsed_since_sweep >= WINDOW_DURATION;
+        // ponytail: a full table still sweeps per new client, exactly as before, so an
+        // expired entry never refuses a new address.
+        let capacity_sweep =
+            self.windows.len() >= MAX_TRACKED_CLIENTS && !self.windows.contains_key(&client);
+        if periodic_sweep || capacity_sweep {
+            self.windows
+                .retain(|_, window| now.saturating_duration_since(window.started) < WINDOW_DURATION);
+            self.last_sweep = now;
+            #[cfg(test)]
+            {
+                self.sweeps += 1;
+            }
+        }
+        if self.windows.len() >= MAX_TRACKED_CLIENTS && !self.windows.contains_key(&client) {
+            return false;
+        }
+        let window = self.windows.entry(client).or_insert(Window {
+            started: now,
+            count: 0,
+        });
+        if now.saturating_duration_since(window.started) >= WINDOW_DURATION {
+            window.started = now;
+            window.count = 0;
+        }
+        window.count += 1;
+        window.count <= MAX_REQUESTS_PER_WINDOW
+    }
+}
+
+static WINDOWS: OnceLock<Mutex<RateLimitTable>> = OnceLock::new();
 
 /// Whether a request counts against its address's request limit. Service routes under
 /// `/internal/` do not: each carries a service credential or, for an edge authorization
@@ -119,22 +173,11 @@ pub async fn boundary(request: Request, next: Next) -> Response {
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
     if let Some(client) = client_address(&request).filter(|_| counted(request.uri().path())) {
         let now = Instant::now();
-        let admitted = match WINDOWS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-            Ok(mut windows) => {
-                windows.retain(|_, window| {
-                    now.duration_since(window.started) < Duration::from_secs(60)
-                });
-                if windows.len() >= 4096 && !windows.contains_key(&client) {
-                    false
-                } else {
-                    let window = windows.entry(client).or_insert(Window {
-                        started: now,
-                        count: 0,
-                    });
-                    window.count += 1;
-                    window.count <= 3000
-                }
-            }
+        let admitted = match WINDOWS
+            .get_or_init(|| Mutex::new(RateLimitTable::new(now)))
+            .lock()
+        {
+            Ok(mut table) => table.admit(client, now),
             Err(_) => false,
         };
         if !admitted {

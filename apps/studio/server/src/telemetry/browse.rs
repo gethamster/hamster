@@ -293,14 +293,14 @@ pub(crate) async fn work_for(
     if let Some(summary) = link.analysis_summary {
         work["analysis_summary"] = json!(summary);
     }
-    match shipping_for(state, actor, org, project, incident).await {
-        Ok(shipping) => work["shipping"] = shipping,
-        Err(error) => {
-            tracing::warn!(%error, %id, "Incident failing revision merge verification unavailable");
-            work["merge_verification_unavailable"] = json!(true);
-        }
-    }
     let Some(thread) = link.thread_id else {
+        match shipping_for(state, actor, org, project, incident).await {
+            Ok(shipping) => work["shipping"] = shipping,
+            Err(error) => {
+                tracing::warn!(%error, %id, "Incident failing revision merge verification unavailable");
+                work["merge_verification_unavailable"] = json!(true);
+            }
+        }
         return Ok(work);
     };
     work["thread_id"] = json!(thread);
@@ -310,15 +310,25 @@ pub(crate) async fn work_for(
     let environment = incident["environment"]
         .as_str()
         .ok_or_else(|| AppError::Unavailable("Incident environment is unavailable.".into()))?;
-    let (fix_merge_commit, fix_merge_unavailable, releases) =
-        match signal_releases::for_thread(state, actor, org, project, thread, environment).await {
-            Ok(evidence) => (
-                evidence.fix_merge_commit,
-                evidence.fix_merge_unavailable,
-                evidence.releases,
-            ),
-            Err(error) => (None, true, Err(error)),
-        };
+    let (shipping_result, thread_evidence_result) = tokio::join!(
+        shipping_for(state, actor, org, project, incident),
+        signal_releases::for_thread(state, actor, org, project, thread, environment),
+    );
+    match shipping_result {
+        Ok(shipping) => work["shipping"] = shipping,
+        Err(error) => {
+            tracing::warn!(%error, %id, "Incident failing revision merge verification unavailable");
+            work["merge_verification_unavailable"] = json!(true);
+        }
+    }
+    let (fix_merge_commit, fix_merge_unavailable, releases) = match thread_evidence_result {
+        Ok(evidence) => (
+            evidence.fix_merge_commit,
+            evidence.fix_merge_unavailable,
+            evidence.releases,
+        ),
+        Err(error) => (None, true, Err(error)),
+    };
     if let Some(commit) = fix_merge_commit {
         work["fix_merge_commit"] = json!(commit);
     }
