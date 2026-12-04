@@ -522,6 +522,8 @@ mod web_routes_tests {
             ("/login?authRequest=V2_1", StatusCode::OK),
             ("/agent-consent?request=abc", StatusCode::OK),
             ("/assets/missing.js", StatusCode::NOT_FOUND),
+            ("/api/v1/does-not-exist", StatusCode::NOT_FOUND),
+            ("/api/unknown", StatusCode::NOT_FOUND),
         ] {
             let response = super::web_routes::<()>(dir.path())
                 .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
