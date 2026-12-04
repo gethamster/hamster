@@ -6,6 +6,7 @@ service commands. This producer only replaces measured component archives and
 architecture-specific paths. It never downloads an unverified distribution.
 """
 import argparse
+import base64
 from native_catalog import retire_publishers
 import native_signals
 import copy
@@ -353,7 +354,35 @@ def assemble(reference, plan, components, output, version=None):
     return output / CATALOG
 
 
-def splice(baseline, name, root, receipt, output, archive=None):
+def baseline_component(manifest, name, directory):
+    """Download one artifact the signed native baseline manifest pins, checked against its pin."""
+    envelope = json.loads(Path(manifest).read_bytes())
+    payload = envelope.get("payload", envelope)
+    if isinstance(payload, str):
+        payload = json.loads(base64.b64decode(payload, validate=True))
+    pin = payload["artifacts"][name]
+    require(pin["uri"].startswith("https://") and 0 < pin["bytes"] <= 2 * 1024**3, "Unexpected baseline artifact pin")
+    path = Path(directory) / (name + ".tar.gz")
+    subprocess.run(["curl", "--fail", "--silent", "--show-error", "--proto", "=https", "--connect-timeout", "10",
+                    "--max-time", "300", "--max-filesize", str(pin["bytes"]), "--output", str(path), pin["uri"]], check=True)
+    require(path.stat().st_size == pin["bytes"] and sha(path) == pin["sha256"], "Baseline artifact differs from its pin")
+    return path
+
+
+def signals_collector_catalog(catalog, name, root, native_baseline):
+    """Add the Signals collector once both its Signals and its System CLI are in the catalog.
+
+    A point replaces one component, so the other comes from the signed baseline.
+    """
+    if native_signals.SERVICE in catalog["profile"]["services"] or native_baseline is None:
+        return
+    with tempfile.TemporaryDirectory(prefix="native-signals-") as temporary:
+        def source(component):
+            return root if component == name else baseline_component(native_baseline, component, temporary)
+        native_signals.configure_catalog(catalog, native_signals.ready(source("signals"), source("system-helper")))
+
+
+def splice(baseline, name, root, receipt, output, archive=None, native_baseline=None):
     """Replace one enrolled artifact in a signed baseline catalog.
 
     The new payload is archived exactly as assembly archives it; every other
@@ -371,6 +400,7 @@ def splice(baseline, name, root, receipt, output, archive=None):
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     catalog = copy.deepcopy(baseline)
     if name == 'studio': preparation_catalog(catalog, root)
+    signals_collector_catalog(catalog, name, root, native_baseline)
     services = {key: service for key, service in catalog["profile"]["services"].items() if service["artifact"] == name}
     with tempfile.TemporaryDirectory(prefix="native-splice-") as temporary:
         # verify_service_payloads resolves COMPONENTS/ARTIFACT; expose only this payload there.
@@ -428,6 +458,7 @@ def main():
     splicing.add_argument("--receipt", required=True, help="That payload's provenance receipt")
     splicing.add_argument("--output", required=True)
     splicing.add_argument("--archive", help="archive_payload output for this root, checked and reused")
+    splicing.add_argument("--native-baseline", help="Signed manifest of that baseline (default: manifest.json beside --catalog)")
     args = parser.parse_args()
     if args.command == "plan":
         overrides = {}
@@ -444,8 +475,9 @@ def main():
                 "Use the owning source builder or signed release importer for applications")
         record_payload(plan, args.artifact, Path(args.root), args.output, load(args.inputs))
     elif args.command == "splice":
+        manifest = Path(args.native_baseline) if args.native_baseline else Path(args.catalog).with_name("manifest.json")
         print(splice(load(args.catalog), args.component, Path(args.root), load(args.receipt), Path(args.output),
-                     Path(args.archive) if args.archive else None))
+                     Path(args.archive) if args.archive else None, manifest if manifest.is_file() else None))
     else:
         plan = load(args.plan)
         require(plan["referenceCatalogSha256"] == sha(args.catalog), "Reference catalog changed")

@@ -100,16 +100,16 @@ class CatalogTest(unittest.TestCase):
         del without_clickstack['profile']['services']['clickstack-api']
         self.assertEqual(native_signals.configure_catalog(copy.deepcopy(without_clickstack), True), without_clickstack)
 
-    def test_detects_the_collector_in_an_archive_or_payload(self):
-        self.assertTrue(native_signals.archive_has_collector(
-            ['bin/signals', './bin/signals-collector', 'share/signals-collector.yaml', 'LICENSE']))
-        self.assertFalse(native_signals.archive_has_collector(['bin/signals', 'LICENSE']))
+    def test_reads_a_component_file_from_a_payload_or_an_archive(self):
         with tempfile.TemporaryDirectory() as root:
-            self.assertFalse(native_signals.payload_has_collector(root))
-            for name in ('bin/signals-collector', 'share/signals-collector.yaml'):
-                (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
-                (Path(root) / name).write_text('x')
-            self.assertTrue(native_signals.payload_has_collector(root))
+            root = Path(root)
+            write(root / 'payload', {'bin/signals-collector': b'collector'})
+            self.assertEqual(native_signals.member(root / 'payload', 'bin/signals-collector'), b'collector')
+            self.assertIsNone(native_signals.member(root / 'payload', 'share/signals-collector.yaml'))
+            with tarfile.open(root / 'signals.tar.gz', 'w:gz') as bundle:
+                bundle.add(root / 'payload/bin/signals-collector', './bin/signals-collector')
+            self.assertEqual(native_signals.member(root / 'signals.tar.gz', 'bin/signals-collector'), b'collector')
+            self.assertIsNone(native_signals.member(root / 'signals.tar.gz', 'bin/signals'))
 
 
 def write(root, files):
@@ -150,6 +150,44 @@ class ReadinessTest(unittest.TestCase):
                                                          {'system-helper': {'archive': str(root / (name + '.tar.gz'))}})
             self.assertTrue(ready('new'))
             self.assertFalse(ready('old'))
+
+
+class PointTest(unittest.TestCase):
+    """A Linux point replaces one component; the other comes from the signed baseline."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('linux_producer', Path(__file__).with_name('native-host-amd64.py'))
+        self.producer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.producer)
+
+    def splice(self, helper, manifest='manifest.json'):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            write(root / 'signals', COLLECTOR_FILES)
+            write(root / 'helper', helper)
+            with tarfile.open(root / 'helper.tar.gz', 'w:gz') as bundle:
+                bundle.add(root / 'helper/bin/system', 'bin/system')
+            fetched = []
+            def baseline_component(native_baseline, name, directory):
+                fetched.append(name)
+                return root / 'helper.tar.gz'
+            self.producer.baseline_component = baseline_component
+            result = catalog()
+            self.producer.signals_collector_catalog(result, 'signals', root / 'signals', manifest)
+            return result, fetched
+
+    def test_a_signals_point_adds_the_collector_when_the_baseline_cli_stops_it(self):
+        result, fetched = self.splice(NEW_HELPER)
+        self.assertEqual(fetched, ['system-helper'])
+        self.assertIn('signals-collector', result['profile']['services'])
+        self.assertEqual(self.splice(OLD_HELPER)[0], catalog())
+        self.assertEqual(self.splice(NEW_HELPER, manifest=None), (catalog(), []))
+
+    def test_a_catalog_that_has_the_collector_fetches_nothing(self):
+        once = native_signals.configure_catalog(catalog(), True)
+        again = copy.deepcopy(once)
+        self.producer.signals_collector_catalog(again, 'studio', Path('/nonexistent'), 'manifest.json')
+        self.assertEqual(again, once)
 
 
 class ClickStack(http.server.BaseHTTPRequestHandler):

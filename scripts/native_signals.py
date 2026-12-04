@@ -8,6 +8,7 @@ provisioning settings, and an installer step that creates the ClickStack operato
 with a password the installation generates for itself.
 """
 from pathlib import Path
+import tarfile
 
 COLLECTOR = 'bin/signals-collector'
 COLLECTOR_CONFIG = 'share/signals-collector.yaml'
@@ -38,14 +39,19 @@ def free_port(services):
     raise ValueError('no free local port for the Signals collector')
 
 
-def archive_has_collector(names):
-    """True when a Signals archive's member names include the collector and its configuration."""
-    names = {name.removeprefix('./') for name in names}
-    return COLLECTOR in names and COLLECTOR_CONFIG in names
-
-
-def payload_has_collector(root):
-    return (Path(root) / COLLECTOR).is_file() and (Path(root) / COLLECTOR_CONFIG).is_file()
+def member(source, path):
+    """The bytes of one file of a component, from its payload directory or its archive; None when absent."""
+    source = Path(source)
+    if source.is_dir():
+        file = source / path
+        return file.read_bytes() if file.is_file() else None
+    if not source.is_file():
+        return None
+    with tarfile.open(source) as bundle:
+        for item in bundle.getmembers():
+            if item.isfile() and item.name.removeprefix('./') == path:
+                return bundle.extractfile(item).read()
+    return None
 
 
 def helper_stops_collector(helper):
@@ -58,11 +64,17 @@ def helper_stops_collector(helper):
     return SERVICE.encode() in helper
 
 
+def ready(signals, helper):
+    """Whether Signals (a payload directory or archive) carries the collector and its
+    configuration, and the System CLI (likewise) stops the collector with telemetry."""
+    binary = member(helper, 'bin/system')
+    return (all(member(signals, path) is not None for path in (COLLECTOR, COLLECTOR_CONFIG))
+            and binary is not None and helper_stops_collector(binary))
+
+
 def components_ready(components):
-    """Both conditions, for a producer that holds every component payload by name."""
-    helper = Path(components) / 'system-helper/bin/system'
-    return (payload_has_collector(Path(components) / 'signals')
-            and helper.is_file() and helper_stops_collector(helper.read_bytes()))
+    """For a producer that holds every component payload by name."""
+    return ready(Path(components) / 'signals', Path(components) / 'system-helper')
 
 
 def configure_catalog(catalog, has_collector):

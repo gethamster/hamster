@@ -286,6 +286,13 @@ def assemble(release):
                 'Candidate Studio payload lacks its preparation installation resources')
         preparation = module('native_preparation_catalog', release.repository / 'scripts/dependency-preparation-package.py')
         preparation.configure_catalog(candidate)
+    # The Signals collector joins once this catalog's Signals carries it and its CLI stops it.
+    signals = module('native_signals', SCRIPTS / 'native_signals.py')
+    def source(name):
+        if name in release.components:
+            return release.payloads / name
+        return base / 'archives' / current['profile']['artifacts'][name]['archive']
+    signals.configure_catalog(candidate, signals.ready(source('signals'), source('system-helper')))
     require_unique_ports(candidate)
     inputs_dir = release.path("mac-input")
     write_json(inputs_dir / "candidate.json", candidate)
