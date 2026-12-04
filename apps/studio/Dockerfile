@@ -66,6 +66,7 @@ COPY packages/platform-telemetry /src/packages/platform-telemetry
 COPY apps/agent/extensions/sandbox-network-profile /src/apps/agent/extensions/sandbox-network-profile
 COPY apps/agent/extensions/sandbox-placement-policy /src/apps/agent/extensions/sandbox-placement-policy
 COPY apps/agent/extensions/otlp-export /src/apps/agent/extensions/otlp-export
+COPY apps/agent/extensions/secret-redact /src/apps/agent/extensions/secret-redact
 COPY apps/agent/extensions/service-lifecycle /src/apps/agent/extensions/service-lifecycle
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates

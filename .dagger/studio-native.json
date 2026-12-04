@@ -24,6 +24,7 @@
     "Cargo.toml",
     "LICENSE",
     "apps/agent/extensions/otlp-export",
+    "apps/agent/extensions/secret-redact",
     "apps/agent/extensions/service-lifecycle",
     "apps/studio",
     "dagger.json",

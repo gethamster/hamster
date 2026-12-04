@@ -4343,6 +4343,7 @@ dependencies = [
  "system-provider-library",
  "system-sandbox-access",
  "system-sandbox-credential-relay",
+ "system-secret-redact",
  "system-service-lifecycle",
  "tar",
  "tempfile",
@@ -4650,6 +4651,13 @@ dependencies = [
  "prost",
  "serde",
  "serde_yaml",
+]
+
+[[package]]
+name = "system-secret-redact"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]

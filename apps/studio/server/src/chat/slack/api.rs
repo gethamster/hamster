@@ -22,6 +22,23 @@ pub(crate) const MARKDOWN_TEXT_MAX: usize =
 /// Slack refuses a longer message text; long answers are cut, leaving room for the note.
 const MAX_TEXT: usize = adam_channel_slack::limits::SLACK_MESSAGE_TEXT_MAX_LENGTH - 1_000;
 
+fn redact_text(text: &str) -> std::borrow::Cow<'_, str> {
+    system_secret_redact::redact_secrets(text)
+}
+
+fn redact_json_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(redacted) = system_secret_redact::redact_secrets(text) {
+                *text = redacted;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_json_strings),
+        Value::Object(fields) => fields.values_mut().for_each(redact_json_strings),
+        _ => {}
+    }
+}
+
 fn bounded(text: &str) -> String {
     if text.chars().count() <= MAX_TEXT {
         return text.to_owned();
@@ -106,6 +123,7 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
 /// Answers a slash command at its `response_url`, in place of the first reply.
 pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> {
     let mut body = reply.clone();
+    redact_json_strings(&mut body);
     body["replace_original"] = Value::Bool(true);
     let sent = HTTP
         .post(response_url)
@@ -129,9 +147,13 @@ pub(crate) async fn unfurl(
     token: &str,
     channel: &str,
     ts: &str,
-    unfurls: Value,
-    metadata: Option<Value>,
+    mut unfurls: Value,
+    mut metadata: Option<Value>,
 ) -> AppResult<bool> {
+    redact_json_strings(&mut unfurls);
+    if let Some(meta) = metadata.as_mut() {
+        redact_json_strings(meta);
+    }
     let has_metadata = metadata.is_some();
     let mut body = json!({
         "channel": channel,
@@ -223,8 +245,9 @@ fn classify_unfurl_error(code: &str, channel: &str, ts: &str) -> AppResult<bool>
 pub(crate) async fn present_entity_details(
     token: &str,
     trigger_id: &str,
-    metadata: Value,
+    mut metadata: Value,
 ) -> AppResult<bool> {
+    redact_json_strings(&mut metadata);
     let body = json!({
         "trigger_id": trigger_id,
         "metadata": metadata,
@@ -296,11 +319,12 @@ fn set_markdown(
     options: &mut adam_channel_slack::chat_adapter_slack::api::SlackMessageOptions,
     text: &str,
 ) {
-    if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
-        options.markdown_text = Some(text.to_owned());
+    let text = redact_text(text);
+    if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
+        options.markdown_text = Some(text.into_owned());
     } else {
         options.text = Some(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-            text,
+            &text,
         )));
     }
 }
@@ -400,9 +424,13 @@ fn post_body(
     channel: &str,
     thread_ts: Option<&str>,
     text: &str,
-    blocks: Vec<Value>,
+    mut blocks: Vec<Value>,
     mrkdwn_text: bool,
 ) -> Value {
+    let text = redact_text(text);
+    for block in &mut blocks {
+        redact_json_strings(block);
+    }
     let mut body = serde_json::Map::new();
     body.insert("channel".to_owned(), json!(channel));
     if let Some(ts) = thread_ts.filter(|ts| !ts.is_empty()) {
@@ -413,21 +441,21 @@ fn post_body(
             body.insert(
                 "text".to_owned(),
                 json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-                    text
+                    &text
                 ))),
             );
-        } else if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
-            body.insert("markdown_text".to_owned(), json!(text));
+        } else if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
+            body.insert("markdown_text".to_owned(), json!(text.as_ref()));
         } else {
             body.insert(
                 "text".to_owned(),
                 json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-                    text
+                    &text
                 ))),
             );
         }
     } else {
-        body.insert("text".to_owned(), json!(bounded(&plain(text))));
+        body.insert("text".to_owned(), json!(bounded(&plain(&text))));
         body.insert("blocks".to_owned(), Value::Array(blocks));
     }
     body.insert("unfurl_links".to_owned(), json!(false));
@@ -560,7 +588,8 @@ async fn send_raw_mrkdwn(
     options.thread_ts = thread_ts.map(str::to_owned);
     options.unfurl_links = false;
     options.unfurl_media = false;
-    options.text = Some(bounded(text));
+    let text = redact_text(text);
+    options.text = Some(bounded(&text));
     let posted = post_slack_message(&options)
         .await
         .map_err(|error| slack_refused("chat.postMessage", error))?;
@@ -625,10 +654,11 @@ pub(crate) async fn update_mrkdwn(
     ts: &str,
     text: &str,
 ) -> AppResult<bool> {
+    let text = redact_text(text);
     let body = json!({
         "channel": channel,
         "ts": ts,
-        "text": bounded(text),
+        "text": bounded(&text),
         "unfurl_links": false,
         "unfurl_media": false,
     });
@@ -670,18 +700,22 @@ pub(crate) async fn update_blocks(
     update_outcome(&response)
 }
 
-fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value {
+fn update_body(channel: &str, ts: &str, text: &str, mut blocks: Vec<Value>) -> Value {
+    let text = redact_text(text);
+    for block in &mut blocks {
+        redact_json_strings(block);
+    }
     if blocks.is_empty() {
-        if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+        if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
             json!({
                 "channel": channel,
                 "ts": ts,
-                "markdown_text": text,
+                "markdown_text": text.as_ref(),
                 "unfurl_links": false,
                 "unfurl_media": false,
             })
         } else {
-            let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text));
+            let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&text));
             json!({
                 "channel": channel,
                 "ts": ts,
@@ -691,7 +725,7 @@ fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value
             })
         }
     } else {
-        let text = bounded(&plain(text));
+        let text = bounded(&plain(&text));
         json!({
             "channel": channel,
             "ts": ts,
@@ -812,13 +846,17 @@ pub(crate) async fn post_private_blocks(
     user: &str,
     thread_ts: Option<&str>,
     text: &str,
-    blocks: Vec<Value>,
+    mut blocks: Vec<Value>,
 ) -> AppResult<()> {
     use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_ephemeral};
+    let text = redact_text(text);
+    for block in &mut blocks {
+        redact_json_strings(block);
+    }
     let mut options = SlackMessageOptions::new(adam_api(token), channel);
     options.user = Some(user.to_owned());
     options.thread_ts = thread_ts.map(str::to_owned);
-    options.text = Some(bounded(&plain(text)));
+    options.text = Some(bounded(&plain(&text)));
     options.blocks = Some(blocks);
     post_slack_ephemeral(&options)
         .await
@@ -928,16 +966,18 @@ where
     }
 
     let mut complete_body = serde_json::Map::new();
+    let title = redact_text(upload.title);
     complete_body.insert(
         "files".to_owned(),
-        json!([{ "id": file_id, "title": upload.title }]),
+        json!([{ "id": file_id, "title": title.as_ref() }]),
     );
     complete_body.insert("channel_id".to_owned(), json!(upload.channel_id));
     if !upload.thread_ts.is_empty() {
         complete_body.insert("thread_ts".to_owned(), json!(upload.thread_ts));
     }
     if !upload.initial_comment.is_empty() {
-        complete_body.insert("initial_comment".to_owned(), json!(upload.initial_comment));
+        let comment = redact_text(upload.initial_comment);
+        complete_body.insert("initial_comment".to_owned(), json!(comment.as_ref()));
     }
     call(
         token,
@@ -2019,5 +2059,79 @@ mod tests {
         assert_eq!(msg_res.unwrap(), DeleteOutcome::Deleted);
         assert_eq!(file_hits.load(Ordering::SeqCst), 2);
         assert_eq!(msg_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn outbound_slack_payloads_redact_secrets_and_preserve_links_and_code() {
+        let gh = format!("ghp_{}", "A".repeat(36));
+        let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        let anthropic = "sk-ant-api03-fixtureAnthropicKey1234567890";
+        let safe_link = "*<https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993|Open in Hamster>*";
+        let safe_code = "`fn post(token: &str, session_id: Uuid)` commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
+
+        // Markdown post_body without blocks
+        let body = post_body(
+            "C1",
+            Some("1700.1"),
+            &format!("Found {gh} and {aws}\n{safe_link}\n{safe_code}"),
+            vec![],
+            false,
+        );
+        let md = body["markdown_text"].as_str().unwrap();
+        assert!(!md.contains(&gh) && !md.contains(aws));
+        assert!(md.contains("[redacted]"));
+        assert!(md.contains(safe_link));
+        assert!(md.contains(safe_code));
+
+        // Block Kit post_body redacts both fallback text and nested block strings
+        let blocks = vec![json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": format!("Slack {slack} and Anthropic {anthropic}\n{safe_link}")
+            }
+        })];
+        let block_body = post_body(
+            "C1",
+            Some("1700.1"),
+            &format!("Fallback {slack} {safe_code}"),
+            blocks.clone(),
+            false,
+        );
+        let fallback = block_body["text"].as_str().unwrap();
+        let section = block_body["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert!(!fallback.contains(slack));
+        assert!(fallback.contains(safe_code));
+        assert!(!section.contains(slack) && !section.contains(anthropic));
+        assert!(section.contains(safe_link));
+
+        // update_body redacts markdown_text and Block Kit payloads
+        let updated = update_body("C1", "1700.2", &format!("Updated {gh} {safe_code}"), blocks);
+        let updated_text = updated["text"].as_str().unwrap();
+        let updated_section = updated["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert!(!updated_text.contains(&gh));
+        assert!(updated_text.contains(safe_code));
+        assert!(!updated_section.contains(slack) && !updated_section.contains(anthropic));
+        assert!(updated_section.contains(safe_link));
+
+        // Work Object / unfurl metadata redacts string values while preserving URL keys
+        let mut unfurls = json!({
+            "https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993": {
+                "blocks": [{
+                    "type": "section",
+                    "text": { "type": "mrkdwn", "text": format!("Preview {gh} {safe_code}") }
+                }]
+            }
+        });
+        redact_json_strings(&mut unfurls);
+        let preview =
+            unfurls["https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993"]
+                ["blocks"][0]["text"]["text"]
+                .as_str()
+                .unwrap();
+        assert!(!preview.contains(&gh));
+        assert!(preview.contains("[redacted]"));
+        assert!(preview.contains(safe_code));
     }
 }

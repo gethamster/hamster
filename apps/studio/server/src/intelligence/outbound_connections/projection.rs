@@ -19,8 +19,15 @@ pub fn redact_event(mut event: Value) -> Value {
             data.remove(key);
         }
     }
-    // Native child-session events wrap the same event schema. Redact those too.
+    // Native child-session events wrap the same event schema. Redact those too,
+    // and scrub real credential patterns from every string field before streaming
+    // to Studio UI or persisting into conversation transcripts.
     match &mut event {
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(redacted) = system_secret_redact::redact_secrets(text) {
+                *text = redacted;
+            }
+        }
         Value::Object(fields) => {
             for value in fields.values_mut() {
                 *value = redact_event(value.take());

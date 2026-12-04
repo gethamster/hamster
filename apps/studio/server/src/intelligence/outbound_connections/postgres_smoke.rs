@@ -438,3 +438,284 @@ async fn native_call(
         serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 65536).await?)?,
     ))
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; live Studio HTTP stream, Postgres transcript, and local mock Slack capture"]
+async fn postgres_live_stream_transcript_and_slack_secret_dlp() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("dlp_live", 8).await?;
+    let pool = scratch.pool();
+    let result = exercise_live_dlp(pool.clone()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::routing::post as axum_post;
+
+    studio_db::migrate(&pool).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "live-dlp-verification".into(),
+            smoke_token: Some("synthetic-isolated-test-token".into()),
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    };
+
+    // Fake-but-realistic credentials + ordinary developer text in the same session.
+    let sk_key = "sk-proj-liveDemoKey9876543210abcdef";
+    let aws_id = "AKIAIOSFODNN7EXAMPLE";
+    let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    let git_sha = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
+    let thread_uuid = "de486aa3-64a9-4015-a79f-2d18839b1993";
+    let query_url = "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z";
+    let b64_code =
+        r#"const PAYLOAD_B64 = "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=";"#;
+    let jwt_fixture =
+        r#"const TEST_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig";"#;
+    let stripe_test = "sk_test_51NxDocFixture1234";
+
+    let assistant_reply = format!(
+        "Tool output summary:\n\
+         OPENAI_API_KEY={sk_key}\n\
+         AWS_ACCESS_KEY_ID={aws_id}\n\
+         AWS_SECRET_ACCESS_KEY={aws_secret}\n\
+         Commit: {git_sha}\n\
+         Thread: {thread_uuid}\n\
+         URL: {query_url}\n\
+         {b64_code}\n\
+         {jwt_fixture}\n\
+         Docs: {stripe_test}"
+    );
+    let ndjson_stream = format!(
+        "{}\n{}\n",
+        json!({"type": "text.delta", "data": {"delta": format!("Inspecting {git_sha} and key {sk_key}\n")}}),
+        json!({"type": "message.completed", "meta": {"id": "live-dlp-msg-1"}, "data": {"turnId": 1, "message": assistant_reply}})
+    );
+
+    // 1. Start local mock harness streaming NDJSON events.
+    let stream_payload = Arc::new(ndjson_stream);
+    let stream_for_route = stream_payload.clone();
+    let harness_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let harness_url = format!("http://{}", harness_listener.local_addr()?);
+    let harness_app = Router::new().route(
+        "/eve/v1/session/live-dlp-session/stream",
+        get(move || {
+            let body = stream_for_route.clone();
+            async move { (*body).clone() }
+        }),
+    );
+    let harness_task = tokio::spawn(async move {
+        axum::serve(harness_listener, harness_app).await.unwrap();
+    });
+
+    // 2. Start local mock Slack Web API HTTP capture server.
+    let slack_captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let slack_sink = slack_captured.clone();
+    let slack_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let slack_url = format!("http://{}", slack_listener.local_addr()?);
+    let slack_app = Router::new().route(
+        "/chat.postMessage",
+        axum_post(move |body: axum::body::Bytes| {
+            let sink = slack_sink.clone();
+            async move {
+                sink.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({"ok": true, "channel": "C_LIVE", "ts": "1700.42"})),
+                )
+            }
+        }),
+    );
+    let slack_task = tokio::spawn(async move {
+        axum::serve(slack_listener, slack_app).await.unwrap();
+    });
+
+    struct EnvGuard(Vec<(&'static str, Option<String>)>);
+    impl EnvGuard {
+        fn set(entries: &[(&'static str, String)]) -> Self {
+            let previous = entries
+                .iter()
+                .map(|(k, v)| {
+                    let old = std::env::var(k).ok();
+                    unsafe { std::env::set_var(k, v) };
+                    (*k, old)
+                })
+                .collect();
+            Self(previous)
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, old) in self.0.drain(..) {
+                unsafe {
+                    match old {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+    let _env_guard = EnvGuard::set(&[
+        (
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            Uuid::new_v4().to_string().repeat(2),
+        ),
+        ("STUDIO_HARNESS_URL", harness_url.clone()),
+        ("STUDIO_SLACK_API_URL", slack_url.clone()),
+    ]);
+
+    // 3. Seed user, org, conversation, and browser session in real PostgreSQL.
+    let alice = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Live DLP verifier')")
+        .bind(alice)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, alice).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'conversation',$3)")
+        .bind(conversation)
+        .bind(org)
+        .bind(alice)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, conversation, alice)
+        .await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,'live-dlp-session','system-agent','local','system',$5,'live-dlp')")
+        .bind(conversation)
+        .bind(org)
+        .bind(alice)
+        .bind(Uuid::new_v4().to_string())
+        .bind(&harness_url)
+        .execute(&mut *tx)
+        .await?;
+    let session_token = "s".repeat(43);
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'live-csrf','smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4())
+        .bind(alice)
+        .bind(format!("{:x}", Sha256::digest(session_token.as_bytes())))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    // 4. Boot live Studio HTTP server on a real TCP port.
+    let studio_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let studio_addr = studio_listener.local_addr()?;
+    let studio_app = crate::router(state.clone());
+    let studio_task = tokio::spawn(async move {
+        axum::serve(studio_listener, studio_app).await.unwrap();
+    });
+
+    let cookie_name = format!(
+        "studio-session-{:x}",
+        Sha256::digest("http://localhost".as_bytes())
+    );
+    let cookie_header = format!("{}={session_token}", &cookie_name[..cookie_name.len() - 52]);
+    let client = reqwest::Client::new();
+
+    // 5. Verify LIVE HTTP stream: GET /api/v1/conversations/{id}/stream
+    let stream_resp = client
+        .get(format!(
+            "http://{studio_addr}/api/v1/conversations/{conversation}/stream"
+        ))
+        .header("Cookie", &cookie_header)
+        .send()
+        .await?;
+    assert_eq!(stream_resp.status(), StatusCode::OK);
+    let live_stream_text = stream_resp.text().await?;
+
+    // 6. Sync harness events into real PostgreSQL `conversation_events`, then verify both SQL rows
+    //    and live HTTP `GET /api/v1/conversations/{id}`.
+    let _synced =
+        crate::integrations::conversations::history_as(&state, alice, conversation).await?;
+    let history_resp = client
+        .get(format!(
+            "http://{studio_addr}/api/v1/conversations/{conversation}"
+        ))
+        .header("Cookie", &cookie_header)
+        .send()
+        .await?;
+    assert_eq!(history_resp.status(), StatusCode::OK);
+    let live_history_text = history_resp.text().await?;
+    let stored_rows: Vec<String> = sqlx::query_scalar(
+        "SELECT event::text FROM conversation_events WHERE conversation_id = $1 ORDER BY harness_index",
+    )
+    .bind(conversation)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        !stored_rows.is_empty(),
+        "transcript rows must be persisted in Postgres"
+    );
+    let persisted_transcript = stored_rows.join("\n");
+
+    // 7. Verify LIVE outbound Slack HTTP POST to local mock Slack API.
+    crate::chat::slack::api::post(
+        "xoxb-mock-bot-token",
+        "C_LIVE",
+        Some("1700.1"),
+        &assistant_reply,
+    )
+    .await?;
+    let captured_slack = slack_captured.lock().unwrap().join("\n");
+    let decoded_slack: String = url::form_urlencoded::parse(captured_slack.as_bytes())
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // 8. Assert ALL secrets redacted and ALL ordinary outputs preserved across all four surfaces!
+    for (surface, text) in [
+        ("live Studio HTTP stream", live_stream_text.as_str()),
+        ("live Studio HTTP history", live_history_text.as_str()),
+        ("live Postgres transcript", persisted_transcript.as_str()),
+        ("live outbound Slack reply", decoded_slack.as_str()),
+    ] {
+        for secret in [sk_key, aws_id, aws_secret] {
+            assert!(
+                !text.contains(secret),
+                "{surface} leaked secret {secret}: {text}"
+            );
+        }
+        assert!(
+            text.contains("[redacted]"),
+            "{surface} missing [redacted] marker: {text}"
+        );
+        for safe in [
+            git_sha,
+            thread_uuid,
+            query_url,
+            "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig",
+            stripe_test,
+        ] {
+            assert!(
+                text.contains(safe),
+                "{surface} corrupted ordinary text {safe}: {text}"
+            );
+        }
+    }
+
+    studio_task.abort();
+    harness_task.abort();
+    slack_task.abort();
+    Ok(())
+}
