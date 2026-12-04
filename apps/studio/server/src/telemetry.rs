@@ -15,8 +15,16 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use uuid::Uuid;
+
+// Shared OTLP forwarding transport: carries no credentials; retains DNS and keep-alive pools.
+static OTLP_HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+});
 
 mod browse;
 mod installation;
@@ -352,11 +360,9 @@ async fn ingest(
             "Studio cannot use the telemetry address. Ask an administrator to check it.".into(),
         ));
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(anyhow::Error::from)?;
+    let client = OTLP_HTTP
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("OTLP HTTP client unavailable: {error}"))?;
     let mut request = client
         .post(format!("{}/otlp/v1/{signal}", base.trim_end_matches('/')))
         .header(header::AUTHORIZATION, authorization);
