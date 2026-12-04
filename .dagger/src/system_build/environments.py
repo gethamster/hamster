@@ -44,18 +44,13 @@ WORKSPACE_HELPER = '/usr/local/bin/kata-workspace'
 LAUNCH_ID = '00000000-0000-4000-8000-000000000001'
 # The sandbox contract (sandboxes/environments/contract, described in
 # apps/agent/scripts/sandbox_bundle.py): the launcher runs the agent the
-# owner delivers into /var/lib/system-agent/current after verifying its
-# .system-agent.sha256 digest. The check delivers a stand-in that echoes its
-# arguments and exits 7, so the launcher's verification, argument and exit-status
-# passing is proven.
+# owner delivers into /sandbox/.system-agent. The check delivers a stand-in that echoes its
+# arguments and exits 7, so the launcher's argument and exit-status passing is proven.
 CONTRACT = '/usr/local/share/system-sandbox/contract'
 LAUNCHER = '/usr/local/bin/system-agent'
-STAND_IN = ('mkdir -p /var/lib/system-agent/current/bin'
-            " && printf '#!/bin/sh\\necho delivered \"$@\"\\nexit 7\\n' > /var/lib/system-agent/current/bin/system-agent"
-            ' && sha256sum /var/lib/system-agent/current/bin/system-agent | cut -c1-64 > /var/lib/system-agent/current/.system-agent.sha256'
-            ' && chmod 555 /var/lib/system-agent/current/bin/system-agent'
-            ' && chmod 444 /var/lib/system-agent/current/.system-agent.sha256'
-            ' && chmod 555 /var/lib/system-agent/current/bin /var/lib/system-agent/current /var/lib/system-agent')
+STAND_IN = ('mkdir -p /sandbox/.system-agent/bin'
+            " && printf '#!/bin/sh\\necho delivered \"$@\"\\nexit 7\\n' > /sandbox/.system-agent/bin/system-agent"
+            ' && chmod 755 /sandbox/.system-agent/bin/system-agent')
 # The environment Dockerfile's own pinned base; it carries git for the bundle checkout.
 GIT_IMAGE = 'rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6'
 REVISION_LABEL = 'org.opencontainers.image.revision'
