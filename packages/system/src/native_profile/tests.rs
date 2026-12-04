@@ -237,6 +237,22 @@ fn modified_program_and_modified_receipt_cannot_authorize_execution() {
     assert!(launch::command(&profile, "agent", &fixture.state).is_err());
 }
 #[test]
+fn a_written_file_in_a_prepared_artifact_is_named_when_its_start_is_refused() {
+    let fixture = Fixture::new(b"print('original')", None);
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    let cache = fixture.prepared().join("package/bin/__pycache__");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("server.cpython-312.pyc"), b"bytecode").unwrap();
+    let profile = read_profile(&fixture.manifest).unwrap();
+    let refusal = launch::command(&profile, "agent", &fixture.state)
+        .expect_err("a changed artifact cannot start");
+    let refusal = format!("{refusal:#}");
+    assert!(
+        refusal.contains("added package/bin/__pycache__/server.cpython-312.pyc"),
+        "{refusal}"
+    );
+}
+#[test]
 fn state_and_artifact_symlink_and_checkout_guards_hold() {
     let fixture = Fixture::new(b"print('original')", None);
     let linked = fixture.root.path().canonicalize().unwrap().join("linked");
