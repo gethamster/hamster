@@ -387,6 +387,12 @@ fn configure_environment(p: &PreparedInstall, native: bool) -> Result<()> {
     let service_secret = secret();
     let mut project_credentials = project_credentials(&p.options.scope, &org, &credentials)?;
     repository_paths(p, &mut project_credentials, native);
+    instance_signals(
+        &mut project_credentials,
+        &p.options.scope,
+        &org,
+        &credentials,
+    )?;
     let mut studio_env = Environment::from([
         (
             "DATABASE_URL".into(),
@@ -670,6 +676,13 @@ fn refresh(p: &PreparedInstall, r: &mut Runtime, native: bool) -> Result<()> {
     let mut credentials: Value =
         serde_json::from_str(&r.studio_env["STUDIO_BACKEND_CREDENTIALS_JSON"])?;
     repository_paths(p, &mut credentials, native);
+    let core: Value = serde_json::from_slice(&fs::read(p.options.state.join("credentials.json"))?)?;
+    instance_signals(
+        &mut credentials,
+        &p.options.scope,
+        &r.organization_id,
+        &core,
+    )?;
     r.studio_env.insert(
         "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
         credentials.to_string(),
@@ -951,6 +964,31 @@ fn canonical_projects(scope: &str) -> &'static [(&'static str, &'static str)] {
             ("notes", "89f7f1f2-e3d8-5800-a328-92ec7cf68673"),
         ]
     }
+}
+/// Studio's key for this instance's own Signals connection (`INSTANCE_SIGNALS` in
+/// `studio-core`). With it, a Studio project that has no repository binding reads its
+/// telemetry as its own Signals project under the install's tenant, so the Signals page,
+/// alerts and MCP signals work on a local install once `system signals on` runs.
+const INSTANCE_SIGNALS: &str = "system-operations";
+
+/// Adds this instance's own Signals connection when the install has none. An entry an
+/// operator or the tenant manager already wrote is kept as it is, and an install whose
+/// core credentials hold no Signals token gets none instead of failing.
+fn instance_signals(credentials: &mut Value, scope: &str, org: &str, core: &Value) -> Result<()> {
+    let entries = credentials
+        .as_object_mut()
+        .context("Studio project bindings unavailable")?;
+    let Some(token) = core["signals"].as_str().filter(|token| !token.is_empty()) else {
+        return Ok(());
+    };
+    if entries.contains_key(INSTANCE_SIGNALS) {
+        return Ok(());
+    }
+    entries.insert(
+        INSTANCE_SIGNALS.into(),
+        json!({"organizationId":org,"tenantId":scope,"signalsToken":token}),
+    );
+    Ok(())
 }
 fn project_credentials(scope: &str, org: &str, core: &Value) -> Result<Value> {
     let projects = canonical_projects(scope);

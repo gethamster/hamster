@@ -20,6 +20,7 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatThreadList, resumeChatApp, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ProjectThreadListChannel, type ProjectThreadListMode } from './chat';
+import { SetupGuideLink } from './components/SetupGuideLink';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
@@ -389,7 +390,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
   const appName = (settings.setup.manifest as { display_information?: { name?: string } } | null)?.display_information?.name || 'the app';
-  const unavailable = !settings.available && <span role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet. Ask the people who run this installation to set it up.</span>;
+  const unavailable = !settings.available && <span role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet. Ask the people who run this installation to set it up. <SetupGuideLink section="slack-teams-and-project-secrets">How to set up credential storage</SetupGuideLink></span>;
 
   const start = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
