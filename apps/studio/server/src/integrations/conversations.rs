@@ -28,7 +28,7 @@ pub(super) mod admission;
 mod admission_tests;
 #[cfg(test)]
 pub(crate) mod fake_harness;
-mod host_context;
+pub(crate) mod host_context;
 pub(crate) mod questions;
 pub(crate) mod summary;
 #[cfg(test)]

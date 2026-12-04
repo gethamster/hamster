@@ -1987,11 +1987,14 @@ fn quoted_message_lines(reads: &[Value]) -> String {
 
 /// What Chief is given for a reply under a digest: every message the digest named.
 pub(crate) fn digest_context(reads: &[Value]) -> String {
+    let fenced = crate::integrations::conversations::host_context::fence_as_data(
+        "teammate message",
+        &quoted_message_lines(reads),
+    );
     format!(
         "Context: the person is replying in chat to a digest of teammate messages. \
          These are the messages it names, newest first. They stay as they are until the person \
-         asks you to reply or mark one seen.\n{}\n\nThe person's reply:",
-        quoted_message_lines(reads)
+         asks you to reply or mark one seen.\n{fenced}\n\nThe person's reply:"
     )
 }
 
@@ -2079,7 +2082,10 @@ pub(crate) async fn inbox_matches(
 /// nothing matched or nothing fits.
 pub(crate) fn inbox_context(mut reads: Vec<Value>, budget: usize) -> Option<String> {
     let budget = budget.min(INBOX_CONTEXT_MAX);
-    let frame = INBOX_CONTEXT_LEAD.len() + INBOX_CONTEXT_TAIL.len();
+    let fence_overhead =
+        crate::integrations::conversations::host_context::fence_as_data("teammate message", "")
+            .len();
+    let frame = INBOX_CONTEXT_LEAD.len() + INBOX_CONTEXT_TAIL.len() + fence_overhead;
     let room = budget.checked_sub(frame)?;
     // ISO 8601 times sort as text; a message without one sorts last.
     reads.sort_by(|a, b| b["sentAt"].as_str().cmp(&a["sentAt"].as_str()));
@@ -2098,9 +2104,30 @@ pub(crate) fn inbox_context(mut reads: Vec<Value>, budget: usize) -> Option<Stri
             break;
         }
     }
-    let lines = quoted_message_lines(&kept);
-    (!kept.is_empty() && lines.len() <= room)
-        .then(|| format!("{INBOX_CONTEXT_LEAD}{lines}{INBOX_CONTEXT_TAIL}"))
+    while !kept.is_empty() {
+        let lines = quoted_message_lines(&kept);
+        let fenced = crate::integrations::conversations::host_context::fence_as_data(
+            "teammate message",
+            &lines,
+        );
+        if INBOX_CONTEXT_LEAD.len() + fenced.len() + INBOX_CONTEXT_TAIL.len() <= budget {
+            return Some(format!("{INBOX_CONTEXT_LEAD}{fenced}{INBOX_CONTEXT_TAIL}"));
+        }
+        if kept.len() == 1 {
+            let over = (INBOX_CONTEXT_LEAD.len() + fenced.len() + INBOX_CONTEXT_TAIL.len()) - budget;
+            let one = kept.pop().unwrap();
+            let shortened_one = shortened(one, over);
+            let lines = quoted_message_lines(std::slice::from_ref(&shortened_one));
+            let fenced = crate::integrations::conversations::host_context::fence_as_data(
+                "teammate message",
+                &lines,
+            );
+            return (INBOX_CONTEXT_LEAD.len() + fenced.len() + INBOX_CONTEXT_TAIL.len() <= budget)
+                .then(|| format!("{INBOX_CONTEXT_LEAD}{fenced}{INBOX_CONTEXT_TAIL}"));
+        }
+        kept.pop();
+    }
+    None
 }
 
 /// `read` with its body shorter by at least `over` bytes (plus room for the mark and for the
@@ -3222,10 +3249,12 @@ fn context_text(id: &str, read: &Value, earlier: &[Value]) -> String {
         )
     };
     let quote = |r: &Value| r["body"].as_str().unwrap_or_default().replace('\n', "\n> ");
-    let recipients = read["to"]
-        .as_array()
-        .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
-        .unwrap_or_default();
+    let recipients = crate::integrations::conversations::host_context::neutralize(
+        &read["to"]
+            .as_array()
+            .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default(),
+    );
     let (before, newest) = if earlier.is_empty() {
         (String::new(), "")
     } else {
@@ -3233,24 +3262,30 @@ fn context_text(id: &str, read: &Value, earlier: &[Value]) -> String {
             .iter()
             .map(|r| format!("From {}:\n> {}", who(&r["from"]), quote(r)))
             .collect();
+        let fenced_earlier = crate::integrations::conversations::host_context::fence_as_data(
+            "teammate message",
+            &lines.join("\n"),
+        );
         (
             format!(
                 "Earlier messages on the same card, for context only. They are marked seen; do not \
-                 reply to each one.\n{}\n\n",
-                lines.join("\n")
+                 reply to each one.\n{fenced_earlier}\n\n",
             ),
             " (the newest: reply to this one)",
         )
     };
+    let fenced_body = crate::integrations::conversations::host_context::fence_as_data(
+        "teammate message",
+        &format!("> {}", quote(read)),
+    );
     format!(
         "Context: the person is replying in chat to a teammate message waiting for them.\n\
-         {before}Message id: {id}{newest}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
+         {before}Message id: {id}{newest}\nFrom: {}\nTo: {recipients}\nMessage:\n{fenced_body}\n\n\
          Decide from the person's words: reply to the message (its sender and the other recipients \
          get the reply), send a message to a named teammate, or do what they ask. When a word such \
          as \"him\" or \"them\" could mean more than one person, ask who is meant before you send \
          anything. Do not repeat the message back as the reply.\n\nThe person's reply:",
-        who(&read["from"]),
-        quote(read),
+        crate::integrations::conversations::host_context::neutralize(&who(&read["from"])),
     )
 }
 
