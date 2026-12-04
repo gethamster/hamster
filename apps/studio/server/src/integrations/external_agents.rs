@@ -545,14 +545,17 @@ async fn execute_observed(
                 .as_str()
                 .map(|q| q.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
                 .filter(|words| !words.is_empty());
-            // With a `limit`, reading stops once `offset + limit` threads pass the filters: the
-            // list is newest first, so later pages cannot change the answer. Without filters
-            // the first page is only that long. Without a `limit` every page is read as before.
+            // With a `limit`, reading stops once `offset + limit` threads pass the filters:
+            // `select_threads` keeps only the first `offset + limit` of them, so later pages
+            // cannot change the answer. Without filters the first page is only that long.
+            // Without a `limit` every page is read as before.
             let wanted = args["limit"].as_u64().map(|limit| {
                 (args["offset"].as_u64().unwrap_or(0)).saturating_add(limit) as usize
             });
             let first = match wanted {
-                Some(wanted) if !every => (wanted as i64).clamp(1, workspace::MAX_PAGE),
+                Some(wanted) if !every => {
+                    (wanted.min(workspace::MAX_PAGE as usize) as i64).max(1)
+                }
                 _ => workspace::MAX_PAGE,
             };
             let mut threads = Vec::new();
