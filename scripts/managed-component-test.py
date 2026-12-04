@@ -272,5 +272,34 @@ class ManagedComponentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'privileged mode bits'):
                 managed.producer.files(root)
 
+    def test_openshell_unpacked_into_a_setgid_staging_folder_normalizes(self):
+        # Foundry stages points under a setgid folder: what unpack makes there carries setgid,
+        # and OpenShell's normalization inventories the payload before it is finished.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def archive(name):
+                directory = root / 'source' / name
+                (directory / 'bin').mkdir(parents=True)
+                (directory / 'bin' / name).write_bytes(name.encode())
+                (directory / 'LICENSE').write_text('license')
+                (directory / 'LICENSE-UPSTREAM').write_text('upstream license')
+                path = root / (name + '.tar.gz')
+                with tarfile.open(path, 'w:gz') as bundle:
+                    for item in sorted(directory.rglob('*')):
+                        bundle.add(item, arcname=item.relative_to(directory), recursive=False)
+                return path
+            staging = root / 'staging'
+            staging.mkdir()
+            staging.chmod(0o2750)
+            payload = staging / 'payload'
+            payload.mkdir()
+            payload.chmod(0o2750)
+            managed.unpack(archive('openshell'), payload)
+            managed.normalize_openshell(payload, archive('openshell-gateway'),
+                                        [('openshell-driver-docker', archive('openshell-driver-docker'))])
+            self.assertFalse(any(path.stat().st_mode & 0o7000 for path in [payload, *payload.rglob('*')]))
+            self.assertEqual(sorted(path.name for path in (payload / 'bin').iterdir()),
+                             ['openshell', 'openshell-driver-docker', 'openshell-gateway'])
+
 if __name__ == '__main__':
     unittest.main()

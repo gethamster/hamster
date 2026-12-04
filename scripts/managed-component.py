@@ -102,6 +102,9 @@ def unpack(archive, root):
                     shutil.copyfileobj(incoming, outgoing, 1024**2)
                 producer.require(target.stat().st_size == member.size, 'Incomplete component archive')
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    # Folders made under a setgid staging parent inherit setgid; later inventories (OpenShell's
+    # normalization reads one before the payload is finished) refuse privileged bits.
+    clear_inherited_setgid(root)
 
 
 def normalize_adam(root, platform):
