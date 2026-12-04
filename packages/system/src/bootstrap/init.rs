@@ -244,6 +244,18 @@ fn complete_credentials(value: &mut Value, scope: &str, existing: bool) -> Resul
     if scope == "standalone" && !object.contains_key("signals_preview") {
         object.insert("signals_preview".into(), json!(token()?));
     }
+    // Studio's own principals on a native installation's Git service (Our Git), added
+    // to an existing installation too, so a refresh or update gives it Our Git.
+    let studio = object
+        .entry("git_studio")
+        .or_insert(json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("invalid credential group"))?;
+    for principal in ["source", "delivery", "read", "member"] {
+        if !studio.contains_key(principal) {
+            studio.insert(principal.into(), json!(token()?));
+        }
+    }
     for group in ["bridge", "git_release", "git_upstream", "git_proxy"] {
         let accounts = object
             .entry(group)

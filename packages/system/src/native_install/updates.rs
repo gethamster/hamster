@@ -421,10 +421,19 @@ pub(crate) fn transition(
         config: Some(private_input.path().to_owned()),
     };
     let original = RenderBackup::capture(&state)?;
+    // The services this update restarts: the selected ones, and Studio and the Git service
+    // when this update first wires Our Git, so both start with the new settings.
+    let mut restart = services.to_vec();
     let rendered = (|| -> Result<()> {
         configure::render(&mut next, &options, &state)?;
+        for name in super::our_git::introduced(&previous.catalog, &next) {
+            if !restart.iter().any(|selected| selected == name) {
+                restart.push((*name).to_owned());
+            }
+        }
+        let selected: BTreeSet<_> = restart.iter().collect();
         // Studio keeps the telemetry settings it started with until an update restarts it.
-        if !services.iter().any(|name| name == "studio")
+        if !restart.iter().any(|name| name == "studio")
             && let Some(studio) = next.profile.services.get_mut("studio")
             && let Some(recorded) = previous.catalog.profile.services.get("studio")
         {
@@ -467,7 +476,7 @@ pub(crate) fn transition(
     }
     // Configuration is rendered completely before stopping an owned process. A durable
     // engine journal makes the following transition recoverable after interruption.
-    let existing: Vec<_> = services
+    let existing: Vec<_> = restart
         .iter()
         .filter(|name| previous.catalog.profile.services.contains_key(*name))
         .cloned()
@@ -505,9 +514,9 @@ pub(crate) fn transition(
             catalog: next.clone(),
         },
     )?;
-    let mut report = runtime::start_selected(&next, &state, services)?;
+    let mut report = runtime::start_selected(&next, &state, &restart)?;
     // The replaced Studio took its sign-ins along; a later one gets its own wait.
-    if services.iter().any(|name| name == "studio") {
+    if restart.iter().any(|name| name == "studio") {
         clear_sign_in_hold(&state)?;
     }
     report["healthy"] = report["ready"].clone();
