@@ -31,7 +31,7 @@ export function AppSecretKeys() {
     <PanelContentHeader title="Secrets" />
     {error ? <SettingsStatus label="Secret storage could not be read" description={error} />
       : !report ? <LoadingPulse label="Loading secret storage" />
-      : <SettingsSection label="Encryption keys" description="Secrets people save in the app (Slack, project secrets, provider keys and Git export tokens) are encrypted in this install's database. Back up the key file with the install: without it, people must enter their secrets again.">
+      : <SettingsSection label="Encryption keys" description="Back up the key file with the install: without it, people must enter their secrets again.">
         {report.problem && <SettingsNote className="text-destructive">{report.problem}</SettingsNote>}
         {!report.configured && !report.problem && <SettingsNote>This install has no encryption key, so secrets cannot be saved. Run the installer's refresh, or set STUDIO_SECRETS_KEYS, then restart.</SettingsNote>}
         {report.keys.length > 0 && <DividedList card>
