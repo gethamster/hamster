@@ -148,7 +148,7 @@ pub struct SharedFile {
 }
 
 /// Ask: one message a chat user sent the app.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     /// The provider's id of the person who sent it.
     pub user: String,

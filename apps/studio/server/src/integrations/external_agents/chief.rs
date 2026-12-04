@@ -1215,6 +1215,7 @@ pub(super) async fn execute(
                 .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
             let (create, send) = operations(grant.project_id, key)?;
             let text = message(args)?;
+            let media_ids = crate::media::payload_ids(args)?;
             let coding_agent = crate::team_work::coding_agent(args)?;
             let continued = args
                 .get("continueInvocationId")
@@ -1261,10 +1262,32 @@ pub(super) async fn execute(
             // Delivery goes through the team workspace route, as any Chief message does. An ask
             // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
             // repeat with its key only reads it.
-            if let Err(error) =
+            let send_result = if media_ids.is_empty() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
-            {
+            } else {
+                const MEDIA_PREVIEW_BUDGET: usize = 1_500_000;
+                let mut budget = MEDIA_PREVIEW_BUDGET;
+                let files = crate::media::agent_parts(
+                    state,
+                    grant.actor_id,
+                    &media_ids,
+                    &mut budget,
+                )
+                .await?;
+                super::super::conversations::send_with_provenance(
+                    state,
+                    grant.actor_id,
+                    conversation,
+                    &send,
+                    &text,
+                    &files,
+                    &media_ids,
+                    None,
+                )
+                .await
+            };
+            if let Err(error) = send_result {
                 let queued = matches!(error, AppError::Unavailable(_))
                     && super::super::conversations::admission::queued(
                         state,

@@ -10984,89 +10984,167 @@ pub(super) mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_thread_list_postgres_origin_in_sync_channel_dedup_and_ask_context()
     -> anyhow::Result<()> {
-        use axum::{Json, Router, extract::Path, http::StatusCode, routing::post};
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::StatusCode,
+            routing::{get, post, put},
+        };
         use std::collections::HashMap;
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         };
 
+        let sample_png = Arc::new(crate::media::tests::png(16, 16));
+
         type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
 
         let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
         let ts_seq = Arc::new(AtomicUsize::new(100));
-
-        let app = Router::new().route(
-            "/{method}",
-            post({
-                let calls = calls.clone();
-                let ts_seq = ts_seq.clone();
-                move |Path(method): Path<String>, body: String| {
-                    let calls = calls.clone();
-                    let ts_seq = ts_seq.clone();
-                    async move {
-                        let fields: HashMap<String, String> =
-                            url::form_urlencoded::parse(body.as_bytes())
-                                .into_owned()
-                                .collect();
-                        if method == "chat.postMessage" || method == "chat.update" {
-                            calls.lock().unwrap().push((method.clone(), fields.clone()));
-                        }
-                        match method.as_str() {
-                            "conversations.info" => {
-                                let ch = fields.get("channel").map(String::as_str).unwrap_or("");
-                                (
-                                    StatusCode::OK,
-                                    Json(json!({
-                                        "ok": true,
-                                        "channel": {
-                                            "id": ch,
-                                            "name": ch.to_ascii_lowercase(),
-                                            "is_private": true,
-                                            "is_archived": false,
-                                            "is_mpim": false,
-                                            "is_member": true,
-                                            "is_ext_shared": false
-                                        }
-                                    })),
-                                )
-                            }
-                            "conversations.members" => (
-                                StatusCode::OK,
-                                Json(json!({
-                                    "ok": true,
-                                    "members": ["UOWNER"],
-                                    "response_metadata": { "next_cursor": "" }
-                                })),
-                            ),
-                            "chat.postMessage" => {
-                                let n = ts_seq.fetch_add(1, Ordering::SeqCst);
-                                let ch = fields.get("channel").cloned().unwrap_or_default();
-                                (
-                                    StatusCode::OK,
-                                    Json(json!({
-                                        "ok": true,
-                                        "channel": ch,
-                                        "ts": format!("1700.{n}")
-                                    })),
-                                )
-                            }
-                            "chat.update" => {
-                                let ch = fields.get("channel").cloned().unwrap_or_default();
-                                let ts = fields.get("ts").cloned().unwrap_or_default();
-                                (
-                                    StatusCode::OK,
-                                    Json(json!({ "ok": true, "channel": ch, "ts": ts })),
-                                )
-                            }
-                            _ => (StatusCode::OK, Json(json!({ "ok": true }))),
-                        }
-                    }
-                }
-            }),
-        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/download/asset.png",
+                get({
+                    let sample_png = sample_png.clone();
+                    move |headers: axum::http::HeaderMap| {
+                        let sample_png = sample_png.clone();
+                        async move {
+                            if headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                != Some("Bearer xoxb-dedup-test")
+                            {
+                                return Err(StatusCode::FORBIDDEN);
+                            }
+                            Ok((*sample_png).clone())
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    let sample_png = sample_png.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let ts_seq = ts_seq.clone();
+                        let sample_png = sample_png.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            if method == "chat.postMessage" || method == "chat.update" {
+                                calls.lock().unwrap().push((method.clone(), fields.clone()));
+                            }
+                            match method.as_str() {
+                                "files.info" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "file": {
+                                            "id": "F_ASSET",
+                                            "name": "new-asset.png",
+                                            "title": "New asset",
+                                            "mimetype": "image/png",
+                                            "size": sample_png.len(),
+                                            "url_private_download": format!("http://{addr}/download/asset.png"),
+                                            "permalink": "https://workspace.slack.com/files/UOWNER/F_ASSET/new-asset.png"
+                                        }
+                                    })),
+                                ),
+                                "conversations.info" => {
+                                    let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": {
+                                                "id": ch,
+                                                "name": ch.to_ascii_lowercase(),
+                                                "is_private": true,
+                                                "is_archived": false,
+                                                "is_mpim": false,
+                                                "is_member": true,
+                                                "is_ext_shared": false
+                                            }
+                                        })),
+                                    )
+                                }
+                                "conversations.members" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "members": ["UOWNER"],
+                                        "response_metadata": { "next_cursor": "" }
+                                    })),
+                                ),
+                                "chat.postMessage" => {
+                                    let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": ch,
+                                            "ts": format!("1700.{n}")
+                                        })),
+                                    )
+                                }
+                                "chat.update" => {
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    let ts = fields.get("ts").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({ "ok": true, "channel": ch, "ts": ts })),
+                                    )
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -11088,11 +11166,19 @@ pub(super) mod tests {
         let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
         let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
         let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
             std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
             std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
             std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-harness-secret");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
         }
 
         let result = studio_db::test_util::isolated("slack_origin_2way_dedup", |pool| {
@@ -11123,8 +11209,8 @@ pub(super) mod tests {
                     .await?;
                 let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
                 sqlx::query(
-                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id,thread_list_channel) \
-                     VALUES($1,$2,'slack','TDEDUP','UBOT',$3,$4,'CSYNC')",
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TDEDUP','UBOT',$3,9,$4,'CSYNC')",
                 )
                 .bind(install_id)
                 .bind(org)
@@ -11156,7 +11242,7 @@ pub(super) mod tests {
                 let insert_thread = |pool: PgPool, title: &'static str| async move {
                     let tid = Uuid::new_v4();
                     sqlx::query(
-                        "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
                     )
                     .bind(tid)
                     .bind(org)
@@ -11484,6 +11570,55 @@ pub(super) mod tests {
                 assert!(dm_ask.contains("Slack direct message via the Hamster Slack app"));
                 assert!(!dm_ask.contains("Start your answer with"));
 
+                // 7. End-to-end image-only upload reply in the 2-way sync origin Slack thread:
+                //    downloads PNG from Slack, attaches it to the Hamster thread as a `via=slack`
+                //    comment, and builds Eve image preview parts for Chief / delivery answer text.
+                let file_reply = super::super::Message {
+                    conversation: "CSYNC".to_owned(),
+                    thread: "1700.0001".to_owned(),
+                    in_thread: true,
+                    user: "UOWNER".to_owned(),
+                    text: String::new(),
+                    mention: false,
+                    mentions_other: false,
+                    direct: false,
+                    files: vec![super::super::SharedFile {
+                        id: "F_ASSET".to_owned(),
+                        name: "new-asset.png".to_owned(),
+                    }],
+                };
+                let routed =
+                    super::super::origin_reply::route(&state, &install, &file_reply, "ev-file-1")
+                        .await?;
+                assert_eq!(routed, super::super::origin_reply::Outcome::Handled(true));
+
+                let comment_data: Value = sqlx::query_scalar(
+                    "SELECT data FROM thread_activity WHERE thread_id=$1 AND kind='comment' ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(t_origin)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(comment_data["via"], "slack");
+                let uploaded_media_id = comment_data["mediaIds"][0]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .expect("uploaded media id on thread comment");
+
+                let mut budget = 1_500_000usize;
+                let eve_parts = crate::media::agent_parts(
+                    &state,
+                    owner,
+                    &[uploaded_media_id],
+                    &mut budget,
+                )
+                .await?;
+                assert!(
+                    eve_parts.iter().any(|p| p["type"] == "file" && p["mediaType"] == "image/jpeg"),
+                    "Chief should receive preview image part: {eve_parts:?}"
+                );
+                let answer = super::super::worker::answer_text_with_media("", &[uploaded_media_id]);
+                assert!(answer.contains(&uploaded_media_id.to_string()));
+
                 Ok(())
             }
         })
@@ -11507,6 +11642,22 @@ pub(super) mod tests {
             match prev_secret {
                 Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
                 None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
             }
         }
         result

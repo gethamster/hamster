@@ -3150,11 +3150,44 @@ pub(crate) async fn reply(
                 let _ = show_prompt_outcome(state, install, target.id).await;
                 return Ok(Some(sentence));
             }
+            let answer_text = if prompt.kind == "thread_question" && !message.files.is_empty() {
+                let ingested = worker::ingest_slack_files(
+                    state,
+                    install,
+                    grant,
+                    grant.project_id,
+                    message,
+                    event_id,
+                )
+                .await?;
+                if let Some(note) = ingested.note_only {
+                    return Ok(Some(note.to_owned()));
+                }
+                if !ingested.media_ids.is_empty() {
+                    let _ = worker::attach_slack_media_to_thread(
+                        state,
+                        install,
+                        grant,
+                        prompt.target,
+                        &format!("prompt-{event_id}"),
+                        &ingested.text,
+                        &ingested.media_ids,
+                    )
+                    .await?;
+                }
+                let combined = worker::answer_text_with_media(&ingested.text, &ingested.media_ids);
+                if combined.is_empty() {
+                    return Ok(Some(super::slack::files::NOTE_EMPTY.to_owned()));
+                }
+                combined
+            } else {
+                message.text.clone()
+            };
             let sentence = answer(
                 state,
                 grant,
                 &prompt,
-                Given::Text(message.text.clone()),
+                Given::Text(answer_text),
                 &format!("chat:{event_id}"),
             )
             .await?;

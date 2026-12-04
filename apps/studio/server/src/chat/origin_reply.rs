@@ -109,7 +109,16 @@ pub(super) async fn route(
         note_once(state, install, message, Uuid::nil(), "origin-link-note", LINK_NOTE).await?;
         return Ok(Outcome::Pass);
     }
-    if !super::addressee::is_feedback(state, install, message, event_id).await? {
+    let in_sync_channel = super::thread_list::is_list_channel_for_thread(
+        &state.pool,
+        install.id,
+        thread,
+        &message.conversation,
+    )
+    .await?;
+    if !in_sync_channel
+        && !super::addressee::is_feedback(state, install, message, event_id).await?
+    {
         return Ok(Outcome::Pass);
     }
     super::worker::list_comment(state, install, message, event_id, thread)
