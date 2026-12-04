@@ -19,26 +19,45 @@ export function pollActivity({ live, generation, begin }) {
   let controller;
   /** @type {() => Promise<void>} */
   let refresh;
+  /** @type {number | undefined} */
+  let timer;
+  function stopTimer() {
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+      timer = undefined;
+    }
+  }
+  function startTimer() {
+    if (!live || document.hidden || timer !== undefined) return;
+    timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
+  }
   function restart() {
     controller?.abort();
     const current = controller = new AbortController();
     refresh = singleFlight(generation(current.signal));
     begin(refresh, current.signal);
   }
-  function wake() { if (live && !document.hidden) restart(); }
+  function wake() { if (live && !document.hidden) { restart(); startTimer(); } }
   function visibility() {
     if (!live) return;
-    if (document.hidden) controller?.abort();
-    else restart();
+    if (document.hidden) {
+      stopTimer();
+      controller?.abort();
+    } else {
+      restart();
+      startTimer();
+    }
   }
-  restart();
-  const timer = live ? window.setInterval(() => { if (!document.hidden) void refresh(); }, 3000) : undefined;
+  if (!live || !document.hidden) {
+    restart();
+    startTimer();
+  }
   window.addEventListener('focus', wake);
   window.addEventListener('online', wake);
   document.addEventListener('visibilitychange', visibility);
   return () => {
+    stopTimer();
     controller?.abort();
-    window.clearInterval(timer);
     window.removeEventListener('focus', wake);
     window.removeEventListener('online', wake);
     document.removeEventListener('visibilitychange', visibility);

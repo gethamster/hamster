@@ -18,6 +18,7 @@ import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { startVisibilityPoll } from './visibility-poll.mjs';
 import { toast } from './components/ui/sonner';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
@@ -133,17 +134,15 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   dirtyState.current = dirty;
   useEffect(() => {
     if (!active) return;
-    const controller = new AbortController();
-    const poll = () => { if (!document.hidden) void refresh(false, controller.signal); };
-    if (refreshed.current.key !== `${repository ?? ''}:${selected ?? ''}` || Date.now() - refreshed.current.at >= 5000) poll();
-    const timer = window.setInterval(poll, 5000);
-    document.addEventListener('visibilitychange', poll);
+    const stop = startVisibilityPoll({
+      intervalMs: 5000,
+      immediate: refreshed.current.key !== `${repository ?? ''}:${selected ?? ''}` || Date.now() - refreshed.current.at >= 5000,
+      run: signal => refresh(false, signal),
+    });
     return () => {
       generation.current++;
       pending.current = false;
-      controller.abort();
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', poll);
+      stop();
     };
   }, [orgId, projectId, active, selected, repository]);
   async function save() {

@@ -96,5 +96,5 @@ export function useFollowLatest(
     if (!pinned.current) setUnseen(true);
   }, [activity]);
 
-  return { away, unseen, jumpToLatest };
+  return { away, unseen, jumpToLatest, pinned };
 }

@@ -104,3 +104,16 @@ test('a queued first read is dropped when its generation ends, and stopping remo
   page.hide(false);
   assert.deepEqual(reads.log, ['generation 1'], 'No timer or listener survives stop');
 });
+
+test('a live poll started while hidden waits for visibility before polling', t => {
+  const page = browser(t);
+  page.document.hidden = true;
+  const reads = recorder();
+  const stop = pollActivity({ live: true, ...reads, begin: refresh => { void refresh(); } });
+  assert.deepEqual(reads.log, [], 'No read fires while mounted in a hidden tab');
+  page.tick();
+  assert.deepEqual(reads.log, [], 'No timer ticks while hidden');
+  page.hide(false);
+  assert.deepEqual(reads.log, ['generation 1', 'read 1'], 'Returning to visibility starts generation 1');
+  stop();
+});
