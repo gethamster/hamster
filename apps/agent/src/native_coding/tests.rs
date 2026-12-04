@@ -180,12 +180,18 @@ fn the_command_line_names_the_session_its_directory_and_the_task() {
         "/sandbox/.coding/native/x",
         "--scope",
         r#"{"sessionId":"s"}"#,
+        "--model",
+        r#"{"provider":"openrouter","modelId":"m"}"#,
         "--",
         "Fix",
         "the tabs",
     ]))
     .unwrap();
     assert!(parsed.resume);
+    assert_eq!(
+        parsed.model,
+        Some(json!({"provider":"openrouter","modelId":"m"}))
+    );
     assert_eq!(parsed.prompt, "Fix the tabs");
     assert_eq!(parsed.scope, Some(json!({"sessionId":"s"})));
     assert!(
@@ -221,6 +227,63 @@ fn the_command_line_names_the_session_its_directory_and_the_task() {
         ]))
         .is_err()
     );
+}
+
+/// The session sends its calls as the delivery agent's go: the relay, OpenShell's Vertex
+/// provider, else the thread's Delivery model.
+#[test]
+fn the_route_follows_the_agents_own_model_calls() {
+    let route = |pairs: &[(&str, &str)]| {
+        super::route(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
+    assert_eq!(
+        route(&[vertex, ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1")]),
+        super::Route::Relay
+    );
+    assert_eq!(
+        route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]),
+        super::Route::Gateway
+    );
+    assert_eq!(
+        route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "")]),
+        super::Route::Delivery
+    );
+    assert_eq!(
+        route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt")]),
+        super::Route::Delivery
+    );
+}
+
+/// On the Delivery route the session runs only on a provider whose credential the sandbox
+/// can hold, and only at an endpoint the sandbox may reach.
+#[test]
+fn the_delivery_model_needs_a_provider_the_sandbox_holds_a_key_for() {
+    let error = |selection: Value| {
+        format!(
+            "{:#}",
+            crate::model_selection::coding_model(&selection)
+                .err()
+                .unwrap()
+        )
+    };
+    assert!(
+        error(json!({"provider":"vertex","modelId":"gemini"})).contains("cannot run on the vertex")
+    );
+    assert!(
+        error(json!({"provider":"chatgpt","modelId":"gpt"})).contains("cannot run on the chatgpt")
+    );
+    assert!(
+        error(json!({"provider":"openai-compatible","modelId":"llama3","baseUrl":"http://127.0.0.1:11434/v1"}))
+            .contains("endpoint")
+    );
+    assert!(error(json!({"provider":"openrouter","modelId":" "})).contains("Invalid"));
+    assert!(error(json!({"modelId":"m"})).contains("not named"));
 }
 
 #[tokio::test]

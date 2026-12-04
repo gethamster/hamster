@@ -1,8 +1,10 @@
-//! The built-in coding session: a coding loop on the installation's hosted model, so a
-//! delivery thread can change code when no member has a coding subscription connected.
+//! The built-in coding session: a coding loop on the installation's own model, so a delivery
+//! thread can change code when no member has a coding subscription connected. It runs on the
+//! hosted model where the installation has one, and otherwise on the thread's Delivery model
+//! (an API key or a local model), as the delivery agent does ([`Route`]).
 //!
 //! The coding supervisor (`coding::Harness::Native`) launches it as
-//! `system-agent coding-exec native (--session-id|--resume) <id> --state <dir> [--scope <json>] -- <task>`,
+//! `system-agent coding-exec native (--session-id|--resume) <id> --state <dir> [--scope <json>] [--model <json>] -- <task>`,
 //! like the other harnesses: one process per turn, Claude-style JSONL events on stdout
 //! (`coding::summarize` reads them), a session ID the supervisor assigns, and a new process
 //! with `--resume` for every later turn.
@@ -48,7 +50,34 @@ struct Arguments {
     resume: bool,
     state: PathBuf,
     scope: Option<Value>,
+    /// The thread's Delivery model on the [`Route::Delivery`] route, as the supervisor read it.
+    model: Option<Value>,
     prompt: String,
+}
+
+/// Where the session's model calls go, as the delivery agent's own calls go in this sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The hosted Vertex model through the sandbox relay, reserved in Studio's coding class.
+    Relay,
+    /// The hosted Vertex model through OpenShell's Vertex provider (hosted instances).
+    Gateway,
+    /// The thread's Delivery model with the credential the sandbox holds for it: a
+    /// self-hosted install's OpenRouter, Anthropic, OpenAI or OpenAI-compatible connection.
+    Delivery,
+}
+
+/// The route of this sandbox, from the agent's environment (`read`).
+pub(crate) fn route(read: impl Fn(&str) -> Option<String>) -> Route {
+    if read("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Some("1") {
+        Route::Relay
+    } else if read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
+        && read("GOOGLE_VERTEX_AI_TOKEN").is_some_and(|token| !token.is_empty())
+    {
+        Route::Gateway
+    } else {
+        Route::Delivery
+    }
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Arguments> {
@@ -56,6 +85,7 @@ fn parse(args: &[String]) -> anyhow::Result<Arguments> {
     let mut resume = false;
     let mut state = None;
     let mut scope = None;
+    let mut model = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -68,6 +98,11 @@ fn parse(args: &[String]) -> anyhow::Result<Arguments> {
             "--scope" => {
                 scope = Some(serde_json::from_str(
                     rest.next().context("--scope needs a value")?,
+                )?)
+            }
+            "--model" => {
+                model = Some(serde_json::from_str(
+                    rest.next().context("--model needs a value")?,
                 )?)
             }
             "--" => break,
@@ -91,6 +126,7 @@ fn parse(args: &[String]) -> anyhow::Result<Arguments> {
         resume,
         state,
         scope,
+        model,
         prompt,
     })
 }
@@ -132,7 +168,7 @@ pub fn main(args: &[String]) -> i32 {
 
 async fn run(arguments: Arguments, events: events::Events) -> i32 {
     let started = async {
-        let relay = hosted::from_environment(arguments.scope.as_ref())?;
+        let relay = hosted::from_environment(arguments.scope.as_ref(), arguments.model.as_ref())?;
         let workspace = std::env::current_dir().context("The session has no working directory")?;
         let tools = tools::Tools::new(workspace, shell_environment(std::env::vars()));
         anyhow::Ok((relay, tools))
@@ -144,9 +180,9 @@ async fn run(arguments: Arguments, events: events::Events) -> i32 {
             tracing::warn!(error = %format!("{error:#}"), "the built-in coding session could not start");
             events.failed(
                 Some(&arguments.session),
-                "The built-in coding session could not reach the hosted model in this thread. \
+                "The built-in coding session could not reach the Delivery model in this thread. \
                  Connect a coding subscription in Studio Settings, or ask an organization admin \
-                 to check the hosted model.",
+                 to check the Delivery model in Studio Settings.",
             );
             return 1;
         }
