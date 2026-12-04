@@ -257,23 +257,14 @@ async fn serve() -> anyhow::Result<()> {
         Err(_) => MigrateMode::default(),
     };
     let connect = crate::db_watch::connect_options(&config.database_url)?;
-    let pool = PgPoolOptions::new()
-        .max_connections(crate::db_watch::MAX_CONNECTIONS)
-        .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
-        // The check below replaces the idle ping, so an acquire stays one round trip.
-        .test_before_acquire(false)
-        .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
+    let pool = crate::db_watch::pool_options(crate::db_watch::MAX_CONNECTIONS)
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
     // Model admission keeps its own few connections, so a full shared pool never fails an
     // agent's model call. Opened on first use.
     crate::model_access::admission_pool::register(
-        PgPoolOptions::new()
-            .max_connections(crate::model_access::admission_pool::CONNECTIONS)
-            .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
-            .test_before_acquire(false)
-            .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
+        crate::db_watch::pool_options(crate::model_access::admission_pool::CONNECTIONS)
             .connect_lazy_with(connect.clone()),
     );
     crate::db_watch::start(connect, pool.clone());
