@@ -18,7 +18,7 @@ The retained portable installer defaults to native process packaging and its
 complete hybrid catalog, including the older Discovery/Run/bridge services.
 Services run as native OS processes; the delivery sandboxes still need Docker.
 Use only the exact reviewed catalog when operating or migrating an installation.
-Docker and cloud select their existing catalog adapters.
+Cloud selects its existing catalog adapter.
 Start, stop and status use the installation's recorded profile. Existing Docker
 installations retain their profile. Credentials and data stay outside Git;
 the default state is ~/.local/share/hamster-system/local. See docs/install.md.
