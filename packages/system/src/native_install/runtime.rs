@@ -224,6 +224,8 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
 /// How long a failing initializer is retried, and the pause between attempts.
 const INITIALIZE_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
 const INITIALIZE_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
+/// How long a launched service may take to become ready, as long as initializers get.
+const READY_PATIENCE: Duration = Duration::from_secs(120);
 fn check_listener_ports(catalog: &Catalog, name: &str) -> Result<()> {
     let service = &catalog.profile.services[name];
     let daemon = catalog.readiness.get(name).and_then(|ready| {
@@ -455,7 +457,7 @@ fn launch_selected(
             launched.push(name.clone());
             write_json(&state.join("processes.json"), &processes)?;
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + READY_PATIENCE;
         if name == "studio" && !ready(name, catalog) {
             eprintln!("Waiting for Studio to be ready...");
         }
