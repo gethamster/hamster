@@ -103,6 +103,24 @@ fn track_replays_and_component_pins_hold_without_changes() -> Result<()> {
 }
 
 #[test]
+fn switching_to_a_newer_generation_moves_commit_versioned_components_forward() -> Result<()> {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    publish(&fixture, "r1", 1, false);
+    assert_eq!(engine.poll()?["status"], "ready");
+    assert_eq!(engine.status()?["current"]["release_id"], "r1");
+    // Studio's version is not numeric (r1 -> r2, like a commit), but r2's native
+    // generation is newer, so the switch is provably forward.
+    publish(&fixture, "r2", 2, false);
+    engine.select_track(Track::DeveloperPreview)?;
+    assert_eq!(engine.poll()?["status"], "ready");
+    let status = engine.status()?;
+    assert_eq!(status["current"]["release_id"], "r2");
+    assert_eq!(status["current"]["track"], "developer-preview");
+    Ok(())
+}
+
+#[test]
 fn switching_to_older_track_preserves_installed_release_and_requested_track() -> Result<()> {
     let fixture = Fixture::new();
     let engine = fixture.engine();
