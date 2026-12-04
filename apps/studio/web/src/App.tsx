@@ -142,6 +142,8 @@ function WorkspaceApp() {
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
   const loadingMoreRef = useRef(false);
+  // Bumped by every load that settles, so the open scan asks again after a page it was not holding.
+  const [settled,setSettled] = useState(0);
   const openSearchCursor=useRef<string|null>(null);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
   const [loading,setLoading] = useState(true);
@@ -151,7 +153,7 @@ function WorkspaceApp() {
   const [listFailure,setListFailure] = useState<{message:string;refused:boolean}|null>(null);
   // The page the open scan failed on: it says why in place until a page loads (one the person asks for, or the scan's next),
   // or the person tries again; the poll of the first page leaves it alone.
-  const [openFailure,setOpenFailure]=useState<string|null>(null);
+  const [openFailure,setOpenFailure]=useState<{message:string;cursor:string}|null>(null);
   const [listAttempt,setListAttempt] = useState(0);
   // The open thread's failed read that shows in place of it: a refusal, or any failure while nothing of it is shown. `route` is the read's `activityRoute`.
   const [readFailure,setReadFailure] = useState<{route:string;message:string;refused:boolean}|null>(null);
@@ -249,7 +251,7 @@ function WorkspaceApp() {
     const cached=orgId?readCachedList(listCache,orgId,projectId):[];
     itemsRef.current=cached;setItems(cached);setNextCursor(null);setLoading(true);setLoaded(false);setListFailure(null);
     // A fresh list asks for its pages again, Try again included.
-    openSearchCursor.current=null;setOpenFailure(null);
+    openSearchCursor.current=null;setSettled(0);setOpenFailure(null);
     // A project change keeps the details read so far; an organization change drops them.
     if(listedOrganization.current!==orgId)detailCache.current.clear();
     listedOrganization.current=orgId;
@@ -303,7 +305,8 @@ function WorkspaceApp() {
    * `scanned`: the open scan asked for the page, so its failure shows in place, where the scan's table holds nothing else. */
   async function loadMore(started=false,scanned=false){
     // Two loaders can ask for the same page in one render (a narrowed list and the open scan), so the guard is the ref.
-    if(!nextCursor||loadingMoreRef.current)return;
+    if(!nextCursor||loadingMoreRef.current)return false;
+    const asked=nextCursor;
     loadingMoreRef.current=true;
     const generation=organizationGeneration.current, requested=listScope;
     const stale=()=>generation!==organizationGeneration.current||requested!==listScopeRef.current;
@@ -317,14 +320,15 @@ function WorkspaceApp() {
       itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
       toast.dismiss("threads:load-more");
-      // A page that loads answers the scan's failure, so the list never keeps an error a good load has passed.
-      setOpenFailure(null);
+      // A page that loads answers the scan's failure for that page, and no other: a later page never clears one the person has not passed.
+      setOpenFailure(previous => previous && previous.cursor === asked ? null : previous);
     }catch(error){
       if(stale())return;
       threadActivity.failList(error,scope);
-      if(scanned){setOpenFailure(userMessage(error));return;}
+      if(scanned){setOpenFailure({message:userMessage(error),cursor:asked});return;}
       if(failedList(error,started))toast.error(userMessage(error),{id:"threads:load-more"});
-    }finally{loadingMoreRef.current=false;setLoadingMore(false);}
+    }finally{loadingMoreRef.current=false;setLoadingMore(false);setSettled(loads => loads + 1);}
+    return true;
   }
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
@@ -493,7 +497,9 @@ function WorkspaceApp() {
   // loader holding the page (a narrowed list asks for the same one) leaves the cursor for the scan to ask for next time.
   const capped=openOnly&&!visible.length&&items.length>=THREAD_POLL_LIMIT&&!!nextCursor&&!query.trim()&&!owners.length;
   const findingOpen=section==="Threads"&&openOnly&&!visible.length&&loaded&&!!nextCursor&&!listFailure&&!openFailure&&!capped;
-  useEffect(()=>{if(!findingOpen||loadingMore||loadingMoreRef.current||openSearchCursor.current===nextCursor)return;openSearchCursor.current=nextCursor;void loadMore(false,true);},[findingOpen,loadingMore,nextCursor]);
+  // A page the scan asks for is claimed only when its load really starts, and a load holding the page asks for nothing: the claim
+  // waits for `settled`, which every load bumps, so the page the holder leaves is the one the scan asks for next.
+  useEffect(()=>{if(!findingOpen||loadingMore||loadingMoreRef.current||openSearchCursor.current===nextCursor)return;openSearchCursor.current=nextCursor;void loadMore(false,true);},[findingOpen,loadingMore,nextCursor,settled]);
   const searchingOpen=findingOpen&&(loadingMore||openSearchCursor.current!==nextCursor);
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
@@ -630,11 +636,13 @@ function WorkspaceApp() {
               {/* A failure reads in place where the table shows no rows: a refusal, nothing loaded, or an Open list holding only finished rows. */}
               {listFailure && (listFailure.refused || !visible.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {/* A page the open scan failed on says why in place, and Try again asks for it again; the poll of the first page never clears it. */}
-              {openFailure && !listFailure && !visible.length && <EmptyList role="alert" message={openFailure} action={{ label: "Try again", onClick: () => { openSearchCursor.current=null; setOpenFailure(null); } }} />}
+              {openFailure && !listFailure && !visible.length && <EmptyList role="alert" message={openFailure.message} action={{ label: "Try again", onClick: () => { openSearchCursor.current=null; setOpenFailure(null); } }} />}
               {/* The open scan stops at the server's page limit and says how far it read; Load more below reads on. */}
               {capped && !listFailure && <EmptyList message={`No open threads in the latest ${items.length}.`} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />}
               {(loading && !visible.length || searchingOpen) && <LoadingPulse label="Loading threads…" />}
-              {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
+              {/* Open with nothing open showing is the scan's list: it reads the pages, and the list asks for nothing on its own beside it, so
+                  the stop at 500 and a failed page leave the rest to the person. A press still reads, and every other list keeps its own loading. */}
+              {nextCursor && <LoadMore busy={loadingMore} automatic={!openOnly || !!visible.length} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !nextCursor && !listFailure && !openFailure && !visible.length && (openOnly && listItems.length
                 ? <EmptyList message={query.trim() || owners.length ? "No matching open threads." : "No open threads."} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />
@@ -745,16 +753,17 @@ function InPlaceOfThread({message,role,onBack}:{message:string;role:"alert"|"sta
   return <PageContent><p role={role}>{message}</p><Button variant="ghost" onClick={onBack}>Back to threads</Button></PageContent>;
 }
 
-/** Loads the next page as it nears the viewport; the button also loads it directly (`started`: the person pressed it). */
-function LoadMore({busy,onLoad}:{busy:boolean;onLoad:(started:boolean)=>void}) {
+/** Loads the next page as it nears the viewport, unless another loader reads the pages (`automatic`: the open scan is reading);
+ * the button also loads it directly (`started`: the person pressed it). */
+function LoadMore({busy,onLoad,automatic=true}:{busy:boolean;onLoad:(started:boolean)=>void;automatic?:boolean}) {
   const ref=useRef<HTMLButtonElement>(null);
   const load=useRef(onLoad); load.current=onLoad;
   useEffect(()=>{
     const element=ref.current;
-    if(!element||typeof IntersectionObserver==="undefined")return;
+    if(!automatic||!element||typeof IntersectionObserver==="undefined")return;
     const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current(false);},{rootMargin:"400px"});
     observer.observe(element);
     return ()=>observer.disconnect();
-  },[]);
+  },[automatic]);
   return <Button ref={ref} variant="ghost" onClick={()=>onLoad(true)} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
 }
