@@ -685,6 +685,24 @@ CREATE TABLE public.alert_destinations (
 );
 
 --
+-- Name: app_secrets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.app_secrets (
+    id uuid NOT NULL,
+    owner_id uuid NOT NULL,
+    key_id text NOT NULL,
+    nonce bytea NOT NULL,
+    ciphertext bytea NOT NULL,
+    moved_from text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT app_secrets_ciphertext_check CHECK (((octet_length(ciphertext) >= 16) AND (octet_length(ciphertext) <= 65552))),
+    CONSTRAINT app_secrets_key_id_check CHECK ((key_id ~ '^[A-Za-z0-9-]{1,32}$'::text)),
+    CONSTRAINT app_secrets_moved_from_check CHECK (((char_length(moved_from) >= 1) AND (char_length(moved_from) <= 256))),
+    CONSTRAINT app_secrets_nonce_check CHECK ((octet_length(nonce) = 12))
+);
+
+--
 -- Name: audit_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1386,6 +1404,36 @@ CREATE TABLE public.chat_thread_offers (
     CONSTRAINT chat_thread_offers_state_check CHECK ((state = ANY (ARRAY['open'::text, 'started'::text, 'dismissed'::text]))),
     CONSTRAINT chat_thread_offers_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512))),
     CONSTRAINT chat_thread_offers_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 240)))
+);
+
+--
+-- Name: chat_unfurl_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_unfurl_targets (
+    unfurl_id uuid NOT NULL,
+    kind text NOT NULL,
+    entity_id uuid NOT NULL
+);
+
+--
+-- Name: chat_unfurls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_unfurls (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    install_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    channel_id text NOT NULL,
+    message_ts text NOT NULL,
+    sharer_actor_id uuid NOT NULL,
+    channel_kind text NOT NULL,
+    links jsonb NOT NULL,
+    card_hash text NOT NULL,
+    dirty_at timestamp with time zone,
+    expires_at timestamp with time zone DEFAULT (now() + '7 days'::interval) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -4799,6 +4847,13 @@ ALTER TABLE ONLY public.alert_destinations
     ADD CONSTRAINT alert_destinations_pkey PRIMARY KEY (id);
 
 --
+-- Name: app_secrets app_secrets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.app_secrets
+    ADD CONSTRAINT app_secrets_pkey PRIMARY KEY (id);
+
+--
 -- Name: audit_events audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5175,6 +5230,27 @@ ALTER TABLE ONLY public.chat_setups
 
 ALTER TABLE ONLY public.chat_thread_offers
     ADD CONSTRAINT chat_thread_offers_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_unfurl_targets chat_unfurl_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurl_targets
+    ADD CONSTRAINT chat_unfurl_targets_pkey PRIMARY KEY (unfurl_id, kind, entity_id);
+
+--
+-- Name: chat_unfurls chat_unfurls_install_id_channel_id_message_ts_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurls
+    ADD CONSTRAINT chat_unfurls_install_id_channel_id_message_ts_key UNIQUE (install_id, channel_id, message_ts);
+
+--
+-- Name: chat_unfurls chat_unfurls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurls
+    ADD CONSTRAINT chat_unfurls_pkey PRIMARY KEY (id);
 
 --
 -- Name: commands commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7169,6 +7245,12 @@ CREATE INDEX agent_token_bindings_expiry ON public.agent_token_bindings USING bt
 CREATE INDEX alert_destinations_actor_idx ON public.alert_destinations USING btree (actor_id);
 
 --
+-- Name: app_secrets_key_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX app_secrets_key_id_idx ON public.app_secrets USING btree (key_id);
+
+--
 -- Name: audit_events_org_cursor; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7365,6 +7447,24 @@ CREATE INDEX chat_thread_offers_message ON public.chat_thread_offers USING btree
 --
 
 CREATE UNIQUE INDEX chat_thread_offers_one_per_thread ON public.chat_thread_offers USING btree (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_unfurl_targets_lookup_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_unfurl_targets_lookup_idx ON public.chat_unfurl_targets USING btree (kind, entity_id);
+
+--
+-- Name: chat_unfurls_dirty_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at) WHERE (dirty_at IS NOT NULL);
+
+--
+-- Name: chat_unfurls_expires_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
 
 --
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
@@ -8761,6 +8861,27 @@ ALTER TABLE ONLY public.chat_thread_offers
 
 ALTER TABLE ONLY public.chat_thread_offers
     ADD CONSTRAINT chat_thread_offers_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: chat_unfurl_targets chat_unfurl_targets_unfurl_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurl_targets
+    ADD CONSTRAINT chat_unfurl_targets_unfurl_id_fkey FOREIGN KEY (unfurl_id) REFERENCES public.chat_unfurls(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_unfurls chat_unfurls_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurls
+    ADD CONSTRAINT chat_unfurls_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_unfurls chat_unfurls_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_unfurls
+    ADD CONSTRAINT chat_unfurls_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: commands commands_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
