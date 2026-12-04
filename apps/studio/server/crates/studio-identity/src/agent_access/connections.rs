@@ -366,13 +366,92 @@ pub(super) async fn reconnect(
         .bind(id).bind(grant.org_id).bind(grant.actor_id).fetch_all(&mut *tx).await?;
     cover(&state, &mut tx, &grant, &also).await?;
     // The member set this connection's webhook in Studio; a new token keeps it.
-    sqlx::query(
-        "UPDATE mcp_event_subscriptions SET grant_id=$1 WHERE grant_id=$2 AND origin='studio'",
+    // Re-seal each row's credentials under the new grant_id AAD.
+    let moved_webhooks = sqlx::query(
+        "SELECT id,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed \
+         FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' FOR UPDATE",
     )
-    .bind(grant.id)
     .bind(id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+    if !moved_webhooks.is_empty() {
+        let seal_secret = studio_core::column_seal::resolve_secret(
+            state.config.harness_service_secret.as_deref(),
+        )?;
+        let old_grant_str = id.to_string();
+        let new_grant_str = grant.id.to_string();
+        for row in moved_webhooks {
+            let sub_id: String = row.get("id");
+            let plain_secret = studio_core::column_seal::open_required_sealed(
+                Some(&seal_secret),
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+                &sub_id,
+                &old_grant_str,
+                row.get("secret"),
+                row.get("secret_sealed"),
+            )?;
+            let plain_prev = studio_core::column_seal::open_optional_sealed(
+                Some(&seal_secret),
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                &sub_id,
+                &old_grant_str,
+                row.get("previous_secret"),
+                row.get("previous_secret_sealed"),
+            )?;
+            let plain_auth = studio_core::column_seal::open_optional_sealed(
+                Some(&seal_secret),
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                &sub_id,
+                &old_grant_str,
+                row.get("auth_header"),
+                row.get("auth_header_sealed"),
+            )?;
+            let new_secret = studio_core::column_seal::seal_with(
+                &seal_secret,
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+                &sub_id,
+                &new_grant_str,
+                &plain_secret,
+            )?;
+            let new_prev = plain_prev
+                .as_deref()
+                .map(|v| {
+                    studio_core::column_seal::seal_with(
+                        &seal_secret,
+                        studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                        &sub_id,
+                        &new_grant_str,
+                        v,
+                    )
+                })
+                .transpose()?;
+            let new_auth = plain_auth
+                .as_deref()
+                .map(|v| {
+                    studio_core::column_seal::seal_with(
+                        &seal_secret,
+                        studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                        &sub_id,
+                        &new_grant_str,
+                        v,
+                    )
+                })
+                .transpose()?;
+            sqlx::query(
+                "UPDATE mcp_event_subscriptions \
+                 SET grant_id=$1,secret=$2,secret_sealed=$3,previous_secret=NULL,previous_secret_sealed=$4,auth_header=NULL,auth_header_sealed=$5 \
+                 WHERE id=$6",
+            )
+            .bind(grant.id)
+            .bind(studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+            .bind(&new_secret)
+            .bind(new_prev)
+            .bind(new_auth)
+            .bind(&sub_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
     audit(
         &mut tx,
         &Grant {

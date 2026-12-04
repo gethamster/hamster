@@ -3,49 +3,181 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
+use futures::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
+struct AttachStory {
+    attached_by: String,
+    attached_at: chrono::DateTime<chrono::Utc>,
+    published_at: Option<String>,
+    published_by: Option<String>,
+}
+
+const THREAD_ACTIONS: [&str; 8] = [
+    "read",
+    "edit",
+    "comment",
+    "manage_access",
+    "review",
+    "approve",
+    "execute",
+    "release",
+];
+
 pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let row=sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1").bind(id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let org: Uuid = row.get("org_id");
-    state.authz.check(actor, org, id, "read").await?;
-    let pins = sqlx::query_scalar::<_, Uuid>(
-        "SELECT resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=$2",
-    )
-    .bind(actor)
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
+    let project_id: Option<Uuid> = row.get("project_id");
+    let thread_version: i64 = row.get("version");
+    let thread_data: Value = row.get("data");
+    // Evaluate read + action permissions once up front; only re-evaluate after a
+    // live remote backend refresh that could outlast a grant change.
+    let mut permissions = state
+        .authz
+        .permissions(actor, org, id, &THREAD_ACTIONS)
+        .await?;
+    if !permissions.allows("read") {
+        return Err(AppError::Forbidden);
+    }
+
+    // Acquire a single read connection for the core thread metadata queries so we
+    // avoid ~12 sequential pool acquires per poll, and drop it before calling
+    // downstream helpers that acquire from `state.pool`.
+    let (
+        (
+            pins,
+            members,
+            links,
+            message_rows,
+            mut undelivered,
+            discussion_rows,
+            evidence,
+            sources,
+            refs,
+            conversation_entries,
+            following,
+            origin_row,
+            initial_questions,
+            readable,
+        ),
+        mut files,
+    ) = tokio::try_join!(
+        Box::pin(async {
+            let mut conn = state.pool.acquire().await?;
+            let pins = sqlx::query_scalar::<_, Uuid>(
+                "SELECT resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=$2",
+            )
+            .bind(actor)
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+            let members = sqlx::query("SELECT u.id,u.name,m.role FROM workspace_thread_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,u.name,u.id")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+            let members = members
+                .into_iter()
+                .map(|r| {
+                    json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"role":r.get::<String,_>("role")})
+                })
+                .collect::<Vec<_>>();
+            let links = sqlx::query(
+                "SELECT id,label,url FROM workspace_links WHERE thread_id=$1 ORDER BY created_at,id",
+            )
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+            let links = links
+                .into_iter()
+                .map(|r| {
+                    json!({"id":r.get::<Uuid,_>("id"),"label":r.get::<String,_>("label"),"url":r.get::<String,_>("url")})
+                })
+                .collect::<Vec<_>>();
+            let message_rows = sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,m.operation_id,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+            let undelivered = undelivered_messages(&mut *conn, org, actor, id).await?;
+            let discussion_rows = sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+            let evidence: Option<Value> =
+                sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let sources = evidence
+                .as_ref()
+                .map(crate::integrations::source_resource_ids);
+            let refs = sqlx::query("SELECT document_id,kind,created_at FROM workspace_artifacts WHERE thread_id=$1 ORDER BY created_at,document_id")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+            let conversation_entries =
+                crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?;
+            let following =
+                crate::thread_conversation::subscription(&mut conn, id, actor).await?;
+            let origin_row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
+                .bind(id)
+                .bind(org)
+                .fetch_optional(&mut *conn)
+                .await?;
+            let initial_questions = if evidence.is_none() {
+                Some(project_questions(&mut *conn, id).await?)
+            } else {
+                None
+            };
+            // The forwarded messages' sources, discussions and execution sources the detail names
+            // are read-checked together under the thread's organization, as the list checks them.
+            let mut named: Vec<Uuid> = Vec::new();
+            named.extend(message_rows.iter().filter_map(|r| {
+                visibility::forward_source(r.get::<Value, _>("provenance")["sourceId"].as_str())
+            }));
+            named.extend(discussion_rows.iter().map(|r| r.get::<Uuid, _>("id")));
+            named.extend(sources.iter().flatten().flatten());
+            let readable = if named.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                visibility::readable_in_tx(
+                    state,
+                    &mut conn,
+                    actor,
+                    named.into_iter().map(|named| (org, named)),
+                )
+                .await?
+            };
+            Ok::<_, AppError>((
+                pins,
+                members,
+                links,
+                message_rows,
+                undelivered,
+                discussion_rows,
+                evidence,
+                sources,
+                refs,
+                conversation_entries,
+                following,
+                origin_row,
+                initial_questions,
+                readable,
+            ))
+        }),
+        Box::pin(super::attachments::by_message(state, id)),
+    )?;
+
     let phase: String = row.get("phase");
     let brief: String = row.get("brief");
-    let members=sqlx::query("SELECT u.id,u.name,m.role FROM workspace_thread_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,u.name,u.id").bind(id).fetch_all(&state.pool).await?;
-    let members=members.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"role":r.get::<String,_>("role")})).collect::<Vec<_>>();
-    let links = sqlx::query(
-        "SELECT id,label,url FROM workspace_links WHERE thread_id=$1 ORDER BY created_at,id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
-    let links=links.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"label":r.get::<String,_>("label"),"url":r.get::<String,_>("url")})).collect::<Vec<_>>();
-    let message_rows=sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,m.operation_id,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000").bind(id).fetch_all(&state.pool).await?;
-    let mut files = super::attachments::by_message(state, id).await?;
-    let mut undelivered = undelivered_messages(state, org, actor, id).await?;
-    let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
-    let (evidence, sources) = visibility::run_sources(state, id).await?;
-    // The forwarded messages' sources, discussions and execution sources the detail names
-    // are read-checked together under the thread's organization, as the list checks them.
-    let mut named: Vec<Uuid> = Vec::new();
-    named.extend(message_rows.iter().filter_map(|r| {
-        visibility::forward_source(r.get::<Value, _>("provenance")["sourceId"].as_str())
-    }));
-    named.extend(discussion_rows.iter().map(|r| r.get::<Uuid, _>("id")));
-    named.extend(sources.iter().flatten().flatten());
-    let readable =
-        visibility::readable(state, actor, named.into_iter().map(|named| (org, named))).await?;
     let mut messages = Vec::new();
-    let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
+    let mut context_messages = HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
         let provenance = r.get::<Value, _>("provenance");
         if visibility::forward_hidden(provenance["sourceId"].as_str(), &readable) {
@@ -66,157 +198,312 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             messages.push(item)
         }
     }
-    let refs=sqlx::query("SELECT document_id,kind,created_at FROM workspace_artifacts WHERE thread_id=$1 ORDER BY created_at,document_id").bind(id).fetch_all(&state.pool).await?;
-    let mut artifacts = Vec::new();
-    for reference in refs {
+
+    // Project linked artifacts with bounded concurrency (preserving `refs` order)
+    // so S3 + DB reads overlap without starving the connection pool.
+    let artifact_results: Vec<_> = stream::iter(refs.into_iter().map(|reference| {
         let doc_id: Uuid = reference.get("document_id");
-        match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
-            Ok(mut doc) => {
-                let reviews=sqlx::query("SELECT id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=$1 ORDER BY created_at,id").bind(doc_id).fetch_all(&state.pool).await?;
-                let current = doc["version"].as_i64().unwrap_or(1);
-                let reviews = reviews.iter().map(review).collect::<Vec<_>>();
-                let (reviews, status) = current_reviews(reviews, current);
-                doc["id"] = json!(doc_id);
-                doc["documentId"] = json!(doc_id);
-                doc["threadId"] = json!(id);
-                doc["kind"] = json!(crate::knowledge_files::artifacts::kind_of(
-                    &reference.get::<String, _>("kind")
-                ));
-                doc["reviews"] = json!(reviews);
-                doc["status"] = json!(status);
-                doc["revision"] = json!(row.get::<i32, _>("revision"));
-                doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
-                // Who put it on the thread (`knowledge_files/thread.rs`) and its latest
-                // acceptance, for the thread page's timeline.
-                let story = sqlx::query("SELECT t.name AS attached_by,t.created_at AS attached_at,t.data->>'publishedAt' AS published_at,t.data->>'publishedBy' AS published_by,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT tu.name,e.created_at,e.data FROM audit_events e JOIN users tu ON tu.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=$2 AND e.action=$3 AND e.data->>'threadId'=$4 ORDER BY e.id LIMIT 1) t ON true LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE file_id=$2 AND action='accept' ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
-                    .bind(org)
-                    .bind(doc_id)
-                    .bind(crate::knowledge_files::thread::ATTACHED)
-                    .bind(id.to_string())
-                    .fetch_one(&state.pool)
-                    .await?;
-                doc["attachedBy"] = json!(story.get::<Option<String>, _>("attached_by"));
-                // A document put on the thread is dated by its own history: when and by whom it
-                // was first published, and separately when it was put here (`attachedAt`). The
-                // attach event keeps the first (`knowledge_files::thread::ATTACHED`); one put
-                // here before it did is filled once at start (`keep_first_publications`).
-                let attached_at =
-                    story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("attached_at");
-                if let Some(attached_at) = attached_at {
-                    let first = story
-                        .get::<Option<String>, _>("published_at")
-                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
-                        .map(|at| {
-                            (
-                                at.with_timezone(&chrono::Utc),
-                                story
-                                    .get::<Option<String>, _>("published_by")
-                                    .unwrap_or_default(),
-                            )
-                        });
-                    doc["attachedAt"] = json!(attached_at);
-                    if let Some((at, by)) = first {
-                        doc["publishedAt"] = json!(at);
-                        doc["publishedBy"] = if by.is_empty() {
-                            Value::Null
-                        } else {
-                            json!(by)
-                        };
-                    }
-                }
-                doc["acceptedAt"] =
-                    json!(story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accepted_at"));
-                doc["acceptedBy"] = json!(story.get::<Option<String>, _>("accepted_by"));
-                doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
-                doc["producer"] = json!("Studio");
-                doc["pinned"] = json!(pins.contains(&doc_id));
-                // Reviewed versions are exact knowledge revisions of the same file.
-                let reviewed=sqlx::query("SELECT checkpoint_id,document_version,min(created_at) AS at FROM workspace_reviews WHERE document_id=$1 GROUP BY checkpoint_id,document_version ORDER BY min(created_at),checkpoint_id").bind(doc_id).fetch_all(&state.pool).await?;
-                let mut versions = Vec::new();
-                for r in reviewed {
-                    let revision: Uuid = r.get("checkpoint_id");
-                    let Ok(body) =
-                        crate::knowledge_files::artifacts::body_at(state, doc_id, revision).await
-                    else {
-                        continue;
-                    };
-                    versions.push(json!({"id":revision,"checkpointId":revision,"revision":revision,"version":r.get::<i64,_>("document_version"),"title":doc["title"],"body":body,"at":r.get::<chrono::DateTime<chrono::Utc>,_>("at")}));
-                }
-                doc["versions"] = json!(versions);
-                let review_events=sqlx::query("SELECT id,actor_id,data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action='document_review' ORDER BY id").bind(org).bind(doc_id).fetch_all(&state.pool).await?;
-                doc["reviewEvents"] = json!(review_events.into_iter().map(|event|{
-                    let data:Value=event.get("data");
-                    json!({"id":format!("review-event:{}",event.get::<i64,_>("id")),"reviewerId":event.get::<Option<Uuid>,_>("actor_id"),"version":data["version"],"status":data["decision"],"comment":data["comment"],"at":event.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})
-                }).collect::<Vec<_>>());
-                let conversation: Option<Uuid> =
-                    sqlx::query_scalar("SELECT id FROM agent_conversations WHERE thread_id=$1")
-                        .bind(doc_id)
-                        .fetch_optional(&state.pool)
-                        .await?;
-                doc["conversationId"] = json!(conversation);
-                artifacts.push(doc);
+        let kind: String = reference.get("kind");
+        let created_at: chrono::DateTime<chrono::Utc> = reference.get("created_at");
+        async move {
+            match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
+                Ok(doc) => Ok(Some((doc_id, kind, created_at, doc))),
+                Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                Err(error) => Err(error),
             }
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
+        }
+    }))
+    .buffered(4)
+    .collect()
+    .await;
+    let mut projected_artifacts = Vec::with_capacity(artifact_results.len());
+    for item in artifact_results {
+        if let Some(projected) = item? {
+            projected_artifacts.push(projected);
         }
     }
+    let doc_ids: Vec<Uuid> = projected_artifacts
+        .iter()
+        .map(|(doc_id, _, _, _)| *doc_id)
+        .collect();
+    let readable_discussion_ids: Vec<Uuid> = discussion_rows
+        .iter()
+        .map(|r| r.get::<Uuid, _>("id"))
+        .filter(|context| readable.contains(context))
+        .collect();
+    let mut conv_target_ids =
+        Vec::with_capacity(1 + doc_ids.len() + readable_discussion_ids.len());
+    conv_target_ids.push(id);
+    conv_target_ids.extend(&doc_ids);
+    conv_target_ids.extend(&readable_discussion_ids);
+
+    // Batch all per-artifact reviews, reviewed versions, attach/review audit events,
+    // acceptances, and artifact+discussion agent_conversations into single ANY($1)
+    // queries on one connection.
+    let mut reviews_by_doc: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    let mut reviewed_versions_by_doc: HashMap<
+        Uuid,
+        BTreeMap<(Uuid, i64), chrono::DateTime<chrono::Utc>>,
+    > = HashMap::new();
+    let mut attach_by_doc: HashMap<Uuid, AttachStory> = HashMap::new();
+    let mut review_events_by_doc: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    let mut acceptance_by_doc: HashMap<Uuid, (chrono::DateTime<chrono::Utc>, Option<String>)> =
+        HashMap::new();
+    let mut conversations_by_target: HashMap<Uuid, Uuid> = HashMap::new();
+
+    if !doc_ids.is_empty() || !conv_target_ids.is_empty() {
+        let mut conn = state.pool.acquire().await?;
+        if !doc_ids.is_empty() {
+            let review_rows = sqlx::query(
+                "SELECT document_id,id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at \
+                 FROM workspace_reviews \
+                 WHERE document_id=ANY($1) \
+                 ORDER BY document_id,created_at,id",
+            )
+            .bind(&doc_ids)
+            .fetch_all(&mut *conn)
+            .await?;
+            for r in &review_rows {
+                let doc_id: Uuid = r.get("document_id");
+                reviews_by_doc.entry(doc_id).or_default().push(review(r));
+                let checkpoint_id: Uuid = r.get("checkpoint_id");
+                let doc_ver: i64 = r.get("document_version");
+                let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
+                reviewed_versions_by_doc
+                    .entry(doc_id)
+                    .or_default()
+                    .entry((checkpoint_id, doc_ver))
+                    .and_modify(|min_at| {
+                        if created_at < *min_at {
+                            *min_at = created_at;
+                        }
+                    })
+                    .or_insert(created_at);
+            }
+
+            let audit_rows = sqlx::query(
+                "SELECT e.resource_id,e.id,e.action,e.actor_id,e.data,e.created_at,tu.name AS actor_name \
+                 FROM audit_events e \
+                 LEFT JOIN users tu ON tu.id=e.actor_id \
+                 WHERE e.org_id=$1 \
+                   AND e.resource_id=ANY($2) \
+                   AND ((e.action=$3 AND e.data->>'threadId'=$4) OR e.action='document_review') \
+                 ORDER BY e.resource_id,e.id",
+            )
+            .bind(org)
+            .bind(&doc_ids)
+            .bind(crate::knowledge_files::thread::ATTACHED)
+            .bind(id.to_string())
+            .fetch_all(&mut *conn)
+            .await?;
+            for event in audit_rows {
+                let doc_id: Uuid = event.get("resource_id");
+                let action: String = event.get("action");
+                let data: Value = event.get("data");
+                if action == crate::knowledge_files::thread::ATTACHED {
+                    if let Some(actor_name) = event.get::<Option<String>, _>("actor_name") {
+                        attach_by_doc.entry(doc_id).or_insert_with(|| AttachStory {
+                            attached_by: actor_name,
+                            attached_at: event
+                                .get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+                            published_at: data["publishedAt"].as_str().map(str::to_owned),
+                            published_by: data["publishedBy"].as_str().map(str::to_owned),
+                        });
+                    }
+                } else if action == "document_review" {
+                    review_events_by_doc.entry(doc_id).or_default().push(json!({
+                        "id": format!("review-event:{}", event.get::<i64, _>("id")),
+                        "reviewerId": event.get::<Option<Uuid>, _>("actor_id"),
+                        "version": data["version"],
+                        "status": data["decision"],
+                        "comment": data["comment"],
+                        "at": event.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+                    }));
+                }
+            }
+
+            let acceptance_rows = sqlx::query(
+                "SELECT DISTINCT ON (a.file_id) a.file_id,a.accepted_at,u.name AS accepted_by \
+                 FROM knowledge_file_acceptances a \
+                 LEFT JOIN users u ON u.id=a.actor_id \
+                 WHERE a.file_id=ANY($1) AND a.action='accept' \
+                 ORDER BY a.file_id,a.accepted_at DESC",
+            )
+            .bind(&doc_ids)
+            .fetch_all(&mut *conn)
+            .await?;
+            for acc in acceptance_rows {
+                acceptance_by_doc.insert(
+                    acc.get::<Uuid, _>("file_id"),
+                    (
+                        acc.get::<chrono::DateTime<chrono::Utc>, _>("accepted_at"),
+                        acc.get::<Option<String>, _>("accepted_by"),
+                    ),
+                );
+            }
+        }
+
+        if !conv_target_ids.is_empty() {
+            let conv_rows = sqlx::query(
+                "SELECT DISTINCT ON (thread_id) thread_id,id \
+                 FROM agent_conversations \
+                 WHERE thread_id=ANY($1) \
+                 ORDER BY thread_id,created_at,id",
+            )
+            .bind(&conv_target_ids)
+            .fetch_all(&mut *conn)
+            .await?;
+            for c in conv_rows {
+                conversations_by_target
+                    .insert(c.get::<Uuid, _>("thread_id"), c.get::<Uuid, _>("id"));
+            }
+        }
+    }
+
+    let mut artifacts = Vec::with_capacity(projected_artifacts.len());
+    let thread_revision = row.get::<i32, _>("revision");
+    for (doc_id, kind, created_at, mut doc) in projected_artifacts {
+        let current = doc["version"].as_i64().unwrap_or(1);
+        let reviews = reviews_by_doc.remove(&doc_id).unwrap_or_default();
+        let (reviews, status) = current_reviews(reviews, current);
+        doc["id"] = json!(doc_id);
+        doc["documentId"] = json!(doc_id);
+        doc["threadId"] = json!(id);
+        doc["kind"] = json!(crate::knowledge_files::artifacts::kind_of(&kind));
+        doc["reviews"] = json!(reviews);
+        doc["status"] = json!(status);
+        doc["revision"] = json!(thread_revision);
+        doc["at"] = json!(created_at);
+        // Who put it on the thread (`knowledge_files/thread.rs`) and its latest
+        // acceptance, for the thread page's timeline.
+        if let Some(story) = attach_by_doc.remove(&doc_id) {
+            doc["attachedBy"] = json!(story.attached_by);
+            // A document put on the thread is dated by its own history: when and by whom it
+            // was first published, and separately when it was put here (`attachedAt`). The
+            // attach event keeps the first (`knowledge_files::thread::ATTACHED`); one put
+            // here before it did is filled once at start (`keep_first_publications`).
+            doc["attachedAt"] = json!(story.attached_at);
+            let first = story
+                .published_at
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+                .map(|at| {
+                    (
+                        at.with_timezone(&chrono::Utc),
+                        story.published_by.unwrap_or_default(),
+                    )
+                });
+            if let Some((at, by)) = first {
+                doc["publishedAt"] = json!(at);
+                doc["publishedBy"] = if by.is_empty() {
+                    Value::Null
+                } else {
+                    json!(by)
+                };
+            }
+        } else {
+            doc["attachedBy"] = Value::Null;
+        }
+        let (accepted_at, accepted_by) = acceptance_by_doc
+            .remove(&doc_id)
+            .map_or((None, None), |(at, by)| (Some(at), by));
+        doc["acceptedAt"] = json!(accepted_at);
+        doc["acceptedBy"] = json!(accepted_by);
+        doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
+        doc["producer"] = json!("Studio");
+        doc["pinned"] = json!(pins.contains(&doc_id));
+        // Reviewed versions are exact knowledge revisions of the same file.
+        // Historical `versions[].body` is not rendered on the thread detail poll path
+        // (the web UI fetches historical revisions lazily via the knowledge versions API),
+        // so reuse the already-loaded body when the revision matches and avoid S3 fetches
+        // for older revisions on every 3s poll.
+        let mut reviewed: Vec<(Uuid, i64, chrono::DateTime<chrono::Utc>)> =
+            reviewed_versions_by_doc
+                .remove(&doc_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|((cp, ver), at)| (cp, ver, at))
+                .collect();
+        reviewed.sort_by_key(|(cp, _, at)| (*at, *cp));
+        let current_rev = doc["knowledgeRevision"].as_str().unwrap_or("");
+        let versions = reviewed
+            .into_iter()
+            .map(|(revision, doc_ver, at)| {
+                let body = if revision.to_string() == current_rev {
+                    doc["body"].clone()
+                } else {
+                    json!("")
+                };
+                json!({
+                    "id": revision,
+                    "checkpointId": revision,
+                    "revision": revision,
+                    "version": doc_ver,
+                    "title": doc["title"],
+                    "body": body,
+                    "at": at,
+                })
+            })
+            .collect::<Vec<_>>();
+        doc["versions"] = json!(versions);
+        doc["reviewEvents"] = json!(review_events_by_doc.remove(&doc_id).unwrap_or_default());
+        doc["conversationId"] = json!(conversations_by_target.get(&doc_id).copied());
+        artifacts.push(doc);
+    }
+
     let mut discussions = Vec::new();
     for r in discussion_rows {
         let context: Uuid = r.get("id");
         if readable.contains(&context) {
-            let conversation: Option<Uuid> =
-                sqlx::query_scalar("SELECT id FROM agent_conversations WHERE thread_id=$1")
-                    .bind(context)
-                    .fetch_optional(&state.pool)
-                    .await?;
+            let conversation = conversations_by_target.get(&context).copied();
             discussions.push(json!({"id":context,"ownerId":id,"parentId":r.get::<Option<Uuid>,_>("parent_id"),"title":r.get::<String,_>("title"),"handoff":r.get::<String,_>("handoff"),"object":null,"recordIds":[],"messages":context_messages.remove(&context).unwrap_or_default(),"conversationId":conversation,"pinned":pins.contains(&context)}));
         }
     }
+
     let policy: String = row.get("release_policy");
-    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
+    let mut result = json!({"id":id,"orgId":org,"projectId":project_id,"version":thread_version,"runId":row.get::<Option<String>,_>("run_id"),"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":thread_revision,"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);
-    // Who is working on it from a local session (`join.rs`), beside `members`.
-    result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
     // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
-    {
-        let mut conn = state.pool.acquire().await?;
-        result["conversation"] =
-            json!(crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?);
-        result["following"] =
-            crate::thread_conversation::subscription(&mut conn, id, actor).await?;
-    }
-    // The images and videos shown on its timeline (`media/composer.rs`).
-    result["media"] = json!(crate::media::thread_media(state, id).await?);
-    // Where the thread started: the conversation with Chief that opened it.
-    result["origin"] = origin(state, actor, org, id).await?;
-    let data: Value = row.get("data");
-    if data["backend"].is_object() {
-        result["backend"] = data["backend"].clone();
+    result["conversation"] = json!(conversation_entries);
+    result["following"] = following;
+    if thread_data["backend"].is_object() {
+        result["backend"] = thread_data["backend"].clone();
     }
     let source_access = visibility::sources_readable(sources.as_ref(), &readable);
+    let mut remote_refreshed = false;
     // External availability must not prevent access to durable human work.
     if source_access {
         result["executionArtifactVersions"] = evidence.as_ref().map_or_else(
             || json!([]),
             |evidence| evidence["artifactVersions"].clone(),
         );
-        match crate::integrations::project_thread(state, actor, id).await {
-            Ok(patch) => {
-                if let Some(object) = patch.as_object() {
-                    for (key, value) in object {
-                        if key == "backend" {
-                            merge_backend_projection(&mut result["backend"], value)
-                        } else {
-                            result[key] = value.clone();
+        if evidence.is_some() {
+            remote_refreshed = true;
+            match crate::integrations::project_thread(state, actor, id).await {
+                Ok(patch) => {
+                    if let Some(object) = patch.as_object() {
+                        for (key, value) in object {
+                            if key == "backend" {
+                                merge_backend_projection(&mut result["backend"], value)
+                            } else {
+                                result[key] = value.clone();
+                            }
                         }
                     }
                 }
+                Err(error) => {
+                    result["backend"] = json!({"status":"unavailable","error":match error{AppError::Unavailable(s)=>s,_=>"Connected services are unavailable.".into()}})
+                }
             }
-            Err(error) => {
-                result["backend"] = json!({"status":"unavailable","error":match error{AppError::Unavailable(s)=>s,_=>"Connected services are unavailable.".into()}})
-            }
+        } else if let Some(conversation) = conversations_by_target.get(&id).copied()
+            && state
+                .authz
+                .check(actor, org, conversation, "read")
+                .await
+                .is_ok()
+        {
+            result["conversationId"] = json!(conversation);
         }
     } else {
         result["backend"] = json!({"status":"restricted","error":"Source artifacts for this execution are restricted."});
@@ -234,28 +521,16 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     {
         backend.remove("contextAgent");
     }
-    // The live refresh may outlast a grant change. Use one fresh evaluation for both
-    // the read gate and the action permissions displayed to the viewer.
-    let permissions = state
-        .authz
-        .permissions(
-            actor,
-            org,
-            id,
-            &[
-                "read",
-                "edit",
-                "comment",
-                "manage_access",
-                "review",
-                "approve",
-                "execute",
-                "release",
-            ],
-        )
-        .await?;
-    if !permissions.allows("read") {
-        return Err(AppError::Forbidden);
+    if remote_refreshed {
+        // The live refresh may outlast a grant change. Use one fresh evaluation for both
+        // the read gate and the action permissions displayed to the viewer.
+        permissions = state
+            .authz
+            .permissions(actor, org, id, &THREAD_ACTIONS)
+            .await?;
+        if !permissions.allows("read") {
+            return Err(AppError::Forbidden);
+        }
     }
     result["permissions"] = json!(permissions);
     if !source_access {
@@ -265,8 +540,20 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if source_access {
         // Owning projection discovers and persists new Horde questions above.
         // Read them after that refresh so the first response can act on them.
-        result["lifecycle"]["questions"] = project_questions(state, id).await?;
-        project_delivery(state, actor, org, id, &mut result).await?;
+        result["lifecycle"]["questions"] = match initial_questions {
+            Some(questions) => questions,
+            None => project_questions(&state.pool, id).await?,
+        };
+        project_delivery(
+            state,
+            actor,
+            org,
+            id,
+            &thread_data,
+            thread_version,
+            &mut result,
+        )
+        .await?;
     }
     let phase = result["phase"].as_str().unwrap_or("discovery");
     // The questions projected above, so none without source access.
@@ -289,22 +576,89 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         phase,
         execution: result["backend"]["summary"]["status"].as_str(),
     };
-    let mut team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
-    if let Some(project) = row.get::<Option<Uuid>, _>("project_id") {
-        crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work).await;
-    }
-    crate::team_work::add_spend(state, id, &mut team_work).await;
+    let owner = result["members"].as_array().is_some_and(|m| {
+        m.iter()
+            .any(|m| m["role"] == "owner" && m["id"] == json!(actor))
+    });
+
+    // Run independent secondary projections concurrently instead of stacking them
+    // sequentially on the critical path. Box each future so `project_thread`'s
+    // stack frame stays small in debug builds.
+    let origin_fut = Box::pin(origin_from_row(state, actor, org, origin_row));
+    let local_sessions_fut = Box::pin(super::join::local_sessions(&state.pool, org, id));
+    let media_fut = Box::pin(crate::media::thread_media(state, id));
+    let proposals_fut = Box::pin(crate::knowledge_files::acceptance::proposals(
+        state, actor, org, id,
+    ));
+    let follows_from_fut = Box::pin(super::lifecycle::follows_from(state, actor, id));
+    let team_work_fut = Box::pin(async {
+        let mut team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
+        if let Some(project) = project_id {
+            crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work)
+                .await;
+        }
+        crate::team_work::add_spend(state, id, &mut team_work).await;
+        Ok::<_, AppError>(team_work)
+    });
+    let project_extras_fut = Box::pin(async {
+        let Some(project) = project_id else {
+            return Ok::<_, AppError>((None, None, false));
+        };
+        let project_perms = if owner {
+            let can_read = state.authz.check(actor, org, project, "read").await.is_ok();
+            (can_read, false)
+        } else {
+            let perms = state
+                .authz
+                .permissions(actor, org, project, &["read", "manage_access"])
+                .await?;
+            (perms.allows("read"), perms.allows("manage_access"))
+        };
+        let (guidance_res, incident) = if project_perms.0 {
+            let (g, inc) = tokio::join!(
+                Box::pin(crate::knowledge_files::guidance::for_thread(
+                    state, actor, org, project, id
+                )),
+                Box::pin(crate::signal_discovery::incident_for_thread(
+                    state, org, project, id
+                )),
+            );
+            (Some(g), inc?)
+        } else {
+            (None, None)
+        };
+        Ok((guidance_res, incident, project_perms.1))
+    });
+
+    let (
+        origin_val,
+        local_sessions,
+        media,
+        proposals,
+        follows_from,
+        team_work,
+        (guidance_res, signal_incident, admin),
+    ) = tokio::try_join!(
+        origin_fut,
+        local_sessions_fut,
+        media_fut,
+        proposals_fut,
+        follows_from_fut,
+        team_work_fut,
+        project_extras_fut,
+    )?;
+
+    result["localSessions"] = json!(local_sessions);
+    result["media"] = json!(media);
+    result["origin"] = origin_val;
     result["stage"] = team_work["attention"]["stage"].clone();
     result["state"] = team_work["attention"]["state"].clone();
-    result["knowledgeProposals"] =
-        crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
+    result["knowledgeProposals"] = proposals;
     result["teamWork"] = team_work;
-    if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
-        && state.authz.check(actor, org, project, "read").await.is_ok()
-    {
+    if let Some(guidance_res) = guidance_res {
         // Follows: what the thread really follows (`knowledge_files::guidance`). The flat
         // list keeps the current panel working; `guidance` is the data the panel reads.
-        match crate::knowledge_files::guidance::for_thread(state, actor, org, project, id).await {
+        match guidance_res {
             Ok(Some(guidance)) => {
                 result["acceptedKnowledge"] =
                     json!(crate::knowledge_files::guidance::records(&guidance));
@@ -315,54 +669,49 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 tracing::warn!(thread = %id, error = %error, "the thread's guidance could not be read; Follows is left out");
             }
         }
-        if let Some(incident) =
-            crate::signal_discovery::incident_for_thread(state, org, project, id).await?
-        {
-            result["signalIncidentId"] = json!(incident);
-        }
+    }
+    if let Some(incident) = signal_incident {
+        result["signalIncidentId"] = json!(incident);
     }
     // Close and Reopen (`lifecycle.rs`): who may, and the thread this one follows from.
-    let owner = result["members"].as_array().is_some_and(|m| {
-        m.iter()
-            .any(|m| m["role"] == "owner" && m["id"] == json!(actor))
-    });
-    let admin = match row.get::<Option<Uuid>, _>("project_id") {
-        Some(project) if !owner => state
-            .authz
-            .check(actor, org, project, "manage_access")
-            .await
-            .is_ok(),
-        _ => false,
-    };
     result["closure"] = json!({"canClose": owner || admin});
-    result["followsFrom"] = super::lifecycle::follows_from(state, actor, id).await?;
+    result["followsFrom"] = follows_from;
     Ok(result)
 }
 
-async fn project_questions(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let questions=sqlx::query("SELECT id,version_id,text,assignee_id,answer,status,evidence,created_at FROM workspace_questions WHERE thread_id=$1 ORDER BY created_at,id").bind(id).fetch_all(&state.pool).await?;
-    let questions=questions.into_iter().map(|row|{
-        let evidence:Value=row.get("evidence");
-        json!({"id":row.get::<Uuid,_>("id"),"versionId":row.get::<Option<String>,_>("version_id"),"text":row.get::<String,_>("text"),"assigneeId":row.get::<Option<Uuid>,_>("assignee_id"),"answer":row.get::<Option<String>,_>("answer"),"status":row.get::<String,_>("status"),"evidence":evidence["evidence"].as_str().or_else(||evidence["context"].as_str()).unwrap_or(""),"receipt":evidence,"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})
-    }).collect::<Vec<_>>();
+async fn project_questions<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    id: Uuid,
+) -> AppResult<Value> {
+    let questions = sqlx::query("SELECT id,version_id,text,assignee_id,answer,status,evidence,created_at FROM workspace_questions WHERE thread_id=$1 ORDER BY created_at,id")
+        .bind(id)
+        .fetch_all(executor)
+        .await?;
+    let questions = questions
+        .into_iter()
+        .map(|row| {
+            let evidence: Value = row.get("evidence");
+            json!({"id":row.get::<Uuid,_>("id"),"versionId":row.get::<Option<String>,_>("version_id"),"text":row.get::<String,_>("text"),"assigneeId":row.get::<Option<Uuid>,_>("assignee_id"),"answer":row.get::<Option<String>,_>("answer"),"status":row.get::<String,_>("status"),"evidence":evidence["evidence"].as_str().or_else(||evidence["context"].as_str()).unwrap_or(""),"receipt":evidence,"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})
+        })
+        .collect::<Vec<_>>();
     Ok(json!(questions))
 }
 
 /// The viewer's own thread messages that Chief did not receive, by operation ID. Each
 /// value is the original command, which the viewer resends unchanged to retry it.
 /// Only the author can resend: the command is keyed by its actor.
-async fn undelivered_messages(
-    state: &AppState,
+async fn undelivered_messages<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
     org: Uuid,
     actor: Uuid,
     thread: Uuid,
-) -> AppResult<std::collections::HashMap<String, Value>> {
+) -> AppResult<HashMap<String, Value>> {
     let rows = sqlx::query("SELECT operation_id,request FROM commands WHERE org_id=$1 AND actor_id=$2 AND state=$3 AND result IS NULL AND kind IN ('external:message','external:forward_message') AND request->>'threadId'=$4")
         .bind(org)
         .bind(actor)
         .bind(super::commands::UNDELIVERED)
         .bind(thread.to_string())
-        .fetch_all(&state.pool)
+        .fetch_all(executor)
         .await?;
     Ok(rows
         .into_iter()
@@ -427,11 +776,14 @@ async fn project_delivery(
     actor: Uuid,
     org: Uuid,
     id: Uuid,
+    initial_data: &Value,
+    initial_version: i64,
     result: &mut Value,
 ) -> AppResult<()> {
     let backend = result["backend"].clone();
     let checkpoint = &backend["checkpoint"];
     let preview = &backend["preview"];
+    let mut refreshed_resource: Option<(Value, i64)> = None;
     if let (Some(preview_id), Some(validation), Some(commit)) = (
         preview["preview_id"].as_str(),
         preview["validation_id"].as_str(),
@@ -446,12 +798,13 @@ async fn project_delivery(
             .fetch_one(&mut *tx)
             .await?;
         let mut data: Value = stored.get("data");
+        let mut version: i64 = stored.get("version");
         let mut versions = data["backendVersions"]
             .as_array()
             .cloned()
             .unwrap_or_default();
         // A slower response must not append older evidence after a concurrent refresh.
-        if result["version"].as_i64() == Some(stored.get::<i64, _>("version"))
+        if result["version"].as_i64() == Some(version)
             && !versions.iter().any(|v| v["previewId"] == preview_id)
         {
             let number = versions.len() + 1;
@@ -470,17 +823,19 @@ async fn project_delivery(
                 "UPDATE resources SET data=$2,version=version+1,updated_at=now() WHERE id=$1",
             )
             .bind(id)
-            .bind(data)
+            .bind(&data)
             .execute(&mut *tx)
             .await?;
+            version += 1;
         }
         tx.commit().await?;
         crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
+        refreshed_resource = Some((data, version));
     }
-    let data: Value = sqlx::query_scalar("SELECT data FROM resources WHERE id=$1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let (data, version) = match refreshed_resource {
+        Some((data, version)) => (data, version),
+        None => (initial_data.clone(), initial_version),
+    };
     let stored_versions = data["backendVersions"]
         .as_array()
         .cloned()
@@ -619,10 +974,6 @@ async fn project_delivery(
             result["records"]["releases"] = json!([{"id":release["idempotency_key"],"threadId":id,"title":result["title"],"revision":released["number"],"prototypeId":released["previewId"],"artifactIds":artifact_ids(&released["artifactVersions"]),"artifactVersions":released["artifactVersions"],"environment":"Local","at":release["updated_at"],"receipt":release}]);
         }
     }
-    let version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id=$1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
     result["version"] = json!(version);
     Ok(())
 }
@@ -805,12 +1156,12 @@ pub(crate) fn lifecycle<'a>(
 /// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
 /// audit event (`team_work.rs` `record_only`). Gives when, by whom, and the conversation's id
 /// only when `actor` may read it: a conversation with Chief is its member's own.
-async fn origin(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
-        .bind(thread)
-        .bind(org)
-        .fetch_optional(&state.pool)
-        .await?;
+async fn origin_from_row(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    row: Option<sqlx::postgres::PgRow>,
+) -> AppResult<Value> {
     let Some(row) = row else {
         return Ok(Value::Null);
     };

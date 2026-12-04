@@ -4931,20 +4931,19 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// Store and ingress checks each get their own migrated schema; they run together so the
-    /// suite does not wait on two serial migration passes.
+    /// Store and ingress checks each get their own migrated schema, one after the other: two
+    /// migration passes at once wait on the same migration lock and time out.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops isolated schemas"]
-    async fn slack_thread_list_postgres_parallel() -> anyhow::Result<()> {
-        tokio::try_join!(
-            studio_db::test_util::isolated("slack_thread_list_store", |pool| async move {
-                slack_thread_list_store_exercise(&pool).await
-            }),
-            studio_db::test_util::isolated("chat_list_reply", |pool| async move {
-                super::super::ingress::slack_thread_list_ingress_exercise(&pool).await
-            }),
-        )?;
-        Ok(())
+    async fn slack_thread_list_postgres_store_and_ingress() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_thread_list_store", |pool| async move {
+            slack_thread_list_store_exercise(&pool).await
+        })
+        .await?;
+        studio_db::test_util::isolated("chat_list_reply", |pool| async move {
+            super::super::ingress::slack_thread_list_ingress_exercise(&pool).await
+        })
+        .await
     }
 
     #[test]
@@ -5887,8 +5886,12 @@ pub(super) mod tests {
                 super::super::worker::tests::linked_member(&pool, org, install_id, "UREADER").await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                 .bind(org).bind(reader).execute(&pool).await?;
-            sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'thread',$3)")
-                .bind(public).bind(org).bind(reader).execute(&pool).await?;
+            // Every thread belongs to a project; a replacement parent shows the project's thread.
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                .bind(project).bind(org).bind(format!("sync-{project}")).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id,project_id) VALUES($1,$2,'thread',$3,$4)")
+                .bind(public).bind(org).bind(reader).bind(project).execute(&pool).await?;
             sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Checkout','Fixture')")
                 .bind(public).execute(&pool).await?;
             crate::media::tests::grant(&pool, org, public, reader, &["read"]).await;

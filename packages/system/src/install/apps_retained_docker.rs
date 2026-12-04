@@ -71,12 +71,27 @@ pub(super) fn lifecycle(p: &PreparedInstall, owner: &RetainedNative) -> Result<L
 
 /// Validate the old owner before configuration commits replacement routes or state.
 pub(super) fn validate_owner_update(p: &PreparedInstall, runtime: &Runtime) -> Result<()> {
+    validate_owner_update_on(p, runtime, std::env::consts::OS, std::env::consts::ARCH)
+}
+fn validate_owner_update_on(
+    p: &PreparedInstall,
+    runtime: &Runtime,
+    host: &str,
+    arch: &str,
+) -> Result<()> {
     let owner = RetainedNative {
         package_root: super::recorded_package(p, runtime)?,
         deployment_id: runtime.native_deployment_id.clone(),
         url: runtime.native_url.clone(),
         environment: runtime.native_env.clone(),
     };
+    // Only an owner that runs in a container has a composition to validate. A Mac
+    // owner runs as a native process, and its package is not laid out under a release's
+    // native directory, so planning a container for it refused every Mac update with
+    // "retained package has no owning release".
+    if lifecycle_on(p, &owner, host, arch)? == Lifecycle::Process {
+        return Ok(());
+    }
     plan(p, &owner)?;
     Ok(())
 }

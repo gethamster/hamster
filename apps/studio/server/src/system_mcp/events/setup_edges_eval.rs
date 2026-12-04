@@ -562,13 +562,22 @@ async fn accepted_repair(state: &AppState, vertex: &Vertex, client: bool) -> any
             headers["authorization"] == "Bearer repaired-receiver-token",
             "repair did not use corrected receiver authorization"
         );
-        let saved_secret: String = sqlx::query_scalar(
-            "SELECT secret FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' AND event=$2",
-        )
-        .bind(agent.grant.id)
-        .bind(MESSAGE_UPDATED)
-        .fetch_one(&state.pool)
-        .await?;
+        let (sub_id, secret_legacy, secret_sealed): (String, String, Option<String>) =
+            sqlx::query_as(
+                "SELECT id, secret, secret_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' AND event=$2",
+            )
+            .bind(agent.grant.id)
+            .bind(MESSAGE_UPDATED)
+            .fetch_one(&state.pool)
+            .await?;
+        let saved_secret = studio_core::column_seal::open_required_sealed(
+            state.config.harness_service_secret.as_deref(),
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            &sub_id,
+            &agent.grant.id.to_string(),
+            secret_legacy,
+            secret_sealed,
+        )?;
         let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
         anyhow::ensure!(
             headers["webhook-signature"].to_str()?
