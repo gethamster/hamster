@@ -1,4 +1,10 @@
 //! Durable MCP Events subscriptions and the state each one last observed.
+//!
+//! Subscription secrets (`secret`, `previous_secret`) and `auth_header` are stored sealed at rest
+//! in `*_sealed` columns (see [`studio_core::column_seal`]). Once startup backfill has cleared the
+//! legacy plaintext columns, the upgrade is one-way: older Studio binaries cannot deliver webhooks
+//! on rollback until Studio rolls forward again, and database restores (including a hosted tenant
+//! database restored into a new namespace) must preserve `STUDIO_HARNESS_SERVICE_SECRET`.
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use serde_json::Value;

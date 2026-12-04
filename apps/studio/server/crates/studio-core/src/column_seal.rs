@@ -11,6 +11,22 @@
 //! - [`backfill`] encrypts any pre-upgrade plaintext rows idempotently at startup right after SQL
 //!   migrations, clearing plaintext columns in place. Runtime reads are strict and never fall
 //!   back to plaintext.
+//!
+//! # Rollback and secret-preservation notes
+//!
+//! - **One-way upgrade once backfilled:** Although migration
+//!   `20261204020942_mcp_event_subscriptions_sealed_columns.sql` is schema-additive, the upgrade
+//!   is **not rollback-safe** once [`backfill`] has run. Plaintext columns are cleared in place
+//!   (`whsec_sealed` sentinel in `mcp_event_subscriptions.secret`, `NULL` in `previous_secret` and
+//!   `auth_header`, and `enc:v1:...` envelopes in `alert_destinations` and `identity_login_flows`),
+//!   so an older Studio binary rolled back onto the database cannot read sealed webhook, alert
+//!   destination, or login-flow credentials until Studio rolls forward again. (The merged SQL
+//!   migration file itself is left untouched to preserve its `_sqlx_migrations` SHA-384 checksum.)
+//! - **Preserve `STUDIO_HARNESS_SERVICE_SECRET` across restores:** Changing
+//!   `STUDIO_HARNESS_SERVICE_SECRET` makes all sealed rows in `alert_destinations`,
+//!   `mcp_event_subscriptions`, and `identity_login_flows` unreadable (as well as `team_messages`).
+//!   A database restored into another environment—for example, a hosted tenant database restored
+//!   into a new namespace—must keep its original `STUDIO_HARNESS_SERVICE_SECRET`.
 
 use crate::error::{AppError, AppResult};
 use anyhow::anyhow;
@@ -299,6 +315,10 @@ pub fn digest_matches(stored: &str, keyed: &str, keyed_legacy: &str) -> bool {
 
 /// Idempotently encrypts all remaining plaintext credential rows across `alert_destinations`,
 /// `mcp_event_subscriptions`, and `identity_login_flows`, clearing all plaintext columns in place.
+///
+/// Once this backfill has committed, older Studio binaries cannot read sealed webhook, alert
+/// destination, or login-flow credentials on rollback until Studio rolls forward again, and
+/// database restores must preserve `STUDIO_HARNESS_SERVICE_SECRET`.
 ///
 /// Runs inside a single transaction guarded by a PostgreSQL advisory lock so concurrent replicas
 /// serialize safely. Re-running once all rows are sealed is a fast no-op.
