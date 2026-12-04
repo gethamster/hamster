@@ -177,14 +177,22 @@ async fn thread(
 }
 
 /// Computes a weak ETag (`W/"<sha256>"`) for a projected thread detail response.
-/// Ephemeral observation timestamps (`teamWork.activity.observedAt`) are excluded
-/// from the digest so unchanged 3s polls match `If-None-Match` and return `304`.
+/// When a thread has no delegated work (`kind` is `"none"` or `"restricted"`), the web UI
+/// (`readThreadActivity` in `apps/studio/web/src/thread-activity.mjs`) returns early without
+/// reading `teamWork.activity.observedAt`, so omitting it lets unchanged 3s polls match
+/// `If-None-Match` (`304 Not Modified`). For any delegated execution (`active`, `starting`,
+/// `waiting`, `asleep`, `queued`, `terminal`, `unknown`), `observedAt` is kept in the digest
+/// so a 304 can never return an older timestamp behind `state.lastKnown.observedAt`.
 fn thread_etag(body: &Value) -> AppResult<String> {
     let mut normalized = body.clone();
     if let Some(activity) = normalized
         .get_mut("teamWork")
         .and_then(|tw| tw.get_mut("activity"))
         .and_then(Value::as_object_mut)
+        && matches!(
+            activity.get("kind").and_then(Value::as_str),
+            Some("none" | "restricted")
+        )
     {
         activity.remove("observedAt");
     }
@@ -212,35 +220,71 @@ mod etag_tests {
     use serde_json::json;
 
     #[test]
-    fn thread_etag_ignores_observed_at_and_changes_on_content_mutation() {
-        let a = json!({
+    fn thread_etag_ignores_observed_at_for_idle_and_includes_it_for_active_work() {
+        let idle_a = json!({
             "id": "t1",
             "version": 1,
             "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:00Z"}},
             "messages": [{"id": "m1", "text": "hello"}]
         });
-        let b = json!({
+        let idle_b = json!({
             "id": "t1",
             "version": 1,
             "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}},
             "messages": [{"id": "m1", "text": "hello"}]
         });
-        let c = json!({
+        let restricted_a = json!({
+            "id": "t1",
+            "version": 1,
+            "teamWork": {"activity": {"kind": "restricted", "observedAt": "2026-12-04T00:00:00Z"}},
+            "messages": [{"id": "m1", "text": "hello"}]
+        });
+        let restricted_b = json!({
+            "id": "t1",
+            "version": 1,
+            "teamWork": {"activity": {"kind": "restricted", "observedAt": "2026-12-04T00:00:03Z"}},
+            "messages": [{"id": "m1", "text": "hello"}]
+        });
+        let mutated = json!({
             "id": "t1",
             "version": 1,
             "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}},
             "messages": [{"id": "m1", "text": "updated"}]
         });
-        let tag_a = thread_etag(&a).unwrap();
-        let tag_b = thread_etag(&b).unwrap();
-        let tag_c = thread_etag(&c).unwrap();
+        let tag_a = thread_etag(&idle_a).unwrap();
+        let tag_b = thread_etag(&idle_b).unwrap();
+        let tag_c = thread_etag(&mutated).unwrap();
         assert!(tag_a.starts_with("W/\""));
         assert_eq!(tag_a, tag_b);
         assert_ne!(tag_a, tag_c);
+        assert_eq!(
+            thread_etag(&restricted_a).unwrap(),
+            thread_etag(&restricted_b).unwrap()
+        );
         assert!(etag_matches(&tag_a, &tag_b));
         assert!(etag_matches(&format!("\"other\", {tag_a}"), &tag_b));
         assert!(etag_matches("*", &tag_b));
         assert!(!etag_matches(&tag_c, &tag_b));
+
+        // Delegated work kinds keep `observedAt` in the ETag so 304 never serves a stale
+        // observation timestamp behind `state.lastKnown.observedAt`.
+        for kind in ["active", "starting", "waiting", "asleep", "queued", "terminal", "unknown"] {
+            let act_a = json!({
+                "id": "t1",
+                "version": 1,
+                "teamWork": {"activity": {"kind": kind, "observedAt": "2026-12-04T00:00:00Z"}},
+            });
+            let act_b = json!({
+                "id": "t1",
+                "version": 1,
+                "teamWork": {"activity": {"kind": kind, "observedAt": "2026-12-04T00:00:03Z"}},
+            });
+            assert_ne!(
+                thread_etag(&act_a).unwrap(),
+                thread_etag(&act_b).unwrap(),
+                "observedAt must affect ETag when activity.kind={kind}"
+            );
+        }
     }
 }
 pub(crate) async fn events(
