@@ -119,7 +119,7 @@ browser closed).
 Open a new terminal (or run `~/.local/bin/system` directly) if `system` is not
 on your `PATH` yet. Run `system status`, `system stop` and `system start` to
 manage the installation afterwards. Data and configuration live in
-`~/.local/share/hamster-system/local`. To uninstall on a Mac, first run
+`~/.local/share/hamster-system/local`. To uninstall, on a Mac first run
 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.hamster.system.updates.*.plist`
 and delete that file. Then run `system stop`, remove
 `~/.local/share/hamster-system/local` and `~/.local/bin/system`, and run
