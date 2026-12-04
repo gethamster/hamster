@@ -1300,7 +1300,24 @@ async fn send_upstream_once(
         .is_none_or(|(digest, delivery)| digest != stable_digest || delivery == upstream_id);
     let mut context = if resend { stable } else { Vec::new() };
     context.extend(seed);
-    context.extend(host_context::message(source_kind, provenance));
+    let chat_client = if source_kind == "external_agent" {
+        match state.authz.external_grant_id() {
+            Some(grant_id) => sqlx::query_scalar::<_, String>(
+                "SELECT client_id FROM agent_connections WHERE id=$1",
+            )
+            .bind(grant_id)
+            .fetch_optional(&state.pool)
+            .await?,
+            None => None,
+        }
+    } else {
+        None
+    };
+    context.extend(host_context::message(
+        source_kind,
+        chat_client.as_deref(),
+        provenance,
+    ));
     let mut body = json!({"message":message});
     if !context.is_empty() {
         body["context"] = json!(context);

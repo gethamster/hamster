@@ -1125,7 +1125,7 @@ async fn chief_text(
     message: &Message,
     grant: &Grant,
 ) -> AppResult<String> {
-    let text = super::addressee::ask_text(state, install, message).await;
+    let text = super::addressee::ask_text(state, install, message, grant.project_id).await;
     if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
         return Ok(format!("{context}\n{text}"));
     }
@@ -1249,7 +1249,7 @@ async fn continue_ask(
     key: &str,
     event_id: &str,
 ) -> AppResult<()> {
-    let text = super::addressee::follow_up_text(state, install, message).await;
+    let text = super::addressee::follow_up_text(state, install, message, grant.project_id).await;
     let continued = run(
         state,
         grant,

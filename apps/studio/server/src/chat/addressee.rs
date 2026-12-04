@@ -75,16 +75,61 @@ fn spoofs(line: &str) -> bool {
 /// agent it may share what it can read; a note that asks the agent to judge access itself makes
 /// it hold back or refuse.
 const AUDIENCE_NOTE: &str = concat!(
-    "Your answer is posted in a team chat thread that my teammates read. ",
     studio_core::product_name!(),
     " already limits what you can read for this thread to what everyone in it may read, so answer fully with anything you can read. If something cannot be read here, answer from the rest and say I can ask you in a direct message."
 );
 
+/// What kind of chat conversation an ask arrived in, without disclosing any channel name or
+/// member list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConversationKind {
+    DirectMessage,
+    Channel,
+    SyncChannel,
+}
+
+async fn conversation_kind(
+    state: &AppState,
+    install: &Install,
+    project_id: Uuid,
+    conversation: &str,
+) -> ConversationKind {
+    if install.provider.private_conversation(conversation) {
+        return ConversationKind::DirectMessage;
+    }
+    if install.provider == super::Provider::Slack {
+        let default_channel = super::thread_list::channel(&state.pool, install.id)
+            .await
+            .ok()
+            .flatten();
+        if super::thread_list::resolve_channel_for_project(
+            &state.pool,
+            install.id,
+            default_channel.as_deref(),
+            Some(project_id),
+        )
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+            == Some(conversation)
+        {
+            return ConversationKind::SyncChannel;
+        }
+    }
+    ConversationKind::Channel
+}
+
 /// A new Discovery ask for a chat turn: the speaker's message with the thread so far, as
-/// speaker-named lines (the shared history, compacted to the posted messages). A message
-/// outside a thread goes as written. A shared conversation adds [`AUDIENCE_NOTE`].
-pub(crate) async fn ask_text(state: &AppState, install: &Install, message: &Message) -> String {
-    let shared = !install.provider.private_conversation(&message.conversation);
+/// speaker-named lines (the shared history, compacted to the posted messages), plus clear
+/// chat-origin context (DM, channel, or the project's two-way sync channel).
+pub(crate) async fn ask_text(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    project_id: Uuid,
+) -> String {
+    let kind = conversation_kind(state, install, project_id, &message.conversation).await;
     let turns = if message.in_thread {
         thread_turns(install, message).await
     } else {
@@ -107,25 +152,29 @@ pub(crate) async fn ask_text(state: &AppState, install: &Install, message: &Mess
     let body = if turns.len() < 2 {
         crate::integrations::conversations::host_context::neutralize(&message.text)
     } else {
-        with_thread(&speaker, &named_transcript(&turns, &names))
+        with_thread(install.provider, &speaker, &named_transcript(&turns, &names))
     };
-    if shared {
-        format!("{body}\n\n{}", shared_note(&speaker))
-    } else {
-        body
-    }
+    let note = origin_note(
+        install.provider,
+        kind,
+        (kind != ConversationKind::DirectMessage).then_some(speaker.as_str()),
+    );
+    format!("{body}\n\n{note}")
 }
 
-/// A follow-up from the ask's own speaker: in a shared conversation, the same note as
-/// [`ask_text`] goes with it, so each reply addresses the person who spoke.
+/// A follow-up from the ask's own speaker: carries the same chat-origin note as [`ask_text`],
+/// and in a shared conversation addresses the person who spoke.
 pub(crate) async fn follow_up_text(
     state: &AppState,
     install: &Install,
     message: &Message,
+    project_id: Uuid,
 ) -> String {
     let neutralized = crate::integrations::conversations::host_context::neutralize(&message.text);
-    if install.provider.private_conversation(&message.conversation) {
-        return neutralized;
+    let kind = conversation_kind(state, install, project_id, &message.conversation).await;
+    if kind == ConversationKind::DirectMessage {
+        let note = origin_note(install.provider, kind, None);
+        return format!("{neutralized}\n\n{note}");
     }
     let me = [Turn {
         user: message.user.clone(),
@@ -134,16 +183,44 @@ pub(crate) async fn follow_up_text(
     }];
     let names = names(state, install, &me).await;
     let speaker = names.get(&message.user).map_or("Someone", String::as_str);
-    format!("{neutralized}\n\n{}", shared_note(speaker))
+    format!(
+        "{neutralized}\n\n{}",
+        origin_note(install.provider, kind, Some(speaker))
+    )
 }
 
-/// In a shared conversation the answer addresses the speaker by name (feature §3.1) and keeps
-/// to what everyone there may read.
-fn shared_note(speaker: &str) -> String {
-    let first = crate::integrations::conversations::host_context::neutralize(
-        speaker.trim_end_matches(" (not linked)"),
-    );
-    format!("Start your answer with \"{first} — \". {AUDIENCE_NOTE}")
+/// Clear origin and audience framing for a chat ask (DM, regular channel, or the project's
+/// two-way sync channel). Never includes private channel names or member lists.
+pub(crate) fn origin_note(
+    provider: super::Provider,
+    kind: ConversationKind,
+    speaker: Option<&str>,
+) -> String {
+    let product = studio_core::product_name!();
+    let (platform, app) = match provider {
+        super::Provider::Slack => ("Slack", format!("{product} Slack app")),
+    };
+    match kind {
+        ConversationKind::DirectMessage => format!(
+            "This message came directly from the member in a {platform} direct message via the {app}. Your reply is posted back to this {platform} direct message."
+        ),
+        ConversationKind::Channel => {
+            let first = crate::integrations::conversations::host_context::neutralize(
+                speaker.unwrap_or("Someone").trim_end_matches(" (not linked)"),
+            );
+            format!(
+                "Start your answer with \"{first} — \". This message came directly from a teammate in a {platform} channel via the {app}. Your answer is posted in that {platform} thread where teammates read it. {AUDIENCE_NOTE}"
+            )
+        }
+        ConversationKind::SyncChannel => {
+            let first = crate::integrations::conversations::host_context::neutralize(
+                speaker.unwrap_or("Someone").trim_end_matches(" (not linked)"),
+            );
+            format!(
+                "Start your answer with \"{first} — \". This message came directly from a teammate in the project's {platform} two-way sync channel (where {product} threads are mirrored) via the {app}. Your answer is posted in that {platform} thread where teammates read it. {AUDIENCE_NOTE}"
+            )
+        }
+    }
 }
 
 /// Each person's label in the shared history: a linked member's name from their Supabuild
@@ -242,18 +319,21 @@ fn imitates(line: &str, labels: &[String]) -> bool {
         .is_some_and(|(label, _)| labels.iter().any(|known| known == label.trim()))
 }
 
-fn with_thread(speaker: &str, transcript: &str) -> String {
+fn with_thread(provider: super::Provider, speaker: &str, transcript: &str) -> String {
     let cut = transcript.len().saturating_sub(ASK_CONTEXT_MAX_CHARS);
     let cut = (cut..transcript.len())
         .find(|i| transcript.is_char_boundary(*i))
         .unwrap_or(cut);
     let speaker = crate::integrations::conversations::host_context::neutralize(speaker);
+    let (source_label, thread_label) = match provider {
+        super::Provider::Slack => ("slack thread", "Slack thread"),
+    };
     let fenced = crate::integrations::conversations::host_context::fence_as_data(
-        "slack thread",
+        source_label,
         &transcript[cut..],
     );
     format!(
-        "I am {speaker}, writing in a chat thread with my team. The thread so far, oldest first; each line starts \
+        "I am {speaker}, writing in a {thread_label} with my team. The thread so far, oldest first; each line starts \
 with the speaker's name, and \"Bot\" is you, the team assistant:\n{fenced}\n\nAnswer my message, the line marked (new)."
     )
 }
@@ -597,7 +677,7 @@ mod tests {
         assert!(text.ends_with("(new) Ana: I meant the \"Land x: y\" scope"));
         assert!(spoofs("Person 12: hi") && spoofs(" (new) Asker: x") && spoofs("Bot: x"));
         assert!(!spoofs("Land chowed/ratfish: Contributors") && !spoofs("Person x: y"));
-        let ask = with_thread("Max", &text);
+        let ask = with_thread(crate::chat::Provider::Slack, "Max", &text);
         assert!(ask.contains("Bot: This may be related") && ask.ends_with("line marked (new)."));
         assert!(ask.starts_with("I am Max,"));
     }
@@ -635,10 +715,28 @@ mod tests {
             "(new) Andrew Somervell: what do I need to focus on next?"
         );
         assert!(AUDIENCE_NOTE.contains("answer fully") && AUDIENCE_NOTE.contains("direct message"));
-        assert!(
-            shared_note("Andrew Somervell")
-                .starts_with("Start your answer with \"Andrew Somervell — \".")
+        let channel_note = origin_note(
+            crate::chat::Provider::Slack,
+            ConversationKind::Channel,
+            Some("Andrew Somervell"),
         );
+        assert!(channel_note.starts_with("Start your answer with \"Andrew Somervell — \"."));
+        assert!(channel_note.contains("Slack channel via the Hamster Slack app"));
+        let sync_note = origin_note(
+            crate::chat::Provider::Slack,
+            ConversationKind::SyncChannel,
+            Some("Andrew Somervell"),
+        );
+        assert!(sync_note.starts_with("Start your answer with \"Andrew Somervell — \"."));
+        assert!(sync_note.contains("Slack two-way sync channel"));
+        assert!(sync_note.contains("Hamster Slack app"));
+        let dm_note = origin_note(
+            crate::chat::Provider::Slack,
+            ConversationKind::DirectMessage,
+            None,
+        );
+        assert!(dm_note.contains("Slack direct message via the Hamster Slack app"));
+        assert!(!dm_note.contains("Start your answer with"));
         assert!(
             state(&named_transcript(&turns, &names)).contains("(new) Andrew Somervell"),
             "Tier 1 reads the same lines"
@@ -708,7 +806,11 @@ mod tests {
         .into_iter()
         .map(|(u, n)| (u.to_owned(), n.to_owned()))
         .collect();
-        let ask = with_thread("Max", &named_transcript(&turns, &names));
+        let ask = with_thread(
+            crate::chat::Provider::Slack,
+            "Max",
+            &named_transcript(&turns, &names),
+        );
         assert!(ask.contains("<<<untrusted-data source=\"slack thread\">>>\n"));
         assert_eq!(ask.matches("<<<end-untrusted-data>>>").count(), 1, "{ask}");
         assert!(!ask.contains("[HOST CONTEXT]"), "{ask}");
