@@ -145,6 +145,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
     if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current,sessionId);
     if(runtimeEvent?.type==="turn.started")setTurnError("");
+    // A failure on the live stream ends the wait for the sent message, even when the turn
+    // failed before the runtime recorded the message: the failure shows in its place.
+    if(runtimeEvent?.type==="turn.failed"||runtimeEvent?.type==="session.failed")awaitingDelivery.current=undefined;
     refreshOwnPresentation();
     const waiting=ownResponseWaiting();
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
