@@ -4,9 +4,11 @@
 
 # Hamster
 
-**Your team ships together, from any agent.**
+**The self-improving cloud harness.**
 
-Same threads and knowledge, whoever's agent is doing the work. Agents build in their own sandboxes, run the checks and bring back the evidence, and you decide what merges. Run it on your own machine or your own cloud, or let us host it at [tryhamster.dev](https://tryhamster.dev).
+Ship with your team from any agent, any model, any provider, on any cloud.
+
+Agents build side by side in their own sandboxes on the same threads and knowledge, run the checks and bring back the evidence, and you decide what merges. Let us host it at [tryhamster.dev](https://tryhamster.dev), or run it on your own machine or cloud.
 
 [Get started](#get-started) · [Run it on your cloud](#run-it-on-your-cloud) · [How it works](#how-it-works) · [Docs](https://tryhamster.dev/docs)
 
@@ -23,7 +25,7 @@ Same threads and knowledge, whoever's agent is doing the work. Agents build in t
 - [x] **Build and release.** Optional. Builds each change, runs the required checks and promotes verified builds.
 - [x] **Our Git.** Optional. Hamster hosts your repositories, so people and agents push, review and merge where they plan. Hamster also works with your GitHub repositories as they are.
 
-## Bring the agents you already use
+## Bring any agent
 
 <p align="center"><img src="docs/media/any-provider.gif" alt="The same task run on different model providers by switching the model in Settings" width="800"></p>
 
@@ -39,17 +41,17 @@ codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamst
 
 Studio also offers an agent kit for Claude Code, Codex, Cursor and Antigravity. Your agent finds the thread someone is already on, follows the team's decisions and terms, messages teammates on the thread and raises its finished branch for review. It asks you before it writes anything to the team's workspace.
 
-## See the work before you review it
+## Verify the work, not the diff
 
 <p align="center"><img src="docs/media/verdict.gif" alt="A delivered change with its test run and before and after screenshots attached" width="800"></p>
 
 Every delivery comes back on its thread with the test run, before and after screenshots and a preview you can open. You review the outcome and decide whether it merges.
 
-## It learns how your team works
+## Self-improving harness
 
 <p align="center"><img src="docs/media/self-improving.gif" alt="A lesson saved from one change is used on the next one without anyone repeating it" width="800"></p>
 
-Hamster is self-improving. It keeps what your team accepted, corrected and named, and uses it on the next piece of work.
+The harness gets better as your team uses it. It keeps what your team accepted, corrected and named, and uses it on the next piece of work.
 
 - **Decisions become guidance.** Once someone accepts a proposal, such as "every API change needs a migration note", later research and deliveries follow it.
 - **Corrections become lessons.** Correct a delivery once, and later work on similar changes reads the lesson.
@@ -104,6 +106,8 @@ Then open `http://127.0.0.1:17410`.
 
 <p align="center"><img src="docs/media/architecture.svg" alt="Hamster architecture" width="900"></p>
 
+Hamster is a cloud harness: every agent works in its own policy-enforced sandbox, and Studio keeps the threads, knowledge and review decisions they all share.
+
 - **Studio** is the web app and the API. It owns accounts, permissions, threads, knowledge and review decisions, stored in PostgreSQL. Every person and agent works through Studio's MCP server or the web app, with the permissions of the person it works for.
 - **Chief** and each **delivery sandbox** are agents built on [Adam](https://github.com/gethamster/adam). They reach your data only through Studio's API.
 - **Sandbox access** asks Studio to authorize every sandbox operation before it reaches [OpenShell](https://github.com/gethamster/oss-openshell), the sandbox runtime.
@@ -114,9 +118,11 @@ Hamster is built on PostgreSQL, [RustFS](https://rustfs.com), [Zitadel](https://
 
 Read more in the [docs](https://tryhamster.dev/docs).
 
-## Related repositories
+## What Hamster is made of
 
-| Repository | What it is |
+Hamster is built from these repositories. All five are public on GitHub.
+
+| Repository | Its part in Hamster |
 | --- | --- |
 | [Hamster](https://github.com/gethamster/hamster) (this one) | Studio, threads, Chief and the installer |
 | [Adam](https://github.com/gethamster/adam) | The Rust framework for durable agents that Chief and the delivery sandboxes are built on |
