@@ -22,6 +22,7 @@ import { InferenceSettings } from "./InferenceSettings";
 import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
+import { AppSecretKeys } from "./AppSecretKeys";
 import { PersonalSourceSettings, InstanceSourceSettings, OrganizationSourceSettings } from "./SourceProviderSettings";
 import { AgentProviderSettings } from "./IntegrationsSettings";
 import { SourceSettings } from "./SourceSettings";
@@ -72,6 +73,7 @@ const instancePages: SettingsNavItem[] = [
   { id: "instance-source", label: "Source", icon: GitBranch },
   { id: "build-providers", label: "Build", icon: Package },
   { id: "updates", label: "Updates", icon: CloudDownload },
+  { id: "secrets", label: "Secrets", icon: LockKeyhole },
 ];
 
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
@@ -127,7 +129,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
   const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : p.id === "source" ? canOpenSource : managesOrg || p.id === "dependencies" || p.id === "telemetry");
-  const instPages = instancePages.filter(p => ["updates", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
+  const instPages = instancePages.filter(p => ["updates", "secrets", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);
   const legacyInference = selected === "providers" || selected === "models";
@@ -186,6 +188,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
+            {open && page === "secrets" && <AppSecretKeys />}
             {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}

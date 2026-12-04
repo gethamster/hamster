@@ -145,17 +145,44 @@ together. See [Source](../apps/studio/docs/source.md).
 
 #### Slack, Teams and project secrets
 
-Slack and Teams apps, project secrets and Git export tokens need credential
-storage. Hamster keeps those values outside its database, in Google Secret
-Manager. A native install has no credential storage yet, so Settings →
-Organization → Agents says a Slack app cannot be connected.
+Slack and Teams apps, the Slack decision model key, project secrets, provider
+connection keys and Git export tokens are kept in Studio's own database,
+encrypted one secret at a time with AES-256-GCM. A database dump or backup
+without the key holds only ciphertext; no API response, log line or error ever
+holds a value.
 
-Installations that run Studio with their own environment set up credential
-storage with `STUDIO_PROJECT_SECRETS_GCLOUD` (the absolute path of the Google
-Cloud CLI) and `STUDIO_PROJECT_SECRETS_PROJECT` (the Google Cloud project that
-keeps the secrets), or with `STUDIO_PROJECT_SECRETS_SECRET`
-(`projects/<project>/secrets/<secret>`, one secret that keeps each value as a
-version). See [Source](../apps/studio/docs/source.md).
+The installer makes the key once, on the first install or the first refresh
+after this release, and every refresh, update and reinstall keeps it:
+
+- A native install (`system install`) keeps it at `apps/studio-secrets-keys` in
+  the installation state directory (`~/.local/share/hamster-system/local` by
+  default).
+- A standalone host keeps it at `studio-secrets-keys` in the runtime
+  configuration directory (`/etc/system-runtime` by default).
+- A hosted tenant keeps it in the tenant's `studio-secrets-keys` Kubernetes
+  Secret.
+
+**Back up the key with the install.** Without it, people must enter their app
+secrets again. Installations that run Studio with their own environment give
+the key with `STUDIO_SECRETS_KEYS_FILE` (a file) or `STUDIO_SECRETS_KEYS`.
+Without a key, Studio still starts, and Settings says this install has no
+encryption key.
+
+The key setting holds `<key id>:<base64 of 32 bytes>` pairs separated by commas;
+the first is the current key. Make a key with
+`printf 'install-1:%s\n' "$(openssl rand -base64 32)"`. To rotate, put a new pair
+first, keep the old one after it, and restart Studio: it re-encrypts older
+secrets in the background. Settings → Instance → Secrets and
+`studio secrets keys` show how many secrets use each key; remove an old key only
+when its count is 0.
+
+Earlier releases kept these values in Google Secret Manager
+(`STUDIO_PROJECT_SECRETS_GCLOUD` with `STUDIO_PROJECT_SECRETS_PROJECT`, or
+`STUDIO_PROJECT_SECRETS_SECRET`). Studio still reads those references. An
+operator moves them into the database once with `studio secrets move` (a check
+that changes nothing), then `studio secrets move --apply`; `--verify` compares
+every moved value with its Google copy, and `--reverse` puts the Google
+references back. Reports name kinds, counts and row IDs only.
 
 ### Request limits behind a proxy
 

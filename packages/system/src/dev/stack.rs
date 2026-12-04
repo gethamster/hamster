@@ -260,6 +260,14 @@ fn vertex_binding() -> Result<Value> {
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Command> {
     let mut studio = command(&artifacts.studio);
     studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
+    // App secrets are encrypted in Studio's database with the stack's own key, made once
+    // like an installed Studio's and kept with the stack's state.
+    if env::var_os("STUDIO_SECRETS_KEYS").is_none() {
+        studio.env(
+            crate::install::apps::secrets_key::SETTING,
+            crate::install::apps::secrets_key::ensure(&layout.state)?,
+        );
+    }
     // A Git host on this machine can receive a Source export.
     studio.env("STUDIO_DEV_SOURCE_EXPORT", "loopback");
     if let Some(path) = env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {

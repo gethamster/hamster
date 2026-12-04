@@ -1,7 +1,14 @@
-//! Project secret bytes live in the installation's Secret Manager, not PostgreSQL.
-//! An operator's installation reaches it with the Google Cloud CLI. A hosted
-//! tenant has one secret of its own (`STUDIO_PROJECT_SECRETS_SECRET`) and keeps
-//! each credential as a version of it, with the pod's own identity.
+//! App secrets: every secret a person saves inside the app (Slack, project secrets, provider
+//! keys, Git export tokens). New secrets are encrypted into Studio's own database
+//! ([`super::sealed`]) when the install gives an encryption key. A reference keeps the form it
+//! was written in, and each call goes where its form says:
+//!
+//! - `studio-secret-<id>` is an encrypted row in Studio's database.
+//! - Any other reference is in Google Secret Manager, written by earlier releases (or by an
+//!   install with no key yet). An operator's installation reaches it with the Google Cloud CLI;
+//!   a hosted tenant has one secret of its own (`STUDIO_PROJECT_SECRETS_SECRET`) and keeps each
+//!   credential as a version of it, with the pod's own identity. These stay readable until the
+//!   one-time move ([`super::secret_move`]) has switched them.
 use super::*;
 use base64::Engine as _;
 use std::{path::PathBuf, process::Stdio, time::Duration};
@@ -31,6 +38,9 @@ fn configuration() -> AppResult<(PathBuf, String)> {
     Ok((command, project))
 }
 pub(crate) fn available() -> bool {
+    super::sealed::available() || google_available()
+}
+pub(crate) fn google_available() -> bool {
     tenant_secret().is_some() || configuration().is_ok()
 }
 
@@ -262,6 +272,9 @@ fn first_error(stderr: &[u8]) -> String {
 /// Each replacement gets a fresh immutable resource; ambiguous creates can be
 /// inspected by ID without overwriting any earlier credential version.
 pub(crate) async fn store(project: Uuid, version: Uuid, value: &str) -> AppResult<String> {
+    if super::sealed::available() || !google_available() {
+        return super::sealed::store(project, version, value).await;
+    }
     if let Some(secret) = tenant_secret() {
         return tenant_store(SECRET_MANAGER, IDENTITY_TOKEN, &secret, project, value).await;
     }
@@ -318,6 +331,13 @@ fn forget(project: Uuid, reference: &str) {
 }
 
 pub(crate) async fn read(project: Uuid, reference: &str) -> AppResult<String> {
+    if super::sealed::is_reference(reference) {
+        return super::sealed::read(project, reference).await;
+    }
+    read_google(project, reference).await
+}
+/// Reads a reference written to Google Secret Manager.
+pub(crate) async fn read_google(project: Uuid, reference: &str) -> AppResult<String> {
     if let Some(secret) = tenant_secret() {
         return tenant_read(SECRET_MANAGER, IDENTITY_TOKEN, &secret, project, reference).await;
     }
@@ -335,6 +355,9 @@ pub(crate) async fn read(project: Uuid, reference: &str) -> AppResult<String> {
     Ok(value)
 }
 pub(crate) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
+    if super::sealed::is_reference(reference) {
+        return super::sealed::revoke(project, reference).await;
+    }
     forget(project, reference);
     if let Some(secret) = tenant_secret() {
         return tenant_revoke(SECRET_MANAGER, IDENTITY_TOKEN, &secret, project, reference).await;

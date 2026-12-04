@@ -12,7 +12,7 @@ use system_service_lifecycle::{
 /// so log filters and error telemetry operations do not change.
 const LOG_TARGET: &str = "studio";
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>] | secrets keys | secrets move [--apply | --verify | --reverse]]";
 
 /// Stack size of every runtime thread. Tokio's default is 2 MiB. An unoptimised build of
 /// one System MCP call (a thread comment or join) nests several large dispatch frames that
@@ -85,8 +85,41 @@ async fn run() -> anyhow::Result<()> {
             "--apply",
             confirmation,
         ] => foundry_cutover(org, actor, Some(project), Some(confirmation)).await,
+        ["secrets", "keys"] => secrets(None).await,
+        ["secrets", "move"] => secrets(Some("check")).await,
+        ["secrets", "move", "--apply"] => secrets(Some("apply")).await,
+        ["secrets", "move", "--verify"] => secrets(Some("verify")).await,
+        ["secrets", "move", "--reverse"] => secrets(Some("reverse")).await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Operator commands for app secrets. `secrets keys` prints how many secrets use each key ID;
+/// `secrets move` checks (or with `--apply` runs) the one-time move from Google Secret Manager,
+/// `--verify` compares every moved value with its Google copy, and `--reverse` puts the Google
+/// references back. Every report holds kinds, counts and row IDs only, never a value.
+async fn secrets(step: Option<&str>) -> anyhow::Result<()> {
+    use crate::variables::{sealed, secret_move};
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var("DATABASE_URL")?)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    sealed::register(&pool);
+    let report = match step {
+        None => sealed::key_report(&pool).await?,
+        Some("reverse") => serde_json::to_value(secret_move::reverse(&pool).await?)?,
+        Some(step) => {
+            let (keys, _) = sealed::ready()?;
+            let report = match step {
+                "verify" => secret_move::verify(&pool, keys).await?,
+                apply => secret_move::run(&pool, keys, apply == "apply").await?,
+            };
+            serde_json::to_value(report)?
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
 }
 
 async fn foundry_cutover(
@@ -232,6 +265,7 @@ async fn serve() -> anyhow::Result<()> {
     );
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
+    crate::variables::start_app_secrets(&pool);
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
         let role_sync = studio_identity::auth::role_sync();
         let studio_identity::auth::identity::RetiredOwners {
