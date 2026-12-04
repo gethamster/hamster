@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
-/// A Studio route on any origin: a thread, Knowledge or Releases page, or an app preview.
+/// A Studio route on any origin: a thread, Change, Knowledge, Incident, Releases page, or an app preview.
 /// Only these route shapes match, so other URLs and text that resembles one stay as written.
 static STUDIO_LINK: LazyLock<Regex> = LazyLock::new(|| {
     const ID: &str = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
     Regex::new(&format!(
-        r"(?P<origin>https?://[A-Za-z0-9.\-]+(?::[0-9]+)?)(?P<route>/?#(?:thread={ID}|knowledge&project={ID}|releases\?project={ID})|/sandbox-previews/open/{ID}/[0-9]+)"
+        r"(?P<origin>https?://[A-Za-z0-9.\-]+(?::[0-9]+)?)(?P<route>/threads/{ID}|/projects/{ID}/(?:changes|knowledge|incidents)/[A-Za-z0-9:%._\-]+|/?#(?:thread={ID}|knowledge&project={ID}|releases\?project={ID})|/sandbox-previews/open/{ID}/[0-9]+)"
     ))
     .expect("the Studio link pattern is valid")
 });
@@ -35,10 +35,10 @@ pub fn pin_origin(text: &str, origin: &str) -> String {
         .into_owned()
 }
 
-/// `{origin}/#knowledge&project=…&doc=…`: the document's current version. A link never pins
+/// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
 /// a revision: the page's version history makes a link to one version on purpose.
 pub(crate) fn document(origin: &str, project: Uuid, id: &str) -> String {
-    format!("{origin}/#knowledge&project={project}&doc={id}")
+    format!("{origin}/projects/{project}/knowledge/{id}")
 }
 
 /// `{origin}/#knowledge&project=…`: the project's Knowledge page, where a person reviews
@@ -47,14 +47,14 @@ pub fn knowledge_page(origin: &str, project: Uuid) -> String {
     format!("{origin}/#knowledge&project={project}")
 }
 
-/// `{origin}/#thread=…`: the thread's page in Studio.
+/// `{origin}/threads/{id}`: the thread's page in Studio.
 pub(crate) fn thread(origin: &str, id: &str) -> String {
-    format!("{origin}/#thread={id}")
+    format!("{origin}/threads/{id}")
 }
 
-/// `{origin}/#thread=…&doc=…`: a document opened in the context of its thread.
+/// `{origin}/threads/{thread_id}?doc={doc_id}`: a document opened in the context of its thread.
 pub(crate) fn thread_document(origin: &str, thread_id: &str, doc_id: &str) -> String {
-    format!("{origin}/#thread={thread_id}&doc={doc_id}")
+    format!("{origin}/threads/{thread_id}?doc={doc_id}")
 }
 
 /// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
@@ -62,12 +62,12 @@ pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
     format!("{origin}/#signals&view=issues&signal={id}&project={project}")
 }
 
-/// `{origin}/#releases?project=…&change=…`: one source change in the project's Releases,
+/// `{origin}/projects/{project}/changes/{id}`: one source change in the project's Releases,
 /// where a person reviews and approves it.
 pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {
     format!(
-        "{origin}/#releases?project={project}&change={}",
-        super::tools::percent_encode(id)
+        "{origin}/projects/{project}/changes/{}",
+        super::tools::percent_encode(id).replace("%3A", ":")
     )
 }
 
@@ -274,7 +274,7 @@ mod tests {
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut got = json!({"threadId":null,"existingThread":{"threadId":b},"overlap":{"overlaps":[{"threadId":a}],"related":[{"threadId":b},{"threadId":"../evil"}],"join":{"threadId":a}},"related":[{"threadId":c}]});
         annotate("threads.overlaps", &mut got, ORIGIN, Uuid::new_v4());
-        let url = |id: Uuid| json!(format!("https://studio.example/#thread={id}"));
+        let url = |id: Uuid| json!(format!("https://studio.example/threads/{id}"));
         assert_eq!(got["overlap"]["overlaps"][0]["studioUrl"], url(a));
         assert_eq!(got["overlap"]["related"][0]["studioUrl"], url(b));
         assert!(got["overlap"]["related"][1].get("studioUrl").is_none());
@@ -291,7 +291,7 @@ mod tests {
         annotate("knowledge.get", &mut got, ORIGIN, project);
         assert_eq!(
             got["document"]["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
+            format!("https://studio.example/projects/{project}/knowledge/{doc}")
         );
         let mut listed = json!({"revision":rev,"documents":[{"id":doc},{"id":"../evil"},{"id":other,"revision":other}]});
         annotate("knowledge.list", &mut listed, ORIGIN, project);
@@ -299,7 +299,7 @@ mod tests {
             listed["documents"][0]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("doc={doc}"))
+                .ends_with(&format!("/knowledge/{doc}"))
         );
         assert!(
             listed["documents"][1].get("studioUrl").is_none(),
@@ -309,20 +309,20 @@ mod tests {
             listed["documents"][2]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("doc={other}"))
+                .ends_with(&format!("/knowledge/{other}"))
         );
         let mut created = json!({"documentId":doc,"path":"scopes/a.md","revision":rev});
         annotate("knowledge.create", &mut created, ORIGIN, project);
         assert_eq!(
             created["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
+            format!("https://studio.example/projects/{project}/knowledge/{doc}")
         );
         let thread_id = Uuid::new_v4();
         let mut threads = json!([{"id":thread_id}]);
         annotate("threads.list", &mut threads, ORIGIN, project);
         assert_eq!(
             threads[0]["studioUrl"],
-            format!("https://studio.example/#thread={thread_id}")
+            format!("https://studio.example/threads/{thread_id}")
         );
         assert_eq!(
             thread_document(
@@ -330,7 +330,14 @@ mod tests {
                 &thread_id.to_string(),
                 &doc.to_string()
             ),
-            format!("https://studio.example/#thread={thread_id}&doc={doc}")
+            format!("https://studio.example/threads/{thread_id}?doc={doc}")
+        );
+        assert_eq!(
+            pin_origin(
+                &format!("https://wrong.example/threads/{thread_id}?doc={doc}"),
+                ORIGIN
+            ),
+            format!("https://studio.example/threads/{thread_id}?doc={doc}")
         );
         assert_eq!(
             pin_origin(
@@ -375,15 +382,13 @@ mod tests {
         annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(
             status["sourceChange"]["studioUrl"],
-            format!(
-                "https://studio.example/#releases?project={project}&change=submission%3A{submission}"
-            )
+            format!("https://studio.example/projects/{project}/changes/submission:{submission}")
         );
         let mut status = json!({"threadId":thread_id,"sourceChange":{"id":"github:9:42"}});
         annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(
             status["sourceChange"]["studioUrl"],
-            format!("https://studio.example/#releases?project={project}&change=github%3A9%3A42")
+            format!("https://studio.example/projects/{project}/changes/github:9:42")
         );
         for id in [
             json!("github:1:0"),
@@ -405,10 +410,10 @@ mod tests {
     fn pin_origin_rewrites_only_studio_routes_on_another_host() {
         let (project, id) = (Uuid::new_v4(), Uuid::new_v4());
         let wrong = format!(
-            "[a](https://wrong.example/#thread={id}) [b](http://wrong.dev:8080/#knowledge&project={project}) [c](https://wrong.example/#releases?project={project}&change=x) https://wrong.example/sandbox-previews/open/{id}/5173"
+            "[a](https://wrong.example/threads/{id}) [b](http://wrong.dev:8080/projects/{project}/knowledge/{id}) [c](https://wrong.example/projects/{project}/changes/submission:{id}) [d](https://wrong.example/#thread={id}) [e](http://wrong.dev:8080/#knowledge&project={project}) [f](https://wrong.example/#releases?project={project}&change=x) https://wrong.example/sandbox-previews/open/{id}/5173"
         );
         let right = format!(
-            "[a](https://studio.example/#thread={id}) [b](https://studio.example/#knowledge&project={project}) [c](https://studio.example/#releases?project={project}&change=x) https://studio.example/sandbox-previews/open/{id}/5173"
+            "[a](https://studio.example/threads/{id}) [b](https://studio.example/projects/{project}/knowledge/{id}) [c](https://studio.example/projects/{project}/changes/submission:{id}) [d](https://studio.example/#thread={id}) [e](https://studio.example/#knowledge&project={project}) [f](https://studio.example/#releases?project={project}&change=x) https://studio.example/sandbox-previews/open/{id}/5173"
         );
         assert_eq!(pin_origin(&wrong, ORIGIN), right);
         assert_eq!(pin_origin(&right, "https://Studio.example/"), right);

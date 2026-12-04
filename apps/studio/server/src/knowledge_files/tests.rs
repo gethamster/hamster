@@ -1273,7 +1273,7 @@ fn the_receipt_links_each_changed_document_with_no_revision_pinned() {
     assert_eq!(
         links[0]["studioUrl"],
         format!(
-            "https://studio.example/#knowledge&project={project}&doc={}",
+            "https://studio.example/projects/{project}/knowledge/{}",
             file.id
         )
     );

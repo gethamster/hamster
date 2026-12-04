@@ -848,14 +848,14 @@ pub(super) async fn observe<K: Observed>(
             if !list_mirror {
                 if offer.name == THREAD_UPDATED {
                     data["studioUrl"] = json!(format!(
-                        "{}/#thread={resource}",
+                        "{}/threads/{resource}",
                         public_origin.trim_end_matches('/')
                     ));
                 } else if offer.name == THREAD_ACTIVITY
                     && let Some(thread) = data["threadId"].as_str()
                 {
                     data["studioUrl"] = json!(format!(
-                        "{}/#thread={thread}",
+                        "{}/threads/{thread}",
                         public_origin.trim_end_matches('/')
                     ));
                 } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {

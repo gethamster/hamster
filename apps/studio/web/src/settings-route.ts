@@ -1,4 +1,5 @@
 import type { OrganizationPage } from "./admin/admin-types";
+import { effectiveHash } from "./navigation.mjs";
 
 export type SettingsPage = "source" | "delivery" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "personal-inference" | "instance-inference" | "updates" | "secrets" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
 
@@ -42,8 +43,8 @@ export function consumeSettingsLinkReturn(): string | null {
   return value;
 }
 
-// True when a hashchange leaves Settings for the page beneath it (Back, or close in the UI):
-// that page already shows this hash, so the app should only close the modal, not re-route.
-export function leavesSettingsToPageBeneath(event: HashChangeEvent) {
-  return settingsPageFromHash(new URL(event.oldURL).hash) !== null && location.hash === beneathHash;
+// True when a navigation leaves Settings for the exact page beneath it (Back, or close in the UI):
+// that page already shows this route, so the app should only close the modal, not re-route.
+export function leavesSettingsToPageBeneath(event: { oldURL: string }) {
+  return settingsPageFromHash(new URL(event.oldURL).hash) !== null && effectiveHash() === beneathHash;
 }

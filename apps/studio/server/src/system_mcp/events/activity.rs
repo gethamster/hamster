@@ -699,7 +699,7 @@ mod postgres {
             [(
                 "joined".to_owned(),
                 format!(
-                    "Bob joined from a local session on oss-system bob/retries (on a thread you follow). Open in Hamster: http://localhost/#thread={thread}"
+                    "Bob joined from a local session on oss-system bob/retries (on a thread you follow). Open in Hamster: http://localhost/threads/{thread}"
                 )
             )],
         );

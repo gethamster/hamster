@@ -64,7 +64,7 @@ async fn postgres_chat_posts_carry_captions_and_sign_in_links_and_member_links_o
         assert!(shared.contains("(sign in to Hamster to open):"), "{shared}");
         assert!(shared.contains(&format!("• [Fifth after the fix](http://localhost/api/v1/media/{})", items[4])), "{shared}");
         assert!(!shared.contains(&items[0].to_string()), "only the newest four: {shared}");
-        assert!(shared.contains(&format!("• 1 more on the thread: http://localhost/#thread={thread_id}")), "{shared}");
+        assert!(shared.contains(&format!("• 1 more on the thread: http://localhost/threads/{thread_id}")), "{shared}");
         assert!(!shared.contains("/m/") && !shared.contains("your link"), "no member link where others read: {shared}");
         assert!(!shared.contains("The plan picker"), "an unfinished upload is not listed: {shared}");
 

@@ -1003,7 +1003,7 @@ pub(crate) fn parent_title(title: &str) -> &str {
 }
 
 pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
-    format!("{}/#thread={thread_id}", origin.trim_end_matches('/'))
+    format!("{}/threads/{thread_id}", origin.trim_end_matches('/'))
 }
 
 pub(crate) fn agents_settings_url_for_origin(origin: &str) -> Option<String> {
@@ -1109,10 +1109,10 @@ fn is_self_thread_url(url: &str, self_thread_url: &str, thread_id: Uuid) -> bool
     if !self_trimmed.is_empty() && trimmed.eq_ignore_ascii_case(self_trimmed) {
         return true;
     }
-    let needle = format!("#thread={thread_id}");
-    trimmed
-        .to_ascii_lowercase()
-        .contains(&needle.to_ascii_lowercase())
+    let lower = trimmed.to_ascii_lowercase();
+    let hash_needle = format!("#thread={thread_id}").to_ascii_lowercase();
+    let path_needle = format!("/threads/{thread_id}").to_ascii_lowercase();
+    lower.contains(&hash_needle) || lower.contains(&path_needle)
 }
 
 fn is_self_thread_line(line: &str, self_thread_url: &str, thread_id: Uuid) -> bool {
@@ -5915,7 +5915,7 @@ pub(super) mod tests {
         let url = thread_url_for_origin("https://foundry.tryhamster.dev/", tid);
         assert_eq!(
             url,
-            "https://foundry.tryhamster.dev/#thread=63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
+            "https://foundry.tryhamster.dev/threads/63e03a8d-3ed2-4079-8e34-f91df3b53f2b"
         );
         let title = "Measure a delivery sandbox wake on Foundry (after fixes)";
 
@@ -6465,7 +6465,7 @@ pub(super) mod tests {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let origin = "https://foundry.tryhamster.dev/";
         let change_id = "submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
-        let expected_url = "https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=submission%3A61cd791f-8d0e-820d-b576-4fe4bae57f05";
+        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
         let title = "Remove duplicate caption text and hyperlink on Slack inline images";
 
         let cases = [
@@ -6590,7 +6590,7 @@ pub(super) mod tests {
             change_activity_mrkdwn(&from_payload, "https://foundry.tryhamster.dev", None)
                 .as_deref(),
             Some(
-                "Edwin Chow merged the change <https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=thread%3A34f92582-253a-4bb7-a2f0-236a3564451f%3Ab7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>"
+                "Edwin Chow merged the change <https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/thread:34f92582-253a-4bb7-a2f0-236a3564451f:b7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>"
             )
         );
     }
@@ -6600,7 +6600,7 @@ pub(super) mod tests {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let origin = "https://foundry.tryhamster.dev";
         let change_id = "submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let expected_url = "https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=submission%3Aaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/changes/submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         let tricky_title = "Fix <script> & \"quotes\" | pipe @channel";
         let data = json!({
             "change": "change",
@@ -6719,7 +6719,7 @@ pub(super) mod tests {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
         let origin = "https://foundry.tryhamster.dev/";
-        let expected_url = "https://foundry.tryhamster.dev/#knowledge&project=6347876f-a50f-4660-8610-786d3694b582&doc=24848b0a-7c3e-4d1a-9f12-111122223333";
+        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
         let title = "In a Slack DM, a teammate's messages are grouped per sender";
 
         let cases = [
@@ -6822,7 +6822,7 @@ pub(super) mod tests {
         let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
         let doc_id = "24848b0a-7c3e-4d1a-9f12-111122223333";
         let origin = "https://foundry.tryhamster.dev";
-        let expected_url = "https://foundry.tryhamster.dev/#knowledge&project=6347876f-a50f-4660-8610-786d3694b582&doc=24848b0a-7c3e-4d1a-9f12-111122223333";
+        let expected_url = "https://foundry.tryhamster.dev/projects/6347876f-a50f-4660-8610-786d3694b582/knowledge/24848b0a-7c3e-4d1a-9f12-111122223333";
         let tricky_title = "Use <foo> & bar | baz @channel";
         let data = json!({
             "change": "decision",
@@ -6954,7 +6954,7 @@ pub(super) mod tests {
         let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
         let origin = "https://foundry.tryhamster.dev/";
         let expected_url =
-            "https://foundry.tryhamster.dev/#thread=1c175b41-badc-46c9-be7a-b6b81432a911";
+            "https://foundry.tryhamster.dev/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
         let title = "Slack 2-way sync: change activity replies hyperlink the change title";
 
         // Curly quotes (standard thread_conversation.rs output).
@@ -7033,7 +7033,7 @@ pub(super) mod tests {
         let other_thread_id = "1c175b41-badc-46c9-be7a-b6b81432a911";
         let origin = "https://foundry.tryhamster.dev";
         let expected_url =
-            "https://foundry.tryhamster.dev/#thread=1c175b41-badc-46c9-be7a-b6b81432a911";
+            "https://foundry.tryhamster.dev/threads/1c175b41-badc-46c9-be7a-b6b81432a911";
         let tricky_title = "Sync <foo> & bar | baz @channel";
         let data = json!({
             "change": "overlap",
@@ -7198,7 +7198,7 @@ pub(super) mod tests {
         assert_eq!(
             reply.text,
             format!(
-                "This thread overlaps <{origin}/#thread={other_thread_id}|{title}>: the people on both threads were told, so they can work together or drop one"
+                "This thread overlaps <{origin}/threads/{other_thread_id}|{title}>: the people on both threads were told, so they can work together or drop one"
             )
         );
         assert_eq!(reply.fallback_text, reply.text);

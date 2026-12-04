@@ -72,7 +72,8 @@ import {
 import { conversationResource } from "./conversations.mjs";
 import { handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
-import { threadHash, threadRoute } from "./threads.mjs";
+import { threadRoute } from "./threads.mjs";
+import { effectiveHash, navigate as navigateUrl, threadUrl } from "./navigation.mjs";
 import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -631,8 +632,8 @@ export function Detail({
               onOpenRecord={openDocument}
               onCloseDocument={() => {
                 setArtifactBrowsing(true);
-                if (threadRoute(window.location.hash).doc) {
-                  history.replaceState(history.state, "", `${location.pathname}${location.search}#${threadHash({ thread: thread.id })}`);
+                if (threadRoute(effectiveHash()).doc) {
+                  navigateUrl(threadUrl({ thread: thread.id }), { replace: true });
                 }
               }}
               command={command} currentUserId={currentUserId}

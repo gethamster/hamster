@@ -1261,11 +1261,11 @@ mod tests {
         let o = "https://studio.test";
         assert_eq!(
             link(&item(Source::Knowledge, "d1"), o, project),
-            format!("{o}/#knowledge&project={project}&doc=d1")
+            format!("{o}/projects/{project}/knowledge/d1")
         );
         assert_eq!(
             link(&item(Source::Thread, "t1"), o, project),
-            format!("{o}/#thread=t1")
+            format!("{o}/threads/t1")
         );
         assert_eq!(
             link(&item(Source::Signals, "i1"), o, project),

@@ -380,13 +380,23 @@ async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResul
     Ok(())
 }
 
-/// The threads an ask links to (`…#thread=<id>`), in order, once each.
+/// The threads an ask links to (`…/threads/<id>` or `…#thread=<id>`), in order, once each.
 pub(crate) fn linked_threads(text: &str) -> Vec<Uuid> {
+    let mut matches: Vec<(usize, Uuid)> = text
+        .match_indices("/threads/")
+        .filter_map(|(at, marker)| {
+            let id = text[at + marker.len()..].get(..36)?;
+            Some((at, Uuid::parse_str(id).ok()?))
+        })
+        .chain(text.match_indices("thread=").filter_map(|(at, marker)| {
+            let id = text[at + marker.len()..].get(..36)?;
+            Some((at, Uuid::parse_str(id).ok()?))
+        }))
+        .collect();
+    matches.sort_by_key(|(at, _)| *at);
     let mut found = Vec::new();
-    for part in text.split("thread=").skip(1) {
-        if let Some(id) = part.get(..36).and_then(|id| Uuid::parse_str(id).ok())
-            && !found.contains(&id)
-        {
+    for (_, id) in matches {
+        if !found.contains(&id) {
             found.push(id);
         }
     }

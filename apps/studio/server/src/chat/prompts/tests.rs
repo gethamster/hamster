@@ -1445,7 +1445,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let deep_link = message_link("https://foundry.tryhamster.dev", &read);
     assert_eq!(
         deep_link,
-        "https://foundry.tryhamster.dev/#thread=t1&message=m1"
+        "https://foundry.tryhamster.dev/threads/t1?message=m1"
     );
     let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &deep_link);
     let all = texts(&blocks);
@@ -1456,7 +1456,7 @@ fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     );
     assert!(
         all.contains(concat!("Open in ", studio_core::product_name!()))
-            && all.contains("https://foundry.tryhamster.dev/#thread=t1&message=m1"),
+            && all.contains("https://foundry.tryhamster.dev/threads/t1?message=m1"),
         "{all}"
     );
     assert!(
@@ -2111,11 +2111,11 @@ fn the_digest_opens_the_message_rather_than_the_home_page() {
         "thread": {"threadId": "t1"},
     })];
     let open = summary_open("https://hamster.example", &messages);
-    assert_eq!(open, "https://hamster.example/#thread=t1&message=m1");
+    assert_eq!(open, "https://hamster.example/threads/t1?message=m1");
     let (text, button) = summary_link("2 wait".into(), &open, 2, false);
     assert!(!button);
     assert!(
-        text.contains("https://hamster.example/#thread=t1&message=m1"),
+        text.contains("https://hamster.example/threads/t1?message=m1"),
         "{text}"
     );
     assert!(!text.ends_with("](https://hamster.example)"), "{text}");
@@ -3401,7 +3401,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
         all.contains("Max Tuzzolino replied to your message")
             && all.contains("on “Slack DM cards”")
             && all.contains(
-                ":white_check_mark: Answered in <https://s/#thread=t-1&message=msg-1|Hamster>"
+                ":white_check_mark: Answered in <https://s/threads/t-1?message=msg-1|Hamster>"
             ),
         "{all}"
     );

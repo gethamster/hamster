@@ -42,7 +42,7 @@ async fn nudge(
 
 pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
     format!(
-        "{}/#thread={thread}",
+        "{}/threads/{thread}",
         state.config.origin().trim_end_matches('/')
     )
 }

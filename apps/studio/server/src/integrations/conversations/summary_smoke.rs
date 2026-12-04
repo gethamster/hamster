@@ -172,7 +172,7 @@ async fn postgres_a_conversation_keeps_its_title_outputs_and_ended_questions() -
         assert_eq!((item["waiting"].as_i64(), item["endedQuestions"].as_i64()), (Some(1), Some(1)));
         assert_eq!(item["produced"][0]["kind"], "thread");
         assert_eq!(item["produced"][0]["title"], "A quieter thread timeline");
-        assert_eq!(item["produced"][0]["studioUrl"], format!("http://localhost/#thread={thread}"));
+        assert_eq!(item["produced"][0]["studioUrl"], format!("http://localhost/threads/{thread}"));
         let searched = |q: &str, waiting: bool| summary::Filter { words: summary::Filter::words(Some(q)), waiting, limit: 25, ..Default::default() };
         assert_eq!(summary::list(&pool, org, project, actor, &searched("quieter timeline", false), "http://localhost").await?.len(), 1, "outputs are searched");
         assert!(summary::list(&pool, org, project, actor, &searched("100%", false), "http://localhost").await?.is_empty(), "% is literal");

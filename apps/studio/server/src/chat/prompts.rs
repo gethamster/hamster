@@ -1852,8 +1852,8 @@ fn message_link(origin: &str, read: &Value) -> String {
     let id = read["messageId"].as_str().filter(|id| !id.is_empty());
     match (thread, id) {
         _ if origin.is_empty() => String::new(),
-        (Some(thread), Some(id)) => format!("{origin}/#thread={thread}&message={id}"),
-        (Some(thread), None) => format!("{origin}/#thread={thread}"),
+        (Some(thread), Some(id)) => format!("{origin}/threads/{thread}?message={id}"),
+        (Some(thread), None) => format!("{origin}/threads/{thread}"),
         (None, _) => String::new(),
     }
 }
