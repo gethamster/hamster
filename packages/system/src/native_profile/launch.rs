@@ -1,6 +1,11 @@
 use super::{Profile, Service, archive, paths};
 use anyhow::{Result, ensure};
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn expand(value: &str, artifact: &Path, state: &Path, service: &Service) -> Result<String> {
     let mut result = String::new();
@@ -116,6 +121,9 @@ fn command_checked(
         environment.insert("ADAM_SANDBOX".to_owned(), backend.into());
         environment.insert("SYSTEM_AGENT_SANDBOX_BACKEND".to_owned(), backend.into());
     }
+    if cfg!(target_os = "linux") {
+        preload_host_openssl(&mut environment, &host_library_directories());
+    }
     // Verified artifacts must stay byte-identical: a Python launcher that wrote
     // `__pycache__` beside itself would make the next start refuse the artifact.
     environment
@@ -150,6 +158,49 @@ fn command_checked(
     command.env_clear().envs(environment).current_dir(state);
     Ok(command)
 }
+/// The OpenSSL 3 libraries a Linux artifact can carry in its own library directory.
+const OPENSSL: [&str; 2] = ["libcrypto.so.3", "libssl.so.3"];
+/// Where Debian, Ubuntu and Fedora-style hosts keep their own shared libraries.
+fn host_library_directories() -> Vec<PathBuf> {
+    let multiarch = format!("{}-linux-gnu", std::env::consts::ARCH);
+    vec![
+        Path::new("/usr/lib").join(&multiarch),
+        Path::new("/lib").join(multiarch),
+        PathBuf::from("/usr/lib64"),
+    ]
+}
+/// Run a service that carries its own OpenSSL 3 on the host's OpenSSL 3 instead.
+///
+/// glibc loads the host's NSS modules into any process that looks up a user, and initdb
+/// cannot run without its user's name. Where users come from a directory (Google OS
+/// Login, SSSD), that module links the host's libcurl, and so the host's OpenSSL. The
+/// artifact's own copy is already loaded under the same name, `libssl.so.3`. When that
+/// copy is older, the module does not load ("version `OPENSSL_3.2.0' not found"), and
+/// the user "does not exist". This is what an Ubuntu 24.04 build (OpenSSL 3.0) does on
+/// Debian 13 (OpenSSL 3.5). OpenSSL keeps one ABI across 3.x, so the artifact runs on
+/// the host's copy. The host's copy also gets the host's security updates.
+fn preload_host_openssl(environment: &mut BTreeMap<String, OsString>, host: &[PathBuf]) {
+    let bundled = environment.get("LD_LIBRARY_PATH").is_some_and(|path| {
+        std::env::split_paths(path)
+            .any(|directory| OPENSSL.iter().any(|name| directory.join(name).is_file()))
+    });
+    if !bundled {
+        return;
+    }
+    let Some(directory) = host
+        .iter()
+        .find(|directory| OPENSSL.iter().all(|name| directory.join(name).is_file()))
+    else {
+        return;
+    };
+    let preload = OPENSSL
+        .iter()
+        .map(|name| directory.join(name).into_os_string())
+        .chain(environment.get("LD_PRELOAD").cloned());
+    if let Ok(value) = std::env::join_paths(preload) {
+        environment.insert("LD_PRELOAD".to_owned(), value);
+    }
+}
 pub(crate) fn command_for_host(
     profile: &Profile,
     name: &str,
@@ -164,6 +215,60 @@ pub(crate) fn command_for_host(
         archive::verify_host(root, artifact)?;
         archive::verify_host_executable(root, artifact, &service.executable)
     })
+}
+
+#[cfg(test)]
+mod openssl_tests {
+    use super::*;
+    use std::fs;
+
+    fn library_directory(names: &[&str]) -> Result<tempfile::TempDir> {
+        let directory = tempfile::tempdir()?;
+        for name in names {
+            fs::write(directory.path().join(name), b"")?;
+        }
+        Ok(directory)
+    }
+
+    fn environment(bundled: &Path) -> BTreeMap<String, OsString> {
+        BTreeMap::from([("LD_LIBRARY_PATH".to_owned(), bundled.as_os_str().to_owned())])
+    }
+
+    #[test]
+    fn bundled_openssl_runs_on_the_host_copy() -> Result<()> {
+        let bundled = library_directory(&OPENSSL)?;
+        let missing = library_directory(&["libssl.so.3"])?;
+        let host = library_directory(&OPENSSL)?;
+        let mut env = environment(bundled.path());
+        env.insert("LD_PRELOAD".to_owned(), "/existing.so".into());
+        preload_host_openssl(&mut env, &[missing.path().into(), host.path().into()]);
+        let expected = format!(
+            "{}:{}:/existing.so",
+            host.path().join("libcrypto.so.3").display(),
+            host.path().join("libssl.so.3").display()
+        );
+        assert_eq!(env["LD_PRELOAD"], OsString::from(expected));
+        assert_eq!(env["LD_LIBRARY_PATH"], bundled.path().as_os_str());
+        Ok(())
+    }
+
+    #[test]
+    fn host_openssl_is_preloaded_only_for_a_bundled_copy() -> Result<()> {
+        let other = library_directory(&["libicuuc.so.74"])?;
+        let bundled = library_directory(&OPENSSL)?;
+        let host = library_directory(&OPENSSL)?;
+        let empty = library_directory(&[])?;
+        let mut env = environment(other.path());
+        preload_host_openssl(&mut env, &[host.path().into()]);
+        assert!(!env.contains_key("LD_PRELOAD"));
+        let mut env = environment(bundled.path());
+        preload_host_openssl(&mut env, &[empty.path().into()]);
+        assert!(!env.contains_key("LD_PRELOAD"));
+        let mut env = BTreeMap::new();
+        preload_host_openssl(&mut env, &[host.path().into()]);
+        assert!(env.is_empty());
+        Ok(())
+    }
 }
 
 #[cfg(test)]

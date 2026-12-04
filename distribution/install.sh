@@ -95,10 +95,10 @@ if [ "$PLATFORM" != darwin-arm64 ] && [ "${SYSTEM_SKIP_LANDLOCK_CHECK:-}" != 1 ]
     case "$(uname -r)" in
       4.4.0-*-Microsoft)
         echo "install: this is WSL1, which runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
-        echo "install: use a Linux machine with Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
+        echo "install: use a Linux machine with Linux 6.2 or later with Landlock enabled. Ubuntu 24.04 and Debian 13 are supported." >&2
         ;;
       *)
-        echo "install: use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
+        echo "install: use Linux 6.2 or later with Landlock enabled. Ubuntu 24.04 and Debian 13 are supported." >&2
         if [ "${landlock:-0}" -eq 0 ]; then
           echo "install: if the kernel is new enough, add landlock to its lsm= boot parameter, reboot and run this installer again." >&2
         fi
