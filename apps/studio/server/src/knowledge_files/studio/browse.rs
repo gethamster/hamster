@@ -161,6 +161,100 @@ fn build_stamp_snapshot(
     }
 }
 
+#[derive(Clone, Debug)]
+struct PublicationRow {
+    revision: Uuid,
+    parent_revision: Option<Uuid>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    manifest_ref: Value,
+}
+
+/// Orders publications newest-first by `(created_at DESC, revision DESC)` and breaks
+/// identical-timestamp ties using `parent_revision` so a child always precedes its parent.
+fn order_publications(rows: &mut [PublicationRow]) {
+    rows.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.revision.cmp(&a.revision))
+    });
+    let mut start = 0;
+    while start < rows.len() {
+        let ts = rows[start].created_at;
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].created_at == ts {
+            end += 1;
+        }
+        if end - start > 1 {
+            let group = &mut rows[start..end];
+            let by_rev: HashMap<Uuid, usize> = group
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.revision, i))
+                .collect();
+            let is_parent: std::collections::HashSet<Uuid> = group
+                .iter()
+                .filter_map(|row| row.parent_revision)
+                .filter(|parent| by_rev.contains_key(parent))
+                .collect();
+            let mut visited = vec![false; group.len()];
+            let mut order = Vec::with_capacity(group.len());
+            // Group is already sorted by `revision DESC`, so chain heads are visited deterministically.
+            for idx in 0..group.len() {
+                if is_parent.contains(&group[idx].revision) || visited[idx] {
+                    continue;
+                }
+                let mut curr = Some(idx);
+                while let Some(i) = curr {
+                    if visited[i] {
+                        break;
+                    }
+                    visited[i] = true;
+                    order.push(i);
+                    curr = group[i]
+                        .parent_revision
+                        .and_then(|parent| by_rev.get(&parent).copied());
+                }
+            }
+            for (idx, seen) in visited.iter().enumerate() {
+                if !seen {
+                    order.push(idx);
+                }
+            }
+            let reordered: Vec<PublicationRow> = order.into_iter().map(|i| group[i].clone()).collect();
+            group.clone_from_slice(&reordered);
+        }
+        start = end;
+    }
+}
+
+/// Whether a cached `StampSnapshot` can be incrementally advanced to the current window.
+/// Rejects the cached snapshot if any publication inside its window was pruned or if the
+/// `full` flag no longer matches the database state.
+fn can_advance_from(
+    base: &StampSnapshot,
+    tail_revs: &[Uuid],
+    full: bool,
+    window_limit: usize,
+) -> bool {
+    if tail_revs.is_empty() || base.window.len() < tail_revs.len() {
+        return false;
+    }
+    if !tail_revs
+        .iter()
+        .zip(base.window.iter())
+        .all(|(rev, cached)| rev == cached)
+    {
+        return false;
+    }
+    if base.window.len() > tail_revs.len() {
+        // Older entries from `base.window` were shifted past `window_limit` by newer
+        // publications, so the new window must be full.
+        full && tail_revs.len() < window_limit
+    } else {
+        base.full == full
+    }
+}
+
 /// When each document's bytes last changed, from the publication history. A revision never
 /// changes, so one read of its whole corpus serves every list of it, whoever asks. On a new
 /// revision whose ancestor is already cached, only the intervening manifests are read from
@@ -178,31 +272,40 @@ pub(in crate::knowledge_files) async fn stamps(
         return hit.stamps.clone();
     }
     let computed: AppResult<Arc<StampSnapshot>> = async {
-        let mut rows = sqlx::query(
-            "SELECT revision,created_at,manifest_ref FROM knowledge_file_publications WHERE project_id=$1 ORDER BY created_at DESC LIMIT $2",
+        let mut rows: Vec<PublicationRow> = sqlx::query(
+            "SELECT revision,parent_revision,created_at,manifest_ref FROM knowledge_file_publications WHERE project_id=$1 ORDER BY created_at DESC, revision DESC LIMIT $2",
         )
         .bind(project)
         .bind(super::HISTORY_WINDOW as i64 + 1)
         .fetch_all(&state.pool)
-        .await?;
+        .await?
+        .into_iter()
+        .map(|row| PublicationRow {
+            revision: row.get("revision"),
+            parent_revision: row.get("parent_revision"),
+            created_at: row.get("created_at"),
+            manifest_ref: row.get("manifest_ref"),
+        })
+        .collect();
         let full = rows.len() > super::HISTORY_WINDOW;
         rows.truncate(super::HISTORY_WINDOW);
-        let at_string = |row: &sqlx::postgres::PgRow| -> String {
-            let at: chrono::DateTime<chrono::Utc> = row.get("created_at");
-            json!(at).as_str().unwrap_or_default().to_owned()
+        order_publications(&mut rows);
+        let at_string = |row: &PublicationRow| -> String {
+            json!(row.created_at).as_str().unwrap_or_default().to_owned()
         };
-        if rows.first().map(|r| r.get::<Uuid, _>("revision")) == Some(revision) {
-            // Incremental path: if any ancestor in the window is cached with a full snapshot,
-            // read only the newer manifests.
+        if rows.first().map(|r| r.revision) == Some(revision) {
+            // Incremental path: if any ancestor in the window is cached with an intact snapshot
+            // matching the remaining database window, read only the newer manifests.
             for (idx, row) in rows.iter().enumerate().skip(1) {
-                let ancestor: Uuid = row.get("revision");
+                let ancestor = row.revision;
+                let tail_revs: Vec<Uuid> = rows[idx..].iter().map(|r| r.revision).collect();
                 if let Some(base) = stamp_cache_get(&(project, ancestor, store_id.clone()))
-                    && base.window.front() == Some(&ancestor)
+                    && can_advance_from(&base, &tail_revs, full, super::HISTORY_WINDOW)
                 {
                     let delta_rows = &rows[..idx];
                     let references = delta_rows
                         .iter()
-                        .map(|r| serde_json::from_value::<ObjectRef>(r.get("manifest_ref")))
+                        .map(|r| serde_json::from_value::<ObjectRef>(r.manifest_ref.clone()))
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(anyhow::Error::from)?;
                     let manifests: Vec<Vec<u8>> = futures::stream::iter(references)
@@ -224,7 +327,7 @@ pub(in crate::knowledge_files) async fn stamps(
                             .collect();
                         current = advance_stamp_snapshot(
                             &current,
-                            r.get::<Uuid, _>("revision"),
+                            r.revision,
                             at_string(r),
                             &files,
                             super::HISTORY_WINDOW,
@@ -236,7 +339,7 @@ pub(in crate::knowledge_files) async fn stamps(
             // Cold start for head revision: read the window once and populate the full snapshot.
             let references = rows
                 .iter()
-                .map(|r| serde_json::from_value::<ObjectRef>(r.get("manifest_ref")))
+                .map(|r| serde_json::from_value::<ObjectRef>(r.manifest_ref.clone()))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(anyhow::Error::from)?;
             let manifests: Vec<Vec<u8>> = futures::stream::iter(references)
@@ -256,7 +359,7 @@ pub(in crate::knowledge_files) async fn stamps(
                     .into_iter()
                     .map(|f| (f.id, f.object.sha256().to_owned()))
                     .collect();
-                parsed.push((r.get::<Uuid, _>("revision"), at_string(r), files));
+                parsed.push((r.revision, at_string(r), files));
             }
             return Ok(Arc::new(build_stamp_snapshot(&parsed, full)));
         }
@@ -712,5 +815,71 @@ mod tests {
         assert!(!snap4.stamps.contains_key(&b));
         assert!(!snap4.stamps.contains_key(&c));
         assert_eq!(snap4.stamps.get(&d).map(String::as_str), Some("t3"));
+    }
+
+    #[test]
+    fn order_publications_places_child_before_parent_on_identical_timestamp() {
+        let t1 = chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:01Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let t2 = chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:02Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let t3 = chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:03Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        // Adversarial UUID order: parent UUIDs are strictly larger than child UUIDs, so a plain
+        // `ORDER BY created_at DESC, revision DESC` would invert the causal order.
+        let r0 = Uuid::from_u128(500);
+        let r1 = Uuid::from_u128(400);
+        let r2 = Uuid::from_u128(300);
+        let r3 = Uuid::from_u128(200);
+        let r4 = Uuid::from_u128(100);
+        let row = |revision, parent_revision, created_at| PublicationRow {
+            revision,
+            parent_revision,
+            created_at,
+            manifest_ref: Value::Null,
+        };
+        let mut rows = vec![
+            row(r1, Some(r0), t2),
+            row(r3, Some(r2), t2),
+            row(r0, None, t1),
+            row(r4, Some(r3), t3),
+            row(r2, Some(r1), t2),
+        ];
+        order_publications(&mut rows);
+        let ordered: Vec<Uuid> = rows.iter().map(|r| r.revision).collect();
+        assert_eq!(ordered, vec![r4, r3, r2, r1, r0]);
+    }
+
+    #[test]
+    fn can_advance_from_rejects_pruned_window_entries_and_accepts_intact_shifts() {
+        let (r1, r2, r3, r4) = (
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+        );
+        let snap = |window: &[Uuid], full: bool| StampSnapshot {
+            stamps: Arc::default(),
+            entries: HashMap::new(),
+            shas: HashMap::new(),
+            window: window.iter().copied().collect(),
+            full,
+        };
+
+        // Normal append under window_limit=3: [R2, R1] -> [R3, R2, R1]
+        assert!(can_advance_from(&snap(&[r2, r1], false), &[r2, r1], false, 3));
+        // Normal append overflowing window_limit=3: [R3, R2, R1] -> [R4, R3, R2], full=true
+        assert!(can_advance_from(&snap(&[r3, r2, r1], false), &[r3, r2], true, 3));
+        // Middle row R2 pruned: cached [R3, R2, R1], DB tail is [R3, R1] -> must reject!
+        assert!(!can_advance_from(&snap(&[r3, r2, r1], false), &[r3, r1], false, 3));
+        assert!(!can_advance_from(&snap(&[r3, r2, r1], true), &[r3, r1], true, 3));
+        // Tail row R1 pruned while under window_limit=3: cached [R2, R1], DB tail is [R2], full=false -> must reject!
+        assert!(!can_advance_from(&snap(&[r2, r1], false), &[r2], false, 3));
+        // Rows older than window pruned so full flipped true -> false: must reject!
+        assert!(!can_advance_from(&snap(&[r4, r3, r2], true), &[r4, r3, r2], false, 3));
     }
 }

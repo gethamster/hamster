@@ -625,16 +625,19 @@ async fn readable_files(
     authorized_files(state, authority, ids, "read").await
 }
 
-/// Set-based equivalent of running [`authorize_file`] over `ids`: files with no row in
-/// `resources` inherit project access, and governed files are checked in one resource read,
-/// one `filter_visible` call for the actor, and (for native contexts) one set-based
-/// `authz_permitted_resources` query across the conversation audience.
+/// Set-based equivalent of running [`authorize`] for the project followed by [`authorize_file`]
+/// over `ids`: project-level `action` (including active grant and native audience checks) is
+/// enforced unconditionally on every call — even when `ids` is empty or no file has a governed
+/// resource row. Files with no row in `resources` inherit project access, and governed files
+/// are checked in one resource read, one `filter_visible` call for the actor, and (for native
+/// contexts) one set-based `authz_permitted_resources` query across the conversation audience.
 async fn authorized_files(
     state: &AppState,
     authority: &Authority<'_>,
     ids: Vec<Uuid>,
     action: &str,
 ) -> AppResult<BTreeSet<Uuid>> {
+    authorize(state, authority, action).await?;
     if ids.is_empty() {
         return Ok(BTreeSet::new());
     }
