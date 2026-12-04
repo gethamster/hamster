@@ -295,10 +295,8 @@ fn matches_words(item: &Value, words: &[String]) -> bool {
     words.iter().all(|word| text.contains(word.as_str()))
 }
 
-fn select_threads(threads: Value, args: &Value) -> Value {
-    let Value::Array(items) = threads else {
-        return threads;
-    };
+/// Whether a listed thread passes `q` and `state`, as `select_threads` keeps it.
+fn keeps_thread(item: &Value, args: &Value) -> bool {
     let words: Vec<String> = args["q"]
         .as_str()
         .map(|q| q.split_whitespace().map(str::to_lowercase).collect())
@@ -312,6 +310,17 @@ fn select_threads(threads: Value, args: &Value) -> Value {
     });
     // Closed (a stopped delivery included) is its own state, not Done.
     let closed = |item: &Value| item["teamWork"]["attention"]["status"]["key"] == "closed";
+    wanted.is_none_or(|state| match state {
+        "Closed" => closed(item),
+        "Done" => item["state"] == state && !closed(item),
+        _ => item["state"] == state,
+    }) && matches_words(item, &words)
+}
+
+fn select_threads(threads: Value, args: &Value) -> Value {
+    let Value::Array(items) = threads else {
+        return threads;
+    };
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"]
         .as_u64()
@@ -319,14 +328,7 @@ fn select_threads(threads: Value, args: &Value) -> Value {
     Value::Array(
         items
             .into_iter()
-            .filter(|item| {
-                wanted.is_none_or(|state| match state {
-                    "Closed" => closed(item),
-                    "Done" => item["state"] == state && !closed(item),
-                    _ => item["state"] == state,
-                })
-            })
-            .filter(|item| matches_words(item, &words))
+            .filter(|item| keeps_thread(item, args))
             .skip(offset)
             .take(limit)
             .map(with_new_work)
@@ -543,22 +545,36 @@ async fn execute_observed(
                 .as_str()
                 .map(|q| q.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
                 .filter(|words| !words.is_empty());
+            // With a `limit`, reading stops once `offset + limit` threads pass the filters: the
+            // list is newest first, so later pages cannot change the answer. Without filters
+            // the first page is only that long. Without a `limit` every page is read as before.
+            let wanted = args["limit"].as_u64().map(|limit| {
+                (args["offset"].as_u64().unwrap_or(0)).saturating_add(limit) as usize
+            });
+            let first = match wanted {
+                Some(wanted) if !every => (wanted as i64).clamp(1, workspace::MAX_PAGE),
+                _ => workspace::MAX_PAGE,
+            };
             let mut threads = Vec::new();
             let mut cursor: Option<String> = None;
             loop {
+                let size = if cursor.is_none() { first } else { workspace::MAX_PAGE };
                 let (page, next) = workspace::list_matching_page(
                     state,
                     grant.actor_id,
                     Some(grant.org_id),
                     Some(grant.project_id),
                     cursor.as_deref(),
-                    workspace::MAX_PAGE,
+                    size,
                     words.as_deref(),
                 )
                 .await?;
                 threads.extend(page);
+                let enough = wanted.is_some_and(|wanted| {
+                    threads.iter().filter(|item| keeps_thread(item, args)).count() >= wanted
+                });
                 match next {
-                    Some(next) if every => cursor = Some(next),
+                    Some(next) if every && !enough => cursor = Some(next),
                     _ => break,
                 }
             }
