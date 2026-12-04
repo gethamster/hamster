@@ -16,6 +16,7 @@ import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDialog } from './components/EvidenceDialog';
 import { Textarea } from './components/ui/textarea';
+import { OriginFeedback } from './SlackOriginFeedback';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
@@ -583,6 +584,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     </DividedList>
     <DividedList as="div" card>
       <ThreadListChannel orgId={orgId} appName={appName} projects={projects} busy={busy} act={act} />
+      <OriginFeedback orgId={orgId} />
     </DividedList>
   </div>);
 }

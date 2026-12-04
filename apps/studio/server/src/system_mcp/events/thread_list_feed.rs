@@ -13,6 +13,10 @@ use uuid::Uuid;
 pub const ORIGIN: &str = "chat-thread-list";
 const SECRET: &str = "whsec_unused-chat-thread-list-feed";
 const EVENTS: [&str; 2] = [THREAD_UPDATED, THREAD_ACTIVITY];
+/// An install also needs the feed while a thread started from one of its Slack conversations
+/// (`chat::origin_mirror`).
+const ORIGINS: &str = "EXISTS(SELECT 1 FROM intelligence_channel_threads t \
+     WHERE t.connection_id=i.id AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL)";
 
 fn eligible() -> String {
     format!(
@@ -22,8 +26,10 @@ fn eligible() -> String {
            AND (i.thread_list_channel IS NOT NULL \
                 OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
                           JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
-                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL)) \
-           AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL"
+                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL) \
+                OR {origins}) \
+           AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL",
+        origins = ORIGINS,
     )
 }
 
@@ -54,15 +60,16 @@ pub(crate) async fn sync_connection_projects(
 
 /// Makes thread-list subscriptions match installs that have a list channel and live connection.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
-    let active_connections: Vec<Uuid> = sqlx::query_scalar(
+    let active_connections: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT i.thread_list_connection FROM chat_installs i \
          WHERE i.revoked_at IS NULL \
            AND (i.thread_list_channel IS NOT NULL \
                 OR EXISTS(SELECT 1 FROM slack_thread_list_project_channels pc \
                           JOIN projects p ON p.id=pc.project_id AND p.archived_at IS NULL \
-                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL)) \
+                          WHERE pc.install_id=i.id AND pc.channel_id IS NOT NULL) \
+                OR {ORIGINS}) \
            AND i.thread_list_connection IS NOT NULL",
-    )
+    ))
     .fetch_all(&state.pool)
     .await?;
     crate::agent_access::renew_internal(

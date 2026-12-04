@@ -327,6 +327,95 @@ pub(crate) async fn engages_reply(
     }
     // The same speaker-named lines the agent turn reads (decision 9c4e5b21).
     let transcript = named_transcript(&turns, &names(state, install, &turns).await);
+    let detail = json!({"starter": own, "people": people});
+    judge(state, install, message, event_id, Check::Addressee, &transcript, detail).await
+}
+
+/// Which question a recorded judgement answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// Is the reply for the app? No provider: the reply behaves as before Tier 1 (`true`).
+    Addressee,
+    /// Is the reply feedback on the work a thread showed in its origin conversation
+    /// (`origin_reply`)? No provider keeps it in Slack (`false`).
+    Feedback,
+}
+
+impl Check {
+    fn kind(self) -> &'static str {
+        match self {
+            Check::Addressee => "addressee",
+            Check::Feedback => "feedback",
+        }
+    }
+
+    /// The record's event key: one judgement per event and check.
+    fn event_key(self, event_id: &str) -> String {
+        match self {
+            Check::Addressee => event_id.to_owned(),
+            Check::Feedback => format!("feedback:{event_id}"),
+        }
+    }
+
+    fn unconfigured(self) -> bool {
+        self == Check::Addressee
+    }
+
+    fn questions(self) -> Vec<Question> {
+        match self {
+            Check::Addressee => questions(),
+            Check::Feedback => feedback_questions(),
+        }
+    }
+}
+
+/// The feedback question for a reply in a thread's origin conversation.
+pub fn feedback_questions() -> Vec<Question> {
+    vec![Question::YesNo {
+        key: QUESTION.into(),
+        instructions: "The bot posted work from a Hamster thread here (screenshots, changes or proposals). Is the newest message feedback on that work for the people or agents doing it, rather than side conversation between people in the thread?".into(),
+        criteria: Some((
+            "It asks for a change, points out a problem, approves or rejects what was shown, or answers a question about the work.".into(),
+            "It is small talk, coordination between people, or about something other than the work shown.".into(),
+        )),
+    }]
+}
+
+/// Whether a reply in an origin conversation is feedback on the thread's work. Recorded once per
+/// event; a retried event reuses it. Fails closed.
+pub(crate) async fn is_feedback(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    event_id: &str,
+) -> AppResult<bool> {
+    let turns = thread_turns(install, message).await;
+    let transcript = named_transcript(&turns, &names(state, install, &turns).await);
+    judge(state, install, message, event_id, Check::Feedback, &transcript, json!({})).await
+}
+
+/// Asks the decision model one recorded question about the newest message of `transcript`.
+async fn judge(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    event_id: &str,
+    check: Check,
+    transcript: &str,
+    detail: serde_json::Value,
+) -> AppResult<bool> {
+    let record_key = check.event_key(event_id);
+    if let Some(done) = sqlx::query_scalar::<_, bool>(
+        "SELECT should_engage FROM chat_decisions WHERE install_id=$1 AND last_event_id=$2 AND kind=$3",
+    )
+    .bind(install.id)
+    .bind(&record_key)
+    .bind(check.kind())
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        return Ok(done);
+    }
     // The organization's (or project's) chosen provider, as for ambient engagement. No provider
     // set up means Tier 1 cannot run, so the reply behaves as before it.
     let org: Uuid = sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1")
@@ -335,10 +424,9 @@ pub(crate) async fn engages_reply(
         .await?;
     let resolved = match settings::resolve(&state.pool, org, install.project_id).await {
         Ok(resolved) => Ok(resolved),
-        Err(failure) if is_unconfigured(&failure.message) => return Ok(true),
+        Err(failure) if is_unconfigured(&failure.message) => return Ok(check.unconfigured()),
         Err(failure) => Err(failure),
     };
-    let detail = json!({"starter": own, "people": people});
     let started = Instant::now();
     let (mut who, result) = match &resolved {
         Ok(r) => (
@@ -349,10 +437,10 @@ pub(crate) async fn engages_reply(
             provider::decide(
                 r.provider.as_ref(),
                 r.key.as_ref().map(|k| k.as_str()),
-                &self::state(&transcript),
-                &questions(),
+                &self::state(transcript),
+                &check.questions(),
                 json!({"organization": org, "project": install.project_id,
-                    "channel": message.conversation, "tier": "addressee"}),
+                    "channel": message.conversation, "tier": check.kind()}),
             )
             .await
             .map(|d| (d, r.provider.thresholds().addressee)),
@@ -387,9 +475,9 @@ pub(crate) async fn engages_reply(
                 detail,
             )
         }
-        Err(error) if is_unconfigured(&error) => return Ok(true),
+        Err(error) if is_unconfigured(&error) => return Ok(check.unconfigured()),
         Err(error) => {
-            tracing::warn!(install = %install.id, %error, "addressee check failed; no turn");
+            tracing::warn!(install = %install.id, %error, check = check.kind(), "reply check failed; fail closed");
             (
                 "failed",
                 false,
@@ -403,13 +491,13 @@ pub(crate) async fn engages_reply(
     let excerpt: String = transcript.chars().take(8000).collect();
     sqlx::query(
         "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage,suggested_mode,posted,provider,model,latency_ms,input_tokens,detail,excerpt,failure,project_id,cost_usd) \
-         VALUES($1,$2,$3,$4,$5,'addressee',$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING",
+         VALUES($1,$2,$3,$4,$5,$18,$6,$7,$8,false,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT DO NOTHING",
     )
     .bind(Uuid::new_v4())
     .bind(install.id)
     .bind(&message.conversation)
     .bind(&message.thread)
-    .bind(event_id)
+    .bind(&record_key)
     .bind(outcome)
     .bind(engage)
     .bind(if engage { "reply" } else { "stay_silent" })
@@ -422,9 +510,10 @@ pub(crate) async fn engages_reply(
     .bind(&failure)
     .bind(install.project_id)
     .bind(cost)
+    .bind(check.kind())
     .execute(&state.pool)
     .await?;
-    tracing::info!(install = %install.id, outcome, engage, ?p, "addressee decision recorded");
+    tracing::info!(install = %install.id, check = check.kind(), outcome, engage, ?p, "reply decision recorded");
     Ok(engage)
 }
 

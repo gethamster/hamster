@@ -1052,12 +1052,21 @@ async fn comment(
             subject: None,
             addressed,
             body: text,
-            data: json!({"mediaIds": media}),
+            data: comment_data(&media, p),
             operation: comment_operation(actor, operation),
         },
     )
     .await?;
     conversation::take_part(tx, org, thread, actor, Reason::Commented).await
+}
+
+/// A comment's data: its media, and `via` when it came from a chat reply, so the reply is not
+/// posted back into the chat it came from (`chat::origin_mirror`).
+fn comment_data(media: &[Uuid], p: &Value) -> Value {
+    match p["via"].as_str() {
+        Some("slack") => json!({"mediaIds": media, "via": "slack"}),
+        _ => json!({"mediaIds": media}),
+    }
 }
 
 /// Records that `actor` added or removed `target` on the thread, addressed to `target`.

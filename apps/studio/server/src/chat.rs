@@ -59,6 +59,9 @@ pub mod link;
 pub mod media;
 pub mod mine;
 pub mod notice;
+pub mod origin_mirror;
+pub mod origin_reply;
+pub mod origin_switch;
 pub mod project_routing;
 pub mod prompts;
 pub mod setup;
@@ -1002,6 +1005,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(channels::router())
         .merge(thread_card::router())
         .merge(thread_list::router())
+        .merge(origin_switch::router())
         .merge(ambient::router())
         .merge(app::router())
         .merge(update::router())
