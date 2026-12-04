@@ -1,350 +1,153 @@
-# Hamster OSS
+<p align="center">
+  <img src="docs/media/header.gif" alt="A thread in Hamster: a teammate asks for a change, an agent builds it in a sandbox, and the change comes back with tests and screenshots" width="900">
+</p>
 
-[![Licence: Apache-2.0 with Commons Clause](https://img.shields.io/badge/licence-Apache--2.0%20%2B%20Commons%20Clause-blue)](LICENSE)
-[![Platforms: macOS arm64 · Linux x86_64](https://img.shields.io/badge/platforms-macOS%20arm64%20%C2%B7%20Linux%20x86__64-lightgrey)](#quickstart)
+# Hamster
 
-**Hamster OSS is a self-hosted workspace where your team and its coding agents
-plan, build and ship together.**
+**Your team ships together, from any agent.**
 
-> [!TIP]
-> **Hosted:** if you would rather not run it yourself, use
-> [Hamster at tryhamster.dev](https://tryhamster.dev). We run it for you.
+Same threads and knowledge, whoever's agent is doing the work. Agents build in their own sandboxes, run the checks and bring back the evidence, and you decide what merges. Run it on your own machine or your own cloud, or let us host it at [tryhamster.dev](https://tryhamster.dev).
 
-Work happens in **threads**. A thread follows one piece of work from start to
-end, with its brief, discussion, decisions, evidence and changes. People and
-agents work on the same thread from wherever they are:
+[Get started](#get-started) · [Run it on your cloud](#run-it-on-your-cloud) · [How it works](#how-it-works) · [Docs](https://tryhamster.dev/docs)
 
-- **people**, in the Hamster web app, Slack or Microsoft Teams;
-- **agent sessions on your own computer**: Claude Code, Codex, Cursor or
-  Antigravity, with Grok Bot as a coordinator that starts and follows them;
-- **team agents**: Chief, the Slack and Teams bots, Dots (from ChatGPT) or Duet
-  (from Claude);
-- **delivery sandboxes**, where a coding agent makes the change;
-- **any other agent or process that speaks MCP**.
+## What's inside
 
-You review each change and decide whether it merges. Everything runs on your own
-machine or server, with the models you choose.
+- [x] **The agents you already use.** Claude Code, Codex, Cursor and Antigravity join the same threads and knowledge as your team's agents over MCP, with Grok Bot as a coordinator.
+- [x] **Slack.** Mention Chief in a channel or a direct message to ask a question or start work. Updates and thread cards show progress where your team already talks.
+- [x] **Threads.** Where people and every agent meet on one piece of work: the ask, the discussion, the decisions, the evidence and the change.
+- [x] **Chief.** Your team's agent. It answers from your team's knowledge, does research and starts work when you ask.
+- [x] **Delivery sandboxes.** When a thread needs code, a coding agent works in its own policy-enforced sandbox, commits to a branch, runs your checks and gives you a preview before you accept the change.
+- [x] **Your models.** Claude, Codex and Cursor subscriptions; OpenRouter, OpenAI and Claude API keys; Vertex AI, Amazon Bedrock and Azure AI Foundry; or any OpenAI-compatible endpoint, including a local model.
+- [x] **Keys stay out of the sandbox.** Model credentials are added to each call outside the sandbox, so agents never see a key.
+- [x] **Team knowledge.** Accepted decisions become guidance, corrections become lessons, and your team's own words stick.
+- [x] **Build and release.** Optional. Builds each change, runs the required checks and promotes verified builds.
+- [x] **Our Git.** Optional. Hamster hosts your repositories, so people and agents push, review and merge where they plan. Hamster also works with your GitHub repositories as they are.
 
-<!-- TODO(Max): add a screenshot of a thread in Hamster here (Chief on the left, delivery progress and preview on the right). -->
+## Bring the agents you already use
 
-## What you get
+<p align="center"><img src="docs/media/any-provider.gif" alt="The same task run on different model providers by switching the model in Settings" width="800"></p>
 
-- **The coding agent you already use, on the team.** A native plugin, delivered
-  over MCP, connects Claude Code, Codex, Cursor or Antigravity. Install it once,
-  and your agent works on the same threads, with the same knowledge, as your
-  teammates, Chief and the delivery agents.
-- **Hamster OSS in Slack.** Mention Chief in a channel or a direct message to
-  ask a question or start work. Questions, decisions and teammates' messages
-  reach you in Slack, and thread cards show progress where your team already
-  talks.
-  Work started from Slack reports back in that same Slack thread.
-- **Chief, the team's agent.** It answers from your team's knowledge, does
-  research, and starts work when you ask for it.
-- **Delivery sandboxes.** When a thread needs code, a coding agent works in its
-  own policy-enforced sandbox. It commits to a branch, runs the checks and gives
-  you a preview to try before you accept the change.
-- **Your models.** Connect Claude, Codex or Cursor subscriptions, or API keys.
-  Credentials stay outside the sandboxes.
+Your team keeps Claude Code, Codex or Cursor. Connect them once and they work on the same threads, with the same knowledge, as your teammates and Chief.
 
-## It gets better the more your team uses it
+```sh
+# Claude Code: then run /mcp, pick the server and choose Authenticate
+claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
 
-- **Decisions become guidance.** Once a person accepts a proposal, such as "every
-  API change needs a migration note", later research and deliveries look it up
-  and follow it.
-- **Corrections become lessons.** If you correct a delivery, or a result shows a
-  better way, the agent saves a lesson, and later deliveries on similar work read
-  it.
-- **Your team's words stick.** If your team says "pitches" where others say
-  "briefs", Hamster OSS learns that in the background from conversations,
-  threads, changes and code, and agents use your word. People can undo or correct
-  any term, and learning can be paused for a project.
-- **Your agent remembers you.** Tell it "summarise decisions as tables" and it
-  keeps that in a private memory. It also picks up facts from your own private
-  conversations in the background, and forgets any fact you ask it to. No
-  teammate or other agent can see your memory.
+# Codex: the login opens the browser sign-in
+codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
+```
 
-## Optional: go all in
+Studio also offers an agent kit for Claude Code, Codex, Cursor and Antigravity. Your agent finds the thread someone is already on, follows the team's decisions and terms, messages teammates on the thread and raises its finished branch for review. It asks you before it writes anything to the team's workspace.
 
-You do not need any of this. Hamster OSS works with your GitHub repositories as
-they are. Teams that want Hamster OSS to run more of their delivery can also
-turn on:
+## See the work before you review it
 
-- **Build and release.** A pipeline made for the speed agents work at. It builds
-  each change, runs the required checks and promotes verified builds to your
-  environments.
-- **Managed Git (Our Git).** Hamster OSS hosts your repositories itself, so
-  people and agents push, review and merge in the same place they plan.
+<p align="center"><img src="docs/media/verdict.gif" alt="A delivered change with its test run and before and after screenshots attached" width="800"></p>
 
-## Quickstart
+Every delivery comes back on its thread with the test run, before and after screenshots and a preview you can open. You review the outcome and decide whether it merges.
 
-Run the installer as your normal user, not as root or with `sudo`: it refuses
-root, because its database does.
+## It learns how your team works
 
-On Linux, use Linux 6.2 or later with Landlock enabled. Ubuntu 24.04 and
-Debian 13 are supported today. The sandboxes need Landlock version 3, and the installer checks for
-it before it downloads anything. It refuses older kernels, such as the 6.1 kernel
-of Debian 12, and WSL1. If the kernel is new enough but Landlock is off, add
-`landlock` to the kernel's `lsm=` boot parameter, reboot and run the installer
-again.
+<p align="center"><img src="docs/media/self-improving.gif" alt="A lesson saved from one change is used on the next one without anyone repeating it" width="800"></p>
 
-### Install
+Hamster is self-improving. It keeps what your team accepted, corrected and named, and uses it on the next piece of work.
+
+- **Decisions become guidance.** Once someone accepts a proposal, such as "every API change needs a migration note", later research and deliveries follow it.
+- **Corrections become lessons.** Correct a delivery once, and later work on similar changes reads the lesson.
+- **Your team's words stick.** If your team says "pitches" where others say "briefs", agents use your word. Anyone can undo or correct a term.
+- **Your agent remembers you.** Each person has a private memory that no teammate or other agent can see, and it forgets any fact you ask it to.
+
+## Get started
+
+### Hosted
+
+<p align="center"><img src="docs/media/install.gif" alt="Hosted sign-up, ending in a working workspace" width="800"></p>
+
+Paste this into Claude, Codex or Cursor:
+
+```text
+Set up Hamster: https://tryhamster.dev/start.md
+```
+
+Your agent walks you through sign-up, creates your team's instance and connects itself to it. You can also [sign up in the browser](https://tryhamster.dev/signup).
+
+### On your own machine
 
 ```sh
 curl -fsSL https://dl.tryhamster.dev/install.sh | sh
 ```
 
-The script downloads the signed `system` command-line tool and checks its
-signature, checks that Docker is usable, then installs and starts Hamster OSS,
-with Chief's and the delivery sandboxes on your Docker. On a Mac it opens
-Hamster in your browser; on Linux it prints its address. Then:
+The installer checks its own signature, checks Docker, then installs and starts Hamster and opens Studio.
 
-1. Create the first account. It becomes the administrator of your installation.
-2. Choose Chief's model. Hamster asks once: an OpenRouter key, an Anthropic or
-   OpenAI key, a Claude or ChatGPT subscription, or a local model through an
-   OpenAI-compatible endpoint. It checks a key with its provider before saving
-   it. A local model server such as Ollama works at its own address, for example
-   `http://127.0.0.1:11434/v1`. You can skip this step and add a model later:
-   open **Settings → Inference** under Instance, connect one on **Connections**,
-   then choose Chief's model on **Models**.
-3. Give your first project a name, then press Create.
-4. Ask Chief something, then connect a repository and ask Chief for a change.
+1. Create the first account. It becomes the administrator.
+2. Choose Chief's model: an OpenRouter, Anthropic or OpenAI key, a Claude or Codex subscription, or an OpenAI-compatible endpoint for a local model. A wrong key is refused right away, before anything is saved.
+3. Ask Chief something, then connect a repository and ask for a change.
 
-On a server without a browser, forward Hamster's port from your own computer
-first, for example `ssh -L 17410:127.0.0.1:17410 you@server`, then open
-`http://127.0.0.1:17410`. Whenever the browser does not open automatically (on
-Linux, over SSH, with `SYSTEM_NO_OPEN=1`, or from a non-interactive shell), read
-the one-time setup code from
-`~/.local/share/hamster-system/local/config/studio-identity/setup-token` and
-paste it on the account-creation page (or open
-`http://127.0.0.1:17410/#setup=<code>`).
+Run the installer as your normal user, not as root. Use `system status`, `system stop` and `system start` to manage it, and run `system update` or the installer again to update in place.
 
-Useful options: pass flags to the piped script with `sh -s --` (for example
-`curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- --track early-release --prefix ~/hamster`),
-or set `SYSTEM_TRACK=<name>`, `SYSTEM_PREFIX=<dir>` (default `~/.local`),
-`SYSTEM_SKIP_INSTALL=1` (install only the CLI), or `SYSTEM_NO_OPEN=1` (keep the
-browser closed).
+**Requirements:** macOS on Apple silicon, or Linux on x86-64 with kernel 6.2 or later and Landlock enabled (Ubuntu 24.04, Debian 13, Fedora 39 or later). Docker (Docker Desktop or OrbStack on a Mac, Docker Engine on Linux with your user in the `docker` group). curl, openssl, python3 and tar. About 3.2 GB to download, 25 GB of free disk and 16 GB of memory.
 
-If `system` is not on your `PATH` yet, follow the installer's PATH note or run
-`~/.local/bin/system` directly. Run `system status`, `system stop` and
-`system start` to manage the installation afterwards. Data and configuration live in
-`~/.local/share/hamster-system/local`. To uninstall, on a Mac first run
-`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.hamster.system.updates.*.plist`
-and delete that file. Then run `system stop`, remove
-`~/.local/share/hamster-system/local` and `~/.local/bin/system`, and run
-`rmdir ~/.local/share/hamster-system`. If the installer added a
-`# Added by the System installer` line to `~/.zprofile` or `~/.profile`, delete
-it and the `export PATH` line under it. Hamster's images stay in Docker until
-you remove them: `docker images` lists `hamster-local/sandbox`,
-`ghcr.io/nvidia/openshell/sandbox` and
-`ghcr.io/nvidia/openshell/supervisor`; remove each with
-`docker image rm <IMAGE ID>`.
+## Run it on your cloud
 
-### Self-hosting for a team
+<p align="center"><a href="docs/media/deploy.mp4"><img src="docs/media/deploy-poster.png" alt="Watch: Hamster installed on a cloud VM and running on the team's own Vertex AI account" width="800"></a></p>
 
-The default install listens on `http://127.0.0.1:17410` for local use. To run
-Hamster OSS for a team on your own HTTPS domain behind a reverse proxy, set
-`STUDIO_PUBLIC_ORIGIN` in a private configuration file, route both the app and
-OIDC endpoints at your reverse proxy, and invite teammates from **Settings →
-People → Invitations**; see
-[docs/install.md](docs/install.md#self-hosting-on-your-own-domain) and
-[Invite the team](docs/install.md#invite-the-team).
+Hamster runs on a Linux VM in your own cloud account, such as Ubuntu 24.04 on Google Compute Engine, with the same one-line install and no Hamster fee. Point Chief and the delivery sandboxes at Vertex AI, Amazon Bedrock or Azure AI Foundry in **Settings → Providers**, and model calls go to the cloud account and the credits you already have.
 
-### Update
+On a server without a browser, forward Studio's port from your own computer:
 
-Hamster OSS updates itself, and `system update` updates it now.
+```sh
+ssh -L 17410:127.0.0.1:17410 you@your-server
+```
 
-**Installed before 21:30 UTC on 3 December 2026? Re-run the one-line installer.**
-The tool installed then, on Linux or a Mac, cannot take newer releases: it refuses
-them with "authored agent owner changes require an explicit migration". The
-installer updates Hamster OSS in place and keeps your data. Newer tools hand a
-release they cannot apply to that release's own updater, so they update by themselves.
+Then open `http://127.0.0.1:17410`.
 
 ## How it works
 
-```mermaid
-flowchart TD
-    people["People<br/>browser, Slack, Teams"] --> thread
-    locals["Local agent sessions<br/>Claude Code, Codex, Cursor, Antigravity,<br/>Grok Bot as coordinator"] -- MCP --> thread
-    team["Team agents<br/>Slack and Teams bots, Dots, Duet"] --> thread
-    others["Any MCP agent<br/>or process"] -- MCP --> thread
-    chief["Chief<br/>team workspace sandbox"] -- joins --> thread
-    delivery["Delivery sandbox<br/>when a thread needs code"] -- joins --> thread
-    thread(["Thread<br/>one piece of work: decisions, evidence, changes"]) --- studio["Studio<br/>web app and API, PostgreSQL"]
-    studio --> access["Sandbox access<br/>authorizes every sandbox operation"]
-    access --> openshell["OpenShell<br/>sandbox runtime"]
-    openshell -. runs .-> chief
-    openshell -. runs .-> delivery
-    studio --> broker["Model broker<br/>holds model credentials"]
-    studio --> services["Sandbox preview, Releases, Signals"]
-```
+<p align="center"><img src="docs/media/architecture.svg" alt="Hamster architecture" width="900"></p>
 
-- **Studio** is the web app and the API that owns accounts, permissions, threads,
-  knowledge and review decisions, stored in PostgreSQL. Every participant reads
-  and adds to a thread through Studio's MCP server or web app, with the
-  permissions of the person it works for.
-- **Chief** and each **delivery sandbox** are agent applications built on
-  [Adam][adam]. They run in sandboxes and reach your data only through Studio's
-  API, with the permissions of the person they work for.
-- **Sandbox access** stands between the agents and [OpenShell][openshell], the
-  sandbox runtime. It asks Studio to authorize every sandbox operation. Hamster
-  OSS installs turn off OpenShell's upstream usage telemetry.
-- **The model broker** holds model credentials, so sandboxes never see them.
-  **Sandbox preview** serves a thread's running app only to people allowed to see it.
-- **Releases** promotes verified artifacts, and **Signals** turns telemetry into
-  findings and incidents.
+- **Studio** is the web app and the API. It owns accounts, permissions, threads, knowledge and review decisions, stored in PostgreSQL. Every person and agent works through Studio's MCP server or the web app, with the permissions of the person it works for.
+- **Chief** and each **delivery sandbox** are agents built on [Adam](https://github.com/gethamster/adam). They reach your data only through Studio's API.
+- **Sandbox access** asks Studio to authorize every sandbox operation before it reaches [OpenShell](https://github.com/gethamster/oss-openshell), the sandbox runtime.
+- **Model credentials** are added to each call by the sandbox's network supervisor, or by the model broker on a hosted instance, so sandboxes never see them.
+- **Sandbox preview** serves a thread's running app only to people allowed to see it. **Releases** promotes verified builds, and **Signals** turns traces into findings.
 
-## Built on great open-source software
+Hamster is built on PostgreSQL, [RustFS](https://rustfs.com), [Zitadel](https://zitadel.com), [WALGIT](https://github.com/tobi/walgit), [OpenShell](https://github.com/gethamster/oss-openshell), [Kata Containers](https://katacontainers.io), [OpenTelemetry](https://opentelemetry.io), [ClickHouse](https://clickhouse.com) and [Dagger](https://dagger.io). The install sets up and connects each of them for you.
 
-Hamster OSS stands on the work of these projects, and we are grateful to the
-people who build them. The one-command install sets up and connects each of
-them for you, so there is nothing to put together yourself.
-
-- [PostgreSQL](https://www.postgresql.org) stores accounts, threads, knowledge
-  and decisions.
-- [RustFS](https://rustfs.com) is the S3-compatible storage for files, media
-  and knowledge.
-- [Zitadel](https://zitadel.com) handles sign-in for people and services.
-- [WALGIT](https://github.com/tobi/walgit) is the Git server behind Our Git.
-- [OpenShell](https://github.com/ai-openshell/openshell) runs the sandboxes
-  that Chief and delivery agents work in.
-- [Kata Containers](https://katacontainers.io) runs a sandbox as its own small
-  virtual machine on Linux, so agents can use Docker inside it.
-- [OpenTelemetry](https://opentelemetry.io) carries traces and logs from Hamster
-  OSS's services.
-- [ClickHouse](https://clickhouse.com) and
-  [ClickStack](https://clickhouse.com/docs/clickstack/overview) store and
-  search that telemetry for Signals.
-- [Dagger](https://dagger.io) builds Hamster OSS's own releases, and your
-  changes when you turn on build and release.
-
-## Repository layout
-
-| Directory | What it holds |
-| --- | --- |
-| `apps/studio` | Studio: the React web app (`web`) and the Rust API server (`server`) |
-| `apps/agent` | Chief and the delivery agent, built on Adam |
-| `apps/studio/agent-kit` | The kit that connects Claude Code, Codex, Cursor, Antigravity and Grok Bot to an instance, with the `hamster-oss` skill |
-| `apps/cli`, `packages/system` | The `system` command-line tool: install, update, local development |
-| `packages/sandbox-access` | Authorizes and carries sandbox operations to OpenShell |
-| `packages/model-broker` | Makes model calls with credentials the sandboxes never see |
-| `packages/sandbox-preview` | Serves authorized previews of a thread's app |
-| `discovery`, `delivery`, `releases`, `signals`, `sandboxes`, `foundations` | Deployment resources for each component |
-| `distribution`, `contracts` | How components are assembled, and the interfaces between them |
-| `docs` | Design notes, decision records and operating guides |
+Read more in the [docs](https://tryhamster.dev/docs).
 
 ## Related repositories
 
-Hamster OSS is built from four repositories:
-
 | Repository | What it is |
 | --- | --- |
-| [Hamster OSS][repo] (this one) | Studio, threads, Chief and the installer: where people and agents work together |
-| [Adam][adam] | The Rust agent framework Chief and delivery sandboxes are built on |
-| [OpenShell (Hamster fork)][openshell] | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
-| [OpenShell microVM driver][microvm] | Runs a sandbox as its own microVM, so agents can use Docker inside it |
+| [Hamster](https://github.com/gethamster/hamster) (this one) | Studio, threads, Chief and the installer |
+| [Adam](https://github.com/gethamster/adam) | The Rust framework for durable agents that Chief and the delivery sandboxes are built on |
+| [OpenShell (Hamster fork)](https://github.com/gethamster/oss-openshell) | Policy-enforced sandboxes for agents, forked from NVIDIA OpenShell |
+| [OpenShell microVM driver](https://github.com/gethamster/oss-openshell-kata) | Runs each sandbox as its own microVM, so agents can use Docker without access to the host |
+| [Releases](https://github.com/gethamster/oss-releases) | Builds each change, runs the required checks and promotes verified builds |
 
-## Join a thread from your own agent
+## Contributing
 
-Connect Claude Code, Codex or another MCP client to your instance. Use
-`http://127.0.0.1:17410/mcp` for a default local install, or replace the address
-with your hosted or custom-domain instance:
+Bug reports, fixes, documentation and ideas are welcome. For a large change, open a [discussion](https://github.com/gethamster/hamster/discussions) first. For a small fix, send the pull request.
 
-```sh
-# Claude Code: then run /mcp, pick the server and choose Authenticate
-claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
-# Codex: the login opens the browser sign-in
-codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
-```
+You need Rust (stable) with rustfmt and clippy, Node.js 24, Python 3.11 or later, Docker and Git. Each part of the repository builds on its own, so you only build what you change.
 
-Hamster also offers an **agent kit** for Claude Code, Codex, Cursor and
-Antigravity, and for Grok Bot as a coordinator. Once your client is connected
-over MCP, ask your agent to install the Hamster agent kit (it reads the setup
-steps from your instance). It installs the connection and
-**`hamster-oss`**, a skill that teaches your agent to work with the team:
+| Component | Check |
+| --- | --- |
+| Studio web app (`apps/studio/web`) | `npm ci`, `npm test`, `npm run build` |
+| Studio server (`apps/studio/server`) | `apps/studio/scripts/check.sh` |
+| `system` CLI (`apps/cli`, `packages/system`) | `cargo test --locked` from the repository root |
+| Chief and the delivery agent (`apps/agent`) | `apps/agent/scripts/check.sh` |
 
-- **Find the right thread.** Before writing code, it checks whether someone is
-  already on the same work and joins that thread, or asks Chief to open one.
-- **Work the team's way.** It reads the decisions, lessons and terms that apply.
-- **Bring others in.** It can ask Chief for research or new work, and message
-  teammates on the thread, where everyone on it sees the exchange.
-- **Show its work.** It posts progress, screenshots, lessons and design choices
-  as it goes, and raises the finished branch as a change for review.
-
-Your agent asks you before it writes anything to the team's workspace.
-
-### Hear from the team, and act on it
-
-Your agent does not have to keep asking for news. It can receive events through
-a webhook, or through an MCP subscription in clients that support MCP events:
-when a teammate messages you (`message.updated`); when something happens on a
-thread you follow, such as someone joining, a proposal, a decision, a change
-raised, merged or rejected, or the thread finishing (`thread.activity`); when a
-Discovery ask reports progress or its result (`discovery.updated`); and when a
-question waits for your answer (`decision.requested`). Clients that show MCP App
-cards, such as ChatGPT and Claude, show threads, decisions and messages as cards.
-
-An agent that hears what happens on a thread can also act on it, so your team
-can automate its own next steps. For example, when a change merges, an agent can
-ask Chief to start the next step on the same thread.
-
-## Development
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, the checks to
-run and how to send a change. In short: install Rust (stable), Node 24,
-Python 3 and Docker, then build and test the component you are changing, for
-example the Hamster web app:
-
-```sh
-npm --prefix apps/studio/web ci
-npm --prefix apps/studio/web test
-npm --prefix apps/studio/web run build
-```
-
-> [!NOTE]
-> The complete local stack (`cargo dev`) still needs a Google Cloud project for
-> models and an identity image we do not publish yet. Building and testing each
-> component does not. CONTRIBUTING.md says exactly what works today.
-
-### Where this repository lives
-
-The team develops Hamster OSS in its own Git and mirrors it to this GitHub
-repository. Pull requests we accept on GitHub are synced both ways, so they
-reach the team's Git too.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the full setup. You sign the [Contributor License Agreement](CLA.md) on your first pull request.
 
 ## Community and support
 
-- **Questions and ideas:** [GitHub Discussions][discussions].
-- **Bugs and feature requests:** [GitHub Issues][issues]. Please use the templates.
-- **Security problems:** report them privately, as [SECURITY.md](SECURITY.md)
-  explains. Do not open a public issue.
-- Everyone taking part follows our [Code of Conduct](CODE_OF_CONDUCT.md).
+- [GitHub Discussions](https://github.com/gethamster/hamster/discussions). Best for: questions and ideas.
+- [GitHub Issues](https://github.com/gethamster/hamster/issues). Best for: bugs and feature requests.
+- [Email](mailto:hello@tryhamster.com). Best for: your hosted instance and your account.
+- [Security](SECURITY.md). Best for: reporting a vulnerability privately.
 
-## Licence
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Hamster-authored work in this repository is **source-available** under the
-[Apache License 2.0 with the Commons Clause License Condition v1.0](LICENSE).
-The Commons Clause restricts selling the software, as the licence defines it.
-This combination is not an OSI-approved open-source licence.
+## License
 
-Third-party and upstream material keeps its own licence and copyright notice; see
-[NOTICE](NOTICE). Licences already granted for earlier versions remain in effect.
-
-### What this means for you
-
-- **Can I use it at work?** Yes. You can read, run, change and self-host it, for
-  yourself or for your company, including in production.
-- **Can I change it and share my changes?** Yes, under the same licence. You can
-  also contribute changes back to this repository.
-- **What can't I do?** Sell it. That includes selling hosting, support or
-  consulting whose value comes entirely or mainly from this software, without a
-  commercial licence from Hamster.
-- **I want to offer it commercially.** Contact us at max@tryhamster.com about
-  a commercial licence.
-
-<!-- Repository addresses. When a repository is renamed, change it here. -->
-[repo]: https://github.com/gethamster/hamster
-[adam]: https://github.com/gethamster/adam
-[openshell]: https://github.com/gethamster/oss-openshell
-[microvm]: https://github.com/gethamster/oss-openshell-kata
-[discussions]: https://github.com/gethamster/hamster/discussions
-[issues]: https://github.com/gethamster/hamster/issues
+Hamster is source-available under the [Apache License 2.0 with the Commons Clause License Condition v1.0](LICENSE). You can read, run, change and self-host it, for yourself or your company, including in production, and share your changes under the same license. You can't sell it, which includes selling hosting, support or consulting whose value comes mainly from this software, without a commercial license from Hamster. Third-party material keeps its own license; see [NOTICE](NOTICE).
