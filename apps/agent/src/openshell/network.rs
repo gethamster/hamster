@@ -229,11 +229,7 @@ pub fn parse_native_for_runtime(
     match runtime {
         super::runtime::Runtime::Standard => {
             ensure!(
-                policy
-                    .0
-                    .filesystem
-                    .as_ref()
-                    .is_some_and(|v| standard_runtime::valid_filesystem(&v.0))
+                policy.0.filesystem.as_ref().map(|v| &v.0) == Some(&standard_runtime::filesystem())
                     && policy.0.landlock.as_ref().map(|v| &v.0)
                         == Some(&standard_runtime::landlock())
                     && standard_runtime::valid_observed_process(

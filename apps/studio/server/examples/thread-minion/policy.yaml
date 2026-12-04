@@ -4,7 +4,7 @@ filesystem_policy:
   # /sys/fs/cgroup: the sandbox's own memory.events, read by the coding session to say a
   # process ran out of memory and by the lifecycle owner to step the sandbox up a size.
   read_only: [/bin, /usr, /lib, /proc, /sys/fs/cgroup, /dev/urandom, /etc]
-  read_write: [/tmp, /dev/null, /sandbox]
+  read_write: [/tmp, /dev/null, /sandbox, /var/lib/system-agent]
 landlock:
   compatibility: hard_requirement
 network_policies:

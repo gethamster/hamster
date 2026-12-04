@@ -40,6 +40,10 @@ extern char **environ;
 #define SYSTEM_AGENT_BUNDLE_DIR "/var/lib/system-agent/current"
 #endif
 
+#ifndef SYSTEM_AGENT_LEGACY_BIN
+#define SYSTEM_AGENT_LEGACY_BIN "/sandbox/.system-agent/bin/system-agent"
+#endif
+
 #define DIGEST_FILENAME ".system-agent.sha256"
 #define BIN_SUBDIR "bin"
 #define AGENT_FILENAME "system-agent"
@@ -238,20 +242,70 @@ static ssize_t read_all_small(int fd, char *buf, size_t cap) {
 }
 
 /*
+ * Opens the legacy /sandbox/.system-agent/bin/system-agent when an older
+ * lifecycle owner or older Landlock policy delivered the bundle there and
+ * /var/lib/system-agent/current does not exist (ENOENT). Never called when
+ * /var/lib/system-agent/current exists.
+ */
+static int open_legacy_agent(int *is_shebang) {
+    uid_t euid = geteuid();
+    struct stat st;
+    int agent_fd = open(SYSTEM_AGENT_LEGACY_BIN, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (agent_fd < 0) {
+        fprintf(stderr, "system-agent: cannot open %s or legacy %s: %s (the lifecycle owner delivers it at sandbox start)\n",
+                SYSTEM_AGENT_BUNDLE_DIR, SYSTEM_AGENT_LEGACY_BIN, strerror(errno));
+        return -1;
+    }
+    if (fstat(agent_fd, &st) < 0) {
+        fprintf(stderr, "system-agent: fstat failed on %s: %s\n",
+                SYSTEM_AGENT_LEGACY_BIN, strerror(errno));
+        close(agent_fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || !trusted_owner(st.st_uid, euid) ||
+        (st.st_mode & (S_ISUID | S_ISGID)) != 0 || (st.st_mode & 0111) == 0 ||
+        st.st_size <= 0) {
+        fprintf(stderr, "system-agent: refused untrusted legacy executable %s (uid=%u mode=%04o)\n",
+                SYSTEM_AGENT_LEGACY_BIN, (unsigned)st.st_uid, (unsigned)(st.st_mode & 07777));
+        close(agent_fd);
+        return -1;
+    }
+    uint8_t head[2] = {0, 0};
+    ssize_t n = read(agent_fd, head, sizeof head);
+    if (n < 0 || lseek(agent_fd, 0, SEEK_SET) < 0) {
+        fprintf(stderr, "system-agent: failed reading %s: %s\n",
+                SYSTEM_AGENT_LEGACY_BIN, strerror(errno));
+        close(agent_fd);
+        return -1;
+    }
+    if (n == 2 && head[0] == '#' && head[1] == '!') {
+        *is_shebang = 1;
+    }
+    return agent_fd;
+}
+
+/*
  * Opens SYSTEM_AGENT_BUNDLE_DIR/bin/system-agent without following symlinks,
  * validates ownership/read-only permissions and its SHA-256 digest against
  * SYSTEM_AGENT_BUNDLE_DIR/.system-agent.sha256, and returns the open fd
  * positioned at offset 0. Sets *is_shebang = 1 when the file starts with "#!".
+ * Falls back to SYSTEM_AGENT_LEGACY_BIN strictly when SYSTEM_AGENT_BUNDLE_DIR
+ * does not exist (ENOENT) for rolling upgrades with older lifecycle owners.
  */
-static int open_and_verify_agent(int *is_shebang) {
+static int open_and_verify_agent(int *is_shebang, int *used_legacy) {
     uid_t euid = geteuid();
     int dir_fd = -1, digest_fd = -1, bin_dir_fd = -1, agent_fd = -1;
     struct stat st;
 
     *is_shebang = 0;
+    *used_legacy = 0;
 
     dir_fd = open(SYSTEM_AGENT_BUNDLE_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dir_fd < 0) {
+        if (errno == ENOENT) {
+            *used_legacy = 1;
+            return open_legacy_agent(is_shebang);
+        }
         fprintf(stderr, "system-agent: cannot open bundle %s: %s (the lifecycle owner delivers it at sandbox start)\n",
                 SYSTEM_AGENT_BUNDLE_DIR, strerror(errno));
         goto fail;
@@ -514,7 +568,8 @@ int main(int argc, char **argv) {
     (void)argc;
 
     int is_shebang = 0;
-    int agent_fd = open_and_verify_agent(&is_shebang);
+    int used_legacy = 0;
+    int agent_fd = open_and_verify_agent(&is_shebang, &used_legacy);
     if (agent_fd < 0) {
         return 126;
     }
@@ -542,16 +597,21 @@ int main(int argc, char **argv) {
                 _exit(127);
             }
         }
+        (void)used_legacy;
         fexecve(agent_fd, argv, environ);
-        fprintf(stderr, "system-agent: fexecve failed for %s/%s/%s: %s\n",
-                SYSTEM_AGENT_BUNDLE_DIR, BIN_SUBDIR, AGENT_FILENAME, strerror(errno));
+        fprintf(stderr, "system-agent: fexecve failed for %s: %s\n",
+                used_legacy ? SYSTEM_AGENT_LEGACY_BIN
+                            : SYSTEM_AGENT_BUNDLE_DIR "/" BIN_SUBDIR "/" AGENT_FILENAME,
+                strerror(errno));
         _exit(127);
 #else
         (void)is_shebang;
         close(agent_fd);
-        execv(SYSTEM_AGENT_BUNDLE_DIR "/" BIN_SUBDIR "/" AGENT_FILENAME, argv);
-        fprintf(stderr, "system-agent: cannot run %s/%s/%s: %s\n",
-                SYSTEM_AGENT_BUNDLE_DIR, BIN_SUBDIR, AGENT_FILENAME, strerror(errno));
+        const char *target = used_legacy
+            ? SYSTEM_AGENT_LEGACY_BIN
+            : SYSTEM_AGENT_BUNDLE_DIR "/" BIN_SUBDIR "/" AGENT_FILENAME;
+        execv(target, argv);
+        fprintf(stderr, "system-agent: cannot run %s: %s\n", target, strerror(errno));
         _exit(127);
 #endif
     }
