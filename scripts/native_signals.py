@@ -21,6 +21,11 @@ OPERATOR_EMAIL = 'signals@clickstack.localhost'
 # requires (its symbols do not include the identity's hyphen).
 OPERATOR_PASSWORD = 'Signals1.{uuid:clickstack-operator}'
 REQUIRED = ('signals', 'clickhouse', 'clickstack-api', 'clickstack')
+CLICKHOUSE_CONFIG = 'config/clickhouse.xml'
+# Signals creates a restricted reader per telemetry scope with SQL. ClickHouse keeps
+# such users only in a writable access directory, which the server image hosted
+# runs has by default and the native configuration did not.
+ACCESS = '<access_control_path>{state}/data/clickhouse/access/</access_control_path>'
 
 
 def free_port(services):
@@ -96,6 +101,11 @@ def configure_catalog(catalog, has_collector):
                 'CLICKSTACK_OPERATOR_PASSWORD': OPERATOR_PASSWORD}
     if 'LD_LIBRARY_PATH' in clickstack.get('environment', {}):
         operator['LD_LIBRARY_PATH'] = clickstack['environment']['LD_LIBRARY_PATH']
+    for item in catalog.get('files', []):
+        if item.get('path') == CLICKHOUSE_CONFIG and ACCESS not in item['content']:
+            item['content'] = item['content'].replace('</clickhouse>', ACCESS + '</clickhouse>', 1)
+            # The file is rendered only from the catalog, so an update may replace it.
+            item['overwrite'] = True
     script = Path(__file__).with_name('native-clickstack-operator.cjs').read_text()
     catalog['files'] = [item for item in catalog.get('files', []) if item.get('path') != OPERATOR_SCRIPT] + [
         {'path': OPERATOR_SCRIPT, 'content': script, 'overwrite': True}]

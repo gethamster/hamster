@@ -37,7 +37,7 @@ def catalog():
             'studio': service('studio', 'studio/bin/studio', {'http': 17410}),
         }},
         'order': ['clickhouse', 'clickstack-api', 'clickstack', 'signals', 'dependency-preparation', 'studio'],
-        'readiness': {}, 'initialise': [], 'files': [{'path': 'config/clickhouse.xml', 'content': '<x/>', 'overwrite': False}],
+        'readiness': {}, 'initialise': [], 'files': [{'path': 'config/clickhouse.xml', 'content': '<clickhouse><path>{state}/data/clickhouse/data/</path></clickhouse>', 'overwrite': False}],
     }
 
 
@@ -63,6 +63,13 @@ class CatalogTest(unittest.TestCase):
             'origin': 'http://127.0.0.1:{port:clickstack-api/http}', 'email': native_signals.OPERATOR_EMAIL,
             'password': 'Signals1.{uuid:clickstack-operator}', 'clickhouse_host': 'http://127.0.0.1:{port:clickhouse/http}'})
         validate_port_references(result)
+
+    def test_clickhouse_keeps_the_readers_signals_creates(self):
+        result = native_signals.configure_catalog(catalog(), True)
+        (config,) = [item for item in result['files'] if item['path'] == 'config/clickhouse.xml']
+        self.assertEqual(config['content'], '<clickhouse><path>{state}/data/clickhouse/data/</path>'
+                         '<access_control_path>{state}/data/clickhouse/access/</access_control_path></clickhouse>')
+        self.assertTrue(config['overwrite'])
 
     def test_the_operator_password_is_generated_by_the_installation(self):
         text = json.dumps(native_signals.configure_catalog(catalog(), True))
