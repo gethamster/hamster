@@ -24,7 +24,7 @@ fn token_env(principal: &str) -> String {
 }
 
 /// Wire Studio to the installation's Git service. A catalog without the Git service or
-/// Studio has no Our Git; one whose Git configuration has no token list is left as it is.
+/// Studio has no Our Git; one whose Git configuration has an unexpected form is left as it is.
 pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
     let (Some(walgit), true) = (
         catalog.profile.services.get("walgit"),
@@ -36,18 +36,21 @@ pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
         .ports
         .get("http")
         .context("native Git service HTTP port missing")?;
-    let config = config_path(&walgit.arguments)?;
-    let Some(file) = catalog.files.iter_mut().find(|file| file.path == config) else {
-        bail!("native Git service configuration {config} missing from the catalog");
-    };
-    let Some(content) = with_principals(&file.content) else {
+    let content = config_path(&walgit.arguments).and_then(|config| {
+        catalog
+            .files
+            .iter()
+            .position(|file| file.path == config)
+            .and_then(|index| Some((index, with_principals(&catalog.files[index].content)?)))
+    });
+    let Some((index, content)) = content else {
         eprintln!(
-            "Our Git is not set up: the Git service configuration has no token list. \
-             Studio runs without Our Git."
+            "Our Git is not set up: this release's Git service configuration has an \
+             unexpected form. Studio runs without Our Git."
         );
         return Ok(());
     };
-    file.content = content;
+    catalog.files[index].content = content;
     let walgit = catalog
         .profile
         .services
@@ -65,7 +68,7 @@ pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
         .context("Studio service missing")?;
     let mut settings = vec![
         (
-            "STUDIO_GIT_AUTH_URL".to_owned(),
+            WIRED.to_owned(),
             format!("http://127.0.0.1:{port}/_auth/me"),
         ),
         // Enrollment stores the delivery credential for threads.
@@ -91,18 +94,35 @@ pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
     Ok(())
 }
 
+/// The services an update must restart because it wires Our Git for the first time:
+/// Studio and the Git service start together with the new settings, or neither changes.
+pub(super) fn introduced(previous: &Catalog, next: &Catalog) -> &'static [&'static str] {
+    let wired = |catalog: &Catalog| {
+        catalog
+            .profile
+            .services
+            .get("studio")
+            .is_some_and(|studio| studio.environment.contains_key(WIRED))
+    };
+    if wired(next) && !wired(previous) {
+        &["walgit", "studio"]
+    } else {
+        &[]
+    }
+}
+
+/// The Studio setting whose presence says this installation's Studio has Our Git.
+const WIRED: &str = "STUDIO_GIT_AUTH_URL";
+
 /// The catalog path of the Git service's configuration: its `--config` argument, under
 /// the state directory.
-fn config_path(arguments: &[String]) -> Result<String> {
-    let value = arguments
+fn config_path(arguments: &[String]) -> Option<String> {
+    arguments
         .iter()
         .position(|argument| argument == "--config")
-        .and_then(|position| arguments.get(position + 1))
-        .context("native Git service has no --config argument")?;
-    value
+        .and_then(|position| arguments.get(position + 1))?
         .strip_prefix("{state}/")
         .map(str::to_owned)
-        .context("native Git service configuration is outside the state directory")
 }
 
 /// The configuration with Studio's principals added to its one-line `tokens` list, or
@@ -196,11 +216,54 @@ mod tests {
             studio["STUDIO_GIT_AUTH_URL"],
             "http://127.0.0.1:17405/_auth/me"
         );
-        assert_eq!(studio["STUDIO_OUR_GIT_ENROLL_TOKEN"], credential("delivery"));
+        assert_eq!(
+            studio["STUDIO_OUR_GIT_ENROLL_TOKEN"],
+            credential("delivery")
+        );
         assert_eq!(
             studio["STUDIO_GIT_SERVICE_PRINCIPALS_JSON"],
             "[\"operator-chosen\"]"
         );
+        Ok(())
+    }
+
+    /// A published Linux catalog: its Git service configuration takes Studio's principals.
+    #[test]
+    fn a_published_linux_catalog_gets_our_git() -> Result<()> {
+        let mut catalog: Catalog = serde_json::from_str(include_str!(
+            "../host_update/plan/fixtures/2026-12-03-catalog.json"
+        ))?;
+        wire(&mut catalog)?;
+        let config = catalog
+            .files
+            .iter()
+            .find(|file| file.path == "config/native-walgit.toml")
+            .context("Git service configuration")?;
+        let list = config
+            .content
+            .lines()
+            .find(|line| line.starts_with("tokens = ["))
+            .context("token list")?;
+        assert!(list.contains("principal = \"worker:notes\""));
+        assert!(
+            list.contains("principal = \"member\", token_env = \"WALGIT_TOKEN_STUDIO_MEMBER\"")
+        );
+        let studio = &catalog.profile.services["studio"].environment;
+        assert_eq!(
+            studio["STUDIO_GIT_AUTH_URL"],
+            "http://127.0.0.1:17405/_auth/me"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_first_wiring_restarts_studio_and_the_git_service() -> Result<()> {
+        let before = catalog()?;
+        let mut after = catalog()?;
+        wire(&mut after)?;
+        assert_eq!(introduced(&before, &after), ["walgit", "studio"]);
+        assert!(introduced(&after, &after).is_empty());
+        assert!(introduced(&before, &before).is_empty());
         Ok(())
     }
 
