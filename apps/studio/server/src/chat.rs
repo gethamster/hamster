@@ -1000,7 +1000,6 @@ pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
         .merge(channels::router())
-        .merge(thread_card::router())
         .merge(thread_list::router())
         .merge(ambient::router())
         .merge(app::router())
