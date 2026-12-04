@@ -19,22 +19,36 @@ export function mergePolledPage(previous, polled, limit) {
   return [...polled, ...previous.slice(limit).filter(item => !ids.has(item.id))];
 }
 
-/** @param {string} orgId */
-const cacheKey = orgId => `thread-list:${orgId}`;
-/** The first page this tab last saw, shown at once on reload until the first poll answers.
+/** The list's request: one project's threads (the organization's when no project is open), a page at a time.
+ * The server pages by project, so another project's newer threads never crowd this one off a page.
+ * @param {{ orgId: string, projectId?: string, limit: number, cursor?: string | null }} scope */
+export function threadListUrl({ orgId, projectId, limit, cursor }) {
+  const params = new URLSearchParams({ orgId });
+  if (projectId) params.set('projectId', projectId);
+  params.set('limit', String(limit));
+  if (cursor) params.set('cursor', cursor);
+  return `/api/v1/threads?${params}`;
+}
+
+/** @param {string} orgId
+ * @param {string} [projectId] */
+const cacheKey = (orgId, projectId) => projectId ? `thread-list:${orgId}:${projectId}` : `thread-list:${orgId}`;
+/** The first page this tab last saw of the project, shown at once on reload until the first poll answers.
  * @param {{ getItem(key: string): string | null }} storage
  * @param {string} orgId
+ * @param {string} [projectId]
  * @returns {ThreadSummary[]} */
-export function readCachedList(storage, orgId) {
+export function readCachedList(storage, orgId, projectId) {
   try {
-    const value = JSON.parse(storage.getItem(cacheKey(orgId)) ?? 'null');
+    const value = JSON.parse(storage.getItem(cacheKey(orgId, projectId)) ?? 'null');
     return Array.isArray(value) && value.every(item => item && typeof item.id === 'string' && typeof item.title === 'string'
       && Array.isArray(item.discussions) && Array.isArray(item.records?.artifacts)) ? value : [];
   } catch { return []; }
 }
 /** @param {{ setItem(key: string, value: string): void }} storage
  * @param {string} orgId
+ * @param {string | undefined} projectId
  * @param {ThreadSummary[]} items */
-export function writeCachedList(storage, orgId, items) {
-  try { storage.setItem(cacheKey(orgId), JSON.stringify(items.slice(0, THREAD_PAGE_SIZE))); } catch { /* blocked or full: the cache is optional */ }
+export function writeCachedList(storage, orgId, projectId, items) {
+  try { storage.setItem(cacheKey(orgId, projectId), JSON.stringify(items.slice(0, THREAD_PAGE_SIZE))); } catch { /* blocked or full: the cache is optional */ }
 }

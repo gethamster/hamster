@@ -52,6 +52,20 @@ class Installation(unittest.TestCase):
             with patch.object(self.launch.subprocess, 'check_output', side_effect=['orbstack\n', 'linux/arm64\n']):
                 self.launch.initialize(self.args)
 
+    def test_a_releases_that_refuses_preparation_leaves_it_unavailable_not_the_install_failed(self):
+        state = self.state / 'config/dependency-preparation'
+        state.mkdir(parents=True)
+        refusing = self.root / 'old-releases'
+        refusing.write_text('#!/bin/sh\necho "provide explicit valid tenant/project scopes" >&2\nexit 1\n')
+        refusing.chmod(0o755)
+        (state / 'service.json').write_text(json.dumps({'releases': str(refusing), 'controller': 'unused', 'python': 'unused',
+                                                        'studio_url': 'http://127.0.0.1:8080', 'port': 1}))
+        (state / 'tokens.json').write_text(json.dumps({'preparation': 'p' * 40}))
+        served = []
+        with patch.object(self.launch, 'serve_unavailable', side_effect=served.append), patch('sys.stderr'):
+            self.launch.serve(SimpleNamespace(state=self.state))
+        self.assertEqual(served, [1])
+
     def test_restart_preserves_token_and_binds_actual_image(self):
         self.initialize()
         directory = self.state / 'config/dependency-preparation'
@@ -92,6 +106,20 @@ class Installation(unittest.TestCase):
         self.assertEqual(len(catalog['initialise']), 2)
         self.assertEqual(catalog['initialise'][0]['unlessExists'], 'config/sandbox/refresh-on-start')
 
+
+    def test_preparation_takes_a_free_port_beside_the_mac_sandbox_owner(self):
+        package = load('dependency-preparation-package')
+        def catalog(services):
+            return {'profile': {'artifacts': {'sandbox-images': {}}, 'services': services},
+                    'order': ['studio'], 'readiness': {}, 'initialise': []}
+        linux = catalog({'studio': {'environment': {}, 'ports': {'http': 17410}}})
+        package.configure_catalog(linux)
+        self.assertEqual(linux['profile']['services']['dependency-preparation']['ports'], {'http': 17424})
+        mac = catalog({'studio': {'environment': {}, 'ports': {'http': 17410}},
+                       'sandbox-owner': {'ports': {'http': 17424}}})
+        package.configure_catalog(mac)
+        package.configure_catalog(mac)
+        self.assertEqual(mac['profile']['services']['dependency-preparation']['ports'], {'http': 17425})
 
 class CatalogInputs(unittest.TestCase):
     def test_freezes_existing_identity_and_rejects_wrong_worker_authority(self):

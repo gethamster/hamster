@@ -1,6 +1,6 @@
 import { CircleAlert } from 'lucide-react'
 import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
-import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
@@ -10,7 +10,11 @@ import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 import { PRODUCT_NAME } from '../product-name.mjs'
+import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap } from './session-bootstrap.mjs'
 export type { Session } from '../api'
+
+// Kick off GET /auth/session at module evaluation so it runs in parallel with React mount.
+if (typeof window !== 'undefined') startSessionBootstrap()
 
 const REFRESH_INTERVAL = 5 * 60_000
 const MAX_RETRY_DELAY = 30_000
@@ -75,7 +79,20 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       try {
         let response: Response
         try {
-          response = await fetch('/auth/session', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+          const bootstrapped = consumeSessionBootstrap()
+          if (bootstrapped) {
+            response = await new Promise<Response>((resolve, reject) => {
+              const onAbort = () => reject(controller.signal.reason ?? new DOMException('Aborted', 'AbortError'))
+              if (controller.signal.aborted) { onAbort(); return }
+              controller.signal.addEventListener('abort', onAbort, { once: true })
+              bootstrapped.then(
+                value => { controller.signal.removeEventListener('abort', onAbort); resolve(value) },
+                reason => { controller.signal.removeEventListener('abort', onAbort); reject(reason) },
+              )
+            })
+          } else {
+            response = await fetch('/auth/session', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+          }
         } catch (cause) { throw new NetworkError({ cause }) }
         if (requestGeneration !== generation.current) return
         if (response.status === 401) {
@@ -97,7 +114,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         }
         setApiSession(next)
         signedIn.current = true
-        setSession(next)
+        setSession(previous => reconcileSession(previous, next))
         setChecked(true)
         setLoading(false)
         setExpiredNotice('')
@@ -167,6 +184,10 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       throw failure
     } finally { signingOut.current = false }
   }, [session, refresh])
+  const authContextValue = useMemo<AuthContextValue | null>(
+    () => (session ? { session, refresh, logout } : null),
+    [session, refresh, logout],
+  )
   const authenticated = () => {
     heldSignIn.current = false
     setHeldStep(false)
@@ -179,8 +200,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)
   const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))
-  if (!session || loginRequested) {
+  if (!session || !authContextValue || loginRequested) {
     return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} />
   }
-  return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
+  return <AuthContext.Provider value={authContextValue}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

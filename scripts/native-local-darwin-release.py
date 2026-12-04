@@ -119,8 +119,13 @@ class Release:
         self.components = config["components"]
         require(isinstance(self.components, dict) and self.components, "components must name the changed Mac payloads")
         for name, value in self.components.items():
-            require(isinstance(value, dict) and set(value) <= {"version", "source_commit", "kind", "release_assets", "uri"},
+            require(isinstance(value, dict) and set(value) <= {"version", "source_commit", "kind", "release_assets", "uri",
+                                                                "repository"},
                     f"component {name} has unknown fields")
+            # A component built from another repository (Releases) names its checkout.
+            require("repository" not in value or (Path(value["repository"]).is_absolute()
+                                                  and Path(value["repository"]).is_dir()),
+                    f"component {name} repository must be an existing absolute checkout")
             require(COMMIT.fullmatch(value.get("source_commit", self.commit)) is not None,
                     f"component {name} source_commit must be a full commit")
         self.mac = config.get("mac", {})
@@ -134,6 +139,9 @@ class Release:
 
     def source(self, name):
         return self.components[name].get("source_commit", self.commit)
+
+    def repository_of(self, name):
+        return Path(self.components[name].get("repository", self.repository)).resolve()
 
     def tools_environment(self):
         """The SRE native validator imports its siblings from the tools directory."""
@@ -216,8 +224,8 @@ def baseline(release):
 
 def receipts(release):
     """Owning build receipts for each changed Mac payload, as native-local-darwin.py expects them."""
-    def tree(commit):
-        return subprocess.check_output(["git", "-C", str(release.repository), "rev-parse", commit + "^{tree}"],
+    def tree(name, commit):
+        return subprocess.check_output(["git", "-C", str(release.repository_of(name)), "rev-parse", commit + "^{tree}"],
                                        text=True).strip()
     written = {}
     for name, component in sorted(release.components.items()):
@@ -231,7 +239,7 @@ def receipts(release):
                                  for role, asset in sorted(component["release_assets"].items())]
         else:
             # A component built from an earlier commit names that commit and its tree.
-            receipt["inputs"] = [{"sourceCommit": release.source(name), "sourceTree": tree(release.source(name))}]
+            receipt["inputs"] = [{"sourceCommit": release.source(name), "sourceTree": tree(name, release.source(name))}]
         path = release.path("receipts", name + ".json")
         write_json(path, receipt)
         written[name] = str(path)
@@ -248,6 +256,15 @@ def overrides(release):
             value["uri"] = release.components[name]["uri"]
         result[name] = value
     return result
+
+
+def require_unique_ports(catalog):
+    """The installer refuses a catalog in which two services listen on one port; refuse it here first."""
+    owners = {}
+    for name, service in sorted(catalog["profile"]["services"].items()):
+        for port in (service.get("ports") or {}).values():
+            require(owners.setdefault(port, name) == name,
+                    f"duplicate listening port {port}: {owners[port]} and {name}")
 
 
 def assemble(release):
@@ -269,6 +286,7 @@ def assemble(release):
                 'Candidate Studio payload lacks its preparation installation resources')
         preparation = module('native_preparation_catalog', release.repository / 'scripts/dependency-preparation-package.py')
         preparation.configure_catalog(candidate)
+    require_unique_ports(candidate)
     inputs_dir = release.path("mac-input")
     write_json(inputs_dir / "candidate.json", candidate)
     tracks = read_json(release.repository / "distribution/tracks.json")
@@ -282,7 +300,7 @@ def assemble(release):
         if name in release.components:
             inputs[name] = {"payload": str(release.payloads / name),
                             "receipt": str(release.path("receipts", name + ".json")),
-                            "repository": str(release.repository)}
+                            "repository": str(release.repository_of(name))}
         else:
             inputs[name] = {"archive": str(base / "archives" / artifact["archive"])}
     write_json(inputs_dir / "inputs.json", inputs)

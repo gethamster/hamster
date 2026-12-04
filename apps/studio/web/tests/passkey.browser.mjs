@@ -39,7 +39,7 @@ try {
   if (config.setupAvailable && user.setupTokenFile) {
     await page.getByRole('button', { name: 'Create an account', exact: true }).click();
     const token = await readFile(user.setupTokenFile, 'utf8');
-    if (config.setupTokenRequired) await page.getByLabel('Setup token', { exact: true }).fill(token.trim());
+    if (config.setupTokenRequired) await page.getByLabel('Setup code', { exact: true }).fill(token.trim());
     await page.getByLabel('Email', { exact: true }).fill(user.email);
     await page.getByLabel('Password', { exact: true }).fill(user.password);
     await page.getByRole('button', { name: 'Create account', exact: true }).click();

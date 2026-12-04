@@ -1,261 +1,119 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "entries": [
     {
       "component": "clickhouse",
       "path": "bin/clickhouse",
-      "matches": [
-        "/home/kafkauser/",
-        "/home/scanhex12/",
-        "/home/ubuntu/",
-        "/home/user/"
+      "kinds": [
+        "password"
       ],
-      "reason": "Upstream ClickHouse release binary: example paths in its built-in help and settings text."
-    },
-    {
-      "component": "clickstack",
-      "path": "app/node_modules/*",
-      "matches": [
-        "/Users/dabh/",
-        "/Users/lukeed/",
-        "/Users/mjr/",
-        "/Users/username/",
-        "/Users/watson/",
-        "/home/alice/",
-        "/home/chalker/",
-        "/home/runner/",
-        "/home/substack/",
-        "/home/user/",
-        "/home/wajames/"
-      ],
-      "reason": "Upstream npm packages of ClickStack: example paths in their documentation, types and source maps."
-    },
-    {
-      "component": "clickstack",
-      "path": "web/node_modules/*",
-      "matches": [
-        "/Users/foo/",
-        "/Users/runner/",
-        "/Users/user/",
-        "/home/mehrwertsteuer/"
-      ],
-      "reason": "Upstream npm packages of the ClickStack web app: examples and source maps."
-    },
-    {
-      "component": "clickstack",
-      "path": "bin/node",
-      "matches": [
-        "/Users/admin/"
-      ],
-      "reason": "Upstream Node.js release binary bundled with ClickStack."
+      "reason": "Upstream ClickHouse release binary: example credentials in its built-in SQL documentation."
     },
     {
       "component": "go",
-      "path": "bin/*",
-      "matches": [
-        "/home/user/"
+      "path": "src/crypto/x509/platform_root_key.pem",
+      "kinds": [
+        "private-key"
       ],
-      "reason": "Upstream Go release binary: example paths in command help."
+      "reason": "Upstream Go standard library test key for its platform verifier tests, published in the Go source."
     },
     {
-      "component": "go",
-      "path": "src/*",
-      "matches": [
-        "/Users/drchase/",
-        "/Users/rsc/",
-        "/Users/some-user/",
-        "/home/coq/",
-        "/home/gopher/",
-        "/home/rsc/",
-        "/home/user/"
+      "component": "mongodb",
+      "path": "bin/mongo[ds]",
+      "kinds": [
+        "github-token",
+        "url-credential"
       ],
-      "reason": "Upstream Go standard library and tool sources: comments and test examples."
+      "reason": "Upstream MongoDB release binaries: build info names MongoDB's toolchain repository with a GitHub App installation token of their CI, which expires within an hour."
     },
     {
-      "component": "node",
-      "path": "bin/node",
-      "matches": [
-        "/home/iojs/"
+      "component": "mongodb",
+      "path": "lib/libgnutls.so.30",
+      "kinds": [
+        "private-key"
       ],
-      "reason": "Upstream Node.js release binary built by the Node.js project."
+      "reason": "Upstream GnuTLS library bundled with MongoDB: the public known-answer keys of its built-in crypto self-tests."
     },
     {
       "component": "node",
       "path": "lib/node_modules/*",
-      "matches": [
-        "/Users/claudiahdz/",
-        "/Users/isaacs/",
-        "/home/knight/",
-        "/home/user/"
+      "kinds": [
+        "password"
       ],
-      "reason": "npm as shipped with Node.js: documentation examples."
-    },
-    {
-      "component": "rust",
-      "path": "bin/*",
-      "matches": [
-        "/Users/runner/"
-      ],
-      "reason": "Upstream Rust release binaries built by the Rust project CI."
-    },
-    {
-      "component": "rust",
-      "path": "lib/*",
-      "matches": [
-        "/Users/runner/",
-        "/home/xyz/"
-      ],
-      "reason": "Upstream Rust release libraries and metadata built by the Rust project CI."
-    },
-    {
-      "component": "rust",
-      "path": "share/man/*",
-      "matches": [
-        "/home/foo/"
-      ],
-      "reason": "Upstream Cargo manual page example."
-    },
-    {
-      "component": "rustfs",
-      "path": "bin/rustfs",
-      "matches": [
-        "/Users/runner/",
-        "/home/runner/"
-      ],
-      "reason": "Upstream RustFS release binary built by its project CI."
+      "reason": "npm as shipped with Node.js: example credentials in its package documentation."
     },
     {
       "component": "sandbox-images",
-      "path": "team-workspace.tar.gz!*!usr/libexec/*",
-      "matches": [
-        "/home/user/"
+      "path": "*.tar.gz!*!usr/lib/*-linux-gnu/libgnutls.so.*",
+      "kinds": [
+        "private-key"
       ],
-      "reason": "Upstream Docker and OpenShell tool binaries in the team workspace image: example paths."
+      "reason": "Distribution GnuTLS library in the sandbox images: the public known-answer keys of its built-in crypto self-tests."
     },
     {
       "component": "sandbox-images",
-      "path": "team-workspace.tar.gz!*!usr/share/*",
-      "matches": [
-        "/home/alice/",
-        "/home/gigi/",
-        "/home/someuser/",
-        "/home/user/"
+      "path": "thread-minion.tar.gz!*!usr/bin/gh",
+      "kinds": [
+        "github-token"
       ],
-      "reason": "Distribution documentation (info pages) in the team workspace image."
+      "reason": "Upstream GitHub CLI release binary, built by GitHub: a token-shaped string in its own code."
     },
     {
       "component": "sandbox-images",
-      "path": "thread-minion.tar.gz!*!usr/bin/*",
-      "matches": [
-        "/home/runner/"
+      "path": "thread-minion.tar.gz!*!usr/local/lib/cursor-agent/*",
+      "kinds": [
+        "password"
       ],
-      "reason": "Upstream GitHub CLI release binary in the thread image."
+      "reason": "Upstream Cursor agent CLI bundle in the thread image: bundled third-party code with example credentials."
     },
     {
       "component": "sandbox-images",
-      "path": "thread-minion.tar.gz!*!usr/libexec/*",
-      "matches": [
-        "/home/user/"
+      "path": "thread-minion.tar.gz!*!usr/local/share/system-minion/seed/.corepack/*",
+      "kinds": [
+        "password"
       ],
-      "reason": "Upstream Docker and OpenShell tool binaries in the thread image: example paths."
+      "reason": "Upstream Yarn release bundled by Corepack in the thread image seed: example credentials in its code."
     },
     {
       "component": "sandbox-images",
-      "path": "thread-minion.tar.gz!*!usr/local/*",
-      "matches": [
-        "/Users/USER/",
-        "/Users/claudiahdz/",
-        "/Users/drchase/",
-        "/Users/gri/",
-        "/Users/isaacs/",
-        "/Users/jfaller/",
-        "/Users/joe/",
-        "/Users/me/",
-        "/Users/r/",
-        "/Users/rsc/",
-        "/Users/some-user/",
-        "/Users/someone/",
-        "/home/.cache/",
-        "/home/.cargo/",
-        "/home/adg/",
-        "/home/am8/",
-        "/home/arnie/",
-        "/home/austin/",
-        "/home/catch/",
-        "/home/claude/",
-        "/home/coq/",
-        "/home/dfc/",
-        "/home/dominikh/",
-        "/home/foo/",
-        "/home/gopher/",
-        "/home/gri/",
-        "/home/hakim/",
-        "/home/iant/",
-        "/home/index/",
-        "/home/iojs/",
-        "/home/joel/",
-        "/home/knight/",
-        "/home/linuxbrew/",
-        "/home/mknyszek/",
-        "/home/mpratt/",
-        "/home/privacy/",
-        "/home/rsc/",
-        "/home/runner/",
-        "/home/support/",
-        "/home/user/",
-        "/home/xyz/"
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/chrome-headless-shell/chrome-headless-shell",
+      "kinds": [
+        "google-key"
       ],
-      "reason": "Upstream toolchains and CLIs installed in the thread image (Go, Node.js, Rust, coding agents): sources, docs and examples."
+      "reason": "Upstream Chrome headless shell: the public Google API key Chromium builds embed."
     },
     {
       "component": "sandbox-images",
-      "path": "thread-minion.tar.gz!*!usr/share/*",
-      "matches": [
-        "/Users/Me/",
-        "/Users/kane/",
-        "/home/alice/",
-        "/home/devel/",
-        "/home/dir/",
-        "/home/e/",
-        "/home/exodist/",
-        "/home/fergal/",
-        "/home/foo/",
-        "/home/ftp/",
-        "/home/gigi/",
-        "/home/john/",
-        "/home/kane/",
-        "/home/kingb/",
-        "/home/me/",
-        "/home/saasha/",
-        "/home/scott/",
-        "/home/someuser/",
-        "/home/user/"
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/go/src/crypto/x509/platform_root_key.pem",
+      "kinds": [
+        "private-key"
       ],
-      "reason": "Distribution documentation and Perl, CMake and X11 data in the thread image."
+      "reason": "Upstream Go standard library test key for its platform verifier tests, published in the Go source."
     },
     {
-      "component": "system-helper",
-      "path": "bin/system",
-      "matches": [
-        "/home/horde/"
+      "component": "sandbox-images",
+      "path": "thread-minion.tar.gz!*!usr/local/toolchains/node/lib/node_modules/*",
+      "kinds": [
+        "password"
       ],
-      "reason": "Embedded System source (delivery compose and bootstrap init JSON) naming the delivery sandbox account, not a builder."
+      "reason": "npm as shipped with Node.js in the thread image: example credentials in its package documentation."
     },
     {
       "component": "walgit",
-      "path": "bin/git-lfs",
-      "matches": [
-        "/home/user/"
+      "path": "lib/libgnutls.so.30",
+      "kinds": [
+        "private-key"
       ],
-      "reason": "Upstream Git LFS release binary: example paths in its help."
+      "reason": "Upstream GnuTLS library: the public known-answer keys of its built-in crypto self-tests."
     },
     {
       "component": "zitadel",
       "path": "bin/zitadel",
-      "matches": [
-        "/Users/.searchv2/"
+      "kinds": [
+        "password",
+        "private-key"
       ],
-      "reason": "A ZITADEL API route in its own source, not a folder."
+      "reason": "ZITADEL binary: example passwords in its embedded API documentation, and the public key of the crewjam/saml library's fuzz harness."
     }
   ]
 }

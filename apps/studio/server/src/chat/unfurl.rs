@@ -1,4 +1,5 @@
-//! Slack link unfurling (`link_shared` → `chat.unfurl`) for Hamster links.
+//! Slack link unfurling (`link_shared` → `chat.unfurl`) and Work Object Flexpane details
+//! (`entity_details_requested` → `entity.presentDetails`) for Hamster links.
 //!
 //! Supports:
 //! - **Threads** (`/threads/{uuid}` and `/#thread={uuid}`): shared 2-line [`ThreadCard`] layout.
@@ -10,20 +11,25 @@
 //! - Link host must match this instance's `public_origin`, and the entity must belong to
 //!   `install.org_id` (no cross-org unfurling).
 //! - The sharer (`event.user`) must have a live `chat_links` + `agent_connections` link on
-//!   `install.id` and `read` permission on the target entity. Unlinked or unauthorized sharers
-//!   are silently skipped.
-//! - Outside a verified unshared 1:1 DM with the sharer, every human member of the channel must
-//!   be linked and authorized (private/MPIM only, ≤50 members, no unlinked or external users).
-//!   Public channels, Slack Connect channels, and any check error fail closed.
+//!   `install.id` and `read` permission on the target entity. Unlinked sharers receive a quiet,
+//!   deduped one-time DM nudging them to link their account while the unfurl is skipped.
+//! - In a verified unshared 1:1 DM with the sharer, only the sharer needs read access.
+//! - In a closed private channel or group DM (≤50 members, no unlinked or external users), every
+//!   human member must be linked and authorized.
+//! - In an unshared, non-external public channel, links unfurl only when every active org member
+//!   can read the target project (and, for Knowledge docs, the specific doc). Restricted projects,
+//!   restricted docs, Slack Connect / shared channels, and any check error fail closed.
 
 use super::{
     Install,
-    slack::{LinkSharedEvent, UnfurlChannel},
-    thread_card::{StateEmphasis, ThreadCard, ThreadCardState, state_icon_url},
+    slack::{EntityDetailsRequestedEvent, LinkSharedEvent, UnfurlChannel},
+    thread_card::{StateEmphasis, StateTone, ThreadCard, ThreadCardState, state_icon_url},
     thread_list,
 };
 use crate::{AppState, error::AppResult, knowledge_files, media};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -33,6 +39,101 @@ const MAX_UNFURLS_PER_MESSAGE: usize = 5;
 
 /// Maximum length of a 1-line knowledge document excerpt in an unfurl card.
 const EXCERPT_MAX_CHARS: usize = 120;
+
+/// Maximum length of a markdown description in a Slack Work Object Flexpane view.
+const FLEXPANE_DESC_MAX_CHARS: usize = 4000;
+
+/// Audience scope verified for a `link_shared` channel before evaluating individual links.
+enum UnfurlAudience {
+    DirectIm,
+    ClosedPrivate(Vec<Uuid>),
+    OrgPublic,
+}
+
+/// Rendered classic Block Kit card plus optional Slack Work Object entity metadata for one link.
+struct UnfurlEntry {
+    card: Value,
+    entity: Value,
+}
+
+/// A link recorded in `chat_unfurls` for live state refreshes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackedLink {
+    url: String,
+    kind: String,
+    project_id: Option<Uuid>,
+    entity_id: Uuid,
+}
+
+impl TrackedLink {
+    fn from_target(url: String, target: &UnfurlTarget) -> Self {
+        match *target {
+            UnfurlTarget::Thread(id) => Self {
+                url,
+                kind: "thread".into(),
+                project_id: None,
+                entity_id: id,
+            },
+            UnfurlTarget::Change {
+                project,
+                submission,
+            } => Self {
+                url,
+                kind: "change".into(),
+                project_id: Some(project),
+                entity_id: submission,
+            },
+            UnfurlTarget::Knowledge { project, doc } => Self {
+                url,
+                kind: "knowledge".into(),
+                project_id: Some(project),
+                entity_id: doc,
+            },
+            UnfurlTarget::Incident { project, incident } => Self {
+                url,
+                kind: "incident".into(),
+                project_id: Some(project),
+                entity_id: incident,
+            },
+        }
+    }
+
+    fn to_target(&self) -> Option<UnfurlTarget> {
+        match self.kind.as_str() {
+            "thread" => Some(UnfurlTarget::Thread(self.entity_id)),
+            "change" => Some(UnfurlTarget::Change {
+                project: self.project_id?,
+                submission: self.entity_id,
+            }),
+            "knowledge" => Some(UnfurlTarget::Knowledge {
+                project: self.project_id?,
+                doc: self.entity_id,
+            }),
+            "incident" => Some(UnfurlTarget::Incident {
+                project: self.project_id?,
+                incident: self.entity_id,
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn channel_kind_label(kind: UnfurlChannel) -> &'static str {
+    match kind {
+        UnfurlChannel::DirectIm => "direct_im",
+        UnfurlChannel::ClosedPrivate => "closed_private",
+        UnfurlChannel::OrgPublic => "org_public",
+        UnfurlChannel::Ineligible => "ineligible",
+    }
+}
+
+fn unfurl_hash(unfurls: &Value, entities: &[Value]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(unfurls.to_string().as_bytes());
+    hasher.update(b"|");
+    hasher.update(Value::Array(entities.to_vec()).to_string().as_bytes());
+    hex::encode(hasher.finalize())
+}
 
 /// Parsed Hamster link target eligible for Slack unfurling.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,18 +302,8 @@ pub(crate) async fn handle(
         return Ok(false);
     };
 
-    // Sharer must have a live link + active connection on this install.
-    let Some(actor_id) = super::audience::linked_actor(state, install.id, &event.user).await?
-    else {
-        tracing::debug!(
-            install = %install.id,
-            channel = %event.channel,
-            "skipping unfurl: sharer is not linked"
-        );
-        return Ok(false);
-    };
-
-    // Classify the channel once (DM vs closed private/MPIM vs ineligible public/shared).
+    // Classify the channel first so external Slack Connect / ineligible channels fail closed
+    // before we even consider nudging an unlinked user.
     let channel_kind = match super::slack::classify_unfurl_channel(
         &install.token,
         &event.channel,
@@ -235,13 +326,25 @@ pub(crate) async fn handle(
         return Ok(false);
     }
 
+    // Sharer must have a live link + active connection on this install.
+    let Some(actor_id) = super::audience::linked_actor(state, install.id, &event.user).await?
+    else {
+        tracing::debug!(
+            install = %install.id,
+            channel = %event.channel,
+            "skipping unfurl: sharer is not linked"
+        );
+        maybe_nudge_unlinked_user(state, install, &event.user).await;
+        return Ok(false);
+    };
+
     // For closed private channels, resolve the linked member list once so multi-link messages
     // do not repeat `conversations.members` + `users.info` calls per link.
-    let private_actors: Option<Vec<Uuid>> = match channel_kind {
-        UnfurlChannel::DirectIm => None,
+    let audience = match channel_kind {
+        UnfurlChannel::DirectIm => UnfurlAudience::DirectIm,
         UnfurlChannel::ClosedPrivate => {
             match super::audience::private_linked_actors(state, install, &event.channel).await {
-                Ok(Some(actors)) => Some(actors),
+                Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
                 Ok(None) => return Ok(false),
                 Err(error) => {
                     tracing::info!(
@@ -254,65 +357,28 @@ pub(crate) async fn handle(
                 }
             }
         }
+        UnfurlChannel::OrgPublic => UnfurlAudience::OrgPublic,
         UnfurlChannel::Ineligible => return Ok(false),
     };
 
     let mut unfurls = Map::new();
+    let mut entities = Vec::new();
+    let mut tracked_links = Vec::new();
     for (raw_url, target) in targets {
-        let entry = match target {
-            UnfurlTarget::Thread(thread_id) => {
-                unfurl_thread(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    private_actors.as_deref(),
-                    &public_origin,
-                    thread_id,
-                )
-                .await?
-            }
-            UnfurlTarget::Change {
-                project,
-                submission,
-            } => {
-                unfurl_change(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    private_actors.as_deref(),
-                    &public_origin,
-                    project,
-                    submission,
-                )
-                .await?
-            }
-            UnfurlTarget::Knowledge { project, doc } => {
-                unfurl_knowledge(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    private_actors.as_deref(),
-                    &public_origin,
-                    project,
-                    doc,
-                )
-                .await?
-            }
-            UnfurlTarget::Incident { project, incident } => {
-                unfurl_incident(
-                    state,
-                    install_org_id,
-                    actor_id,
-                    private_actors.as_deref(),
-                    &public_origin,
-                    project,
-                    incident,
-                )
-                .await?
-            }
-        };
-        if let Some(card) = entry {
+        let entry = render_target(
+            state,
+            install_org_id,
+            actor_id,
+            &audience,
+            &public_origin,
+            &raw_url,
+            &target,
+        )
+        .await?;
+        if let Some(UnfurlEntry { card, entity }) = entry {
+            tracked_links.push(TrackedLink::from_target(raw_url.clone(), &target));
             unfurls.insert(raw_url, card);
+            entities.push(entity);
         }
     }
 
@@ -320,23 +386,502 @@ pub(crate) async fn handle(
         return Ok(false);
     }
 
-    super::slack::api::unfurl(
+    let unfurls_value = Value::Object(unfurls);
+    let card_hash = unfurl_hash(&unfurls_value, &entities);
+    let metadata = (install.app_version >= super::slack::MANIFEST_VERSION_WORK_OBJECTS
+        && !entities.is_empty())
+    .then(|| json!({ "entities": entities }));
+
+    let ok = super::slack::api::unfurl(
         &install.token,
         &event.channel,
         &event.message_ts,
-        Value::Object(unfurls),
+        unfurls_value,
+        metadata,
     )
-    .await
+    .await?;
+
+    if ok {
+        if let Err(error) = record_unfurl(
+            &state.pool,
+            install.id,
+            install_org_id,
+            &event.channel,
+            &event.message_ts,
+            actor_id,
+            channel_kind_label(channel_kind),
+            &tracked_links,
+            &card_hash,
+        )
+        .await
+        {
+            tracing::warn!(%error, install = %install.id, "could not record unfurl for live updates");
+        }
+    }
+    Ok(ok)
+}
+
+async fn render_target(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    audience: &UnfurlAudience,
+    public_origin: &str,
+    raw_url: &str,
+    target: &UnfurlTarget,
+) -> AppResult<Option<UnfurlEntry>> {
+    match *target {
+        UnfurlTarget::Thread(thread_id) => {
+            unfurl_thread(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                thread_id,
+            )
+            .await
+        }
+        UnfurlTarget::Change {
+            project,
+            submission,
+        } => {
+            unfurl_change(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                submission,
+            )
+            .await
+        }
+        UnfurlTarget::Knowledge { project, doc } => {
+            unfurl_knowledge(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                doc,
+            )
+            .await
+        }
+        UnfurlTarget::Incident { project, incident } => {
+            unfurl_incident(
+                state,
+                install_org_id,
+                actor_id,
+                audience,
+                public_origin,
+                raw_url,
+                project,
+                incident,
+            )
+            .await
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_unfurl(
+    pool: &sqlx::PgPool,
+    install_id: Uuid,
+    org_id: Uuid,
+    channel_id: &str,
+    message_ts: &str,
+    sharer_actor_id: Uuid,
+    channel_kind: &str,
+    links: &[TrackedLink],
+    card_hash: &str,
+) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    // Slack may fire multiple `link_shared` events for the same `(channel_id, message_ts)`
+    // (e.g. one per link in a multi-link message). Merge newly unfurled links with any already
+    // recorded on this message so earlier links stay tracked for live updates.
+    let existing: Option<Value> = sqlx::query_scalar(
+        "SELECT links FROM chat_unfurls \
+         WHERE install_id = $1 AND channel_id = $2 AND message_ts = $3 \
+         FOR UPDATE",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(message_ts)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let mut merged: Vec<TrackedLink> = existing
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    for link in links {
+        if let Some(slot) = merged.iter_mut().find(|prev| prev.url == link.url) {
+            *slot = link.clone();
+        } else {
+            merged.push(link.clone());
+        }
+    }
+    let links_json = serde_json::to_value(&merged).unwrap_or_else(|_| json!([]));
+
+    let unfurl_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_unfurls \
+            (install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, links, card_hash) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (install_id, channel_id, message_ts) DO UPDATE SET \
+            links = EXCLUDED.links, \
+            card_hash = EXCLUDED.card_hash, \
+            channel_kind = EXCLUDED.channel_kind, \
+            dirty_at = NULL, \
+            expires_at = now() + interval '7 days', \
+            updated_at = now() \
+         RETURNING id",
+    )
+    .bind(install_id)
+    .bind(org_id)
+    .bind(channel_id)
+    .bind(message_ts)
+    .bind(sharer_actor_id)
+    .bind(channel_kind)
+    .bind(links_json)
+    .bind(card_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for link in &merged {
+        sqlx::query(
+            "INSERT INTO chat_unfurl_targets (unfurl_id, kind, entity_id) \
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(unfurl_id)
+        .bind(&link.kind)
+        .bind(link.entity_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Marks any live Slack unfurls referencing `(kind, entity_id)` as dirty and wakes the chat
+/// worker so their inline cards refresh immediately (event-driven, zero polling).
+pub(crate) async fn mark_dirty(pool: &sqlx::PgPool, kind: &str, entity_id: Uuid) {
+    let updated = sqlx::query(
+        "UPDATE chat_unfurls u \
+         SET dirty_at = now() \
+         FROM chat_unfurl_targets t \
+         WHERE t.unfurl_id = u.id \
+           AND t.kind = $1 \
+           AND t.entity_id = $2 \
+           AND u.expires_at > now() \
+           AND u.dirty_at IS NULL",
+    )
+    .bind(kind)
+    .bind(entity_id)
+    .execute(pool)
+    .await;
+    match updated {
+        Ok(res) if res.rows_affected() > 0 => super::worker::wake(),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(%error, kind, %entity_id, "could not mark unfurls dirty");
+        }
+    }
+}
+
+/// Refreshes one dirty `chat_unfurls` row if any of its linked Hamster entities changed state,
+/// re-calling `chat.unfurl` on the same `(channel_id, message_ts)` only when the rendered card
+/// hash changed. Returns `Ok(true)` when a dirty row was processed.
+pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
+    refresh_next_inner(state, None).await
+}
+
+async fn refresh_next_inner(state: &AppState, test_install: Option<&Install>) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let Some(row) = sqlx::query(
+        "SELECT id, install_id, org_id, channel_id, message_ts, sharer_actor_id, channel_kind, \
+                links, card_hash \
+         FROM chat_unfurls \
+         WHERE dirty_at IS NOT NULL AND dirty_at <= now() AND expires_at > now() \
+         ORDER BY dirty_at ASC \
+         FOR UPDATE SKIP LOCKED \
+         LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    let id: Uuid = row.get("id");
+    let install_id: Uuid = row.get("install_id");
+    let org_id: Uuid = row.get("org_id");
+    let channel_id: String = row.get("channel_id");
+    let message_ts: String = row.get("message_ts");
+    let sharer_actor_id: Uuid = row.get("sharer_actor_id");
+    let channel_kind: String = row.get("channel_kind");
+    let links_val: Value = row.get("links");
+    let old_hash: String = row.get("card_hash");
+
+    // Clear `dirty_at` inside the claim transaction so no DB lock is held during Slack API calls.
+    sqlx::query("UPDATE chat_unfurls SET dirty_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let owned_install;
+    let install: &Install = match test_install {
+        Some(inst) if inst.id == install_id => inst,
+        _ => match super::install(state, install_id).await? {
+            Some(inst) => {
+                owned_install = inst;
+                &owned_install
+            }
+            None => {
+                let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+                    .bind(id)
+                    .execute(&state.pool)
+                    .await;
+                return Ok(true);
+            }
+        },
+    };
+
+    let links: Vec<TrackedLink> = serde_json::from_value(links_val).unwrap_or_default();
+    if links.is_empty() {
+        let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        return Ok(true);
+    }
+
+    let audience = match channel_kind.as_str() {
+        "direct_im" => UnfurlAudience::DirectIm,
+        "org_public" => UnfurlAudience::OrgPublic,
+        "closed_private" => {
+            match super::audience::private_linked_actors(state, install, &channel_id).await {
+                Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
+                Ok(None) => return Ok(true),
+                Err(_) => return Ok(true),
+            }
+        }
+        _ => return Ok(true),
+    };
+
+    let public_origin = super::public_origin(state);
+    let mut unfurls = Map::new();
+    let mut entities = Vec::new();
+    for link in &links {
+        let Some(target) = link.to_target() else {
+            continue;
+        };
+        if let Some(UnfurlEntry { card, entity }) = render_target(
+            state,
+            org_id,
+            sharer_actor_id,
+            &audience,
+            &public_origin,
+            &link.url,
+            &target,
+        )
+        .await?
+        {
+            unfurls.insert(link.url.clone(), card);
+            entities.push(entity);
+        }
+    }
+
+    if unfurls.is_empty() {
+        let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        return Ok(true);
+    }
+
+    let unfurls_value = Value::Object(unfurls);
+    let new_hash = unfurl_hash(&unfurls_value, &entities);
+    if new_hash == old_hash {
+        return Ok(true);
+    }
+
+    let metadata = (install.app_version >= super::slack::MANIFEST_VERSION_WORK_OBJECTS
+        && !entities.is_empty())
+    .then(|| json!({ "entities": entities }));
+
+    match super::slack::api::unfurl(&install.token, &channel_id, &message_ts, unfurls_value, metadata).await {
+        Ok(true) => {
+            sqlx::query("UPDATE chat_unfurls SET card_hash = $2, updated_at = now() WHERE id = $1")
+                .bind(id)
+                .bind(&new_hash)
+                .execute(&state.pool)
+                .await?;
+        }
+        Ok(false) => {
+            // Message deleted or bot removed from channel; stop refreshing.
+            let _ = sqlx::query("DELETE FROM chat_unfurls WHERE id = $1")
+                .bind(id)
+                .execute(&state.pool)
+                .await;
+        }
+        Err(error) => {
+            tracing::debug!(%error, unfurl_id = %id, "live unfurl refresh deferred");
+            let _ = sqlx::query(
+                "UPDATE chat_unfurls SET dirty_at = now() + interval '30 seconds' WHERE id = $1 AND dirty_at IS NULL",
+            )
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
+    Ok(true)
+}
+
+/// Prunes expired `chat_unfurls` rows.
+pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_unfurls WHERE expires_at <= now()")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Sends a quiet, deduped one-time DM nudging an unlinked Slack user to connect their Hamster
+/// account so link previews work. Failures are logged and swallowed.
+async fn maybe_nudge_unlinked_user(state: &AppState, install: &Install, external_user_id: &str) {
+    let url = match super::link::offer(state, install.id, external_user_id, None).await {
+        Ok(Some(url)) => url,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                install = %install.id,
+                "could not create link offer for unlinked unfurl sharer"
+            );
+            return;
+        }
+    };
+    let product = studio_core::product_name!();
+    let text = format!("Link your {product} account to preview {product} links in Slack.");
+    let blocks = vec![
+        json!({
+            "type": "section",
+            "text": { "type": "mrkdwn", "text": text }
+        }),
+        json!({
+            "type": "actions",
+            "elements": [{
+                "type": "button",
+                "action_id": "unfurl_link_account",
+                "style": "primary",
+                "text": { "type": "plain_text", "text": "Link my account" },
+                "url": url,
+            }]
+        }),
+    ];
+    if let Err(error) =
+        super::slack::api::send_dm_blocks(&install.token, external_user_id, &text, blocks).await
+    {
+        tracing::debug!(
+            %error,
+            install = %install.id,
+            "could not send link nudge DM to unlinked unfurl sharer"
+        );
+    }
+}
+
+/// Maps a [`StateTone`] to a colored dot emoji matching Hamster's web UI `StatusPill` palette.
+fn tone_dot_emoji(tone: StateTone) -> &'static str {
+    match tone {
+        StateTone::Done => "🟢",
+        StateTone::Waiting => "🔵",
+        StateTone::Attention => "🟠",
+        StateTone::InProgress | StateTone::Ended => "⚪",
+    }
+}
+
+/// Builds a compact at-a-glance subtitle for Slack's inline Work Object card (`display_type`),
+/// surfacing a web-matching colored status dot, status label, project, and owner/author directly
+/// beneath the title while keeping the Hamster logo clean on the left.
+fn work_object_summary(
+    card_state: ThreadCardState,
+    status_label: &str,
+    meta_parts: &[&str],
+) -> String {
+    let mut parts = Vec::new();
+    let status = status_label.trim();
+    if !status.is_empty() {
+        let dot = tone_dot_emoji(card_state.descriptor().tone);
+        parts.push(format!("{dot} {status}"));
+    }
+    for part in meta_parts {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+    }
+    fit_chars(&parts.join(" · "), 100)
+}
+
+/// Builds a Slack Work Object entity entry for `chat.unfurl` `metadata.entities`.
+#[allow(clippy::too_many_arguments)]
+fn build_work_object_entity(
+    raw_url: &str,
+    canonical_url: &str,
+    entity_type: &str,
+    external_ref_type: &str,
+    external_ref_id: String,
+    display_type: &str,
+    title: &str,
+    status_label: &str,
+) -> Value {
+    let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let safe_status = fit_chars(status_label.trim(), 100);
+    let safe_display = fit_chars(display_type.trim(), 100);
+    let mut payload = json!({
+        "attributes": {
+            "title": { "text": fit_chars(&collapsed_title, 200) },
+            "display_type": safe_display,
+            "product_name": studio_core::product_name!(),
+        }
+    });
+    if entity_type == "slack#/entities/content_item" {
+        payload["custom_fields"] = json!([{
+            "key": "status",
+            "label": "Status",
+            "value": safe_status,
+            "type": "string",
+        }]);
+    } else {
+        payload["fields"] = json!({
+            "status": { "value": safe_status },
+        });
+    }
+    json!({
+        "app_unfurl_url": raw_url,
+        "url": canonical_url,
+        "external_ref": {
+            "id": external_ref_id,
+            "type": external_ref_type,
+        },
+        "entity_type": entity_type,
+        "entity_payload": payload,
+    })
 }
 
 async fn unfurl_thread(
     state: &AppState,
     install_org_id: Uuid,
     actor_id: Uuid,
-    private_actors: Option<&[Uuid]>,
+    audience: &UnfurlAudience,
     public_origin: &str,
+    raw_url: &str,
     thread_id: Uuid,
-) -> AppResult<Option<Value>> {
+) -> AppResult<Option<UnfurlEntry>> {
     let Some(snapshot) = thread_list::load_thread_snapshot(&state.pool, thread_id).await? else {
         return Ok(None);
     };
@@ -356,18 +901,33 @@ async fn unfurl_thread(
     {
         return Ok(None);
     }
-    if let Some(actors) = private_actors {
-        for &member in actors {
-            if member == actor_id {
-                continue;
+    match audience {
+        UnfurlAudience::DirectIm => {}
+        UnfurlAudience::ClosedPrivate(actors) => {
+            for &member in actors {
+                if member == actor_id {
+                    continue;
+                }
+                if !media::allows(
+                    state,
+                    member,
+                    snapshot.org_id,
+                    snapshot.project_id,
+                    &target,
+                    media::Access::Read,
+                )
+                .await?
+                {
+                    return Ok(None);
+                }
             }
-            if !media::allows(
+        }
+        UnfurlAudience::OrgPublic => {
+            if !super::audience::resource_permission_for_all_active_members(
                 state,
-                member,
                 snapshot.org_id,
-                snapshot.project_id,
-                &target,
-                media::Access::Read,
+                thread_id,
+                "read",
             )
             .await?
             {
@@ -383,21 +943,46 @@ async fn unfurl_thread(
         &snapshot.meta,
         Some(public_origin),
     );
-    Ok(Some(card.slack_unfurl_entry()))
+    let card_state = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta);
+    let status_label = card_state.descriptor().label;
+    let thread_meta: Vec<&str> = [
+        snapshot.meta.project_name.as_deref(),
+        snapshot.meta.starter.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let display_summary = work_object_summary(card_state, status_label, &thread_meta);
+    let entity = build_work_object_entity(
+        raw_url,
+        &canonical_url,
+        "slack#/entities/task",
+        "thread",
+        thread_id.to_string(),
+        &display_summary,
+        &snapshot.title,
+        status_label,
+    );
+    Ok(Some(UnfurlEntry {
+        card: card.slack_unfurl_entry(),
+        entity,
+    }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn unfurl_change(
     state: &AppState,
     install_org_id: Uuid,
     actor_id: Uuid,
-    private_actors: Option<&[Uuid]>,
+    audience: &UnfurlAudience,
     public_origin: &str,
+    raw_url: &str,
     project_id: Uuid,
     submission_id: Uuid,
-) -> AppResult<Option<Value>> {
+) -> AppResult<Option<UnfurlEntry>> {
     let query = format!(
         "SELECT p.org_id, p.name AS project_name, s.state, s.source_branch, s.file_stats, \
-                o.full_name AS repo_name, u.name AS author_name, \
+                o.full_name AS repo_name, o.access_project_id, u.name AS author_name, \
                 COALESCE(w.title, r.data->>'title') AS thread_title, {} \
          FROM source_submissions s \
          JOIN projects p ON p.id=s.project_id \
@@ -420,17 +1005,44 @@ async fn unfurl_change(
     if org_id != install_org_id {
         return Ok(None);
     }
+    let access_project_id: Option<Uuid> = row.get("access_project_id");
     let change_ref = format!("submission:{submission_id}");
     let target = media::TargetRef::Change(change_ref);
     if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
         return Ok(None);
     }
-    if let Some(actors) = private_actors {
-        for &member in actors {
-            if member == actor_id {
-                continue;
+    match audience {
+        UnfurlAudience::DirectIm => {}
+        UnfurlAudience::ClosedPrivate(actors) => {
+            for &member in actors {
+                if member == actor_id {
+                    continue;
+                }
+                if !media::allows(state, member, org_id, project_id, &target, media::Access::Read)
+                    .await?
+                {
+                    return Ok(None);
+                }
             }
-            if !media::allows(state, member, org_id, project_id, &target, media::Access::Read)
+        }
+        UnfurlAudience::OrgPublic => {
+            if !super::audience::resource_permission_for_all_active_members(
+                state,
+                org_id,
+                project_id,
+                "git_read",
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+            if let Some(access_project) = access_project_id
+                && !super::audience::resource_permission_for_all_active_members(
+                    state,
+                    org_id,
+                    access_project,
+                    "git_read",
+                )
                 .await?
             {
                 return Ok(None);
@@ -445,10 +1057,10 @@ async fn unfurl_change(
     let repo_name: Option<String> = row.get("repo_name");
     let author_name: Option<String> = row.get("author_name");
     let thread_title: Option<String> = row.get("thread_title");
-    // `crate::source::change_title::PARTS` selects 3 trailing columns (indices 8, 9, 10).
-    let subject: Option<String> = row.try_get(8).ok().flatten();
-    let from: Option<String> = row.try_get(9).ok().flatten();
-    let delivered: Option<String> = row.try_get(10).ok().flatten();
+    // `crate::source::change_title::PARTS` selects 3 trailing columns (indices 9, 10, 11).
+    let subject: Option<String> = row.try_get(9).ok().flatten();
+    let from: Option<String> = row.try_get(10).ok().flatten();
+    let delivered: Option<String> = row.try_get(11).ok().flatten();
 
     let title = crate::source::change_title::own_title(
         subject.as_deref(),
@@ -501,7 +1113,7 @@ async fn unfurl_change(
         "{}/#releases?project={project_id}&change=submission%3A{submission_id}",
         public_origin.trim_end_matches('/')
     );
-    Ok(Some(render_entity_unfurl(
+    let card = render_entity_unfurl(
         &title,
         &canonical_url,
         card_state,
@@ -510,18 +1122,43 @@ async fn unfurl_change(
         &meta_parts,
         line3.as_deref(),
         Some(public_origin),
-    )))
+    );
+    let mut inline_meta: Vec<&str> = Vec::new();
+    if let Some(first) = meta_parts.first() {
+        inline_meta.push(first.as_str());
+    }
+    if let Some(author) = author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        inline_meta.push(author);
+    }
+    let display_summary = work_object_summary(card_state, status_label, &inline_meta);
+    let entity = build_work_object_entity(
+        raw_url,
+        &canonical_url,
+        "slack#/entities/task",
+        "change",
+        format!("{project_id}:{submission_id}"),
+        &display_summary,
+        &title,
+        status_label,
+    );
+    Ok(Some(UnfurlEntry { card, entity }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn unfurl_knowledge(
     state: &AppState,
     install_org_id: Uuid,
     actor_id: Uuid,
-    private_actors: Option<&[Uuid]>,
+    audience: &UnfurlAudience,
     public_origin: &str,
+    raw_url: &str,
     project_id: Uuid,
     doc_id: Uuid,
-) -> AppResult<Option<Value>> {
+) -> AppResult<Option<UnfurlEntry>> {
     let Some((org_id, project_name)): Option<(Uuid, String)> =
         sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
             .bind(project_id)
@@ -553,33 +1190,75 @@ async fn unfurl_knowledge(
         return Ok(None);
     };
 
-    if let Some(actors) = private_actors {
-        let readable = match knowledge_files::readable_by_all(
-            state,
-            org_id,
-            project_id,
-            actors,
-            vec![doc_id],
-        )
-        .await
-        {
-            Ok(readable) => readable,
-            Err(error) => {
-                tracing::info!(
-                    %error,
-                    %project_id,
-                    %doc_id,
-                    "skipping knowledge unfurl: could not verify channel audience"
-                );
+    match audience {
+        UnfurlAudience::DirectIm => {}
+        UnfurlAudience::ClosedPrivate(actors) => {
+            let readable = match knowledge_files::readable_by_all(
+                state,
+                org_id,
+                project_id,
+                actors,
+                vec![doc_id],
+            )
+            .await
+            {
+                Ok(readable) => readable,
+                Err(error) => {
+                    tracing::info!(
+                        %error,
+                        %project_id,
+                        %doc_id,
+                        "skipping knowledge unfurl: could not verify channel audience"
+                    );
+                    return Ok(None);
+                }
+            };
+            if !readable.contains(&doc_id) {
                 return Ok(None);
             }
-        };
-        if !readable.contains(&doc_id) {
-            return Ok(None);
+        }
+        UnfurlAudience::OrgPublic => {
+            if !super::audience::resource_permission_for_all_active_members(
+                state,
+                org_id,
+                project_id,
+                "read",
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+            let readers = super::audience::project_readers(state, org_id, project_id).await?;
+            if readers.is_empty() || readers.len() > 500 {
+                return Ok(None);
+            }
+            let readable = match knowledge_files::readable_by_all(
+                state,
+                org_id,
+                project_id,
+                &readers,
+                vec![doc_id],
+            )
+            .await
+            {
+                Ok(readable) => readable,
+                Err(error) => {
+                    tracing::info!(
+                        %error,
+                        %project_id,
+                        %doc_id,
+                        "skipping knowledge unfurl in public channel: could not verify doc readers"
+                    );
+                    return Ok(None);
+                }
+            };
+            if !readable.contains(&doc_id) {
+                return Ok(None);
+            }
         }
     }
 
-    let (title, kind_label, card_state, emphasis, excerpt) = match &node.concept {
+    let (title, display_type, kind_label, card_state, emphasis, excerpt) = match &node.concept {
         Some(concept) => {
             let kind = capitalize(&concept.kind);
             let (status_label, card_state, emphasis) = match concept.status {
@@ -608,7 +1287,7 @@ async fn unfurl_knowledge(
                     ThreadCardState::Closed,
                     StateEmphasis::Muted,
                 ),
-                None => (kind, ThreadCardState::Working, StateEmphasis::Muted),
+                None => (kind.clone(), ThreadCardState::Working, StateEmphasis::Muted),
             };
             let title = if concept.title.trim().is_empty() {
                 node.path.clone()
@@ -616,10 +1295,11 @@ async fn unfurl_knowledge(
                 concept.title.trim().to_owned()
             };
             let excerpt = plain_excerpt(&concept.body, EXCERPT_MAX_CHARS);
-            (title, status_label, card_state, emphasis, excerpt)
+            (title, kind, status_label, card_state, emphasis, excerpt)
         }
         None => (
             node.path.clone(),
+            "Document".to_owned(),
             "Document".to_owned(),
             ThreadCardState::Working,
             StateEmphasis::Muted,
@@ -636,7 +1316,7 @@ async fn unfurl_knowledge(
         "{}/#knowledge&project={project_id}&doc={doc_id}",
         public_origin.trim_end_matches('/')
     );
-    Ok(Some(render_entity_unfurl(
+    let card = render_entity_unfurl(
         &title,
         &canonical_url,
         card_state,
@@ -645,18 +1325,34 @@ async fn unfurl_knowledge(
         &meta_parts,
         excerpt.as_deref(),
         Some(public_origin),
-    )))
+    );
+    let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
+    let display_summary = work_object_summary(card_state, &kind_label, &meta_refs);
+    let _ = display_type;
+    let entity = build_work_object_entity(
+        raw_url,
+        &canonical_url,
+        "slack#/entities/content_item",
+        "knowledge",
+        format!("{project_id}:{doc_id}"),
+        &display_summary,
+        &title,
+        &kind_label,
+    );
+    Ok(Some(UnfurlEntry { card, entity }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn unfurl_incident(
     state: &AppState,
     install_org_id: Uuid,
     actor_id: Uuid,
-    private_actors: Option<&[Uuid]>,
+    audience: &UnfurlAudience,
     public_origin: &str,
+    raw_url: &str,
     project_id: Uuid,
     incident_id: Uuid,
-) -> AppResult<Option<Value>> {
+) -> AppResult<Option<UnfurlEntry>> {
     let Some((org_id, project_name)): Option<(Uuid, String)> =
         sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
             .bind(project_id)
@@ -669,12 +1365,27 @@ async fn unfurl_incident(
         return Ok(None);
     }
 
-    if let Some(actors) = private_actors {
-        for &member in actors {
-            if member == actor_id {
-                continue;
+    match audience {
+        UnfurlAudience::DirectIm => {}
+        UnfurlAudience::ClosedPrivate(actors) => {
+            for &member in actors {
+                if member == actor_id {
+                    continue;
+                }
+                if !super::audience::actor_reads_project(state, member, org_id, project_id).await? {
+                    return Ok(None);
+                }
             }
-            if !super::audience::actor_reads_project(state, member, org_id, project_id).await? {
+        }
+        UnfurlAudience::OrgPublic => {
+            if !super::audience::resource_permission_for_all_active_members(
+                state,
+                org_id,
+                project_id,
+                "read",
+            )
+            .await?
+            {
                 return Ok(None);
             }
         }
@@ -785,7 +1496,7 @@ async fn unfurl_incident(
         "{}/#signals&view=incidents&signal={incident_id}&project={project_id}",
         public_origin.trim_end_matches('/')
     );
-    Ok(Some(render_entity_unfurl(
+    let card = render_entity_unfurl(
         &title,
         &canonical_url,
         card_state,
@@ -794,6 +1505,520 @@ async fn unfurl_incident(
         &meta_parts,
         line3.as_deref(),
         Some(public_origin),
+    );
+    let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
+    let display_summary = work_object_summary(card_state, status_label, &meta_refs);
+    let entity = build_work_object_entity(
+        raw_url,
+        &canonical_url,
+        "slack#/entities/incident",
+        "incident",
+        format!("{project_id}:{incident_id}"),
+        &display_summary,
+        &title,
+        status_label,
+    );
+    Ok(Some(UnfurlEntry { card, entity }))
+}
+
+/// Parses a Slack Work Object `external_ref` back into an [`UnfurlTarget`].
+fn parse_external_ref(ref_type: &str, ref_id: &str) -> Option<UnfurlTarget> {
+    match ref_type {
+        "thread" => Uuid::parse_str(ref_id.trim()).ok().map(UnfurlTarget::Thread),
+        "change" => {
+            let (proj, sub) = ref_id.trim().split_once(':')?;
+            Some(UnfurlTarget::Change {
+                project: Uuid::parse_str(proj).ok()?,
+                submission: Uuid::parse_str(sub).ok()?,
+            })
+        }
+        "knowledge" => {
+            let (proj, doc) = ref_id.trim().split_once(':')?;
+            Some(UnfurlTarget::Knowledge {
+                project: Uuid::parse_str(proj).ok()?,
+                doc: Uuid::parse_str(doc).ok()?,
+            })
+        }
+        "incident" => {
+            let (proj, inc) = ref_id.trim().split_once(':')?;
+            Some(UnfurlTarget::Incident {
+                project: Uuid::parse_str(proj).ok()?,
+                incident: Uuid::parse_str(inc).ok()?,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Handles a Slack `entity_details_requested` event by loading the full entity for the clicking
+/// user and presenting it in Slack's Flexpane via `entity.presentDetails`.
+pub(crate) async fn handle_entity_details(
+    state: &AppState,
+    install: &Install,
+    req: EntityDetailsRequestedEvent,
+) -> AppResult<bool> {
+    let public_origin = super::public_origin(state);
+    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let Some(actor_id) = super::audience::linked_actor(state, install.id, &req.user).await? else {
+        maybe_nudge_unlinked_user(state, install, &req.user).await;
+        return Ok(false);
+    };
+
+    let Some(target) = parse_external_ref(&req.external_ref_type, &req.external_ref_id) else {
+        return Ok(false);
+    };
+
+    let metadata = match target {
+        UnfurlTarget::Thread(thread_id) => {
+            flexpane_thread(state, install_org_id, actor_id, &public_origin, thread_id).await?
+        }
+        UnfurlTarget::Change {
+            project,
+            submission,
+        } => {
+            flexpane_change(
+                state,
+                install_org_id,
+                actor_id,
+                &public_origin,
+                project,
+                submission,
+            )
+            .await?
+        }
+        UnfurlTarget::Knowledge { project, doc } => {
+            flexpane_knowledge(state, install_org_id, actor_id, &public_origin, project, doc)
+                .await?
+        }
+        UnfurlTarget::Incident { project, incident } => {
+            flexpane_incident(
+                state,
+                install_org_id,
+                actor_id,
+                &public_origin,
+                project,
+                incident,
+            )
+            .await?
+        }
+    };
+
+    let Some(metadata) = metadata else {
+        return Ok(false);
+    };
+
+    super::slack::api::present_entity_details(&install.token, &req.trigger_id, metadata).await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_flexpane_metadata(
+    entity_type: &str,
+    external_ref_type: &str,
+    external_ref_id: String,
+    canonical_url: &str,
+    display_type: &str,
+    title: &str,
+    status_label: &str,
+    description: Option<&str>,
+    mut custom_fields: Vec<Value>,
+) -> Value {
+    let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let safe_status = fit_chars(status_label.trim(), 100);
+    let mut fields = Map::new();
+    if entity_type == "slack#/entities/content_item" {
+        custom_fields.insert(
+            0,
+            json!({
+                "key": "status",
+                "label": "Status",
+                "value": safe_status,
+                "type": "string",
+            }),
+        );
+    } else {
+        fields.insert("status".into(), json!({ "value": safe_status }));
+    }
+    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+        fields.insert(
+            "description".into(),
+            json!({
+                "value": fit_chars(desc, FLEXPANE_DESC_MAX_CHARS),
+                "format": "markdown",
+            }),
+        );
+    }
+    let mut payload = json!({
+        "attributes": {
+            "title": { "text": fit_chars(&collapsed_title, 200) },
+            "display_type": display_type,
+            "product_name": studio_core::product_name!(),
+        },
+        "fields": Value::Object(fields),
+        "actions": {
+            "primary_actions": [{
+                "text": format!("Open in {}", studio_core::product_name!()),
+                "action_id": "open_in_hamster",
+                "url": canonical_url,
+            }]
+        }
+    });
+    if !custom_fields.is_empty() {
+        payload["custom_fields"] = Value::Array(custom_fields);
+    }
+    json!({
+        "entity_type": entity_type,
+        "url": canonical_url,
+        "external_ref": {
+            "id": external_ref_id,
+            "type": external_ref_type,
+        },
+        "entity_payload": payload,
+    })
+}
+
+async fn flexpane_thread(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    public_origin: &str,
+    thread_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some(snapshot) = thread_list::load_thread_snapshot(&state.pool, thread_id).await? else {
+        return Ok(None);
+    };
+    if snapshot.org_id != install_org_id {
+        return Ok(None);
+    }
+    let target = media::TargetRef::Thread(thread_id);
+    if !media::allows(
+        state,
+        actor_id,
+        snapshot.org_id,
+        snapshot.project_id,
+        &target,
+        media::Access::Read,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    let brief: Option<String> =
+        sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
+            .bind(thread_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    let canonical_url = thread_list::thread_url_for_origin(public_origin, thread_id);
+    let status_label = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta)
+        .descriptor()
+        .label;
+    let mut custom_fields = Vec::new();
+    if let Some(project) = snapshot
+        .meta
+        .project_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields.push(json!({
+            "key": "project",
+            "label": "Project",
+            "value": fit_chars(project, 200),
+            "type": "string",
+        }));
+    }
+    if let Some(starter) = snapshot
+        .meta
+        .starter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        custom_fields.push(json!({
+            "key": "starter",
+            "label": "Started by",
+            "value": fit_chars(starter, 200),
+            "type": "string",
+        }));
+    }
+    Ok(Some(build_flexpane_metadata(
+        "slack#/entities/task",
+        "thread",
+        thread_id.to_string(),
+        &canonical_url,
+        "Thread",
+        &snapshot.title,
+        status_label,
+        brief.as_deref(),
+        custom_fields,
+    )))
+}
+
+async fn flexpane_change(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    public_origin: &str,
+    project_id: Uuid,
+    submission_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let query = format!(
+        "SELECT p.org_id, p.name AS project_name, s.state, s.source_branch, s.file_stats, \
+                s.description, o.full_name AS repo_name, u.name AS author_name, \
+                COALESCE(w.title, r.data->>'title') AS thread_title, {} \
+         FROM source_submissions s \
+         JOIN projects p ON p.id=s.project_id \
+         JOIN resources r ON r.id=s.thread_id \
+         LEFT JOIN workspace_threads w ON w.id=s.thread_id \
+         LEFT JOIN our_git_repositories o ON o.id=s.repository_id \
+         LEFT JOIN users u ON u.id=s.requested_by \
+         WHERE s.id=$1 AND s.project_id=$2",
+        crate::source::change_title::PARTS
+    );
+    let Some(row) = sqlx::query(&query)
+        .bind(submission_id)
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let org_id: Uuid = row.get("org_id");
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+    let target = media::TargetRef::Change(format!("submission:{submission_id}"));
+    if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
+        return Ok(None);
+    }
+
+    let project_name: String = row.get("project_name");
+    let raw_state: String = row.get("state");
+    let source_branch: Option<String> = row.get("source_branch");
+    let file_stats: Option<Value> = row.get("file_stats");
+    let description: Option<String> = row.get("description");
+    let repo_name: Option<String> = row.get("repo_name");
+    let author_name: Option<String> = row.get("author_name");
+    let thread_title: Option<String> = row.get("thread_title");
+    let subject: Option<String> = row.try_get(9).ok().flatten();
+    let from: Option<String> = row.try_get(10).ok().flatten();
+    let delivered: Option<String> = row.try_get(11).ok().flatten();
+
+    let title = crate::source::change_title::own_title(
+        subject.as_deref(),
+        from.as_deref(),
+        delivered.as_deref(),
+    )
+    .or(thread_title)
+    .or_else(|| source_branch.clone())
+    .unwrap_or_else(|| "Change".to_owned());
+
+    let status_label = match raw_state.as_str() {
+        "merged" => "Merged",
+        "approved" => "Approved",
+        "held" => "Held",
+        "rejected" => "Closed",
+        _ => "In review",
+    };
+
+    let mut custom_fields = Vec::new();
+    if !project_name.trim().is_empty() {
+        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+    }
+    if let Some(repo) = repo_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "repository", "label": "Repository", "value": repo, "type": "string"}));
+    }
+    if let Some(branch) = source_branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "branch", "label": "Branch", "value": branch, "type": "string"}));
+    }
+    if let Some(diff) = format_file_stats(file_stats.as_ref()) {
+        custom_fields.push(json!({"key": "diff", "label": "Diff", "value": diff, "type": "string"}));
+    }
+    if let Some(author) = author_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "author", "label": "Author", "value": author, "type": "string"}));
+    }
+
+    let canonical_url = format!(
+        "{}/#releases?project={project_id}&change=submission%3A{submission_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(build_flexpane_metadata(
+        "slack#/entities/task",
+        "change",
+        format!("{project_id}:{submission_id}"),
+        &canonical_url,
+        "Change",
+        &title,
+        status_label,
+        description.as_deref(),
+        custom_fields,
+    )))
+}
+
+async fn flexpane_knowledge(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    public_origin: &str,
+    project_id: Uuid,
+    doc_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some((org_id, project_name)): Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(None);
+    };
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+
+    let graph = match knowledge_files::current_graph(state, actor_id, project_id).await {
+        Ok(graph) => graph,
+        Err(_) => return Ok(None),
+    };
+    let Some(node) = graph.nodes.get(&doc_id) else {
+        return Ok(None);
+    };
+
+    let (title, display_type, status_label, body) = match &node.concept {
+        Some(concept) => {
+            let kind = capitalize(&concept.kind);
+            let status_label = match concept.status {
+                Some(knowledge_files::okf::Status::Accepted) => format!("{kind} (Accepted)"),
+                Some(knowledge_files::okf::Status::Proposed) => format!("{kind} (Proposed)"),
+                Some(knowledge_files::okf::Status::Rejected) => format!("{kind} (Rejected)"),
+                Some(knowledge_files::okf::Status::Superseded) => format!("{kind} (Superseded)"),
+                Some(knowledge_files::okf::Status::Retired) => format!("{kind} (Archived)"),
+                None => kind.clone(),
+            };
+            let title = if concept.title.trim().is_empty() {
+                node.path.clone()
+            } else {
+                concept.title.trim().to_owned()
+            };
+            (title, kind, status_label, concept.body.as_str())
+        }
+        None => (
+            node.path.clone(),
+            "Document".to_owned(),
+            "Document".to_owned(),
+            node.content.as_str(),
+        ),
+    };
+
+    let mut custom_fields = Vec::new();
+    if !project_name.trim().is_empty() {
+        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+    }
+    custom_fields.push(json!({"key": "path", "label": "Path", "value": node.path, "type": "string"}));
+
+    let canonical_url = format!(
+        "{}/#knowledge&project={project_id}&doc={doc_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(build_flexpane_metadata(
+        "slack#/entities/content_item",
+        "knowledge",
+        format!("{project_id}:{doc_id}"),
+        &canonical_url,
+        &display_type,
+        &title,
+        &status_label,
+        Some(body),
+        custom_fields,
+    )))
+}
+
+async fn flexpane_incident(
+    state: &AppState,
+    install_org_id: Uuid,
+    actor_id: Uuid,
+    public_origin: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> AppResult<Option<Value>> {
+    let Some((org_id, project_name)): Option<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, name FROM projects WHERE id=$1")
+            .bind(project_id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(None);
+    };
+    if org_id != install_org_id {
+        return Ok(None);
+    }
+
+    let inc = match crate::telemetry::read_incident(state, actor_id, org_id, project_id, incident_id)
+        .await
+    {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+
+    let title = inc
+        .get("title")
+        .or_else(|| inc.get("summary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Incident".to_owned());
+    let status = inc
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("open")
+        .to_ascii_lowercase();
+    let status_label = match status.as_str() {
+        "recovered" => "Recovered",
+        "closed" | "resolved" => "Closed",
+        _ => "Open",
+    };
+    let description = inc
+        .get("summary")
+        .or_else(|| inc.get("description"))
+        .and_then(Value::as_str);
+
+    let mut custom_fields = Vec::new();
+    if !project_name.trim().is_empty() {
+        custom_fields.push(json!({"key": "project", "label": "Project", "value": project_name, "type": "string"}));
+    }
+    if let Some(sev) = inc.get("severity").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "severity", "label": "Severity", "value": capitalize(sev), "type": "string"}));
+    }
+    if let Some(svc) = inc.get("service").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "service", "label": "Service", "value": svc, "type": "string"}));
+    }
+    if let Some(env) = inc.get("environment").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        custom_fields.push(json!({"key": "environment", "label": "Environment", "value": env, "type": "string"}));
+    }
+
+    let canonical_url = format!(
+        "{}/#signals&view=incidents&signal={incident_id}&project={project_id}",
+        public_origin.trim_end_matches('/')
+    );
+    Ok(Some(build_flexpane_metadata(
+        "slack#/entities/incident",
+        "incident",
+        format!("{project_id}:{incident_id}"),
+        &canonical_url,
+        "Incident",
+        &title,
+        status_label,
+        description,
+        custom_fields,
     )))
 }
 
@@ -1265,6 +2490,7 @@ mod tests {
                                     "ok": true,
                                     "channel": {
                                         "id": "C_PUBLIC",
+                                        "is_channel": true,
                                         "is_private": false,
                                         "is_im": false,
                                         "is_shared": false,
@@ -1288,7 +2514,10 @@ mod tests {
                             let is_bot = body.contains("UBOT");
                             json!({"ok": true, "user": {"is_bot": is_bot}})
                         }
+                        "conversations.open" => json!({"ok": true, "channel": {"id": "D_NUDGE"}}),
+                        "chat.postMessage" => json!({"ok": true, "ts": "200.1"}),
                         "chat.unfurl" => json!({"ok": true}),
+                        "entity.presentDetails" => json!({"ok": true}),
                         _ => json!({"ok": true}),
                     };
                     Json(response)
@@ -1549,7 +2778,7 @@ mod tests {
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
                     project_id: Some(project),
-                    app_version: super::super::slack::MANIFEST_VERSION_UNFURL,
+                    app_version: super::super::slack::MANIFEST_VERSION,
                 };
 
                 let path_url = format!("{origin}/threads/{thread_id}");
@@ -1649,7 +2878,7 @@ mod tests {
                 );
                 assert!(unfurl_calls(&calls).is_empty());
 
-                // 4. Public channel → skip (fail closed)
+                // 4. Public channel on an org-wide readable project → unfurls + Work Object metadata
                 calls.lock().unwrap().clear();
                 let ok = handle(
                     &state,
@@ -1662,7 +2891,49 @@ mod tests {
                     },
                 )
                 .await?;
-                assert!(!ok, "public channel must fail closed");
+                assert!(
+                    ok,
+                    "public channel should unfurl when every active org member can read the project"
+                );
+                let sent = unfurl_calls(&calls);
+                assert_eq!(sent.len(), 1);
+                assert_eq!(
+                    sent[0]["metadata"]["entities"][0]["entity_type"],
+                    "slack#/entities/task"
+                );
+                assert_eq!(
+                    sent[0]["metadata"]["entities"][0]["external_ref"]["type"],
+                    "thread"
+                );
+                assert_eq!(
+                    sent[0]["metadata"]["entities"][0]["external_ref"]["id"],
+                    thread_id.to_string()
+                );
+
+                // 4b. Public channel when an active org member lacks read access on the project → skip
+                sqlx::query(
+                    "INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)",
+                )
+                .bind(org)
+                .bind(no_access)
+                .execute(&pool)
+                .await?;
+                calls.lock().unwrap().clear();
+                let ok = handle(
+                    &state,
+                    &install,
+                    LinkSharedEvent {
+                        user: "U_OWNER".into(),
+                        channel: "C_PUBLIC".into(),
+                        message_ts: "100.4b".into(),
+                        links: vec![path_url.clone()],
+                    },
+                )
+                .await?;
+                assert!(
+                    !ok,
+                    "public channel must fail closed when an active org member lacks read access"
+                );
                 assert!(unfurl_calls(&calls).is_empty());
 
                 // 5. Cross-org thread URL → skip
@@ -1719,9 +2990,84 @@ mod tests {
                 assert!(map.contains_key(&change_url));
                 assert!(!map.contains_key(&cross_org_url));
 
-                // 8. Unlinked sharer, Slack Connect private channel, and DM user mismatch → fail closed
+                // 8. Unlinked sharer in a workspace channel → fails closed AND sends a deduped sign-in DM once
+                calls.lock().unwrap().clear();
+                let ok = handle(
+                    &state,
+                    &install,
+                    LinkSharedEvent {
+                        user: "U_UNLINKED".into(),
+                        channel: "C_PUBLIC".into(),
+                        message_ts: "100.8".into(),
+                        links: vec![path_url.clone()],
+                    },
+                )
+                .await?;
+                assert!(!ok, "unlinked sharer must not unfurl");
+                assert!(unfurl_calls(&calls).is_empty());
+                {
+                    let recorded = calls.lock().unwrap();
+                    let dm_posts: Vec<_> = recorded
+                        .iter()
+                        .filter(|(m, _)| m == "chat.postMessage")
+                        .collect();
+                    assert_eq!(dm_posts.len(), 1, "should send one sign-in DM nudge");
+                    let dm_body = dm_posts[0].1.to_string();
+                    assert!(
+                        dm_body.contains("Link my account")
+                            || dm_body.contains("Link+my+account")
+                            || dm_body.contains("Link%20my%20account"),
+                        "DM nudge should include Link my account button, got: {dm_body}"
+                    );
+                }
+                // Second paste by the same unlinked sharer within 2 min is deduped (no second DM)
+                calls.lock().unwrap().clear();
+                let ok = handle(
+                    &state,
+                    &install,
+                    LinkSharedEvent {
+                        user: "U_UNLINKED".into(),
+                        channel: "C_PUBLIC".into(),
+                        message_ts: "100.8b".into(),
+                        links: vec![path_url.clone()],
+                    },
+                )
+                .await?;
+                assert!(!ok);
+                assert!(
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|(m, _)| m != "chat.postMessage"),
+                    "second paste within 2 min must be deduped"
+                );
+
+                // Unlinked external user in Slack Connect channel must NOT receive a DM nudge
+                calls.lock().unwrap().clear();
+                let ok = handle(
+                    &state,
+                    &install,
+                    LinkSharedEvent {
+                        user: "U_EXT_STRANGER".into(),
+                        channel: "G_EXT_SHARED".into(),
+                        message_ts: "100.8c".into(),
+                        links: vec![path_url.clone()],
+                    },
+                )
+                .await?;
+                assert!(!ok);
+                assert!(
+                    calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|(m, _)| m != "chat.postMessage"),
+                    "external Slack Connect user must not receive a sign-in DM nudge"
+                );
+
+                // 8b. Slack Connect private channel and DM user mismatch → fail closed
                 for (user, channel, ts, label) in [
-                    ("U_UNLINKED", "D_OWNER", "100.8", "unlinked sharer"),
                     ("U_OWNER", "G_EXT_SHARED", "100.9", "Slack Connect private"),
                     ("U_OWNER", "D_OTHER_USER", "100.10", "DM user mismatch"),
                 ] {
@@ -1740,6 +3086,105 @@ mod tests {
                     assert!(!ok, "{label} must fail closed");
                     assert!(unfurl_calls(&calls).is_empty(), "{label}");
                 }
+
+                // 9. Flexpane entity_details_requested → authorized linked user gets entity.presentDetails
+                calls.lock().unwrap().clear();
+                let ok = handle_entity_details(
+                    &state,
+                    &install,
+                    EntityDetailsRequestedEvent {
+                        user: "U_OWNER".into(),
+                        trigger_id: "TRIG_1".into(),
+                        external_ref_type: "thread".into(),
+                        external_ref_id: thread_id.to_string(),
+                    },
+                )
+                .await?;
+                assert!(ok, "authorized Flexpane request should succeed");
+                {
+                    let recorded = calls.lock().unwrap();
+                    let details: Vec<_> = recorded
+                        .iter()
+                        .filter(|(m, _)| m == "entity.presentDetails")
+                        .collect();
+                    assert_eq!(details.len(), 1);
+                    assert_eq!(details[0].1["trigger_id"], "TRIG_1");
+                    assert_eq!(
+                        details[0].1["metadata"]["entity_payload"]["fields"]["description"]["value"],
+                        "Brief"
+                    );
+                    assert_eq!(
+                        details[0].1["metadata"]["entity_payload"]["actions"]["primary_actions"][0]["text"],
+                        "Open in Hamster"
+                    );
+                }
+
+                // 9b. Flexpane for unauthorized user or cross-org entity → fail closed
+                for (user, ref_id, label) in [
+                    ("U_NO_ACCESS", thread_id.to_string(), "unauthorized user"),
+                    ("U_OWNER", other_thread.to_string(), "cross-org thread"),
+                ] {
+                    calls.lock().unwrap().clear();
+                    let ok = handle_entity_details(
+                        &state,
+                        &install,
+                        EntityDetailsRequestedEvent {
+                            user: user.into(),
+                            trigger_id: "TRIG_DENY".into(),
+                            external_ref_type: "thread".into(),
+                            external_ref_id: ref_id,
+                        },
+                    )
+                    .await?;
+                    assert!(!ok, "Flexpane for {label} must fail closed");
+                    assert!(
+                        calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .all(|(m, _)| m != "entity.presentDetails"),
+                        "{label}"
+                    );
+                }
+
+                // 10. Event-driven live state updates via chat_unfurls + mark_dirty + refresh_next_inner:
+                //     clean rows do zero work; marking dirty with unchanged state sends 0 Slack calls;
+                //     marking dirty after phase change re-calls chat.unfurl in place immediately.
+                calls.lock().unwrap().clear();
+                assert!(
+                    !refresh_next_inner(&state, Some(&install)).await?,
+                    "clean chat_unfurls rows must do zero work"
+                );
+                mark_dirty(&pool, "thread", thread_id).await;
+                while refresh_next_inner(&state, Some(&install)).await? {}
+                assert!(
+                    unfurl_calls(&calls).is_empty(),
+                    "unchanged entity state must not call chat.unfurl"
+                );
+
+                // Transition thread phase to `released` (Done) and mark dirty → live update!
+                sqlx::query("UPDATE workspace_threads SET phase = 'released' WHERE id = $1")
+                    .bind(thread_id)
+                    .execute(&pool)
+                    .await?;
+                mark_dirty(&pool, "thread", thread_id).await;
+                calls.lock().unwrap().clear();
+                let mut refreshed = 0usize;
+                while refresh_next_inner(&state, Some(&install)).await? {
+                    refreshed += 1;
+                }
+                assert!(refreshed >= 1, "dirty rows referencing thread_id must be refreshed");
+                let live_sent = unfurl_calls(&calls);
+                assert!(
+                    live_sent.iter().any(|body| {
+                        body["channel"] == "D_OWNER"
+                            && body["ts"] == "100.1"
+                            && body["unfurls"][&path_url]["blocks"]
+                                .to_string()
+                                .contains("Done")
+                    }),
+                    "updated unfurl card should reflect new Done phase"
+                );
 
                 Ok::<_, anyhow::Error>(())
             }

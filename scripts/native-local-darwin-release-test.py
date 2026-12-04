@@ -59,6 +59,56 @@ def payloads():
     return mac, linux
 
 
+class PortTests(unittest.TestCase):
+    def test_a_catalog_with_two_services_on_one_port_is_refused(self):
+        catalog = {"profile": {"services": {"sandbox-owner": {"ports": {"http": 17424}},
+                                            "studio": {"ports": {"http": 17410}}}}}
+        release.require_unique_ports(catalog)
+        catalog["profile"]["services"]["dependency-preparation"] = {"ports": {"http": 17424}}
+        with self.assertRaisesRegex(Exception, "duplicate listening port 17424: dependency-preparation and sandbox-owner"):
+            release.require_unique_ports(catalog)
+
+
+class ComponentRepositoryTests(unittest.TestCase):
+    def test_a_component_from_another_repository_binds_that_repositorys_tree(self):
+        import json, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def repository(name):
+                path = root / name
+                path.mkdir()
+                git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+                subprocess.run(git + ["init", "-q"], check=True)
+                (path / "README").write_text(name)
+                subprocess.run(git + ["add", "."], check=True)
+                subprocess.run(git + ["commit", "-q", "-m", name], check=True)
+                commit = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+                tree = subprocess.check_output(git + ["rev-parse", "HEAD^{tree}"], text=True).strip()
+                return path, commit, tree
+            system, system_commit, _ = repository("system")
+            releases, releases_commit, releases_tree = repository("releases")
+            payload = root / "payloads" / "releases" / "bin"
+            payload.mkdir(parents=True)
+            (payload / "releases").write_bytes(b"\xcf\xfa\xed\xfe")
+            work = root / "work"
+            work.mkdir()
+            (work / "release.json").write_text(json.dumps({
+                "source_commit": system_commit, "release_tag": "tag", "system_version": "0.1.0",
+                "payloads": str(root / "payloads"), "repository": str(system),
+                "components": {"releases": {"version": releases_commit, "source_commit": releases_commit,
+                                            "repository": str(releases)}}}))
+            mac = release.Release(work)
+            self.assertEqual(mac.repository_of("releases"), releases.resolve())
+            release.receipts(mac)
+            receipt = json.loads((work / "receipts" / "releases.json").read_text())
+            self.assertEqual(receipt["inputs"], [{"sourceCommit": releases_commit, "sourceTree": releases_tree}])
+            config = json.loads((work / "release.json").read_text())
+            config["components"]["releases"]["repository"] = "relative"
+            (work / "release.json").write_text(json.dumps(config))
+            with self.assertRaisesRegex(Exception, "existing absolute checkout"):
+                release.Release(work)
+
+
 class StagePreviewTests(unittest.TestCase):
     def staged(self):
         mac, linux = payloads()

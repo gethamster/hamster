@@ -92,6 +92,11 @@ fn alive(p: &Process) -> bool {
     if signature(p.pid).is_some_and(|actual| actual == p.signature) {
         return true;
     }
+    if let (Some(start), Some(exe)) = (started(p.pid), executable(p.pid))
+        && same_process(&p.signature, &start, &exe)
+    {
+        return true;
+    }
     // Early unpublished receipts recorded command titles. Accept only the same birth and
     // exact kernel executable recorded as their first command word; titles may change.
     let Some(start) = started(p.pid) else {
@@ -103,6 +108,15 @@ fn alive(p: &Process) -> bool {
     p.signature
         .strip_prefix(&start)
         .is_some_and(|command| command.split_whitespace().next() == exe.to_str())
+}
+/// The recorded process, still running an executable that was replaced on disk since it
+/// started. An OS package upgrade does that to a system interpreter, such as the
+/// `python3` that runs a launcher: Linux then names the running file `<path> (deleted)`.
+/// The start time still identifies the process, so the replacement does not stop it.
+fn same_process(recorded: &str, start: &str, exe: &Path) -> bool {
+    let exe = exe.to_string_lossy();
+    exe.strip_suffix(" (deleted)")
+        .is_some_and(|path| recorded == format!("{start}|{path}"))
 }
 fn read(state: &Path) -> Result<BTreeMap<String, Process>> {
     let path = paths::under(state, "processes.json")?;
@@ -124,16 +138,34 @@ fn ready(name: &str, catalog: &Catalog) -> bool {
         )
         .is_ok()
     } else if let Some(url) = &check.http {
-        reqwest::blocking::Client::builder()
+        let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
-            .ok()
-            .and_then(|c| c.get(url).send().ok())
-            .is_some_and(|r| r.status().is_success())
+        else {
+            return false;
+        };
+        readiness_urls(url).iter().all(|url| {
+            client
+                .get(url)
+                .send()
+                .is_ok_and(|r| r.status().is_success())
+        })
     } else {
         false
     }
 }
+/// The URLs a readiness check must all answer. An S3 store's liveness check (RustFS, as
+/// MinIO's) answers before the store serves requests: on a first start its S3 API still
+/// refuses with "waiting for storage_quorum". Its cluster check answers only once the
+/// store has quorum, so a liveness URL also waits for it.
+fn readiness_urls(url: &str) -> Vec<String> {
+    match url.strip_suffix(LIVENESS_PATH) {
+        Some(base) => vec![url.to_owned(), format!("{base}{CLUSTER_PATH}")],
+        None => vec![url.to_owned()],
+    }
+}
+const LIVENESS_PATH: &str = "/minio/health/live";
+const CLUSTER_PATH: &str = "/minio/health/cluster";
 fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
     for init in catalog
         .initialise
@@ -389,7 +421,31 @@ pub(super) fn start_selected(
             thread::sleep(Duration::from_millis(200));
         }
     }
-    status(catalog, state)
+    settled(catalog, state, selected)
+}
+/// The report after starting `selected`: each of them must be the recorded process and
+/// ready. A service this start left alone counts when its own readiness check answers,
+/// so an old process record it cannot match (see `same_process`) fails no update.
+fn settled(catalog: &Catalog, state: &Path, selected: &[String]) -> Result<Value> {
+    let mut report = status(catalog, state)?;
+    let mut healthy = true;
+    for (name, service) in report["services"]
+        .as_object_mut()
+        .context("native status services missing")?
+    {
+        if service["off"] == true || service["ready"] == true {
+            continue;
+        }
+        if !selected.contains(name) && catalog.readiness.contains_key(name) && ready(name, catalog)
+        {
+            service["ready"] = json!(true);
+            service["readyByCheck"] = json!(true);
+            continue;
+        }
+        healthy = false;
+    }
+    report["ready"] = json!(healthy);
+    Ok(report)
 }
 /// Loopback Studio address with the installation's port offset already applied.
 pub(super) fn studio_url(catalog: &Catalog) -> Option<String> {
@@ -569,6 +625,57 @@ fn owned(pid: u32, state: &Path) -> bool {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn an_object_store_liveness_check_also_waits_for_quorum() {
+        assert_eq!(
+            readiness_urls("http://127.0.0.1:17409/minio/health/live"),
+            [
+                "http://127.0.0.1:17409/minio/health/live",
+                "http://127.0.0.1:17409/minio/health/cluster"
+            ]
+        );
+        assert_eq!(
+            readiness_urls("http://127.0.0.1:17481/debug/ready"),
+            ["http://127.0.0.1:17481/debug/ready"]
+        );
+    }
+
+    #[test]
+    fn a_store_alive_without_quorum_is_not_ready() -> Result<()> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || {
+            // Liveness answers 200 while the cluster check refuses, as on a first start.
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let mut request = [0u8; 1024];
+                let read = stream.read(&mut request).unwrap();
+                let line = String::from_utf8_lossy(&request[..read]).to_string();
+                let status = if line.contains(CLUSTER_PATH) {
+                    "503 Service Unavailable"
+                } else {
+                    "200 OK"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let catalog: Catalog = serde_json::from_value(json!({
+            "schemaVersion":1,"order":["rustfs"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{},"services":{
+                "rustfs":{"artifact":"rustfs","role":"service","executable":"bin/rustfs",
+                "arguments":[],"ports":{"http":port},"stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
+            "readiness":{"rustfs":{"http":format!("http://127.0.0.1:{port}{LIVENESS_PATH}")}}
+        }))?;
+        assert!(!ready("rustfs", &catalog));
+        server.join().unwrap();
+        Ok(())
+    }
 
     fn release_catalog(http: u16, target: u16) -> Result<Catalog> {
         Ok(serde_json::from_value(json!({
@@ -798,5 +905,29 @@ mod identity_tests {
         assert!(!owned(left[0], state.path()));
         unsafe { libc::kill(left[0] as i32, libc::SIGKILL) };
         Ok(())
+    }
+
+    #[test]
+    fn a_process_whose_interpreter_was_upgraded_is_still_the_recorded_one() {
+        let start = "linux:4f4d62e0-f187-4285-829a-617447c324b1:669812";
+        let recorded = format!("{start}|/usr/bin/python3.12");
+        let replaced = Path::new("/usr/bin/python3.12 (deleted)");
+        assert!(same_process(&recorded, start, replaced));
+        // Another process, or another executable, is not.
+        assert!(!same_process(
+            &recorded,
+            "linux:4f4d62e0-f187-4285-829a-617447c324b1:1",
+            replaced
+        ));
+        assert!(!same_process(
+            &recorded,
+            start,
+            Path::new("/usr/bin/python3.13 (deleted)")
+        ));
+        assert!(!same_process(
+            &recorded,
+            start,
+            Path::new("/usr/bin/python3.12")
+        ));
     }
 }

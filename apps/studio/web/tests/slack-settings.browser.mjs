@@ -233,7 +233,6 @@ async function run(theme) {
     const threadListForm = slack.getByRole('form', { name: 'Two-way sync channel' });
     const threadListSave = threadListForm.getByRole('button', { name: 'Save changes', exact: true });
     await threadListControl.waitFor();
-    await threadListForm.getByText('DMs and @mentions route to the right project automatically.', { exact: true }).waitFor();
     assert.deepEqual(await threadListControl.locator('option').allTextContents(), ['Off', '#private-list']);
     assert.equal(await threadListSave.isDisabled(), true, 'Save changes is disabled when channel matches saved value');
     assert.equal(await slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true }).count(), 0);

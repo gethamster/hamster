@@ -1,0 +1,49 @@
+import type { OrganizationPage } from "./admin/admin-types";
+
+export type SettingsPage = "source" | "delivery" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "personal-inference" | "instance-inference" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
+
+// Keep existing bookmarks/callbacks resolving to the page that now owns their work.
+export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
+  return page === "identity" ? "people" : page === "github" ? "personal-source" : page === "github-organization" ? "organization-source" : page === "integrations" ? "organization-agents" : page;
+}
+
+// Deep link: `#settings`, `#settings/<page>`, or `#settings/projects/<id>/<page>`.
+// Returns null when the hash is not a settings link,
+// "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
+export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
+  const project = /^#settings\/projects\/([^/]+)\/(source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
+  const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
+  return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
+}
+
+export function settingsProjectFromHash(hash = window.location.hash): string | null {
+  const match = /^#settings\/projects\/([^/]+)\/(source|delivery|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
+}
+
+// Hash of the page beneath the open panel. One panel per app, so module state is enough.
+let beneathHash = "";
+let pendingLinkReturn: string | null = null;
+
+export function setSettingsBeneathHash(hash: string) {
+  beneathHash = hash;
+}
+
+export function recordSettingsLinkReturn(fromHash: string) {
+  if (settingsPageFromHash() !== null && settingsPageFromHash(fromHash) === null) {
+    pendingLinkReturn = fromHash;
+  }
+}
+
+export function consumeSettingsLinkReturn(): string | null {
+  const value = pendingLinkReturn;
+  pendingLinkReturn = null;
+  return value;
+}
+
+// True when a hashchange leaves Settings for the page beneath it (Back, or close in the UI):
+// that page already shows this hash, so the app should only close the modal, not re-route.
+export function leavesSettingsToPageBeneath(event: HashChangeEvent) {
+  return settingsPageFromHash(new URL(event.oldURL).hash) !== null && location.hash === beneathHash;
+}

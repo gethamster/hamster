@@ -10,14 +10,15 @@ TRACK_REQUESTED=${SYSTEM_TRACK:+1}
 usage() {
   cat <<'EOF'
 Usage: install.sh [--track TRACK] [--prefix PREFIX]
+       curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- [--track TRACK] [--prefix PREFIX]
 
 Installs the signed Hamster OSS `system` CLI, makes sure Docker is running, then
-installs and starts System and opens Studio. TRACK defaults to general-release;
-SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX supplies the PREFIX
-default.
+installs and starts Hamster OSS and opens it in your browser. TRACK defaults to
+general-release; SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX
+supplies the PREFIX default.
 
 Set SYSTEM_SKIP_INSTALL=1 to install only the CLI, SYSTEM_SKIP_DOCKER_CHECK=1 to
-skip the Docker check, and SYSTEM_NO_OPEN=1 to keep Studio from opening.
+skip the Docker check, and SYSTEM_NO_OPEN=1 to keep the browser from opening.
 EOF
 }
 
@@ -66,6 +67,13 @@ if [ -n "$missing" ]; then
   else
     echo "install: install them with your package manager, then run this installer again." >&2
   fi
+  exit 1
+fi
+# On a Mac without the Command Line Tools, /usr/bin/python3 is a stub that opens an
+# install dialog when called, so check for the tools instead of calling it.
+if [ "$PLATFORM" = darwin-arm64 ] && [ "$(command -v python3)" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
+  echo "install: python3 on this Mac needs Apple's Command Line Tools." >&2
+  echo "install: run xcode-select --install, then run this installer again." >&2
   exit 1
 fi
 
@@ -137,12 +145,16 @@ import sys
 from pathlib import Path
 
 catalog, track, target, platform, origin = sys.argv[1:]
+artifacts = {}
 try:
-    entry = json.loads(Path(catalog).read_bytes())["tracks"][track]
-    artifact = entry["components"]["system-helper"]["artifacts"][target]
+    artifacts = json.loads(Path(catalog).read_bytes())["tracks"][track]["components"]["system-helper"]["artifacts"]
+    artifact = artifacts[target]
 except (KeyError, TypeError, ValueError) as error:
+    names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
+    builds = ", ".join(sorted(names[key] for key in artifacts if key in names)) if isinstance(artifacts, dict) else ""
     raise SystemExit(
-        f"install: track {track!r} has no build for {platform}; no other platform will be substituted"
+        f"install: track {track!r} has no build for {platform}; no other platform will be substituted."
+        + (f" This track has builds for {builds}." if builds else "")
     ) from error
 uri, checksum, size = artifact.get("uri"), artifact.get("sha256"), artifact.get("bytes")
 name = uri.rsplit("/", 1)[-1] if isinstance(uri, str) else ""
@@ -215,9 +227,9 @@ case ":$PATH:" in
       if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
         printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
       fi
-      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`)."
+      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
     else
-      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal."
+      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal, or run $PREFIX/bin/system now."
     fi
     PATH="$PREFIX/bin:$PATH"
     ;;
@@ -356,10 +368,11 @@ fi
 
 say "[3/$STEPS] Installing System (this can take a while)…"
 status=0
-if [ -n "${TRACK_REQUESTED:-}" ]; then
-  "$PREFIX/bin/system" install --track "$TRACK" || status=$?
+if [ -n "${TRACK_REQUESTED:-}" ]; then set -- install --track "$TRACK"; else set -- install; fi
+if tty_usable; then
+  "$PREFIX/bin/system" "$@" </dev/tty || status=$?
 else
-  "$PREFIX/bin/system" install || status=$?
+  "$PREFIX/bin/system" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
   echo "install: System did not finish installing. Fix the problem above, then run \`system install\` to continue." >&2

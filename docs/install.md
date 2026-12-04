@@ -41,12 +41,48 @@ identity configuration after setup. Removing that setting without configuring
 a replacement bootstrap owner revokes the recovery administrator's installation
 authority on restart; it does not reopen setup.
 
+### Self-hosting on your own domain
+
+A default local install listens on `http://127.0.0.1:17410` (with its identity
+service on `http://127.0.0.1:17481`). To serve Hamster OSS to a team on your
+own HTTPS domain behind a reverse proxy (such as Caddy or nginx):
+
+1. Terminate TLS at your reverse proxy and configure routing for your domain:
+   - Forward `/.well-known/openid-configuration`, `/oauth/v2/*`, `/oidc/v1/*`,
+     and `/idps/*` to `http://127.0.0.1:17481`, preserving the `Host` header,
+     setting `X-Forwarded-Proto: https`, and stripping
+     `x-zitadel-instance-host` and `x-zitadel-public-host`.
+   - Block `/internal/*`, `/admin/v1/*`, `/management/v1/*`, `/system/v1/*`,
+     `/v2/*`, and `/debug/*` (return `404`) so internal and identity
+     administration endpoints are not exposed publicly.
+   - Forward all other paths (including WebSocket upgrades) to
+     `http://127.0.0.1:17410`, preserving the `Host` header.
+2. Create a `0600` JSON configuration file setting `STUDIO_PUBLIC_ORIGIN` to
+   your HTTPS origin, for example:
+
+   ```json
+   {
+     "STUDIO_PUBLIC_ORIGIN": "https://hamster.example.com"
+   }
+   ```
+
+3. Run `system install --config /private/path/system.json` on a fresh
+   installation so identity and Hamster both initialize with your HTTPS origin.
+   Note that `system install` does not run Studio's built-in nginx proxy, so
+   handle per-client rate limiting at your reverse proxy (see
+   [Request limits behind a proxy](#request-limits-behind-a-proxy)).
+4. Read the one-time setup code from
+   `~/.local/share/hamster-system/local/config/studio-identity/setup-token`
+   (or `<state-dir>/config/studio-identity/setup-token` when using `--state-dir`),
+   open `https://<your-domain>/#setup=<code>` in your browser to complete
+   first-owner setup, and then invite teammates as described below.
+
 ### Invite the team
 
 Public sign-up remains closed.
 
 Invitations are by email address. A new account needs the identity provider to
-allow local password authentication. If it does not, Studio refuses the
+allow local password authentication. If it does not, Hamster refuses the
 invitation before it creates an account; an address that already has an
 account (for example, through single sign-on) can still be invited.
 
@@ -67,7 +103,7 @@ account (for example, through single sign-on) can still be invited.
    a teammate with an account signs in with it. They join
    the existing workspace with Editor and Executor access, not installation
    administration. Approval and Git access require separate roles.
-5. On later visits, the teammate signs in at the same Studio origin with their
+5. On later visits, the teammate signs in at the same Hamster origin with their
    email and password. Do not use the first-owner setup capability or ordinary
    account creation to join the team.
 
@@ -119,9 +155,11 @@ They do not provision or qualify a different execution topology.
 
 The current source supports independent local Studio accounts on loopback
 installations. Local setup does not require the Dashboard or a Hamster/Google
-account. The installer generates a private setup-code file at
-`config/studio-local-setup-token` in the installation state directory; use it
-once to create the local account in Studio. On a Mac terminal, `system install` opens Studio at
+account. The installer generates a private one-time setup code at
+`config/studio-identity/setup-token` in the installation state directory
+(`~/.local/share/hamster-system/local` by default; an older Docker installation
+kept it at `config/studio-local-setup-token`); use it once to create the local
+account in Studio. On a Mac terminal, `system install` opens Studio at
 `/#setup=<code>`; the code stays in the URL fragment, so it never reaches a
 server log, and Studio prefills it on the account-creation page
 (`SYSTEM_NO_OPEN=1` disables opening). Existing users can add local sign-in

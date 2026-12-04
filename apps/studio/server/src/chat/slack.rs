@@ -13,7 +13,10 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 11;
+pub(crate) const MANIFEST_VERSION: i64 = 13;
+/// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)
+/// alongside `entity_details_requested` so clicking an unfurled Hamster link opens Slack's Flexpane.
+pub(crate) const MANIFEST_VERSION_WORK_OBJECTS: i64 = 13;
 /// The first manifest that receives `link_shared` events (`links:read`, `links:write`,
 /// `unfurl_domains`) to unfurl Hamster links pasted in Slack.
 pub(crate) const MANIFEST_VERSION_UNFURL: i64 = 11;
@@ -92,6 +95,9 @@ pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
     if installed < MANIFEST_VERSION_UNFURL && latest >= MANIFEST_VERSION_UNFURL {
         notes.push("Hamster links pasted in Slack show live status and context cards.");
     }
+    if installed < MANIFEST_VERSION_WORK_OBJECTS && latest >= MANIFEST_VERSION_WORK_OBJECTS {
+        notes.push("Clicking an unfurled Hamster link in Slack can open full details in Slack's side panel.");
+    }
     if notes.is_empty() {
         notes.push("Slack scopes and event settings stay in sync with Hamster.");
     }
@@ -132,7 +138,18 @@ fn manifest(app: &AppAddress) -> Value {
     ];
     if let Some(host) = app.public_host.as_deref().filter(|h| !h.is_empty()) {
         features["unfurl_domains"] = json!([host]);
+        features["rich_previews"] = json!({
+            "is_active": true,
+            "allow_same_origin": false,
+            "domain_allowlist": [host],
+            "entity_types": [
+                "slack#/entities/task",
+                "slack#/entities/content_item",
+                "slack#/entities/incident"
+            ]
+        });
         bot_events.push("link_shared");
+        bot_events.push("entity_details_requested");
     }
     json!({
         "display_information": {
@@ -448,7 +465,10 @@ pub(crate) enum UnfurlChannel {
     DirectIm,
     /// Unshared private channel or group DM (requires full member audience check).
     ClosedPrivate,
-    /// Public channel, Slack Connect/shared conversation, or mismatched DM — fail closed.
+    /// Unshared, non-external public channel in this workspace (eligible only for org-wide
+    /// readable projects).
+    OrgPublic,
+    /// Slack Connect/shared conversation or mismatched DM — always fail closed.
     Ineligible,
 }
 
@@ -482,6 +502,12 @@ pub(crate) async fn classify_unfurl_channel(
     }
     if closed_audience(channel) {
         return Ok(UnfurlChannel::ClosedPrivate);
+    }
+    if !flag("is_private") && !flag("is_mpim") {
+        if flag("is_channel") && channel["is_private"] == json!(false) && !flag("is_group") {
+            return Ok(UnfurlChannel::OrgPublic);
+        }
+        return Ok(UnfurlChannel::Ineligible);
     }
     Ok(UnfurlChannel::Ineligible)
 }
@@ -1400,6 +1426,41 @@ pub(crate) fn link_shared(envelope: &Value) -> Option<LinkSharedEvent> {
     })
 }
 
+/// A Slack `entity_details_requested` event callback payload (Work Objects Flexpane open).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntityDetailsRequestedEvent {
+    pub user: String,
+    pub trigger_id: String,
+    pub external_ref_type: String,
+    pub external_ref_id: String,
+}
+
+/// Extracts an [`EntityDetailsRequestedEvent`] from a Slack `entity_details_requested` callback.
+pub(crate) fn entity_details_requested(envelope: &Value) -> Option<EntityDetailsRequestedEvent> {
+    let event = &envelope["event"];
+    if event["type"].as_str() != Some("entity_details_requested") {
+        return None;
+    }
+    let user = event["user"].as_str()?.trim();
+    let trigger_id = event["trigger_id"].as_str()?.trim();
+    let ext = &event["external_ref"];
+    let external_ref_type = ext["type"].as_str()?.trim();
+    let external_ref_id = ext["id"].as_str()?.trim();
+    if user.is_empty()
+        || trigger_id.is_empty()
+        || external_ref_type.is_empty()
+        || external_ref_id.is_empty()
+    {
+        return None;
+    }
+    Some(EntityDetailsRequestedEvent {
+        user: user.to_owned(),
+        trigger_id: trigger_id.to_owned(),
+        external_ref_type: external_ref_type.to_owned(),
+        external_ref_id: external_ref_id.to_owned(),
+    })
+}
+
 /// Extracts `(channel_id, message_ts, reaction)` from a Slack `reaction_added` event callback
 /// when the reaction targets a message.
 pub(crate) fn reaction_added(envelope: &Value) -> Option<(String, String, String)> {
@@ -2121,8 +2182,23 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 11 adds link unfurling (`links:read`, `links:write`, `link_shared`, `unfurl_domains`).
-        assert_eq!(MANIFEST_VERSION, 11);
+        // Version 13 registers Work Object rich_previews entity types + entity_details_requested.
+        assert_eq!(MANIFEST_VERSION, 13);
+        assert_eq!(
+            m["features"]["rich_previews"]["is_active"],
+            json!(true)
+        );
+        assert_eq!(
+            m["features"]["rich_previews"]["domain_allowlist"],
+            json!(["team.example.dev"])
+        );
+        assert!(
+            m["features"]["rich_previews"]["entity_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("slack#/entities/task"))
+        );
+        assert!(local_m["features"].get("rich_previews").is_none());
         assert_eq!(BOT_SCOPES.len(), 18);
         assert!(
             m["oauth_config"]["scopes"]["bot"]
@@ -2141,6 +2217,12 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("link_shared"))
+        );
+        assert!(
+            m["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("entity_details_requested"))
         );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
@@ -2173,14 +2255,15 @@ mod tests {
         assert!(writes_files(MANIFEST_VERSION_FILES_WRITE));
         assert!(!writes_files(MANIFEST_VERSION_FILES_WRITE - 1));
         assert!(!writes_files(0));
-        let v7_to_v11 = super::update_notes(7, MANIFEST_VERSION);
-        assert!(v7_to_v11.iter().any(|n| n.contains("thread list")));
-        assert!(v7_to_v11.iter().any(|n| n.contains("Videos")));
-        assert!(v7_to_v11.iter().any(|n| n.contains("reactions")));
-        assert!(v7_to_v11.iter().any(|n| n.contains("Hamster links")));
-        let v10_to_v11 = super::update_notes(10, MANIFEST_VERSION);
-        assert_eq!(v10_to_v11.len(), 1);
-        assert!(v10_to_v11[0].contains("Hamster links"));
+        let v7_to_v12 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v12.iter().any(|n| n.contains("thread list")));
+        assert!(v7_to_v12.iter().any(|n| n.contains("Videos")));
+        assert!(v7_to_v12.iter().any(|n| n.contains("reactions")));
+        assert!(v7_to_v12.iter().any(|n| n.contains("Hamster links")));
+        assert!(v7_to_v12.iter().any(|n| n.contains("side panel")));
+        let v11_to_v12 = super::update_notes(11, MANIFEST_VERSION);
+        assert_eq!(v11_to_v12.len(), 1);
+        assert!(v11_to_v12[0].contains("side panel"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
@@ -2209,6 +2292,47 @@ mod tests {
                 .unwrap()
                 .contains(&json!("link_shared"))
         );
+        assert!(
+            !local["settings"]["event_subscriptions"]["bot_events"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("entity_details_requested"))
+        );
+    }
+
+    #[test]
+    fn entity_details_requested_extracts_valid_events_and_rejects_malformed() {
+        let valid = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "entity_details_requested",
+                "user": "U123",
+                "trigger_id": "TRIG_99",
+                "external_ref": {
+                    "type": "thread",
+                    "id": "11111111-2222-4333-8444-555555555551"
+                },
+                "entity_url": "https://foundry.tryhamster.dev/threads/11111111-2222-4333-8444-555555555551"
+            }
+        });
+        assert_eq!(
+            super::entity_details_requested(&valid),
+            Some(super::EntityDetailsRequestedEvent {
+                user: "U123".into(),
+                trigger_id: "TRIG_99".into(),
+                external_ref_type: "thread".into(),
+                external_ref_id: "11111111-2222-4333-8444-555555555551".into(),
+            })
+        );
+        let missing_trigger = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "entity_details_requested",
+                "user": "U123",
+                "external_ref": {"type": "thread", "id": "1"}
+            }
+        });
+        assert!(super::entity_details_requested(&missing_trigger).is_none());
     }
 
     #[test]

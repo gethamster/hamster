@@ -118,6 +118,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
                 Err(error) => tracing::error!(%error, "ambient decision stopped"),
             }
+            let step = state.clone();
+            match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat unfurl refresh pending"),
+                Err(error) => tracing::error!(%error, "chat unfurl refresh stopped"),
+            }
             // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
             // polling the thread. The Discovery answer above is still this worker's.
             if pruned.elapsed() >= PRUNE_EVERY {
@@ -148,6 +154,7 @@ async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
     super::ambient::prune(pool).await?;
     super::prompts::prune(pool).await?;
     super::project_routing::prune_clarifications(pool).await?;
+    super::unfurl::prune(pool).await?;
     sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
         .execute(pool)
         .await?;
@@ -557,9 +564,14 @@ async fn act(
         )
         .await;
     }
-    // A Slack `link_shared` event unfurls authorized Hamster links in DMs and checked private channels.
+    // A Slack `link_shared` event unfurls authorized Hamster links in DMs, checked private
+    // channels, and org-wide readable public channels.
     if let Some(shared) = super::slack::link_shared(envelope) {
         return super::unfurl::handle(state, &install, shared).await;
+    }
+    // A Slack `entity_details_requested` event populates the Work Object side panel (Flexpane).
+    if let Some(details) = super::slack::entity_details_requested(envelope) {
+        return super::unfurl::handle_entity_details(state, &install, details).await;
     }
     let Some(message) = read_message(&install, envelope) else {
         return Ok(false);

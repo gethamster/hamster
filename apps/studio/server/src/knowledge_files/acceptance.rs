@@ -622,6 +622,7 @@ pub(crate) async fn decide_as_member(
         project: grant.project_id,
         thread: None,
     };
+    let file_id = input.file_id;
     let result = record_tx(
         &member,
         &mut tx,
@@ -633,6 +634,7 @@ pub(crate) async fn decide_as_member(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
     Ok(result)
 }
 
@@ -718,6 +720,7 @@ pub(crate) async fn decide_approved(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
+    let file_id = input.file_id;
     let mut tx = member.pool.begin().await?;
     let result = decide_tx(
         member,
@@ -732,6 +735,7 @@ pub(crate) async fn decide_approved(
     )
     .await?;
     tx.commit().await?;
+    crate::chat::unfurl::mark_dirty(&member.pool, "knowledge", file_id).await;
     Ok(result)
 }
 

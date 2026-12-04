@@ -261,3 +261,33 @@ fn an_unreadable_catalog_names_the_cli_and_the_update_command() {
     assert!(error.contains("cannot read the release catalog"), "{error}");
     assert!(error.contains(UPDATE_CLI), "{error}");
 }
+
+#[test]
+fn a_signed_catalog_is_named_instead_of_asking_for_a_newer_cli() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("tracks.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "key_id": "system-releases-v1",
+            "payload": "e30=",
+            "signature": "c2lnbmF0dXJl"
+        }))?,
+    )?;
+    let path = path.to_string_lossy().into_owned();
+    let error = format!("{:#}", run(&["show".into(), path]).unwrap_err());
+    assert!(
+        error.contains("is a signed release catalog. `system tracks` reads the manifest inside it: base64-decode the file's `payload` field and pass that file instead."),
+        "{error}"
+    );
+    assert!(!error.contains(UPDATE_CLI), "{error}");
+    for unreadable in [&b""[..], &br#"{"schema_version": "one"}"#[..]] {
+        let other = directory.path().join("other.json");
+        std::fs::write(&other, unreadable)?;
+        let other = other.to_string_lossy().into_owned();
+        let error = format!("{:#}", run(&["show".into(), other]).unwrap_err());
+        assert!(error.contains(UPDATE_CLI), "{error}");
+    }
+    Ok(())
+}
