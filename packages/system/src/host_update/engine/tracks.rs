@@ -184,8 +184,14 @@ impl Engine<'_> {
                             "requested track would downgrade component {name}"
                         );
                     } else {
+                        // Commit-versioned components cannot be ordered here. Every track
+                        // of a target shares one native generation sequence: points reach
+                        // only developer-preview, each pin descends from the commit it
+                        // replaces, and promotion copies those manifests. So a strictly
+                        // newer generation carries every component at or after the
+                        // installed one; an equal or older one proves nothing.
                         ensure!(
-                            !switching,
+                            !switching || release.generation > installed.generation,
                             "requested track is waiting for provably forward component versions: {name}"
                         );
                     }
