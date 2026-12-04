@@ -14,7 +14,7 @@ import { RowActionDialog, type Compose } from "./RowActionDialog";
 import { runAction } from "./run-action";
 import { ThreadTable, type ThreadSort, type ThreadTableRow } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
-import { ThreadInbox } from "./ThreadInbox";
+import { DEFAULT_THREAD_FILTER, ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { FirstProject } from "./FirstProject";
 import { FirstModel, useFirstModelChoice } from "./FirstModel";
@@ -30,7 +30,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
-import { filterByOwner, filterThreads, sortThreads, threadRoute } from "./threads.mjs";
+import { filterByOwner, filterThreads, pickStatuses, sortThreads, threadRoute } from "./threads.mjs";
 import { ApiError, request, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
@@ -152,7 +152,8 @@ function WorkspaceApp() {
   const uncertain = useUncertainLines();
   const [navigationKey,setNavigationKey] = useState(0);
   const [query,setQuery] = useState("");
-  const [filter,setFilter] = useState<string[]>([]);
+  const [filter,setFilter] = useState<string[]>(DEFAULT_THREAD_FILTER);
+  const openOnly=filter.length===1&&filter[0]==="open";
   const [group,setGroupState] = useState(()=>readThreadGroup(window.localStorage));
   const setGroup=(value:string)=>{setGroupState(value);saveThreadGroup(window.localStorage,value);};
   // The message a list row's Nudge or Send for review is about to send, and the rows nudged since the list loaded.
@@ -370,7 +371,8 @@ function WorkspaceApp() {
   );
   // A link to an unlisted child conversation, a search or a filter loads further pages, so
   // each covers every thread as one whole list did.
-  const narrowed=!!query.trim()||filter.length>0||owners.length>0;
+  // Open, the default, loads pages as the list needs them; any other narrowing loads them all.
+  const narrowed=!!query.trim()||filter.length>0&&!openOnly||owners.length>0;
   useEffect(()=>{if(section==="Threads"&&(selected&&!activeNode&&!readFailure||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,activeNode,readFailure,narrowed,loaded,nextCursor,loadingMore]);
   const activityRoute = `${orgId}:${threadsActive}:${openId ?? ""}`;
   const threadActivity = useThreadActivityStatus(thread, orgId);
@@ -591,7 +593,7 @@ function WorkspaceApp() {
           onOpenConversation={id => openChief(id)} /></Suspense>}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><Suspense fallback={SurfaceFallback}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></Suspense></RetainedPage>
         {section === "Threads" && !selected && (
-          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={next => setFilter(previous => pickStatuses(previous, next))} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
               {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} nudged={nudged}
                 orgId={orgId} command={id => (action, payload) => dispatch(id, action, payload ?? {})} onClosed={() => setListAttempt(attempt => attempt + 1)}
@@ -605,8 +607,10 @@ function WorkspaceApp() {
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
-              {loaded && !nextCursor && !listFailure && !visible.length && (listItems.length
-                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setOwners([]); } }} />
+              {loaded && !nextCursor && !listFailure && !visible.length && (openOnly && listItems.length
+                ? <EmptyList message={query.trim() || owners.length ? "No matching open threads." : "No open threads."} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />
+                : listItems.length
+                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter(DEFAULT_THREAD_FILTER); setOwners([]); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: () => openChief() }} />)}
           </ThreadInbox>
         )}
