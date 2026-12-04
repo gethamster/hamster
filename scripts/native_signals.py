@@ -1,0 +1,111 @@
+"""Let a native catalog's Signals receive and show telemetry.
+
+The hosted and Standalone profiles run Signals beside a private OpenTelemetry
+collector that writes OTLP to ClickHouse, and give Signals a ClickStack operator
+so Studio can provision telemetry sources. A native catalog gets the same: the
+collector that the Signals archive carries, Signals' collector and ClickStack
+provisioning settings, and an installer step that creates the ClickStack operator
+with a password the installation generates for itself.
+"""
+from pathlib import Path
+
+COLLECTOR = 'bin/signals-collector'
+COLLECTOR_CONFIG = 'share/signals-collector.yaml'
+SERVICE = 'signals-collector'
+PORT = 17426
+OPERATOR_SCRIPT = 'config/clickstack-operator.cjs'
+OPERATOR_MARKER = 'config/clickstack-operator.done'
+OPERATOR_EMAIL = 'signals@clickstack.localhost'
+# The installer generates the identity on first install and keeps it in its own
+# state; the fixed prefix meets ClickStack's character-class rules.
+OPERATOR_PASSWORD = 'Signals-1-{uuid:clickstack-operator}'
+REQUIRED = ('signals', 'clickhouse', 'clickstack-api', 'clickstack')
+
+
+def free_port(services):
+    used = {port for name, service in services.items() if name != SERVICE
+            for port in (service.get('ports') or {}).values()}
+    current = ((services.get(SERVICE) or {}).get('ports') or {}).get('http')
+    for port in ([current] if current else []) + list(range(PORT, PORT + 100)):
+        if port not in used:
+            return port
+    raise ValueError('no free local port for the Signals collector')
+
+
+def archive_has_collector(names):
+    """True when a Signals archive's member names include the collector and its configuration."""
+    names = {name.removeprefix('./') for name in names}
+    return COLLECTOR in names and COLLECTOR_CONFIG in names
+
+
+def payload_has_collector(root):
+    return (Path(root) / COLLECTOR).is_file() and (Path(root) / COLLECTOR_CONFIG).is_file()
+
+
+def helper_stops_collector(helper):
+    """True when a System CLI build stops the collector with the rest of Signals telemetry.
+
+    The collector exits while ClickHouse is off, and a new local install starts with
+    Signals telemetry off. An installation runs its catalog with that catalog's own
+    CLI, so the collector is added only when that CLI names it as a telemetry service.
+    """
+    return SERVICE.encode() in helper
+
+
+def components_ready(components):
+    """Both conditions, for a producer that holds every component payload by name."""
+    helper = Path(components) / 'system-helper/bin/system'
+    return (payload_has_collector(Path(components) / 'signals')
+            and helper.is_file() and helper_stops_collector(helper.read_bytes()))
+
+
+def configure_catalog(catalog, has_collector):
+    """Add the collector and Signals' ingestion settings. A Signals archive without
+    the collector, or a catalog without ClickHouse and ClickStack, is left as it is."""
+    if not has_collector:
+        return catalog
+    services = catalog['profile']['services']
+    if any(name not in services for name in REQUIRED):
+        return catalog
+    signals, clickstack = services['signals'], services['clickstack-api']
+    collector = {
+        'artifact': signals['artifact'], 'role': 'service', 'executable': COLLECTOR,
+        'arguments': ['--config', '{artifact}/' + COLLECTOR_CONFIG],
+        'environment': {
+            'SIGNALS_COLLECTOR_ENDPOINT': '127.0.0.1:{port:http}',
+            'SIGNALS_COLLECTOR_STORAGE': '{state}/data/signals-collector',
+            'CLICKHOUSE_ENDPOINT': 'tcp://127.0.0.1:{port:clickhouse/tcp}',
+            'CLICKHOUSE_USER': 'default',
+            'CLICKHOUSE_PASSWORD': '',
+        },
+        'inheritEnvironment': [], 'ports': {'http': free_port(services)},
+        'stateDirectories': ['data/signals-collector'],
+    }
+    if 'LD_LIBRARY_PATH' in signals.get('environment', {}):
+        collector['environment']['LD_LIBRARY_PATH'] = signals['environment']['LD_LIBRARY_PATH']
+    services[SERVICE] = collector
+    origin = 'http://127.0.0.1:{port:clickstack-api/http}'
+    signals['environment'].update({
+        'OTLP_COLLECTOR_URL': 'http://127.0.0.1:{port:signals-collector/http}',
+        'CLICKSTACK_PROVISIONING_JSON': (
+            '{"origin":"' + origin + '","email":"' + OPERATOR_EMAIL + '","password":"' + OPERATOR_PASSWORD
+            + '","clickhouse_host":"http://127.0.0.1:{port:clickhouse/http}"}'),
+    })
+    operator = {'CLICKSTACK_ORIGIN': origin, 'CLICKSTACK_OPERATOR_EMAIL': OPERATOR_EMAIL,
+                'CLICKSTACK_OPERATOR_PASSWORD': OPERATOR_PASSWORD}
+    if 'LD_LIBRARY_PATH' in clickstack.get('environment', {}):
+        operator['LD_LIBRARY_PATH'] = clickstack['environment']['LD_LIBRARY_PATH']
+    script = Path(__file__).with_name('native-clickstack-operator.cjs').read_text()
+    catalog['files'] = [item for item in catalog.get('files', []) if item.get('path') != OPERATOR_SCRIPT] + [
+        {'path': OPERATOR_SCRIPT, 'content': script, 'overwrite': True}]
+    catalog['initialise'] = [item for item in catalog.get('initialise', [])
+                             if item.get('unlessExists') != OPERATOR_MARKER] + [
+        # On the ClickStack web service: it starts right after the ClickStack API and,
+        # like it, only while Signals telemetry is on.
+        {'service': 'clickstack', 'artifact': clickstack['artifact'], 'executable': clickstack['executable'],
+         'arguments': ['{state}/' + OPERATOR_SCRIPT], 'environment': operator, 'unlessExists': OPERATOR_MARKER}]
+    order = [name for name in catalog['order'] if name != SERVICE]
+    position = order.index('signals')
+    catalog['order'] = order[:position] + [SERVICE] + order[position:]
+    catalog['readiness'][SERVICE] = {'tcpPort': 'http'}
+    return catalog
