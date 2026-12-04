@@ -546,14 +546,40 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
         axum::serve(slack_listener, slack_app).await.unwrap();
     });
 
-    unsafe {
-        std::env::set_var(
+    struct EnvGuard(Vec<(&'static str, Option<String>)>);
+    impl EnvGuard {
+        fn set(entries: &[(&'static str, String)]) -> Self {
+            let previous = entries
+                .iter()
+                .map(|(k, v)| {
+                    let old = std::env::var(k).ok();
+                    unsafe { std::env::set_var(k, v) };
+                    (*k, old)
+                })
+                .collect();
+            Self(previous)
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, old) in self.0.drain(..) {
+                unsafe {
+                    match old {
+                        Some(v) => std::env::set_var(k, v),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+    let _env_guard = EnvGuard::set(&[
+        (
             "STUDIO_HARNESS_SERVICE_SECRET",
             Uuid::new_v4().to_string().repeat(2),
-        );
-        std::env::set_var("STUDIO_HARNESS_URL", &harness_url);
-        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
-    }
+        ),
+        ("STUDIO_HARNESS_URL", harness_url.clone()),
+        ("STUDIO_SLACK_API_URL", slack_url.clone()),
+    ]);
 
     // 3. Seed user, org, conversation, and browser session in real PostgreSQL.
     let alice = Uuid::new_v4();
@@ -616,7 +642,6 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(stream_resp.status(), StatusCode::OK);
     let live_stream_text = stream_resp.text().await?;
-    println!("=== LIVE STUDIO HTTP STREAM ===\n{live_stream_text}");
 
     // 6. Sync harness events into real PostgreSQL `conversation_events`, then verify both SQL rows
     //    and live HTTP `GET /api/v1/conversations/{id}`.
@@ -630,6 +655,7 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .send()
         .await?;
     assert_eq!(history_resp.status(), StatusCode::OK);
+    let live_history_text = history_resp.text().await?;
     let stored_rows: Vec<String> = sqlx::query_scalar(
         "SELECT event::text FROM conversation_events WHERE conversation_id = $1 ORDER BY harness_index",
     )
@@ -641,7 +667,6 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "transcript rows must be persisted in Postgres"
     );
     let persisted_transcript = stored_rows.join("\n");
-    println!("=== LIVE POSTGRES TRANSCRIPT ===\n{persisted_transcript}");
 
     // 7. Verify LIVE outbound Slack HTTP POST to local mock Slack API.
     crate::chat::slack::api::post(
@@ -652,16 +677,15 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     let captured_slack = slack_captured.lock().unwrap().join("\n");
-    // Slack form-encodes fields; decode for human-readable inspection and assertions.
     let decoded_slack: String = url::form_urlencoded::parse(captured_slack.as_bytes())
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("\n");
-    println!("=== LIVE OUTBOUND SLACK CAPTURE ===\n{decoded_slack}");
 
-    // 8. Assert ALL secrets redacted and ALL ordinary outputs preserved across all three surfaces!
+    // 8. Assert ALL secrets redacted and ALL ordinary outputs preserved across all four surfaces!
     for (surface, text) in [
         ("live Studio HTTP stream", live_stream_text.as_str()),
+        ("live Studio HTTP history", live_history_text.as_str()),
         ("live Postgres transcript", persisted_transcript.as_str()),
         ("live outbound Slack reply", decoded_slack.as_str()),
     ] {

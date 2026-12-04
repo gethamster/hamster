@@ -45,8 +45,8 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         ),
         (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK.to_owned()),
         (
-            r#"(?i)(\baws_secret_access_key["']?\s*[:=]\s*["']?)[A-Za-z0-9/+=]{40}\b"#,
-            format!("${{1}}{MASK}"),
+            r#"(?i)(\baws_secret_access_key["']?\s*[:=]\s*["']?)[A-Za-z0-9/+=]{40}(\z|[^A-Za-z0-9/+=])"#,
+            format!("${{1}}{MASK}${{2}}"),
         ),
         (r"\b[sr]k_live_[A-Za-z0-9]+", MASK.to_owned()),
         (r"\bxox[abeoprs]-[A-Za-z0-9-]+", MASK.to_owned()),
@@ -176,6 +176,7 @@ mod tests {
         let aws_akia = "AKIAIOSFODNN7EXAMPLE";
         let aws_asia = "ASIAIOSFODNN7EXAMPLE";
         let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let aws_secret_eq = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKE=";
         let stripe_live = "sk_live_51NxFixtureSecretKey1234";
         let stripe_pub = "pk_live_51NxFixturePubKey1234";
         let slack_bot = "xoxb-1234567890-1234567890123-fixtureTokenABC";
@@ -199,6 +200,10 @@ mod tests {
             (format!("AWS_ACCESS_KEY_ID={aws_akia}"), aws_akia),
             (format!("AWS_ACCESS_KEY_ID={aws_asia}"), aws_asia),
             (format!("AWS_SECRET_ACCESS_KEY={aws_secret}"), aws_secret),
+            (
+                format!("AWS_SECRET_ACCESS_KEY={aws_secret_eq} ok"),
+                aws_secret_eq,
+            ),
             (format!("STRIPE={stripe_live}"), stripe_live),
             (format!("PUB={stripe_pub}"), stripe_pub),
             (format!("SLACK={slack_bot}"), slack_bot),
