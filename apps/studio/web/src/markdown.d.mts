@@ -4,3 +4,4 @@ export function markdownDocument(content: string, options?: { frontmatter?: bool
 export function unquote(value: string): string;
 export function documentBody(body: string): { heading: string | null; body: string };
 export function titledBody(content: string): string;
+export function safeMarkdownImageSrc(src: unknown): string | null;

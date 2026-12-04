@@ -79,3 +79,24 @@ export function titledBody(content) {
   const title = meta.find(([key]) => key === "title")?.[1];
   return title ? `# ${title}\n\n${body}` : body;
 }
+
+const STUDIO_MEDIA_PATH =
+  /^(?:\/api\/v1\/media\/[^/]+(?:\/preview)?|\/api\/v1\/threads\/[^/]+\/screenshots\/[^/]+|\/m\/[^/]+\/[^/]+\/\d+\/[^/]+)$/;
+
+/** Allows only relative same-origin Studio media paths in Markdown images; blocks external URLs,
+ * protocol-relative URLs, non-http schemes (data:, blob:, javascript:), and path traversal. */
+export function safeMarkdownImageSrc(src) {
+  if (typeof src !== "string") return null;
+  const raw = src.trim();
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) {
+    return null;
+  }
+  try {
+    const url = new URL(raw, "https://studio.invalid");
+    if (url.origin !== "https://studio.invalid" || url.protocol !== "https:") return null;
+    if (!STUDIO_MEDIA_PATH.test(url.pathname)) return null;
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return null;
+  }
+}

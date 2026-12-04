@@ -1,7 +1,7 @@
 import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { markdownDocument } from "./markdown.mjs";
+import { markdownDocument, safeMarkdownImageSrc } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
 
@@ -29,11 +29,20 @@ const components: Components = {
     : href.startsWith("#")
       ? <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(event.currentTarget, href); }}>{children}</a>
       : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  // Allow only same-origin Studio media paths; external/untrusted image URLs render plain alt text with no <img> request.
+  img: ({ node: _, src, alt, ...props }) => {
+    const safeSrc = safeMarkdownImageSrc(src);
+    if (!safeSrc) {
+      return <span className="markdown-image-fallback">{alt?.trim() || "External image blocked"}</span>;
+    }
+    return <img {...props} src={safeSrc} alt={alt ?? ""} />;
+  },
   table: ({ node: _, ...props }) => <div className="markdown-table"><table {...props} /></div>,
 };
 
-/** Read-only OKF Markdown (CommonMark + GFM). Raw HTML is never interpreted and unsafe link
- * schemes are stripped by react-markdown's default URL transform; agents author the files.
+/** Read-only OKF Markdown (CommonMark + GFM). Raw HTML is never interpreted, unsafe link
+ * schemes are stripped by react-markdown's default URL transform, and external images are
+ * blocked to prevent zero-click exfiltration (only same-origin Studio media paths render `<img>`).
  * `compact` renders a snippet (agent progress, questions) at UI body size instead of as a document.
  * `frontmatter={false}` is for chat text: a leading `---` block stays in the body instead of being parsed.
  * `omitTitle` drops what repeats the title the surrounding header already shows: a leading H1 or title line, and the frontmatter's title row. */
