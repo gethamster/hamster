@@ -55,6 +55,18 @@ async fn run() -> anyhow::Result<()> {
                 .connect(&std::env::var("DATABASE_URL")?)
                 .await?;
             studio_db::migrate(&pool).await?;
+            if studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").is_ok() {
+                let sealed = studio_core::column_seal::backfill(&pool, None).await?;
+                if sealed.total() > 0 {
+                    tracing::info!(
+                        target: LOG_TARGET,
+                        alert_destinations = sealed.alert_destinations,
+                        mcp_event_subscriptions = sealed.mcp_event_subscriptions,
+                        identity_login_flows = sealed.identity_login_flows,
+                        "Encrypted existing plaintext credential rows at rest"
+                    );
+                }
+            }
             tracing::info!(target: LOG_TARGET, "Studio schema is current");
             Ok(())
         }
@@ -233,6 +245,7 @@ async fn backfill() -> anyhow::Result<()> {
 
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
+    studio_core::column_seal::require_secret(config.harness_service_secret.as_deref())?;
     // The proxy also carries Studio's own token checks to the identity service, so it
     // starts before anything that makes them.
     let (proxy_child, own_proxy) = crate::proxy_child::start(config.bind)?.unzip();
@@ -265,6 +278,18 @@ async fn serve() -> anyhow::Result<()> {
     );
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
+    let sealed =
+        studio_core::column_seal::backfill(&pool, config.harness_service_secret.as_deref())
+            .await?;
+    if sealed.total() > 0 {
+        tracing::info!(
+            target: LOG_TARGET,
+            alert_destinations = sealed.alert_destinations,
+            mcp_event_subscriptions = sealed.mcp_event_subscriptions,
+            identity_login_flows = sealed.identity_login_flows,
+            "Encrypted existing plaintext credential rows at rest"
+        );
+    }
     crate::variables::start_app_secrets(&pool);
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
         let role_sync = studio_identity::auth::role_sync();

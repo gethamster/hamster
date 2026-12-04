@@ -569,7 +569,7 @@ pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioVie
         Option<String>,
         bool,
     );
-    let rows: Vec<Row> = sqlx::query_as("SELECT url,(auth_header_sealed IS NOT NULL OR auth_header IS NOT NULL),event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
+    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header_sealed IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;

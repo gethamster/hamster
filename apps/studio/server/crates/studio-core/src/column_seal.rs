@@ -8,9 +8,9 @@
 //! - Every write generates a fresh random 96-bit nonce via `ring::rand::SystemRandom`.
 //! - Additional authenticated data (AAD) binds the ciphertext to `(purpose, row_id, owner_id)`
 //!   using length-prefixed framing, preventing cross-row, cross-owner, or cross-table transplant.
-//! - Backward-compatible reads (`open_or_legacy`) decrypt `enc:v1:` envelopes strictly (failing
-//!   closed on tamper or wrong key) while continuing to read pre-upgrade plaintext rows during
-//!   zero-downtime rolling deploys.
+//! - [`backfill`] encrypts any pre-upgrade plaintext rows idempotently at startup right after SQL
+//!   migrations, clearing plaintext columns in place. Runtime reads are strict and never fall
+//!   back to plaintext.
 
 use crate::error::{AppError, AppResult};
 use anyhow::anyhow;
@@ -19,14 +19,19 @@ use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::Value;
 use sha2::Sha256;
+use sqlx::{PgPool, Row};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// Envelope prefix for version 1 AES-256-GCM sealed column values.
 pub const PREFIX: &str = "enc:v1:";
 /// Prefix for version 1 keyed HMAC-SHA256 digests.
 pub const HMAC_PREFIX: &str = "hmac:v1:";
+/// Prefix for version 1 keyed digests wrapped from pre-upgrade legacy SHA-256 hashes.
+pub const HMAC_LEGACY_PREFIX: &str = "hmac:v1:legacy:";
 
 /// Domain-separated purpose tags (one per table/column).
 pub const ALERT_DESTINATION_HEADERS: &str = "alert_destinations.headers";
@@ -44,11 +49,42 @@ pub const MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL: &str = "whsec_sealed";
 
 const MINIMUM_SECRET_LEN: usize = 32;
 const KEY_DERIVATION_DOMAIN: &[u8] = b"studio column-seal v1\0";
+const BACKFILL_LOCK_KEY: &str = "studio-column-seal-backfill-v1";
+
+/// Counts of legacy plaintext rows encrypted and cleared by [`backfill`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BackfillReport {
+    pub alert_destinations: u64,
+    pub mcp_event_subscriptions: u64,
+    pub identity_login_flows: u64,
+}
+
+impl BackfillReport {
+    pub fn total(&self) -> u64 {
+        self.alert_destinations + self.mcp_event_subscriptions + self.identity_login_flows
+    }
+}
+
+/// Validates at startup that Studio's column-sealing secret is configured and meets the minimum
+/// length. Refuses startup with a clear, actionable message if missing or too short.
+pub fn require_secret(configured: Option<&str>) -> anyhow::Result<()> {
+    resolve_secret(configured).map(|_| ()).map_err(|_| {
+        anyhow!(
+            "Studio cannot start: STUDIO_HARNESS_SERVICE_SECRET is missing or shorter than {MINIMUM_SECRET_LEN} characters. Set STUDIO_HARNESS_SERVICE_SECRET and restart Studio."
+        )
+    })
+}
 
 /// Resolves Studio's service secret from an explicit config value or `STUDIO_HARNESS_SERVICE_SECRET`.
 pub fn resolve_secret(configured: Option<&str>) -> AppResult<Zeroizing<String>> {
-    if let Some(secret) = configured.filter(|s| s.len() >= MINIMUM_SECRET_LEN) {
-        return Ok(Zeroizing::new(secret.to_owned()));
+    if let Some(secret) = configured {
+        if secret.len() >= MINIMUM_SECRET_LEN {
+            return Ok(Zeroizing::new(secret.to_owned()));
+        }
+        return Err(AppError::NotConfigured(
+            "Column encryption is not available: STUDIO_HARNESS_SERVICE_SECRET is shorter than 32 characters."
+                .into(),
+        ));
     }
     crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
@@ -76,8 +112,7 @@ fn derive_subkey(secret: &str, purpose: &str) -> Zeroizing<[u8; 32]> {
 }
 
 fn build_aad(purpose: &str, row_id: &str, owner_id: &str) -> Vec<u8> {
-    let mut aad =
-        Vec::with_capacity(12 + purpose.len() + row_id.len() + owner_id.len());
+    let mut aad = Vec::with_capacity(12 + purpose.len() + row_id.len() + owner_id.len());
     for part in [purpose.as_bytes(), row_id.as_bytes(), owner_id.as_bytes()] {
         let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
         aad.extend_from_slice(&len.to_be_bytes());
@@ -133,6 +168,7 @@ pub fn seal_with(
 }
 
 /// Strictly decrypts a versioned `enc:v1:...` envelope bound to `(purpose, row_id, owner_id)`.
+/// Rejects plaintext, unknown versions, wrong keys, and tampered or transplanted ciphertexts.
 pub fn open(
     configured_secret: Option<&str>,
     purpose: &str,
@@ -152,7 +188,8 @@ pub fn open_with(
     owner_id: &str,
     stored: &str,
 ) -> AppResult<String> {
-    let broken = || AppError::from(anyhow!("sealed column value could not be opened for {purpose}"));
+    let broken =
+        || AppError::from(anyhow!("sealed column value could not be opened for {purpose}"));
     let encoded = stored.strip_prefix(PREFIX).ok_or_else(broken)?;
     let raw = STANDARD.decode(encoded).map_err(|_| broken())?;
     if raw.len() < NONCE_LEN + AES_256_GCM.tag_len() {
@@ -168,59 +205,26 @@ pub fn open_with(
     String::from_utf8(plain.to_vec()).map_err(|_| broken())
 }
 
-/// Decrypts `stored` when it carries an `enc:v1:` envelope, rejects unknown `enc:v*:` versions,
-/// and returns legacy pre-upgrade plaintext rows unchanged.
-pub fn open_or_legacy(
-    configured_secret: Option<&str>,
-    purpose: &str,
-    row_id: &str,
-    owner_id: &str,
-    stored: &str,
-) -> AppResult<String> {
-    if stored.starts_with(PREFIX) {
-        open(configured_secret, purpose, row_id, owner_id, stored)
-    } else if stored.starts_with("enc:v") {
-        Err(anyhow!("unsupported sealed column version for {purpose}").into())
-    } else {
-        Ok(stored.to_owned())
-    }
-}
-
-/// Decrypts `stored` with an explicit `secret` when sealed, or returns legacy plaintext unchanged.
-pub fn open_or_legacy_with(
-    secret: &str,
-    purpose: &str,
-    row_id: &str,
-    owner_id: &str,
-    stored: &str,
-) -> AppResult<String> {
-    if stored.starts_with(PREFIX) {
-        open_with(secret, purpose, row_id, owner_id, stored)
-    } else if stored.starts_with("enc:v") {
-        Err(anyhow!("unsupported sealed column version for {purpose}").into())
-    } else {
-        Ok(stored.to_owned())
-    }
-}
-
-/// Opens a required column that stores ciphertext in a companion `*_sealed` column (falling back
-/// to the legacy plaintext column only when `sealed` is `None`).
+/// Strictly opens a required column stored in a companion `*_sealed` column.
+/// Never falls back to plaintext: `sealed` must be `Some("enc:v1:...")`.
 pub fn open_required_sealed(
     configured_secret: Option<&str>,
     purpose: &str,
     row_id: &str,
     owner_id: &str,
-    legacy: String,
+    _legacy: String,
     sealed: Option<String>,
 ) -> AppResult<String> {
-    if let Some(sealed) = sealed {
-        return open(configured_secret, purpose, row_id, owner_id, &sealed);
-    }
-    open_or_legacy(configured_secret, purpose, row_id, owner_id, &legacy)
+    let sealed = sealed.ok_or_else(|| {
+        AppError::from(anyhow!(
+            "unsealed column value for {purpose}; run startup column encryption backfill"
+        ))
+    })?;
+    open(configured_secret, purpose, row_id, owner_id, &sealed)
 }
 
-/// Opens an optional column that stores ciphertext in a companion `*_sealed` column (falling back
-/// to the legacy plaintext column only when `sealed` is `None`).
+/// Strictly opens an optional column stored in a companion `*_sealed` column.
+/// Never falls back to plaintext: a non-null `legacy` without `sealed` is rejected.
 pub fn open_optional_sealed(
     configured_secret: Option<&str>,
     purpose: &str,
@@ -238,16 +242,13 @@ pub fn open_optional_sealed(
             &sealed,
         )?));
     }
-    match legacy {
-        Some(value) => Ok(Some(open_or_legacy(
-            configured_secret,
-            purpose,
-            row_id,
-            owner_id,
-            &value,
-        )?)),
-        None => Ok(None),
+    if legacy.is_some() {
+        return Err(anyhow!(
+            "unsealed column value for {purpose}; run startup column encryption backfill"
+        )
+        .into());
     }
+    Ok(None)
 }
 
 /// Computes a versioned keyed HMAC-SHA256 digest (`hmac:v1:<hex>`) using a purpose-derived subkey.
@@ -269,14 +270,239 @@ pub fn keyed_digest_with(secret: &str, purpose: &str, data: &[u8]) -> String {
     format!("{HMAC_PREFIX}{}", hex::encode(mac.finalize().into_bytes()))
 }
 
-/// Constant-time match for a stored digest: keyed `hmac:` rows only match `keyed`;
-/// legacy unprefixed rows match `legacy_unkeyed` for zero-downtime rollout compatibility.
-pub fn digest_matches(stored: &str, keyed: &str, legacy_unkeyed: &str) -> bool {
-    if stored.starts_with("hmac:") {
+/// Wraps a pre-upgrade legacy unkeyed SHA-256 hex digest with a keyed HMAC-SHA256
+/// (`hmac:v1:legacy:<hex>`) during backfill so no unkeyed hashes remain in PostgreSQL while
+/// preserving idempotent retry matching for pre-upgrade rows.
+pub fn keyed_legacy_digest_with(secret: &str, purpose: &str, legacy_hex: &str) -> String {
+    let subkey = derive_subkey(secret, purpose);
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&*subkey).expect("HMAC takes a key of any length");
+    mac.update(b"legacy\0");
+    mac.update(legacy_hex.as_bytes());
+    format!(
+        "{HMAC_LEGACY_PREFIX}{}",
+        hex::encode(mac.finalize().into_bytes())
+    )
+}
+
+/// Constant-time match for a stored keyed digest (`hmac:v1:...` or backfilled `hmac:v1:legacy:...`).
+/// Unkeyed hashes are never accepted at runtime.
+pub fn digest_matches(stored: &str, keyed: &str, keyed_legacy: &str) -> bool {
+    if stored.starts_with(HMAC_LEGACY_PREFIX) {
+        bool::from(stored.as_bytes().ct_eq(keyed_legacy.as_bytes()))
+    } else if stored.starts_with(HMAC_PREFIX) {
         bool::from(stored.as_bytes().ct_eq(keyed.as_bytes()))
     } else {
-        bool::from(stored.as_bytes().ct_eq(legacy_unkeyed.as_bytes()))
+        false
     }
+}
+
+/// Idempotently encrypts all remaining plaintext credential rows across `alert_destinations`,
+/// `mcp_event_subscriptions`, and `identity_login_flows`, clearing all plaintext columns in place.
+///
+/// Runs inside a single transaction guarded by a PostgreSQL advisory lock so concurrent replicas
+/// serialize safely. Re-running once all rows are sealed is a fast no-op.
+pub async fn backfill(
+    pool: &PgPool,
+    configured_secret: Option<&str>,
+) -> AppResult<BackfillReport> {
+    let secret = resolve_secret(configured_secret)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(BACKFILL_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
+
+    let mut report = BackfillReport::default();
+
+    // 1. alert_destinations: seal plaintext headers/signing_secret and key legacy request_hash.
+    let alert_rows = sqlx::query(
+        "SELECT id, actor_id, headers, signing_secret, request_hash \
+         FROM alert_destinations \
+         WHERE jsonb_typeof(headers) <> 'string' \
+            OR (headers #>> '{}') NOT LIKE 'enc:v1:%' \
+            OR signing_secret NOT LIKE 'enc:v1:%' \
+            OR request_hash NOT LIKE 'hmac:v1:%' \
+         ORDER BY id \
+         FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in alert_rows {
+        let id: Uuid = row.get("id");
+        let actor_id: Uuid = row.get("actor_id");
+        let id_str = id.to_string();
+        let actor_str = actor_id.to_string();
+
+        let headers: Value = row.get("headers");
+        let new_headers = match &headers {
+            Value::String(s) if is_sealed(s) => headers,
+            _ => {
+                let encoded = serde_json::to_string(&headers)
+                    .map_err(|_| anyhow!("alert_destinations.headers could not be encoded"))?;
+                Value::String(seal_with(
+                    &secret,
+                    ALERT_DESTINATION_HEADERS,
+                    &id_str,
+                    &actor_str,
+                    &encoded,
+                )?)
+            }
+        };
+
+        let signing_secret: String = row.get("signing_secret");
+        let new_signing_secret = if is_sealed(&signing_secret) {
+            signing_secret
+        } else {
+            seal_with(
+                &secret,
+                ALERT_DESTINATION_SIGNING_SECRET,
+                &id_str,
+                &actor_str,
+                &signing_secret,
+            )?
+        };
+
+        let request_hash: String = row.get("request_hash");
+        let new_request_hash = if request_hash.starts_with(HMAC_PREFIX) {
+            request_hash
+        } else {
+            keyed_legacy_digest_with(&secret, ALERT_DESTINATION_REQUEST_HASH, &request_hash)
+        };
+
+        sqlx::query(
+            "UPDATE alert_destinations \
+             SET headers = $2, signing_secret = $3, request_hash = $4 \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(new_headers)
+        .bind(new_signing_secret)
+        .bind(new_request_hash)
+        .execute(&mut *tx)
+        .await?;
+        report.alert_destinations += 1;
+    }
+
+    // 2. mcp_event_subscriptions: move secret/previous_secret/auth_header into *_sealed and clear plaintext.
+    let sub_rows = sqlx::query(
+        "SELECT id, grant_id, secret, secret_sealed, previous_secret, previous_secret_sealed, auth_header, auth_header_sealed \
+         FROM mcp_event_subscriptions \
+         WHERE secret_sealed IS NULL \
+            OR secret <> $1 \
+            OR previous_secret IS NOT NULL \
+            OR auth_header IS NOT NULL \
+         ORDER BY id \
+         FOR UPDATE",
+    )
+    .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in sub_rows {
+        let id: String = row.get("id");
+        let grant_id: Uuid = row.get("grant_id");
+        let grant_str = grant_id.to_string();
+
+        let legacy_secret: String = row.get("secret");
+        let sealed_secret: Option<String> = row.get("secret_sealed");
+        let new_secret_sealed = match sealed_secret {
+            Some(s) if is_sealed(&s) => s,
+            _ => seal_with(
+                &secret,
+                MCP_EVENT_SUBSCRIPTION_SECRET,
+                &id,
+                &grant_str,
+                &legacy_secret,
+            )?,
+        };
+
+        let legacy_prev: Option<String> = row.get("previous_secret");
+        let sealed_prev: Option<String> = row.get("previous_secret_sealed");
+        let new_prev_sealed = match sealed_prev {
+            Some(s) if is_sealed(&s) => Some(s),
+            _ => legacy_prev
+                .as_deref()
+                .map(|p| {
+                    seal_with(
+                        &secret,
+                        MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                        &id,
+                        &grant_str,
+                        p,
+                    )
+                })
+                .transpose()?,
+        };
+
+        let legacy_auth: Option<String> = row.get("auth_header");
+        let sealed_auth: Option<String> = row.get("auth_header_sealed");
+        let new_auth_sealed = match sealed_auth {
+            Some(s) if is_sealed(&s) => Some(s),
+            _ => legacy_auth
+                .as_deref()
+                .map(|a| {
+                    seal_with(
+                        &secret,
+                        MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                        &id,
+                        &grant_str,
+                        a,
+                    )
+                })
+                .transpose()?,
+        };
+
+        sqlx::query(
+            "UPDATE mcp_event_subscriptions \
+             SET secret = $2, secret_sealed = $3, previous_secret = NULL, previous_secret_sealed = $4, auth_header = NULL, auth_header_sealed = $5 \
+             WHERE id = $1",
+        )
+        .bind(&id)
+        .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+        .bind(&new_secret_sealed)
+        .bind(&new_prev_sealed)
+        .bind(&new_auth_sealed)
+        .execute(&mut *tx)
+        .await?;
+        report.mcp_event_subscriptions += 1;
+    }
+
+    // 3. identity_login_flows: seal any non-empty plaintext provider_session_token.
+    let flow_rows = sqlx::query(
+        "SELECT id_hash, binding_hash, provider_session_token \
+         FROM identity_login_flows \
+         WHERE provider_session_token <> '' \
+           AND provider_session_token NOT LIKE 'enc:v1:%' \
+         ORDER BY id_hash \
+         FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in flow_rows {
+        let id_hash: String = row.get("id_hash");
+        let binding_hash: String = row.get("binding_hash");
+        let token: String = row.get("provider_session_token");
+        let sealed_token = seal_with(
+            &secret,
+            IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+            &id_hash,
+            &binding_hash,
+            &token,
+        )?;
+        sqlx::query(
+            "UPDATE identity_login_flows \
+             SET provider_session_token = $2 \
+             WHERE id_hash = $1",
+        )
+        .bind(&id_hash)
+        .bind(&sealed_token)
+        .execute(&mut *tx)
+        .await?;
+        report.identity_login_flows += 1;
+    }
+
+    tx.commit().await?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -389,20 +615,19 @@ mod tests {
     }
 
     #[test]
-    fn open_or_legacy_preserves_plaintext_and_rejects_unknown_versions() {
-        assert_eq!(
-            open_or_legacy_with(
+    fn strict_open_rejects_plaintext_and_unknown_versions() {
+        assert!(
+            open_with(
                 SECRET,
                 ALERT_DESTINATION_SIGNING_SECRET,
                 "row-1",
                 "actor-1",
                 "whsec_legacy_plaintext",
             )
-            .unwrap(),
-            "whsec_legacy_plaintext"
+            .is_err()
         );
         assert!(
-            open_or_legacy_with(
+            open_with(
                 SECRET,
                 ALERT_DESTINATION_SIGNING_SECRET,
                 "row-1",
@@ -411,35 +636,68 @@ mod tests {
             )
             .is_err()
         );
-        let sealed = seal_with(
-            SECRET,
-            ALERT_DESTINATION_SIGNING_SECRET,
-            "row-1",
-            "actor-1",
-            "whsec_new_secret",
-        )
-        .unwrap();
+        assert!(
+            open_required_sealed(
+                Some(SECRET),
+                MCP_EVENT_SUBSCRIPTION_SECRET,
+                "sub_1",
+                "grant-1",
+                "whsec_legacy".into(),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            open_optional_sealed(
+                Some(SECRET),
+                MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                "sub_1",
+                "grant-1",
+                Some("Bearer legacy".into()),
+                None,
+            )
+            .is_err()
+        );
         assert_eq!(
-            open_or_legacy_with(
-                SECRET,
-                ALERT_DESTINATION_SIGNING_SECRET,
-                "row-1",
-                "actor-1",
-                &sealed,
+            open_optional_sealed(
+                Some(SECRET),
+                MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                "sub_1",
+                "grant-1",
+                None,
+                None,
             )
             .unwrap(),
-            "whsec_new_secret"
+            None
         );
     }
 
     #[test]
-    fn keyed_digest_isolates_keyed_and_legacy_rows() {
+    fn require_secret_fails_fast_when_missing_or_short() {
+        let prev = std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET");
+        unsafe { std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET") };
+
+        let err = require_secret(None).unwrap_err().to_string();
+        assert!(err.contains("STUDIO_HARNESS_SERVICE_SECRET"), "{err}");
+        assert!(require_secret(Some("too-short")).is_err());
+        assert!(require_secret(Some(SECRET)).is_ok());
+
+        if let Some(val) = prev {
+            unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", val) };
+        }
+    }
+
+    #[test]
+    fn keyed_digest_rejects_unkeyed_and_matches_backfilled_legacy() {
         let keyed = keyed_digest_with(SECRET, ALERT_DESTINATION_REQUEST_HASH, b"payload");
+        let keyed_legacy =
+            keyed_legacy_digest_with(SECRET, ALERT_DESTINATION_REQUEST_HASH, "deadbeef");
         assert!(keyed.starts_with(HMAC_PREFIX));
-        let legacy = "deadbeef";
-        assert!(digest_matches(&keyed, &keyed, legacy));
-        assert!(!digest_matches(&keyed, "hmac:v1:other", legacy));
-        assert!(digest_matches(legacy, &keyed, legacy));
-        assert!(!digest_matches("other", &keyed, legacy));
+        assert!(keyed_legacy.starts_with(HMAC_LEGACY_PREFIX));
+        assert!(digest_matches(&keyed, &keyed, &keyed_legacy));
+        assert!(digest_matches(&keyed_legacy, &keyed, &keyed_legacy));
+        // Unkeyed legacy hash is rejected at runtime.
+        assert!(!digest_matches("deadbeef", &keyed, &keyed_legacy));
+        assert!(!digest_matches(&keyed, "hmac:v1:other", &keyed_legacy));
     }
 }

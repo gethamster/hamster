@@ -259,21 +259,18 @@ fn open_headers(
     actor: Uuid,
     stored: Value,
 ) -> AppResult<BTreeMap<String, String>> {
-    match stored {
-        Value::String(sealed) => {
-            let plain = studio_core::column_seal::open_or_legacy(
-                configured_secret,
-                studio_core::column_seal::ALERT_DESTINATION_HEADERS,
-                &id.to_string(),
-                &actor.to_string(),
-                &sealed,
-            )?;
-            serde_json::from_str(&plain)
-                .map_err(|_| invalid("The saved destination headers could not be read."))
-        }
-        other => serde_json::from_value(other)
-            .map_err(|_| invalid("The saved destination headers could not be read.")),
-    }
+    let Value::String(sealed) = stored else {
+        return Err(invalid("The saved destination headers could not be read."));
+    };
+    let plain = studio_core::column_seal::open(
+        configured_secret,
+        studio_core::column_seal::ALERT_DESTINATION_HEADERS,
+        &id.to_string(),
+        &actor.to_string(),
+        &sealed,
+    )?;
+    serde_json::from_str(&plain)
+        .map_err(|_| invalid("The saved destination headers could not be read."))
 }
 
 #[cfg(test)]
@@ -379,7 +376,7 @@ pub(super) async fn load(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<O
     row.map(|row| {
         let headers = open_headers(configured_secret, id, actor, row.get("headers"))?;
         let stored_secret: String = row.get("signing_secret");
-        let secret = studio_core::column_seal::open_or_legacy(
+        let secret = studio_core::column_seal::open(
             configured_secret,
             studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
             &id.to_string(),
@@ -430,6 +427,11 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
         &encoded_input,
     );
     let legacy_hash = hex::encode(Sha256::digest(&encoded_input));
+    let keyed_legacy_hash = studio_core::column_seal::keyed_legacy_digest_with(
+        &seal_secret,
+        studio_core::column_seal::ALERT_DESTINATION_REQUEST_HASH,
+        &legacy_hash,
+    );
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("alert-destination:{}", input.id))
@@ -448,7 +450,7 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
     }
     if let Some(row) = &previous {
         let stored_hash: String = row.get("request_hash");
-        if studio_core::column_seal::digest_matches(&stored_hash, &hash, &legacy_hash) {
+        if studio_core::column_seal::digest_matches(&stored_hash, &hash, &keyed_legacy_hash) {
             tx.commit().await?;
             return projection(state, actor, input.id).await;
         }
@@ -477,7 +479,7 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
     {
         Some(row) => {
             let stored: String = row.get("signing_secret");
-            Some(studio_core::column_seal::open_or_legacy_with(
+            Some(studio_core::column_seal::open_with(
                 &seal_secret,
                 studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
                 &input.id.to_string(),

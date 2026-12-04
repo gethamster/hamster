@@ -1634,6 +1634,7 @@ async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',now()+interval '1 day')")
                 .bind(id).bind(grant).bind(SETUP_UPDATED).bind(url).bind(secret()).execute(&pool).await?;
         }
+        studio_core::column_seal::backfill(&pool, None).await?;
         crate::system_mcp::setup::notify_signals_handoff(&state, handoff.actor_id, handoff.org_id, "No work started.").await;
         let seen = received(&heard, 1).await;
         assert_eq!(seen.len(), 1, "{seen:?}");

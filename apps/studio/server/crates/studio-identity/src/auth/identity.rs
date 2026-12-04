@@ -1745,7 +1745,7 @@ pub(crate) fn open_login_flow_token(
     if stored.is_empty() {
         return Ok(String::new());
     }
-    studio_core::column_seal::open_or_legacy(
+    studio_core::column_seal::open(
         configured_secret,
         studio_core::column_seal::IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
         id_hash,
