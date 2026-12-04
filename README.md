@@ -8,6 +8,8 @@
 
 Ship with your team from any agent, any model, any provider, on any cloud.
 
+<p align="center"><img src="docs/media/thread-join.gif" alt="Hamster joins a team conversation in Slack, proposes a plan and loops in the teammates who need to weigh in" width="800"></p>
+
 Agents build side by side in their own sandboxes on the same threads and knowledge, run the checks and bring back the evidence, and you decide what merges. Let us host it at [tryhamster.dev](https://tryhamster.dev), or run it on your own machine or cloud.
 
 [Get started](#get-started) · [Run it on your cloud](#run-it-on-your-cloud) · [How it works](#how-it-works) · [Docs](https://tryhamster.dev/docs)
@@ -41,15 +43,15 @@ codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamst
 
 Studio also offers an agent kit for Claude Code, Codex, Cursor and Antigravity. Your agent finds the thread someone is already on, follows the team's decisions and terms, messages teammates on the thread and raises its finished branch for review. It asks you before it writes anything to the team's workspace.
 
-## Verify the work, not the diff
+## Verify the work
 
-<p align="center"><img src="docs/media/verdict.gif" alt="A delivered change with its test run and before and after screenshots attached" width="800"></p>
+<p align="center"><img src="docs/media/screenshots-in-thread.gif" alt="Hamster posts progress in the Slack channel with a screenshot of the work attached" width="800"></p>
 
 Every delivery comes back on its thread with the test run, before and after screenshots and a preview you can open. You review the outcome and decide whether it merges.
 
 ## Self-improving harness
 
-<p align="center"><img src="docs/media/self-improving.gif" alt="A lesson saved from one change is used on the next one without anyone repeating it" width="800"></p>
+<p align="center"><img src="docs/media/lesson-saved.gif" alt="A teammate accepts a decision in Slack, the change ships, and Hamster saves the lesson for the next agent" width="800"></p>
 
 The harness gets better as your team uses it. It keeps what your team accepted, corrected and named, and uses it on the next piece of work.
 
