@@ -688,7 +688,7 @@ esac
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
                                   SUPABUILD_TEST_UNAME_R="6.6.30-1-Microsoft")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13", result.stderr)
+        self.assertIn("use Linux 6.2 or later with Landlock enabled. Ubuntu 24.04 and Debian 13 are supported.", result.stderr)
         self.assertIn("lsm=", result.stderr)
         self.assertNotIn("WSL1", result.stderr)
 
@@ -697,7 +697,7 @@ esac
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
                                   SUPABUILD_TEST_UNAME_R="5.15.0-91-generic")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13", result.stderr)
+        self.assertIn("use Linux 6.2 or later with Landlock enabled. Ubuntu 24.04 and Debian 13 are supported.", result.stderr)
         self.assertIn("lsm=", result.stderr)
         self.assertNotIn("WSL1", result.stderr)
 
