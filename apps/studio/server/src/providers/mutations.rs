@@ -101,6 +101,14 @@ async fn create_with_source(
         return Err(invalid("Enter a provider name."));
     }
     let prepared = source.prepare(&args.library_id, &args.method, &args.values)?;
+    // Check the recipe (such as an endpoint this installation cannot reach) before the
+    // connection is stored, so a refused one leaves no provider behind.
+    resolve(
+        &args.library_id,
+        &args.method,
+        &args.operation_id.simple().to_string(),
+        &prepared.public,
+    )?;
     if matches!(source, CredentialSource::Form) {
         key_check::verify(&args.library_id, &prepared.credentials).await?;
     }
@@ -138,8 +146,15 @@ async fn create_with_source(
         ));
     }
     let new = row.get::<String, _>("state") != "active";
-    if new {
-        connect(state, user.user_id, &row, prepared).await?;
+    if new && let Err(error) = connect(state, user.user_id, &row, prepared).await {
+        drop(tx);
+        // A connection that never became active is not a provider to reconnect: remove it.
+        // The person tries again with what the error says.
+        sqlx::query("DELETE FROM provider_connections WHERE id=$1 AND state<>'active'")
+            .bind(id)
+            .execute(&state.pool)
+            .await?;
+        return Err(error);
     }
     tx.commit().await?;
     if new {
@@ -158,14 +173,12 @@ pub(super) async fn connect(
     prepared: credentials::Prepared,
 ) -> AppResult<()> {
     let id = row.get::<Uuid, _>("id").simple().to_string();
-    let resolved = system_provider_library::resolve_for_scope(
+    let resolved = resolve(
         &row.get::<String, _>("library_id"),
         &row.get::<String, _>("method"),
         &id,
         &prepared.public,
-        execution_scope()?,
-    )
-    .map_err(invalid)?;
+    )?;
     let name = system_provider_library::connection_name(&id);
     let org = match row.get::<Option<Uuid>, _>("org_id") {
         Some(org) => org,
@@ -211,6 +224,25 @@ pub(super) async fn connect(
         )
         .await
         .map_err(connection_error)
+}
+
+/// The connection's recipe on this installation: its execution scope and the endpoints it
+/// may reach ([`super::endpoint_reach`]).
+fn resolve(
+    library: &str,
+    method: &str,
+    id: &str,
+    public: &BTreeMap<String, String>,
+) -> AppResult<system_provider_library::Resolved> {
+    system_provider_library::resolve_for_reach(
+        library,
+        method,
+        id,
+        public,
+        execution_scope()?,
+        super::endpoint_reach()?,
+    )
+    .map_err(invalid)
 }
 
 const SAVE_ATTEMPTS: u32 = 3;

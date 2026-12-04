@@ -152,7 +152,7 @@ const TEAM_DOMAIN_DOC_URL: &str =
 const MODEL_STEP: [&str; 3] = [
     "After you sign in, Studio asks for Chief's model: an OpenRouter key, an Anthropic or OpenAI key,",
     "a Claude or ChatGPT subscription, or a local model through an OpenAI-compatible endpoint.",
-    "To add a model later, open Settings → Providers and connect one, then choose Chief's model in Settings → Models.",
+    "To add a model later, open Settings → Inference under Instance, connect one on Connections, then choose Chief's model on Models.",
 ];
 
 /// Studio's loopback port when this is a Linux machine without a desktop session.

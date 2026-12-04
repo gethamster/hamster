@@ -85,6 +85,17 @@ fn tenant() -> AppResult<String> {
 fn execution_scope() -> AppResult<system_provider_library::ExecutionScope> {
     crate::sandbox_access::provider_execution_scope().map_err(AppError::Internal)
 }
+/// Which model endpoints this installation accepts. A Studio whose model calls go through
+/// the hosted transport serves a hosted tenant: its endpoints stay public, so neither
+/// Studio nor a sandbox reaches into the host's loopback. Sandbox access applies the same
+/// rule from its own deployment profile.
+pub(crate) fn endpoint_reach() -> AppResult<system_provider_library::EndpointReach> {
+    Ok(if crate::provider_models::hosted_transport()? {
+        system_provider_library::EndpointReach::Public
+    } else {
+        system_provider_library::EndpointReach::Host
+    })
+}
 async fn instance_admin(state: &AppState, user: &CurrentUser) -> AppResult<bool> {
     let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
         return Ok(false);

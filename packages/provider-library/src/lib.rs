@@ -1,14 +1,16 @@
 //! The connection recipes shared by Studio and the OpenShell authorization boundary.
 mod catalog;
+mod endpoints;
 mod execution_scope;
 mod our_git;
 mod profiles;
 mod public_egress;
 pub mod wire;
 pub use catalog::{Entry, Field, Method, catalog, entry};
+pub use endpoints::{EndpointReach, HOST_ALIAS, local_endpoint, sandbox_base_url};
 pub use execution_scope::ExecutionScope;
 pub use our_git::{OUR_GIT_TOKEN_KEY, our_git_token_alias};
-pub use profiles::{FIXED_MODEL_HOSTS, Resolved, resolve, resolve_for_scope};
+pub use profiles::{FIXED_MODEL_HOSTS, Resolved, resolve, resolve_for_reach, resolve_for_scope};
 use std::collections::BTreeMap;
 
 pub type Configuration = BTreeMap<String, String>;

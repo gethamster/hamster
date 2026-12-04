@@ -240,7 +240,15 @@ pub struct SignalsInvestigation {
     pub operation_id: String,
     pub action: SignalsInvestigationAction,
     pub investigation_id: Option<String>,
+    #[schemars(schema_with = "any_value")]
     pub payload: serde_json::Value,
+}
+
+/// Any JSON value, written `{}`. schemars writes `true` for a `serde_json::Value`, which
+/// JSON Schema allows but some OpenAI-compatible servers refuse: Ollama rejects the whole
+/// request ("cannot unmarshal bool into ... ToolProperty"), so Chief could not answer.
+fn any_value(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({})
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -254,6 +262,15 @@ pub enum SignalsInvestigationAction {
 #[cfg(test)]
 mod signals_contract_tests {
     use super::*;
+
+    #[test]
+    fn the_investigation_payload_schema_is_an_object() {
+        let schema = schemars::schema_for!(SignalsInvestigation);
+        assert_eq!(
+            schema.as_value()["properties"]["payload"],
+            serde_json::json!({})
+        );
+    }
 
     #[test]
     fn feedback_preserves_exact_findings_and_operation() {

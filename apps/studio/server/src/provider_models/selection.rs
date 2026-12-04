@@ -5,6 +5,10 @@ use serde::Serialize;
 pub(crate) struct Selection {
     pub provider: String,
     pub model_id: String,
+    /// The base URL a sandboxed agent calls, for a provider whose endpoint comes from its
+    /// connection (`openai-compatible`). Absent for every fixed-host provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// The window the model advertises; absent when no catalog advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
@@ -32,6 +36,8 @@ impl Selection {
             "openai" => "openai.responses",
             "anthropic" => "anthropic.messages",
             "chatgpt" => "codex.responses",
+            // The agent calls an OpenAI-compatible server through OpenAI's Chat Completions model.
+            "openai-compatible" => "openai.chat",
             _ => "google.vertex.chat",
         }
     }
@@ -55,7 +61,7 @@ async fn personal_chief(
 
 /// Whether model calls go through the hosted transport (the broker) instead of credentials
 /// placed in the sandbox.
-fn hosted_transport() -> AppResult<bool> {
+pub(crate) fn hosted_transport() -> AppResult<bool> {
     let vertex = crate::model_access::vertex::from_env()?;
     Ok(vertex.as_ref().is_some_and(|cfg| cfg.brokered)
         || (vertex.is_none() && crate::model_access::config::from_env()?.is_some()))
@@ -203,7 +209,7 @@ pub(super) async fn for_scope(
             Ok(None)
         };
     }
-    let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
+    let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_all(&mut *conn).await?;
     if rows.is_empty() {
         return Ok(None);
@@ -242,8 +248,22 @@ pub(super) async fn for_scope(
         return Err(reason.error());
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
+    let base_url = if library == "openai-compatible" {
+        let config: Value = row.get("public_config");
+        let endpoint = config["endpoint"].as_str().unwrap_or_default();
+        Some(
+            system_provider_library::sandbox_base_url(
+                endpoint,
+                crate::providers::endpoint_reach()?,
+            )
+            .ok_or(AppError::Forbidden)?,
+        )
+    } else {
+        None
+    };
     Ok(Some(Selection {
         provider: provider.into(),
+        base_url,
         context_window_tokens: None,
         model_id: model,
         connection_id: row.get("connection_id"),
@@ -306,7 +326,10 @@ fn compatible_provider(provider: &str) -> bool {
 }
 pub(super) fn model_for_library(library: &str, model: &str) -> bool {
     valid_model(model)
-        && if matches!(library, "openrouter" | "tuara") {
+        && if library == "openai-compatible" {
+            // A local server names its own models, such as `qwen2.5:1.5b` or `org/model`.
+            true
+        } else if matches!(library, "openrouter" | "tuara") {
             model.split('/').count() <= 2
         } else {
             model.len() <= 128

@@ -52,9 +52,10 @@ impl Policy {
                 };
                 closed(item, &["profile"])?;
                 let profile = nested(item, "profile")?;
-                system_provider_library::wire::validate_profile_for_scope(
+                system_provider_library::wire::validate_profile_for_reach(
                     &profile.encode_to_vec(),
                     self.owner.provider_execution_scope,
+                    self.owner.endpoint_reach,
                 )
                 .map_err(anyhow::Error::msg)?;
                 let name = text(&profile, "id")?;
@@ -93,9 +94,10 @@ impl Policy {
                             && scope == system_provider_library::ExecutionScope::Process)),
                     "unsupported provider recipe upgrade"
                 );
-                system_provider_library::wire::validate_profile_for_scope(
+                system_provider_library::wire::validate_profile_for_reach(
                     &profile.encode_to_vec(),
                     self.owner.provider_execution_scope,
+                    self.owner.endpoint_reach,
                 )
                 .map_err(anyhow::Error::msg)?;
                 if library == Some("our-git") {
@@ -263,12 +265,13 @@ impl Policy {
                         .get("SYSTEM_PROVIDER_CONFIGURATION")
                         .context("missing public configuration")?,
                 )?;
-                let resolved = system_provider_library::resolve_for_scope(
+                let resolved = system_provider_library::resolve_for_reach(
                     library,
                     method,
                     id,
                     &public,
                     self.owner.provider_execution_scope,
+                    self.owner.endpoint_reach,
                 )
                 .map_err(anyhow::Error::msg)?;
                 ensure!(

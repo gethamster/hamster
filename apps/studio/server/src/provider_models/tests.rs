@@ -1,6 +1,41 @@
 use super::*;
 use crate::model_access::smoke::{body, get, http, seed};
 use axum::http::StatusCode;
+
+/// A connected OpenAI-compatible server serves models: its own model names, through the
+/// agent's OpenAI chat model at the connection's base URL.
+#[test]
+fn an_openai_compatible_connection_is_a_model_choice() {
+    assert_eq!(compatible("openai-compatible"), Some("openai-compatible"));
+    assert!(selection::model_for_library(
+        "openai-compatible",
+        "qwen2.5:1.5b"
+    ));
+    assert!(selection::model_for_library(
+        "openai-compatible",
+        "org/model-7b"
+    ));
+    assert!(!selection::model_for_library(
+        "openai-compatible",
+        "../model"
+    ));
+    assert!(!selection::model_for_library("openai", "qwen2.5:1.5b"));
+    let selection = Selection {
+        provider: "openai-compatible".into(),
+        model_id: "qwen2.5:1.5b".into(),
+        base_url: Some("http://host.openshell.internal:11434/v1".into()),
+        context_window_tokens: None,
+        connection_id: Uuid::new_v4(),
+        connection_revision: 1,
+        work: "discovery",
+        personal: false,
+        reasoning_effort: None,
+        max_output_tokens: None,
+    };
+    assert_eq!(selection.wire_provider(), "openai.chat");
+    let value = serde_json::to_value(&selection).unwrap();
+    assert_eq!(value["baseUrl"], "http://host.openshell.internal:11434/v1");
+}
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_model_defaults_respect_scope_and_current_provider() -> anyhow::Result<()> {

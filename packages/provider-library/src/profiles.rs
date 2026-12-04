@@ -1,4 +1,4 @@
-use crate::{Configuration, ExecutionScope, entry, profile_name};
+use crate::{Configuration, EndpointReach, ExecutionScope, entry, profile_name};
 use serde_json::{Value, json};
 
 /// Libraries whose model endpoints are fixed hosts, not member configuration.
@@ -36,15 +36,29 @@ fn identifier(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
 }
-fn endpoint(value: &str) -> Result<url::Url, String> {
+/// A model endpoint that `reach` accepts: a public HTTPS hostname, or with
+/// [`EndpointReach::Host`] also a loopback URL on the installation's own computer.
+pub(crate) fn endpoint(value: &str, reach: EndpointReach) -> Result<url::Url, String> {
     let url = url::Url::parse(value).map_err(|_| "Enter an HTTPS endpoint.")?;
     let host = url.host_str().ok_or("Enter an HTTPS endpoint.")?;
     let normalized = host.trim_end_matches('.');
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if crate::endpoints::loopback(&url) {
+        return match reach {
+            EndpointReach::Host if plain && matches!(url.scheme(), "http" | "https") => Ok(url),
+            EndpointReach::Host => Err(
+                "Use a local model URL such as http://127.0.0.1:11434/v1, without credentials, query parameters, or a fragment.".into(),
+            ),
+            EndpointReach::Public => Err(
+                "This installation cannot reach a model server on its own computer. Use an HTTPS hostname without credentials, query parameters, or a fragment.".into(),
+            ),
+        };
+    }
     if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+        || !plain
         || [
             "host.openshell.internal",
             "host.containers.internal",
@@ -78,6 +92,25 @@ pub fn resolve_for_scope(
     public: &Configuration,
     execution_scope: ExecutionScope,
 ) -> Result<Resolved, String> {
+    resolve_for_reach(
+        id,
+        method,
+        connection,
+        public,
+        execution_scope,
+        EndpointReach::Public,
+    )
+}
+
+/// [`resolve_for_scope`] on an installation whose endpoints may reach `reach`.
+pub fn resolve_for_reach(
+    id: &str,
+    method: &str,
+    connection: &str,
+    public: &Configuration,
+    execution_scope: ExecutionScope,
+    reach: EndpointReach,
+) -> Result<Resolved, String> {
     // Source credentials have their own settings and must not appear in the
     // model-provider catalog. They still use the same exact-profile verifier.
     if id == "our-git" {
@@ -105,6 +138,8 @@ pub fn resolve_for_scope(
     let mut endpoint_port = 443;
     let mut credentials = Vec::new();
     let mut refresh = None;
+    // The endpoint is this computer's model server, reached through OpenShell's host alias.
+    let mut host_alias = false;
     let mut primary = |key: &'static str, style: &str, header: &str| {
         credentials.push(json!({"name":key,"envVars":[key],"required":true,"authStyle":style,"headerName":header}));
     };
@@ -168,7 +203,15 @@ pub fn resolve_for_scope(
             ));
         }
         "azure" | "openai-compatible" => {
-            let url = endpoint(public.get("endpoint").ok_or("Enter the endpoint.")?)?;
+            // Only an OpenAI-compatible server may run on the installation's own computer.
+            let reach = if id == "azure" {
+                EndpointReach::Public
+            } else {
+                reach
+            };
+            let entered = endpoint(public.get("endpoint").ok_or("Enter the endpoint.")?, reach)?;
+            let local = crate::endpoints::loopback(&entered);
+            let url = crate::endpoints::for_sandbox(&entered);
             let host = url.host_str().ok_or("Invalid endpoint.")?;
             endpoint_port = u32::from(
                 url.port_or_known_default()
@@ -182,6 +225,7 @@ pub fn resolve_for_scope(
                 return Err("Use your Azure AI Foundry resource endpoint.".into());
             }
             hosts.push(host.into());
+            host_alias = local;
             let key = if id == "azure" {
                 "AZURE_API_KEY"
             } else {
@@ -274,7 +318,8 @@ pub fn resolve_for_scope(
         .collect();
     let endpoints=hosts.into_iter().map(|host| {
         let mut value=json!({"host":host,"port":endpoint_port,"protocol":"rest","access":2,"enforcement":1});
-        if matches!(id, "openai-compatible" | "azure") { value["allowedIps"] = json!(crate::public_egress::CIDRS); }
+        // OpenShell pins the host alias to the sandbox's host gateway; allowed IPs do not apply to it.
+        if matches!(id, "openai-compatible" | "azure") && !host_alias { value["allowedIps"] = json!(crate::public_egress::CIDRS); }
         if id=="bedrock" && method=="aws-credentials" {
             value["credentialSigning"]=json!("sigv4:body"); value["signingService"]=json!("bedrock"); value["signingRegion"]=json!(public["region"]);
         }
