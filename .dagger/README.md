@@ -27,7 +27,9 @@ the same guard and lists `scripts/cache-guard.sh` in its `source_paths`.
 
 `tenant-service-studio.json` fingerprints the files consumed by Studio's image.
 Keep its `source_paths` aligned with `apps/studio/Dockerfile` and the Dagger
-module whenever build inputs change.
+module whenever build inputs change. Releases accepts at most 32 entries in a
+recipe's `source_paths` and queues nothing for a recipe with more, so list a
+directory instead of several files inside it when the list would grow past 32.
 
 Studio uses `system-sandbox-access` as a test dependency. Its manifest, library
 target, and build-script metadata support Cargo's dependency resolution.
