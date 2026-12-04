@@ -148,8 +148,10 @@ class ManagedComponentTests(unittest.TestCase):
             self.assertEqual(identity['binarySha256'], managed.producer.sha(root / 'bin/zitadel'))
             self.assertEqual(identity['upstreamCommit'], 'a' * 40)
             self.assertEqual({row['sourceCommit'] for row in inputs}, {plan['systemCommit']})
-            self.assertEqual((root / 'bin/run.py').read_text(), 'REVISION = "' + 'a' * 40 + '"\n')
-            self.assertEqual((helpers / 'run.py').read_text(), 'REVISION = "' + 'b' * 40 + '"\n')
+            # The launcher is the reviewed file as it is; the build it serves is pinned beside it.
+            self.assertEqual((root / 'bin/run.py').read_text(), (helpers / 'run.py').read_text())
+            self.assertEqual(json.loads((root / 'bin/identity-pin.json').read_text()),
+                             {'version': '4.20.0-system.3', 'revision': 'a' * 40})
             metadata['loopbackOnly'] = False
             with self.assertRaisesRegex(ValueError, 'owning build metadata'):
                 managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])

@@ -30,6 +30,7 @@ tower = { version = "0.5", features = ["util"] }
 url = "2"
 tempfile = "3"
 axum = { version = "0.8", features = ["ws", "macros", "http2"] }
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
@@ -38,6 +39,7 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -109,8 +111,8 @@ uuid.workspace = true
 studio-core.workspace = true
 studio-db.workspace = true
 studio-identity.workspace = true
-ring = "0.17"
-zeroize = "1"
+ring.workspace = true
+zeroize.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]

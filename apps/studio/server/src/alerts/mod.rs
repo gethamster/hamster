@@ -222,7 +222,12 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
             items.push(projection(&row));
         }
     }
-    let destinations = destinations::list_for(&state.pool, user.user_id).await?;
+    let destinations = destinations::list_for_with_secret(
+        &state.pool,
+        state.config.harness_service_secret.as_deref(),
+        user.user_id,
+    )
+    .await?;
     Ok(private(
         json!({"items":items,"agents":agents,"projects":visible,"destinations":destinations}),
     ))

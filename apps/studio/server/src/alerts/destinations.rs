@@ -36,7 +36,7 @@ struct Input {
     signing_secret: Option<String>,
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     pub url: String,
     pub revision: i64,
     pub secret: Secret,
@@ -235,20 +235,77 @@ pub(super) fn body(target: &Target, payload: &Value) -> AppResult<Vec<u8>> {
     Ok(bytes)
 }
 
+fn seal_headers(
+    secret: &str,
+    id: Uuid,
+    actor: Uuid,
+    headers: &BTreeMap<String, String>,
+) -> AppResult<Value> {
+    let encoded = serde_json::to_string(headers)
+        .map_err(|_| invalid("The destination headers could not be encoded."))?;
+    let sealed = studio_core::column_seal::seal_with(
+        secret,
+        studio_core::column_seal::ALERT_DESTINATION_HEADERS,
+        &id.to_string(),
+        &actor.to_string(),
+        &encoded,
+    )?;
+    Ok(Value::String(sealed))
+}
+
+fn open_headers(
+    configured_secret: Option<&str>,
+    id: Uuid,
+    actor: Uuid,
+    stored: Value,
+) -> AppResult<BTreeMap<String, String>> {
+    let Value::String(sealed) = stored else {
+        return Err(invalid("The saved destination headers could not be read."));
+    };
+    let plain = studio_core::column_seal::open(
+        configured_secret,
+        studio_core::column_seal::ALERT_DESTINATION_HEADERS,
+        &id.to_string(),
+        &actor.to_string(),
+        &sealed,
+    )?;
+    serde_json::from_str(&plain)
+        .map_err(|_| invalid("The saved destination headers could not be read."))
+}
+
+#[cfg(test)]
 pub(super) async fn list_for(pool: &PgPool, actor: Uuid) -> AppResult<Vec<Value>> {
+    list_for_with_secret(pool, None, actor).await
+}
+
+pub(super) async fn list_for_with_secret(
+    pool: &PgPool,
+    configured_secret: Option<&str>,
+    actor: Uuid,
+) -> AppResult<Vec<Value>> {
     let rows = sqlx::query("SELECT id,name,url,headers,body_template IS NOT NULL AS custom_body FROM alert_destinations WHERE actor_id=$1 ORDER BY name,id")
         .bind(actor).fetch_all(pool).await?;
-    Ok(rows.iter().map(|row| {
-        let url: String = row.get("url");
-        let headers: Value = row.get("headers");
-        let names: Vec<&String> = headers.as_object().map(|v| v.keys().collect()).unwrap_or_default();
-        json!({"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"host":url::Url::parse(&url).ok().and_then(|v|v.host_str().map(str::to_owned)),"authConfigured":!names.is_empty(),"headerNames":names,"hasBodyTemplate":row.get::<bool,_>("custom_body")})
-    }).collect())
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.get("id");
+            let url: String = row.get("url");
+            let headers = open_headers(configured_secret, id, actor, row.get("headers"))?;
+            let names: Vec<String> = headers.keys().cloned().collect();
+            Ok(json!({
+                "id": id,
+                "name": row.get::<String, _>("name"),
+                "host": url::Url::parse(&url).ok().and_then(|v| v.host_str().map(str::to_owned)),
+                "authConfigured": !names.is_empty(),
+                "headerNames": names,
+                "hasBodyTemplate": row.get::<bool, _>("custom_body"),
+            }))
+        })
+        .collect()
 }
 
 async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     Ok(private(
-        json!({"items":list_for(&state.pool, user.user_id).await?}),
+        json!({"items": list_for_with_secret(&state.pool, state.config.harness_service_secret.as_deref(), user.user_id).await?}),
     ))
 }
 
@@ -270,13 +327,62 @@ pub(super) async fn current(
         .bind(id).bind(actor).bind(revision).fetch_one(pool).await?)
 }
 
+#[cfg(test)]
+pub(crate) async fn save_for_test(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    name: &str,
+    url: &str,
+    headers: BTreeMap<String, String>,
+    signing_secret: Option<String>,
+    replace: bool,
+) -> AppResult<Response> {
+    save(
+        state,
+        actor,
+        Input {
+            id,
+            name: name.to_owned(),
+            url: url.to_owned(),
+            headers,
+            body_template: None,
+            signing_secret,
+        },
+        replace,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn load_for_test(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Target> {
+    load(state, actor, id).await?.ok_or(AppError::NotFound)
+}
+
+#[cfg(test)]
+pub(crate) async fn list_for_test(state: &AppState, actor: Uuid) -> AppResult<Vec<Value>> {
+    list_for_with_secret(
+        &state.pool,
+        state.config.harness_service_secret.as_deref(),
+        actor,
+    )
+    .await
+}
+
 pub(super) async fn load(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Option<Target>> {
     let row = sqlx::query("SELECT url,headers,signing_secret,body_template,revision FROM alert_destinations WHERE id=$1 AND actor_id=$2")
         .bind(id).bind(actor).fetch_optional(&state.pool).await?;
+    let configured_secret = state.config.harness_service_secret.as_deref();
     row.map(|row| {
-        let headers: BTreeMap<String, String> = serde_json::from_value(row.get("headers"))
-            .map_err(|_| invalid("The saved destination headers could not be read."))?;
-        let secret: String = row.get("signing_secret");
+        let headers = open_headers(configured_secret, id, actor, row.get("headers"))?;
+        let stored_secret: String = row.get("signing_secret");
+        let secret = studio_core::column_seal::open(
+            configured_secret,
+            studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
+            &id.to_string(),
+            &actor.to_string(),
+            &stored_secret,
+        )?;
         Ok(Target {
             url: row.get("url"),
             revision: row.get("revision"),
@@ -311,9 +417,21 @@ async fn update(
 
 async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> AppResult<Response> {
     validate(&input, &Sender::for_config(&state.config))?;
-    let hash = hex::encode(Sha256::digest(
-        serde_json::to_vec(&input).map_err(|_| invalid("The destination could not be encoded."))?,
-    ));
+    let seal_secret =
+        studio_core::column_seal::resolve_secret(state.config.harness_service_secret.as_deref())?;
+    let encoded_input =
+        serde_json::to_vec(&input).map_err(|_| invalid("The destination could not be encoded."))?;
+    let hash = studio_core::column_seal::keyed_digest_with(
+        &seal_secret,
+        studio_core::column_seal::ALERT_DESTINATION_REQUEST_HASH,
+        &encoded_input,
+    );
+    let legacy_hash = hex::encode(Sha256::digest(&encoded_input));
+    let keyed_legacy_hash = studio_core::column_seal::keyed_legacy_digest_with(
+        &seal_secret,
+        studio_core::column_seal::ALERT_DESTINATION_REQUEST_HASH,
+        &legacy_hash,
+    );
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("alert-destination:{}", input.id))
@@ -331,7 +449,8 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
         return Err(AppError::NotFound);
     }
     if let Some(row) = &previous {
-        if row.get::<String, _>("request_hash") == hash {
+        let stored_hash: String = row.get("request_hash");
+        if studio_core::column_seal::digest_matches(&stored_hash, &hash, &keyed_legacy_hash) {
             tx.commit().await?;
             return projection(state, actor, input.id).await;
         }
@@ -354,10 +473,22 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
             return Err(invalid("Remove a destination before adding another."));
         }
     }
-    let retained = previous
+    let retained = match previous
         .as_ref()
         .filter(|v| v.get::<String, _>("url") == input.url)
-        .map(|v| v.get::<String, _>("signing_secret"));
+    {
+        Some(row) => {
+            let stored: String = row.get("signing_secret");
+            Some(studio_core::column_seal::open_with(
+                &seal_secret,
+                studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
+                &input.id.to_string(),
+                &actor.to_string(),
+                &stored,
+            )?)
+        }
+        None => None,
+    };
     let secret = match input.signing_secret {
         Some(value) => value,
         None => match retained {
@@ -370,8 +501,16 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
             }
         },
     };
+    let sealed_headers = seal_headers(&seal_secret, input.id, actor, &input.headers)?;
+    let sealed_secret = studio_core::column_seal::seal_with(
+        &seal_secret,
+        studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
+        &input.id.to_string(),
+        &actor.to_string(),
+        &secret,
+    )?;
     sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,body_template,signing_secret,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,url=EXCLUDED.url,headers=EXCLUDED.headers,body_template=EXCLUDED.body_template,signing_secret=EXCLUDED.signing_secret,request_hash=EXCLUDED.request_hash,revision=alert_destinations.revision+1,updated_at=now()")
-        .bind(input.id).bind(actor).bind(input.name.trim()).bind(input.url).bind(json!(input.headers)).bind(input.body_template).bind(secret).bind(hash).execute(&mut *tx).await?;
+        .bind(input.id).bind(actor).bind(input.name.trim()).bind(input.url).bind(sealed_headers).bind(input.body_template).bind(sealed_secret).bind(hash).execute(&mut *tx).await?;
     if replace {
         sqlx::query("UPDATE telemetry_alerts SET revision=revision+1,lease_id=NULL,lease_until=NULL,updated_at=now() WHERE actor_id=$1 AND definition->>'destinationId'=$2")
             .bind(actor).bind(input.id.to_string()).execute(&mut *tx).await?;
@@ -383,11 +522,15 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
 }
 
 async fn projection(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Response> {
-    let item = list_for(&state.pool, actor)
-        .await?
-        .into_iter()
-        .find(|v| v["id"] == id.to_string())
-        .ok_or(AppError::NotFound)?;
+    let item = list_for_with_secret(
+        &state.pool,
+        state.config.harness_service_secret.as_deref(),
+        actor,
+    )
+    .await?
+    .into_iter()
+    .find(|v| v["id"] == id.to_string())
+    .ok_or(AppError::NotFound)?;
     Ok(private(item))
 }
 

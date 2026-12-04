@@ -26,6 +26,14 @@ fn config() -> crate::config::Config {
 }
 
 pub(crate) async fn state_for(pool: PgPool) -> anyhow::Result<AppState> {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-studio-test-secret-for-column-sealing",
+            );
+        }
+    }
     Ok(AppState {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         pool,
@@ -1270,8 +1278,24 @@ async fn postgres_studio_message_webhook_retest_repairs_without_duplication() ->
         mcp(&state, &owner, "webhook.save", input).await?;
         let seen = received(&callback, 2).await;
         assert_eq!(seen[1].1["name"], "webhook.test");
-        let signing_secret: String = sqlx::query_scalar("SELECT secret FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2")
-            .bind(owner.id).bind(MESSAGE_UPDATED).fetch_one(&pool).await?;
+        let (sub_id, stored_secret, sealed_secret): (String, String, Option<String>) =
+            sqlx::query_as("SELECT id,secret,secret_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2")
+                .bind(owner.id)
+                .bind(MESSAGE_UPDATED)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            stored_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL
+        );
+        let signing_secret = studio_core::column_seal::open_required_sealed(
+            None,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            &sub_id,
+            &owner.id.to_string(),
+            stored_secret,
+            sealed_secret,
+        )?;
         let timestamp: i64 = seen[1].0["webhook-timestamp"].to_str()?.parse()?;
         assert_eq!(
             seen[1].0["webhook-signature"].to_str()?,
@@ -1610,6 +1634,7 @@ async fn postgres_a_handoff_notice_stays_in_its_organization() -> anyhow::Result
             sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',now()+interval '1 day')")
                 .bind(id).bind(grant).bind(SETUP_UPDATED).bind(url).bind(secret()).execute(&pool).await?;
         }
+        studio_core::column_seal::backfill(&pool, None).await?;
         crate::system_mcp::setup::notify_signals_handoff(&state, handoff.actor_id, handoff.org_id, "No work started.").await;
         let seen = received(&heard, 1).await;
         assert_eq!(seen.len(), 1, "{seen:?}");

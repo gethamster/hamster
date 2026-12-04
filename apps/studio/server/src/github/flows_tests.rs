@@ -224,9 +224,18 @@ impl NotificationFixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/hook", listener.local_addr()?);
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+            unsafe {
+                std::env::set_var(
+                    "STUDIO_HARNESS_SERVICE_SECRET",
+                    "isolated-studio-test-secret-for-column-sealing",
+                );
+            }
+        }
         sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,'setup.updated','{}',$3,$4,'studio',NULL)")
             .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(grant).bind(url)
             .bind(format!("whsec_{}", STANDARD.encode([5u8;32]))).execute(&pool).await?;
+        studio_core::column_seal::backfill(&pool, None).await?;
         Ok(Self {
             state,
             org,
@@ -1440,10 +1449,19 @@ async fn connect_agent(
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour')")
         .bind(grant).bind(person).bind(org).bind(project).bind(name).bind(hash(&token))
         .execute(pool).await?;
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-studio-test-secret-for-column-sealing",
+            );
+        }
+    }
     sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,'setup.updated','{}',$3,$4,'studio',NULL)")
         .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(grant)
         .bind(format!("{hooks}/{name}")).bind(format!("whsec_{}", STANDARD.encode([5u8; 32])))
         .execute(pool).await?;
+    studio_core::column_seal::backfill(pool, None).await?;
     Ok(token)
 }
 

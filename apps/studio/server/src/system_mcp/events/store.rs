@@ -3,6 +3,11 @@ use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use studio_core::column_seal::{
+    self, MCP_EVENT_SUBSCRIPTION_AUTH_HEADER, MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+    MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL, MCP_EVENT_SUBSCRIPTION_SECRET,
+};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 /// Subscriptions one grant may hold at once.
@@ -73,11 +78,75 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     if held >= PER_GRANT {
         return Ok(false);
     }
-    // `xmax = 0` only on a row this statement inserted, not on one it updated. SET reads the
-    // row's values from before the update.
-    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,origin,batch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET batch=EXCLUDED.batch,secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
-        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at).bind(new.origin).bind(new.batch)
-        .fetch_one(&mut *tx).await?;
+    let seal_secret = column_seal::resolve_secret(None)?;
+    let grant_id_str = new.grant_id.to_string();
+    let sealed_secret = column_seal::seal_with(
+        &seal_secret,
+        MCP_EVENT_SUBSCRIPTION_SECRET,
+        new.id,
+        &grant_id_str,
+        new.secret,
+    )?;
+    let existing = sqlx::query(
+        "SELECT secret, secret_sealed FROM mcp_event_subscriptions WHERE id=$1 FOR UPDATE",
+    )
+    .bind(new.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let created = if let Some(existing) = existing {
+        let current_secret = column_seal::open_required_sealed(
+            Some(&seal_secret),
+            MCP_EVENT_SUBSCRIPTION_SECRET,
+            new.id,
+            &grant_id_str,
+            existing.get("secret"),
+            existing.get("secret_sealed"),
+        )?;
+        let rotated = !bool::from(current_secret.as_bytes().ct_eq(new.secret.as_bytes()));
+        if rotated {
+            let sealed_previous = column_seal::seal_with(
+                &seal_secret,
+                MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                new.id,
+                &grant_id_str,
+                &current_secret,
+            )?;
+            sqlx::query("UPDATE mcp_event_subscriptions SET batch=$2,secret=$3,secret_sealed=$4,previous_secret=NULL,previous_secret_sealed=$5,rotated_at=now(),expires_at=$6,updated_at=now() WHERE id=$1")
+                .bind(new.id)
+                .bind(new.batch)
+                .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+                .bind(&sealed_secret)
+                .bind(&sealed_previous)
+                .bind(new.expires_at)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("UPDATE mcp_event_subscriptions SET batch=$2,secret=$3,secret_sealed=$4,expires_at=$5,updated_at=now() WHERE id=$1")
+                .bind(new.id)
+                .bind(new.batch)
+                .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+                .bind(&sealed_secret)
+                .bind(new.expires_at)
+                .execute(&mut *tx)
+                .await?;
+        }
+        false
+    } else {
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,secret_sealed,expires_at,origin,batch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(new.id)
+            .bind(new.grant_id)
+            .bind(new.event)
+            .bind(new.arguments)
+            .bind(new.url)
+            .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+            .bind(&sealed_secret)
+            .bind(new.expires_at)
+            .bind(new.origin)
+            .bind(new.batch)
+            .execute(&mut *tx)
+            .await?;
+        true
+    };
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
         start_from_waiting_messages(&mut tx, new.id).await?;
@@ -244,32 +313,61 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
     .execute(pool)
     .await?;
     // A secret that no longer signs is not kept.
-    sqlx::query("UPDATE mcp_event_subscriptions SET previous_secret=NULL,rotated_at=NULL WHERE rotated_at<=now()-make_interval(mins=>$1)")
+    sqlx::query("UPDATE mcp_event_subscriptions SET previous_secret=NULL,previous_secret_sealed=NULL,rotated_at=NULL WHERE rotated_at<=now()-make_interval(mins=>$1)")
         .bind(minutes(super::ROTATION))
         .execute(pool)
         .await?;
     add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at,origin,batch FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,observed_through,created_at,origin,batch FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
         .iter()
-        .map(|row| Subscription {
-            id: row.get("id"),
-            grant_id: row.get("grant_id"),
-            event: row.get("event"),
-            arguments: row.get("arguments"),
-            url: row.get("url"),
-            secret: row.get("secret"),
-            previous_secret: row.get("previous_secret"),
-            auth_header: row.get("auth_header"),
-            observed_through: row.get("observed_through"),
-            created_at: row.get("created_at"),
-            origin: row.get("origin"),
-            batch: row.get("batch"),
+        .map(|row| {
+            let id: String = row.get("id");
+            let grant_id: Uuid = row.get("grant_id");
+            let grant_id_str = grant_id.to_string();
+            let secret = column_seal::open_required_sealed(
+                None,
+                MCP_EVENT_SUBSCRIPTION_SECRET,
+                &id,
+                &grant_id_str,
+                row.get("secret"),
+                row.get("secret_sealed"),
+            )?;
+            let previous_secret = column_seal::open_optional_sealed(
+                None,
+                MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                &id,
+                &grant_id_str,
+                row.get("previous_secret"),
+                row.get("previous_secret_sealed"),
+            )?;
+            let auth_header = column_seal::open_optional_sealed(
+                None,
+                MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                &id,
+                &grant_id_str,
+                row.get("auth_header"),
+                row.get("auth_header_sealed"),
+            )?;
+            Ok(Subscription {
+                id,
+                grant_id,
+                event: row.get("event"),
+                arguments: row.get("arguments"),
+                url: row.get("url"),
+                secret,
+                previous_secret,
+                auth_header,
+                observed_through: row.get("observed_through"),
+                created_at: row.get("created_at"),
+                origin: row.get("origin"),
+                batch: row.get("batch"),
+            })
         })
-        .collect();
+        .collect::<AppResult<Vec<_>>>()?;
     Ok((now, subscriptions))
 }
 
@@ -285,7 +383,7 @@ async fn add_message_events(pool: &PgPool) -> AppResult<()> {
 }
 
 async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
-    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header,s.batch FROM mcp_event_subscriptions s \
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.secret,s.secret_sealed,s.auth_header,s.auth_header_sealed,s.batch FROM mcp_event_subscriptions s \
         WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
         AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
         ORDER BY s.grant_id,s.id")
@@ -293,15 +391,63 @@ async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
         .bind(PER_GRANT)
         .fetch_all(pool)
         .await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let seal_secret = column_seal::resolve_secret(None)?;
     let origin = serde_json::json!({"origin": "studio"});
     for row in missing {
+        let source_id: String = row.get("id");
         let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
+        let grant_id_str = grant_id.to_string();
+        let plain_secret = column_seal::open_required_sealed(
+            Some(&seal_secret),
+            MCP_EVENT_SUBSCRIPTION_SECRET,
+            &source_id,
+            &grant_id_str,
+            row.get("secret"),
+            row.get("secret_sealed"),
+        )?;
+        let plain_auth = column_seal::open_optional_sealed(
+            Some(&seal_secret),
+            MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+            &source_id,
+            &grant_id_str,
+            row.get("auth_header"),
+            row.get("auth_header_sealed"),
+        )?;
         let id = super::subscription_id(grant_id, &url, event, &origin);
+        let sealed_secret = column_seal::seal_with(
+            &seal_secret,
+            MCP_EVENT_SUBSCRIPTION_SECRET,
+            &id,
+            &grant_id_str,
+            &plain_secret,
+        )?;
+        let sealed_auth = plain_auth
+            .as_deref()
+            .map(|value| {
+                column_seal::seal_with(
+                    &seal_secret,
+                    MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                    &id,
+                    &grant_id_str,
+                    value,
+                )
+            })
+            .transpose()?;
         let mut tx = pool.begin().await?;
-        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7) ON CONFLICT(id) DO NOTHING")
-            .bind(&id).bind(grant_id).bind(event).bind(&url)
-            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header")).bind(row.get::<bool, _>("batch"))
-            .execute(&mut *tx).await?;
+        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,secret_sealed,origin,auth_header,auth_header_sealed,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,$6,'studio',NULL,$7,NULL,now(),$8) ON CONFLICT(id) DO NOTHING")
+            .bind(&id)
+            .bind(grant_id)
+            .bind(event)
+            .bind(&url)
+            .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+            .bind(&sealed_secret)
+            .bind(sealed_auth)
+            .bind(row.get::<bool, _>("batch"))
+            .execute(&mut *tx)
+            .await?;
         if added.rows_affected() == 1 {
             start_from_waiting_messages(&mut tx, &id).await?;
         }
@@ -355,13 +501,42 @@ pub async fn replace_studio(
         if held + webhook.events.len() as i64 > PER_GRANT {
             return Ok(false);
         }
+        let seal_secret = column_seal::resolve_secret(None)?;
+        let grant_id_str = grant_id.to_string();
         // Hashing the origin in keeps a Studio subscription's ID apart from a client's.
         let origin = serde_json::json!({"origin": "studio"});
         for event in webhook.events {
             let id = super::subscription_id(grant_id, webhook.url, event, &origin);
-            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7)")
-                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header).bind(webhook.batch)
-                .execute(&mut *tx).await?;
+            let sealed_secret = column_seal::seal_with(
+                &seal_secret,
+                MCP_EVENT_SUBSCRIPTION_SECRET,
+                &id,
+                &grant_id_str,
+                webhook.secret,
+            )?;
+            let sealed_auth = webhook
+                .auth_header
+                .map(|value| {
+                    column_seal::seal_with(
+                        &seal_secret,
+                        MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                        &id,
+                        &grant_id_str,
+                        value,
+                    )
+                })
+                .transpose()?;
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,secret_sealed,origin,auth_header,auth_header_sealed,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,$6,'studio',NULL,$7,NULL,now(),$8)")
+                .bind(&id)
+                .bind(grant_id)
+                .bind(event)
+                .bind(webhook.url)
+                .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
+                .bind(&sealed_secret)
+                .bind(sealed_auth)
+                .bind(webhook.batch)
+                .execute(&mut *tx)
+                .await?;
             if *event == super::DECISION_REQUESTED {
                 record_seen(&mut tx, &id, webhook.seen).await?;
             }
@@ -394,7 +569,7 @@ pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioVie
         Option<String>,
         bool,
     );
-    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
+    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header_sealed IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;

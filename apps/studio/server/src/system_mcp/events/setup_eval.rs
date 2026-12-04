@@ -320,8 +320,17 @@ async fn hears(
 /// `setup::notify`'s request, posted to the member's loopback Studio webhook: the notifier
 /// itself only sends to public HTTPS.
 async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> anyhow::Result<()> {
-    let rows: Vec<(Option<String>, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT DISTINCT ON (s.url) CASE WHEN s.origin='studio' THEN NULL ELSE s.id END, s.url, s.secret, s.auth_header \
+    let rows: Vec<(
+        String,
+        Uuid,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT DISTINCT ON (s.url) s.id, s.grant_id, CASE WHEN s.origin='studio' THEN NULL ELSE s.id END, s.url, s.secret, s.secret_sealed, s.auth_header, s.auth_header_sealed \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
          AND (s.origin='studio' OR s.event='setup.updated') \
@@ -334,7 +343,27 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
         !rows.is_empty(),
         "the member has no webhook for setup.updated"
     );
-    for (subscription, url, secret, authorization) in rows {
+    let configured_secret = state.config.harness_service_secret.as_deref();
+    for (sub_id, grant_id, subscription, url, secret_legacy, secret_sealed, auth_legacy, auth_sealed)
+        in rows
+    {
+        let owner = grant_id.to_string();
+        let secret = studio_core::column_seal::open_required_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            &sub_id,
+            &owner,
+            secret_legacy,
+            secret_sealed,
+        )?;
+        let authorization = studio_core::column_seal::open_optional_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+            &sub_id,
+            &owner,
+            auth_legacy,
+            auth_sealed,
+        )?;
         let id = format!("evt_setup_{}", Uuid::new_v4().simple());
         let body = json!({
             "eventId": id,
