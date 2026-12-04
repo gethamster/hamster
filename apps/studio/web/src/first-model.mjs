@@ -11,11 +11,16 @@ export function usableModelConnection(connection) {
  * provider is already connected; or no usable connection and a saved instance Default
  * whose provider is unavailable.
  */
-export function needsModelChoice(settings) {
-  if (!settings?.canManageInstance || chiefModelChosen(settings)) return false
+export function chiefHasNoModel(settings) {
+  if (!settings || chiefModelChosen(settings)) return false
   if (settings.installationDefault == null) return true
   return !settings.connections.some(usableModelConnection)
     && settings.defaults.some(item => item.scope === 'instance' && item.role === 'system')
+}
+
+/** An administrator can fix a missing Chief model, so the first sign-in asks them to. */
+export function needsModelChoice(settings) {
+  return !!settings?.canManageInstance && chiefHasNoModel(settings)
 }
 
 /** True when the instance names a model for Chief on a usable connection. */

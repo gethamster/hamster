@@ -4,6 +4,8 @@ import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from 
 import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
+import { EmptyList } from "./components/EmptyList";
+import { useMissingChiefModel } from "./FirstModel";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
@@ -44,6 +46,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [catalogRevision,setCatalogRevision]=useState(0);
   const chief=useChiefConversations(orgId,projectId,active,catalogRevision);
   const catalogError=chief.error;
+  const missingModel=useMissingChiefModel(active);
+  const modelNotice=missingModel&&<EmptyList message={missingModel==="admin"?"Chief has no model yet.":"Chief has no model yet. Ask an administrator to choose one."} action={missingModel==="admin"?{label:"Choose Chief’s model",onClick:()=>{window.location.hash="#settings/instance-inference";}}:undefined}/>;
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
@@ -454,7 +458,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={empty||undefined}>
         <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
           {empty&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
-          {start&&<ChiefStart waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
+          {start&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
           {messages.map((message,index)=><Fragment key={message.id||index}><ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/><MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===messages.find(first=>first.role==="user")?.id?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
@@ -475,7 +479,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         </PageContent></div>
         {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
           ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>
-          : <ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
+          : modelNotice||<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/>
         }</PageContent>}
       </section>
     </Panel>

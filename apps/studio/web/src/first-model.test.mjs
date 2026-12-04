@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice } from './first-model.mjs'
+import { chiefHasNoModel, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice } from './first-model.mjs'
 
 const connection = (overrides = {}) => ({ id: 'c1', state: 'active', selected: true, usable: true, scope: 'instance', ...overrides })
 const settings = (overrides = {}) => ({
@@ -24,6 +24,12 @@ test('a connected provider without a chosen Chief model still asks, so a reload 
 test('members and missing settings are never asked', () => {
   assert.equal(needsModelChoice(settings({ canManageInstance: false })), false)
   assert.equal(needsModelChoice(undefined), false)
+})
+
+test('a member still learns that Chief has no model', () => {
+  assert.equal(chiefHasNoModel(settings({ canManageInstance: false })), true)
+  assert.equal(chiefHasNoModel(settings({ canManageInstance: false, installationDefault })), false)
+  assert.equal(chiefHasNoModel(undefined), false)
 })
 
 test('an installation default skips model choice without a provider connection', () => {
