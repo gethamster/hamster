@@ -1,76 +1,16 @@
 //! Removes credentials from a build log before it is stored.
 //!
-//! Covers OpenShell `openshell:resolve:` placeholders, GitHub tokens
-//! (`ghp_`, `gho_`, `ghs_`, `ghu_`, `github_pat_`), `x-access-token:…@` URL
-//! credentials, `Authorization` / `Bearer` values, `Cookie` headers, named
-//! secret assignments (`password:`, `token=`, JSON fields), bare JWTs, AWS
-//! access keys, Stripe, Slack, GitLab, npm, Google and webhook-signing tokens,
-//! and PEM private-key blocks.
-use regex::Regex;
-use std::sync::LazyLock;
-
-const MASK: &str = "[redacted]";
-
-static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
-    [
-        (
-            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
-            MASK.to_owned(),
-        ),
-        (r"openshell:resolve:\S+", MASK.to_owned()),
-        (
-            r"\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}",
-            MASK.to_owned(),
-        ),
-        (
-            r"x-access-token:[^@\s]*@",
-            format!("x-access-token:{MASK}@"),
-        ),
-        (
-            r"(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+|token\s+)?)[^\s'\x22]+",
-            format!("${{1}}{MASK}"),
-        ),
-        (
-            r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}",
-            format!("${{1}}{MASK}"),
-        ),
-        (
-            r"(?i)\b((?:set-)?cookies?\s*[:=]\s*)[^\r\n]*",
-            format!("${{1}}{MASK}"),
-        ),
-        (
-            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth|credentials?|cookies?))(?:\\?["'])?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&]+)"#,
-            format!("${{1}}{MASK}"),
-        ),
-        (
-            r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
-            MASK.to_owned(),
-        ),
-        (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK.to_owned()),
-        (r"\b[sr]k_(?:live|test)_[A-Za-z0-9]+", MASK.to_owned()),
-        (r"\bxox[abeoprs]-[A-Za-z0-9-]+", MASK.to_owned()),
-        (r"\bxapp-[A-Za-z0-9-]+", MASK.to_owned()),
-        (r"\bpk_live_[A-Za-z0-9]+", MASK.to_owned()),
-        (r"\bsk-[A-Za-z0-9_-]{8,}", MASK.to_owned()),
-        (r"\bwhsec_[A-Za-z0-9]{8,}", MASK.to_owned()),
-        (r"\bglpat-[A-Za-z0-9_-]{8,}", MASK.to_owned()),
-        (r"\bnpm_[A-Za-z0-9]{8,}", MASK.to_owned()),
-        (r"\bAIza[A-Za-z0-9_-]{8,}", MASK.to_owned()),
-    ]
-    .into_iter()
-    .map(|(pattern, replacement)| (Regex::new(pattern).expect("redaction pattern"), replacement))
-    .collect()
-});
+//! Delegates to [`system_secret_redact::redact_log`], which covers OpenShell
+//! `openshell:resolve:` placeholders, GitHub tokens (`ghp_`, `gho_`, `ghs_`,
+//! `ghu_`, `github_pat_`), `x-access-token:…@` URL credentials,
+//! `Authorization` / `Bearer` values, `Cookie` headers, named secret
+//! assignments (`password:`, `token=`, JSON fields), bare JWTs, AWS access
+//! keys, Stripe, Slack, GitLab, npm, Google and webhook-signing tokens, and
+//! PEM private-key blocks.
 
 /// `log` with every credential replaced by `[redacted]`.
 pub(crate) fn redact(log: &str) -> String {
-    PATTERNS
-        .iter()
-        .fold(log.to_owned(), |text, (pattern, replacement)| {
-            pattern
-                .replace_all(&text, replacement.as_str())
-                .into_owned()
-        })
+    system_secret_redact::redact_log(log)
 }
 
 #[cfg(test)]

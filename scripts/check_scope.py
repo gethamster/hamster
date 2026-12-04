@@ -193,6 +193,9 @@ def affected(path):
     elif under(path, 'apps/agent/extensions/otlp-export'):
         # Studio, the agent and the model broker export their telemetry with this crate.
         jobs.update(('agent_runtime', 'model_broker', 'studio_runtime', 'studio_database', 'system_runtime'))
+    elif under(path, 'apps/agent/extensions/secret-redact'):
+        # Studio and the agent share secret redaction rules from this crate.
+        jobs.update(('agent_runtime', 'studio_runtime', 'studio_database'))
     elif under(path, 'apps/agent/extensions/service-lifecycle'):
         # Every service compiles this crate.
         jobs.update(('agent_runtime', 'model_broker', 'sandbox_access', 'studio_runtime',

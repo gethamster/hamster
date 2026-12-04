@@ -27,6 +27,7 @@ system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
 system-service-lifecycle = { path = "extensions/service-lifecycle" }
 system-otlp-export = { path = "extensions/otlp-export" }
+system-secret-redact = { path = "extensions/secret-redact" }
 adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }

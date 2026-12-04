@@ -64,3 +64,78 @@ fn omitted_personal_ownership_preserves_original_provider_hash() {
     claimed["ownership"] = json!("external-user");
     assert!(serde_json::from_value::<Provider>(claimed).is_err());
 }
+
+#[tokio::test]
+async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_text() {
+    use futures::StreamExt;
+
+    let gh = format!("ghp_{}", "A".repeat(36));
+    let aws = "AKIAIOSFODNN7EXAMPLE";
+    let stripe = "sk_live_51NxFixtureSecretKey1234";
+    let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
+    let openai = "sk-proj-fixtureOpenAiKey1234567890";
+    let whsec = "whsec_fixtureWebhookSigningKey1234";
+    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sigFixture123";
+    let pem =
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
+
+    let completed = json!({
+        "type": "message.completed",
+        "data": {
+            "turnId": 1,
+            "message": format!(
+                "Leaked: {gh} {aws} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer tok_9876543210\n{pem}\n\
+                 Safe: commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff \
+                 thread de486aa3-64a9-4015-a79f-2d18839b1993 \
+                 https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
+                 `fn post(token: &str, session_id: Uuid)`"
+            )
+        }
+    });
+    let redacted = redact_event(completed.clone());
+    let msg = redacted["data"]["message"].as_str().unwrap();
+    for secret in [
+        gh.as_str(),
+        aws,
+        stripe,
+        slack,
+        openai,
+        whsec,
+        jwt,
+        "tok_9876543210",
+        "MIIEpAIBAAKCAQEAfixture",
+    ] {
+        assert!(!msg.contains(secret), "{secret} leaked in {msg}");
+    }
+    assert!(msg.contains("commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff"));
+    assert!(msg.contains("thread de486aa3-64a9-4015-a79f-2d18839b1993"));
+    assert!(
+        msg.contains("https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993")
+    );
+    assert!(msg.contains("`fn post(token: &str, session_id: Uuid)`"));
+
+    // Streaming NDJSON frames redact secrets cleanly without mangling partial normal tokens.
+    let delta1 =
+        json!({"type": "text.delta", "data": {"delta": "Checking commit "}}).to_string() + "\n";
+    let delta2 =
+        json!({"type": "text.delta", "data": {"delta": "94f76d7 with key "}}).to_string() + "\n";
+    let delta3 =
+        json!({"type": "text.delta", "data": {"delta": format!("{slack} ok")}}).to_string() + "\n";
+    let final_frame = completed.to_string() + "\n";
+    let input = futures::stream::iter(vec![
+        Ok(delta1.into_bytes()),
+        Ok(delta2.into_bytes()),
+        Ok(delta3.into_bytes()),
+        Ok(final_frame.into_bytes()),
+    ]);
+    let output: Vec<_> = redacted_stream(input).collect().await;
+    let bytes: Vec<_> = output
+        .into_iter()
+        .flat_map(|chunk| chunk.unwrap())
+        .collect();
+    let streamed = String::from_utf8(bytes).unwrap();
+    assert!(!streamed.contains(slack));
+    assert!(!streamed.contains(&gh));
+    assert!(streamed.contains("Checking commit "));
+    assert!(streamed.contains("94f76d7 with key "));
+}
