@@ -34,7 +34,6 @@ pub struct ReadQueryScope {
     pub source_ids: Vec<Uuid>,
     pub source_versions: Vec<i64>,
 }
-use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 use studio_core::project_bindings::InstanceSignals;
@@ -76,7 +75,26 @@ pub const RESOURCE_KINDS: &[&str] = &[
     "skill",
     "sandbox",
 ];
+#[cfg(test)]
 const MODEL: &str = include_str!("model.conf");
+
+/// Evaluates `some(where (p.eft == allow)) && !some(where (p.eft == deny))` for one `action`
+/// over `(action, effect)` policy rows. Equivalent to `model.conf` when `sub`, `org`, and
+/// `resource` are fixed for the call.
+fn action_allowed_by_effects(action: &str, effects: &[(String, String)]) -> bool {
+    let mut has_allow = false;
+    for (row_action, effect) in effects {
+        if row_action == action {
+            if effect == "deny" {
+                return false;
+            }
+            if effect == "allow" {
+                has_allow = true;
+            }
+        }
+    }
+    has_allow
+}
 #[derive(Clone)]
 pub struct Authorization {
     pool: PgPool,
@@ -134,9 +152,6 @@ fn delegation_allowed<'a>(
 
 impl Authorization {
     pub async fn new(pool: PgPool) -> AppResult<Self> {
-        DefaultModel::from_str(MODEL)
-            .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
         Ok(Self {
             pool,
             project_scope: None,
@@ -291,15 +306,11 @@ impl Authorization {
         resource: Uuid,
         actions: &[&str],
     ) -> AppResult<Vec<bool>> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let allowed = self
-            .evaluate_all(&mut tx, actor, org, resource, actions, false)
-            .await?;
-        tx.commit().await?;
-        Ok(allowed)
+        // `evaluate_all` runs one read-only SQL statement over STABLE/IMMUTABLE functions,
+        // which executes on a single PostgreSQL MVCC snapshot without BEGIN/REPEATABLE READ/COMMIT.
+        let mut conn = self.pool.acquire().await?;
+        self.evaluate_all(&mut conn, actor, org, resource, actions, false)
+            .await
     }
     /// `check` inside a listing's snapshot (`listing_snapshot`): the check and the rows read
     /// after it see one policy state, and no lock is taken. A read-only listing must use this,
@@ -356,7 +367,7 @@ impl Authorization {
         }
     }
     /// Whether the actor may take each of `actions` on the resource, in order. The scopes,
-    /// membership, resource and grants are read once for every action.
+    /// membership, resource and grants are evaluated in a single read-only SQL statement.
     async fn evaluate_all(
         &self,
         conn: &mut PgConnection,
@@ -367,133 +378,129 @@ impl Authorization {
         delegation: bool,
     ) -> AppResult<Vec<bool>> {
         let denied = vec![false; actions.len()];
-        let mut allowed: Vec<bool> = actions.iter().map(|a| ACTIONS.contains(a)).collect();
-        if let Some((scope_org, scope)) = self.resource_scope {
-            if org != scope_org {
-                return Ok(denied);
-            }
-            // This walk, and those in `filter_visible_in_tx`, `accessible_resource_ids_filtered`
-            // and the admin explanation, need no OFFSET 0 fence: each joins `resources` only to
-            // the parent found so far, a primary-key lookup per ancestor (the explanation's grant
-            // join is keyed by ancestor too). 0115's fence is for the actor's grants.
-            let within:bool=sqlx::query_scalar("WITH RECURSIVE ancestors AS (SELECT id,parent_id,ARRAY[id] AS seen FROM resources WHERE id=$1 AND org_id=$2 UNION ALL SELECT r.id,r.parent_id,a.seen||r.id FROM resources r JOIN ancestors a ON r.id=a.parent_id WHERE r.org_id=$2 AND NOT r.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=$3)").bind(resource).bind(org).bind(scope).fetch_one(&mut *conn).await?;
-            if !within {
-                // Outside the subtree, only an approved source's exact current version is readable.
-                let approved = self
-                    .approved_read_sources
-                    .as_ref()
-                    .filter(|(scope, _)| !delegation && *scope == org)
-                    .and_then(|(_, sources)| sources.iter().find(|(id, _)| *id == resource))
-                    .map(|(_, version)| *version);
-                let current: Option<i64> =
-                    sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 AND org_id=$2")
-                        .bind(resource)
-                        .bind(org)
-                        .fetch_optional(&mut *conn)
-                        .await?;
-                let readable = approved.is_some() && approved == current;
-                for (allowed, action) in allowed.iter_mut().zip(actions) {
-                    *allowed &= readable && *action == "read";
-                }
-            }
-        }
-        if let Some((scope_org, project)) = self.project_scope {
-            if org != scope_org {
-                return Ok(denied);
-            }
-            let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE org_id=$1 AND id=$2 AND (project_id=$3 OR (id=$3 AND kind='project')))")
-                .bind(org).bind(resource).bind(project).fetch_one(&mut *conn).await?;
-            if !matches {
-                return Ok(denied);
-            }
-        }
-        if !allowed.contains(&true) {
-            return Ok(denied);
-        }
-        let revision:Option<i64>=sqlx::query_scalar("SELECT o.auth_revision FROM organizations o JOIN memberships m ON m.org_id=o.id JOIN users u ON u.id=m.user_id WHERE o.id=$1 AND m.user_id=$2 AND m.active AND u.active AND authz_member_valid(o.id,u.id)").bind(org).bind(actor).fetch_optional(&mut *conn).await?;
-        if revision.is_none() {
-            return Ok(denied);
-        }
-        let kind: Option<(String, bool)> =
-            sqlx::query_as("SELECT r.kind,p.archived_at IS NOT NULL FROM resources r LEFT JOIN projects p ON p.id=COALESCE(r.project_id,r.id) AND p.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2")
-                .bind(org)
-                .bind(resource)
-                .fetch_optional(&mut *conn)
-                .await?;
-        let Some((kind, archived)) =
-            kind.filter(|(kind, _)| RESOURCE_KINDS.contains(&kind.as_str()))
-        else {
-            return Ok(denied);
+        let resource_scope = match self.resource_scope {
+            Some((scope_org, _)) if scope_org != org => return Ok(denied),
+            Some((_, scope)) => Some(scope),
+            None => None,
         };
-        let guest: bool = sqlx::query_scalar(
-            "SELECT kind='guest' FROM memberships WHERE org_id=$1 AND user_id=$2",
+        let project_scope = match self.project_scope {
+            Some((scope_org, _)) if scope_org != org => return Ok(denied),
+            Some((_, project)) => Some(project),
+            None => None,
+        };
+        let mut allowed: Vec<bool> = Vec::with_capacity(actions.len());
+        let mut requested: Vec<&str> = Vec::with_capacity(actions.len());
+        for &action in actions {
+            let valid = ACTIONS.contains(&action);
+            allowed.push(valid);
+            if valid && !requested.contains(&action) {
+                requested.push(action);
+            }
+        }
+        if requested.is_empty() {
+            return Ok(denied);
+        }
+        // Outside `resource_scope`, only an approved read source's exact current version is readable.
+        let approved_version: Option<i64> = if resource_scope.is_some() && !delegation {
+            self.approved_read_sources
+                .as_ref()
+                .filter(|(scope_org, _)| *scope_org == org)
+                .and_then(|(_, sources)| sources.iter().find(|(id, _)| *id == resource))
+                .map(|(_, version)| *version)
+        } else {
+            None
+        };
+        // Combine membership validity + guest check, resource kind + archive + project scope,
+        // optional resource-subtree walk, and `authz_scope_grants` + `authz_grant_valid` into one
+        // snapshot-consistent query. Short-circuit gates ensure the ancestor walk and
+        // `authz_scope_grants` never run when membership, resource, or action filters reject early.
+        //
+        // The ancestor walk here (like `filter_visible_in_tx`, `accessible_resource_ids_filtered`,
+        // and admin explanation) needs no OFFSET 0 fence: each step is a primary-key lookup per
+        // ancestor. `authz_scope_grants` (migration 0118) is the one definition of weighed grants.
+        let effects: Vec<(String, String)> = sqlx::query_as(
+            r#"WITH member AS MATERIALIZED (
+                SELECT (m.kind = 'guest') AS is_guest
+                FROM organizations o
+                JOIN memberships m ON m.org_id = o.id
+                JOIN users u ON u.id = m.user_id
+                WHERE o.id = $1 AND m.user_id = $3 AND m.active AND u.active AND authz_member_valid(o.id, u.id)
+            ), res AS MATERIALIZED (
+                SELECT r.kind, (p.archived_at IS NOT NULL) AS archived, r.version
+                FROM resources r
+                LEFT JOIN projects p ON p.id = COALESCE(r.project_id, r.id) AND p.org_id = r.org_id
+                WHERE r.org_id = $1 AND r.id = $2
+                  AND r.kind = ANY($6::text[])
+                  AND ($8::uuid IS NULL OR r.project_id = $8 OR (r.id = $8 AND r.kind = 'project'))
+            ), scope_check AS MATERIALIZED (
+                SELECT m.is_guest, r.kind, r.archived, r.version,
+                    ($7::uuid IS NULL OR EXISTS (
+                        WITH RECURSIVE ancestors AS (
+                            SELECT id, parent_id, ARRAY[id] AS seen
+                            FROM resources
+                            WHERE id = $2 AND org_id = $1
+                            UNION ALL
+                            SELECT r2.id, r2.parent_id, a.seen || r2.id
+                            FROM resources r2
+                            JOIN ancestors a ON r2.id = a.parent_id
+                            WHERE r2.org_id = $1 AND NOT r2.id = ANY(a.seen) AND cardinality(a.seen) < 128
+                        )
+                        SELECT 1 FROM ancestors WHERE id = $7
+                    )) AS within
+                FROM member m
+                CROSS JOIN res r
+            ), eligible_actions AS MATERIALIZED (
+                SELECT q.action
+                FROM scope_check s
+                CROSS JOIN unnest($4::text[]) q(action)
+                WHERE (s.within OR (q.action = 'read' AND $9::bigint IS NOT NULL AND s.version = $9::bigint))
+                  AND (NOT s.archived OR q.action IN ('read', 'git_read'))
+                  AND NOT (q.action = 'manage_org' AND s.kind <> 'organization')
+                  AND NOT (s.is_guest AND (
+                      s.kind IN ('organization', 'business_unit', 'project')
+                      OR q.action NOT IN ('read', 'comment', 'edit', 'create', 'review', 'approve')
+                  ))
+            ), scope_grants AS MATERIALIZED (
+                SELECT g.*
+                FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM eligible_actions)) _gate
+                CROSS JOIN LATERAL authz_scope_grants($1, $3, $2) g
+            ), candidates AS MATERIALIZED (
+                SELECT q.action, g.id, g.effect,
+                    CASE WHEN q.action = ANY(g.actions) THEN q.action ELSE 'manage_org' END AS checked
+                FROM eligible_actions q
+                CROSS JOIN scope_grants g
+                WHERE NOT g.overflow
+                  AND (q.action = ANY(g.actions)
+                    OR (authz_org_admin_implies(q.action, $5)
+                        AND g.resource_id = $1
+                        AND g.effect = 'allow'
+                        AND 'manage_org' = ANY(g.actions)))
+                  AND (g.expires_at IS NULL OR g.expires_at > now())
+                  AND (g.effect = 'deny'
+                    OR (NOT g.blocked AND (NOT $5 OR g.delegable OR NOT q.action = ANY(g.actions))))
+            ), valid AS MATERIALIZED (
+                SELECT id
+                FROM (SELECT DISTINCT ON (id) id, checked FROM candidates ORDER BY id) c
+                WHERE authz_grant_valid(id, checked, ARRAY[]::uuid[])
+            )
+            SELECT DISTINCT c.action, c.effect FROM candidates c JOIN valid v ON v.id = c.id
+            UNION
+            SELECT q.action, 'deny' FROM eligible_actions q WHERE EXISTS (SELECT 1 FROM scope_grants WHERE overflow)"#,
         )
         .bind(org)
+        .bind(resource)
         .bind(actor)
-        .fetch_one(&mut *conn)
+        .bind(&requested)
+        .bind(delegation)
+        .bind(RESOURCE_KINDS)
+        .bind(resource_scope)
+        .bind(project_scope)
+        .bind(approved_version)
+        .fetch_all(&mut *conn)
         .await?;
-        for (allowed, action) in allowed.iter_mut().zip(actions) {
-            *allowed &= (!archived || matches!(*action, "read" | "git_read"))
-                && !(*action == "manage_org" && kind != "organization")
-                && !(guest
-                    && (["organization", "business_unit", "project"].contains(&kind.as_str())
-                        || !["read", "comment", "edit", "create", "review", "approve"]
-                            .contains(action)));
-        }
-        let candidates: Vec<&str> = actions
-            .iter()
-            .zip(&allowed)
-            .filter(|(_, allowed)| **allowed)
-            .map(|(action, _)| *action)
-            .collect();
-        if candidates.is_empty() {
-            return Ok(denied);
-        }
-        // A grant's lineage does not depend on the action checked (`authz_grant_valid` asks only
-        // that the role holds it), so each candidate grant is validated once for every action.
-        // `authz_scope_grants` (migration 0118) is the one definition of the grants a check
-        // weighs, shared with `authz_permission_valid` and `authz_permission_expiry`; its
-        // OFFSET 0 fences keep each grant and parent an index lookup per ancestor.
-        let rows=sqlx::query(r#"WITH scope_grants AS MATERIALIZED (SELECT * FROM authz_scope_grants($1,$3,$2)
-  ), candidates AS MATERIALIZED (
-   SELECT q.action,g.id,g.effect,CASE WHEN q.action=ANY(g.actions) THEN q.action ELSE 'manage_org' END AS checked
-   FROM unnest($4::text[]) q(action) CROSS JOIN scope_grants g
-   WHERE NOT g.overflow AND (q.action=ANY(g.actions) OR (authz_org_admin_implies(q.action,$5) AND g.resource_id=$1 AND g.effect='allow' AND 'manage_org'=ANY(g.actions))) AND (g.expires_at IS NULL OR g.expires_at>now())
-   AND (g.effect='deny' OR (NOT g.blocked AND (NOT $5 OR g.delegable OR NOT q.action=ANY(g.actions))))
-  ), valid AS MATERIALIZED (
-   SELECT id FROM (SELECT DISTINCT ON (id) id,checked FROM candidates ORDER BY id) c WHERE authz_grant_valid(id,checked,ARRAY[]::uuid[])
-  ) SELECT DISTINCT c.action,c.effect FROM candidates c JOIN valid v ON v.id=c.id
-  UNION SELECT q.action,'deny' FROM unnest($4::text[]) q(action) WHERE EXISTS(SELECT 1 FROM scope_grants WHERE overflow)"#)
-   .bind(org).bind(resource).bind(actor).bind(&candidates).bind(delegation).fetch_all(&mut *conn).await?;
-        let model = DefaultModel::from_str(MODEL)
-            .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
-        let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
-            .await
-            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
-        enforcer.enable_auto_save(false);
-        for row in rows {
-            enforcer
-                .add_policy(vec![
-                    actor.to_string(),
-                    org.to_string(),
-                    resource.to_string(),
-                    row.get::<String, _>("action"),
-                    row.get::<String, _>("effect"),
-                ])
-                .await
-                .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
-        }
-        for (allowed, action) in allowed.iter_mut().zip(actions) {
-            if *allowed {
-                *allowed = enforcer
-                    .enforce((
-                        actor.to_string(),
-                        org.to_string(),
-                        resource.to_string(),
-                        (*action).to_owned(),
-                    ))
-                    .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        for (slot, action) in allowed.iter_mut().zip(actions) {
+            if *slot {
+                *slot = action_allowed_by_effects(action, &effects);
             }
         }
         Ok(allowed)
@@ -629,6 +636,9 @@ impl Authorization {
             return Err(AppError::Forbidden);
         }
         let (project, scope, sources, versions) = self.query_scopes(org, action)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let visible:Vec<Uuid>=sqlx::query_scalar("WITH requested AS MATERIALIZED (SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.id=ANY($2) AND r.kind=ANY($5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7))) SELECT p.id FROM authz_permitted_resources($1,$3,ARRAY(SELECT id FROM requested),$4) p(id)").bind(org).bind(&ids).bind(actor).bind(action).bind(RESOURCE_KINDS).bind(project).bind(scope).bind(sources).bind(versions).fetch_all(&mut *conn).await?;
         let visible: std::collections::HashSet<Uuid> = visible.into_iter().collect();
         Ok(ids.into_iter().filter(|id| visible.contains(id)).collect())
@@ -663,6 +673,9 @@ impl Authorization {
             return Err(AppError::Forbidden);
         }
         let (project, scope, sources, versions) = self.query_scopes(org, action)?;
+        if actors.is_empty() {
+            return Ok(Vec::new());
+        }
         let allowed: Vec<Uuid> = sqlx::query_scalar(
             "WITH requested AS MATERIALIZED (
                 SELECT r.id FROM resources r
@@ -1307,5 +1320,123 @@ mod bootstrap_identity_tests {
         assert!(bootstrap_organization_id(None, Some(&Uuid::nil().to_string())).is_err());
         assert!(bootstrap_organization_id(Some(existing), Some("invalid")).is_ok());
         assert!(!bootstrap_organization_id(None, None).unwrap().is_nil());
+    }
+}
+
+#[cfg(test)]
+mod effect_evaluator_equivalence_tests {
+    use super::*;
+    use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
+
+    async fn casbin_oracle(
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        effects: &[(String, String)],
+        actions: &[&str],
+    ) -> Vec<bool> {
+        let model = DefaultModel::from_str(MODEL).await.expect("model parses");
+        let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
+            .await
+            .expect("enforcer builds");
+        enforcer.enable_auto_save(false);
+        for (action, effect) in effects {
+            enforcer
+                .add_policy(vec![
+                    actor.to_string(),
+                    org.to_string(),
+                    resource.to_string(),
+                    action.clone(),
+                    effect.clone(),
+                ])
+                .await
+                .expect("policy adds");
+        }
+        let mut results = Vec::with_capacity(actions.len());
+        for &action in actions {
+            results.push(
+                enforcer
+                    .enforce((
+                        actor.to_string(),
+                        org.to_string(),
+                        resource.to_string(),
+                        action.to_owned(),
+                    ))
+                    .expect("enforce succeeds"),
+            );
+        }
+        results
+    }
+
+    #[tokio::test]
+    async fn direct_effect_evaluator_matches_casbin_oracle() {
+        let actor = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        let resource = Uuid::new_v4();
+
+        let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("empty_policies", vec![]),
+            ("single_allow", vec![("read", "allow")]),
+            ("single_deny", vec![("read", "deny")]),
+            ("allow_then_deny", vec![("read", "allow"), ("read", "deny")]),
+            ("deny_then_allow", vec![("read", "deny"), ("read", "allow")]),
+            (
+                "duplicate_allows",
+                vec![("read", "allow"), ("read", "allow")],
+            ),
+            (
+                "mixed_actions_and_overrides",
+                vec![
+                    ("read", "allow"),
+                    ("edit", "allow"),
+                    ("edit", "deny"),
+                    ("comment", "allow"),
+                    ("approve", "deny"),
+                    ("manage_access", "allow"),
+                    ("manage_org", "allow"),
+                    ("manage_org", "deny"),
+                ],
+            ),
+            (
+                "wildcard_like_strings_do_not_glob_match",
+                vec![("*", "allow"), ("read*", "allow"), ("edit", "allow")],
+            ),
+            (
+                "unknown_effect_strings",
+                vec![
+                    ("read", "unknown"),
+                    ("edit", "allow"),
+                    ("edit", "other"),
+                    ("comment", ""),
+                ],
+            ),
+            (
+                "all_actions_allowed_except_one_denied",
+                ACTIONS
+                    .iter()
+                    .map(|&a| (a, "allow"))
+                    .chain(std::iter::once(("release", "deny")))
+                    .collect(),
+            ),
+        ];
+
+        let mut query_actions: Vec<&str> = ACTIONS.to_vec();
+        query_actions.extend(["*", "read*", "unknown_action", ""]);
+
+        for (name, raw_effects) in cases {
+            let effects: Vec<(String, String)> = raw_effects
+                .into_iter()
+                .map(|(a, e)| (a.to_owned(), e.to_owned()))
+                .collect();
+            let expected = casbin_oracle(actor, org, resource, &effects, &query_actions).await;
+            let actual: Vec<bool> = query_actions
+                .iter()
+                .map(|&a| action_allowed_by_effects(a, &effects))
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "direct evaluator diverged from Casbin oracle on case `{name}`"
+            );
+        }
     }
 }
