@@ -153,12 +153,21 @@ import sys
 from pathlib import Path
 
 catalog, track, target, platform, origin = sys.argv[1:]
+names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
 artifacts = {}
+tracks = None
 try:
-    artifacts = json.loads(Path(catalog).read_bytes())["tracks"][track]["components"]["system-helper"]["artifacts"]
-    artifact = artifacts[target]
+    tracks = json.loads(Path(catalog).read_bytes())["tracks"]
+    artifacts = tracks[track]["components"]["system-helper"]["artifacts"]
 except (KeyError, TypeError, ValueError) as error:
-    names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
+    known = ", ".join(sorted(tracks)) if isinstance(tracks, dict) else ""
+    raise SystemExit(
+        f"install: the release catalog has no track {track!r}"
+        + (f"; it has {known}." if known else ".")
+    ) from error
+try:
+    artifact = artifacts[target]
+except (KeyError, TypeError) as error:
     builds = ", ".join(sorted(names[key] for key in artifacts if key in names)) if isinstance(artifacts, dict) else ""
     raise SystemExit(
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted."

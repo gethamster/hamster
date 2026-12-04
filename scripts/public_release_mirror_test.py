@@ -641,6 +641,13 @@ esac
         self.assertIn("/releases/v2.0.0/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
 
+    def test_a_mistyped_track_is_told_the_catalog_has_no_such_track(self):
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1", SYSTEM_TRACK="early")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("install: the release catalog has no track 'early'; it has early-release, general-release.", result.stderr)
+        self.assertNotIn("has no build for", result.stderr)
+        self.assertNotIn("/releases/", self.log.read_text())
+
     def test_environment_selects_track_and_prefix_and_names_the_product(self):
         prefix = self.root / "prefix"
         result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
