@@ -75,3 +75,46 @@ test('computeVirtualWindow windows 1000 diff lines and 300 spans within bounds',
   assert.equal(spans.start, 35);
   assert.equal(spans.end, 81);
 });
+
+test('computeVirtualWindow uses measured heights and average fallback for wrapped rows', () => {
+  const measuredHeights = new Map();
+  // Simulate 240 wrapped span rows that actually measure 100px each despite a 44px initial estimate.
+  for (let i = 0; i < 20; i++) measuredHeights.set(i, 100);
+  const result = computeVirtualWindow({
+    count: 240,
+    threshold: 100,
+    estimateRowHeight: 44,
+    overscan: 15,
+    scrollOffset: 4800, // row 48 at 100px/row (not row 109 at 44px/row)
+    viewportHeight: 800,
+    measuredHeights,
+    averageRowHeight: 100,
+  });
+  assert.equal(result.virtualized, true);
+  assert.equal(result.start, 33); // 48 - 15
+  assert.equal(result.end, 71);   // 56 + 15
+  assert.equal(result.topPad, 3300);
+  assert.equal(result.bottomPad, (240 - 71) * 100);
+});
+
+test('computeVirtualWindow handles non-uniform measured heights accurately', () => {
+  const measuredHeights = new Map([
+    [0, 120],
+    [1, 80],
+    [2, 100],
+  ]);
+  const result = computeVirtualWindow({
+    count: 100,
+    threshold: 50,
+    estimateRowHeight: 50,
+    overscan: 1,
+    scrollOffset: 250, // falls inside row 2 (offsets 0..120, 120..200, 200..300)
+    viewportHeight: 200,
+    measuredHeights,
+    averageRowHeight: 100,
+  });
+  assert.equal(result.virtualized, true);
+  assert.equal(result.start, 1); // firstVisible=2, minus overscan 1
+  assert.equal(result.topPad, 120); // exact height of row 0
+  assert.equal(result.end, 6); // visible covers rows 2, 3, 4 (300..500), plus overscan 1
+});
