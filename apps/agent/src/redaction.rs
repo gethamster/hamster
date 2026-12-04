@@ -140,6 +140,57 @@ pub fn error(error: impl std::fmt::Display) -> ToolError {
     ToolError::message(text(&error.to_string()).into_owned())
 }
 
+/// Redact only OpenShell credential placeholders (and omit binary blobs) in a JSON value.
+/// Used for `read_file` outputs that feed `edit_file` / `write_file` round trips so
+/// token-shaped test fixtures or doc examples in repository files are never silently
+/// rewritten to `[redacted]`. Outbound streams, transcripts, and Slack replies still
+/// apply full secret redaction before anything leaves the agent.
+pub fn file_read_value(input: JsonValue) -> JsonValue {
+    match input {
+        JsonValue::String(value) if binary(&value) => JsonValue::String(format!(
+            "[binary output omitted: {} characters]",
+            value.chars().count()
+        )),
+        JsonValue::String(value) => JsonValue::String(redact_placeholders(&value).into_owned()),
+        JsonValue::Array(items) => {
+            JsonValue::Array(items.into_iter().map(file_read_value).collect())
+        }
+        JsonValue::Object(entries) => JsonValue::Object(
+            entries
+                .into_iter()
+                .map(|(key, entry)| {
+                    (
+                        redact_placeholders(&key).into_owned(),
+                        file_read_value(entry),
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// A `read_file` result as the model receives it: OpenShell placeholders and binary blobs
+/// stripped, then bounded, while preserving literal file text for edit/write round trips.
+pub fn model_file_read_value(input: JsonValue) -> JsonValue {
+    bounded(file_read_value(input))
+}
+
+/// Project a file-reading tool's result to the model with OpenShell placeholders and binary
+/// blobs stripped and size bounded, without rewriting repository text to `[redacted]`.
+pub fn model_output_file_read(mut definition: ToolDefinition) -> ToolDefinition {
+    debug_assert!(definition.to_model_output.is_none());
+    definition.to_model_output = Some(Arc::new(|output: JsonValue| {
+        Box::pin(async move {
+            Ok(match model_file_read_value(output) {
+                JsonValue::String(text) => ToolModelOutput::text(text),
+                other => ToolModelOutput::json(other),
+            })
+        })
+    }));
+    definition
+}
+
 /// Project a static tool's result to the model with placeholders redacted and its size
 /// bounded. The stored result is unchanged; this is the harness's default projection plus both.
 pub fn model_output(mut definition: ToolDefinition) -> ToolDefinition {
@@ -278,13 +329,14 @@ mod tests {
         let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
         let anthropic = "sk-ant-api03-fixtureAnthropicKey1234567890";
         let whsec = "whsec_fixtureWebhookSigningKey1234";
-        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sigFixture123";
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----";
 
         let tool_result = json!({
             "exitCode": 0,
             "stdout": format!(
-                "GITHUB_TOKEN={gh}\nAWS_ACCESS_KEY_ID={aws}\nSTRIPE={stripe}\nSLACK={slack}\n\
+                "GITHUB_TOKEN={gh}\nAWS_ACCESS_KEY_ID={aws}\nAWS_SECRET_ACCESS_KEY={aws_secret}\nSTRIPE={stripe}\nSLACK={slack}\n\
                  ANTHROPIC={anthropic}\nWEBHOOK={whsec}\nJWT={jwt}\nAuthorization: Bearer tok_9876543210\n{pem}\n\
                  commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff\n\
                  thread de486aa3-64a9-4015-a79f-2d18839b1993\n\
@@ -299,6 +351,7 @@ mod tests {
         for secret in [
             gh.as_str(),
             aws,
+            aws_secret,
             stripe,
             slack,
             anthropic,
@@ -329,5 +382,55 @@ mod tests {
         .to_string();
         assert!(!err.contains("tok_9876543210") && !err.contains(&gh));
         assert!(err.contains("[redacted]"));
+    }
+
+    #[tokio::test]
+    async fn read_edit_write_round_trip_preserves_jwt_and_test_key_fixtures() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fixtures.rs");
+        let full_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let stripe_test = "sk_test_51NxDocFixture1234";
+        let original = format!(
+            "// status: draft\nconst TEST_JWT: &str = \"{full_jwt}\";\nconst DOC_KEY: &str = \"{stripe_test}\";\n"
+        );
+        std::fs::write(&file, &original).unwrap();
+
+        // 1. Agent reads the file through read_file's model projection (`model_output_file_read`).
+        let project = model_output_file_read(adam::tools::read_file())
+            .to_model_output
+            .unwrap();
+        let on_disk = std::fs::read_to_string(&file).unwrap();
+        let ToolModelOutput::Text { value: model_view } = project(json!(on_disk)).await.unwrap()
+        else {
+            panic!("expected text output from read_file projection");
+        };
+        assert!(!model_view.contains("[redacted]"));
+        assert!(model_view.contains(full_jwt));
+        assert!(model_view.contains(stripe_test));
+
+        // 2. Agent edits an unrelated line based on what it read and writes the file back.
+        let edited = model_view.replace("// status: draft", "// status: reviewed");
+        std::fs::write(&file, &edited).unwrap();
+
+        // 3. The repository file retains both token-shaped fixtures verbatim without `[redacted]`.
+        let final_contents = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            final_contents,
+            format!(
+                "// status: reviewed\nconst TEST_JWT: &str = \"{full_jwt}\";\nconst DOC_KEY: &str = \"{stripe_test}\";\n"
+            )
+        );
+        assert!(!final_contents.contains("[redacted]"));
+
+        // 4. OpenShell gateway placeholders are still stripped on file reads so model calls never fail.
+        let ToolModelOutput::Text {
+            value: with_placeholder,
+        } = project(json!("TOKEN=openshell:resolve:env:v1_SECRET"))
+            .await
+            .unwrap()
+        else {
+            panic!("expected text output");
+        };
+        assert_eq!(with_placeholder, "TOKEN=[redacted-credential]");
     }
 }

@@ -75,7 +75,8 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
     let openai = "sk-proj-fixtureOpenAiKey1234567890";
     let whsec = "whsec_fixtureWebhookSigningKey1234";
-    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sigFixture123";
+    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
     let pem =
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
 
@@ -84,10 +85,14 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
         "data": {
             "turnId": 1,
             "message": format!(
-                "Leaked: {gh} {aws} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer tok_9876543210\n{pem}\n\
+                "Leaked: {gh} {aws} AWS_SECRET_ACCESS_KEY={aws_secret} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer tok_9876543210\n{pem}\n\
                  Safe: commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff \
                  thread de486aa3-64a9-4015-a79f-2d18839b1993 \
                  https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
+                 https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10 \
+                 sk_test_51NxDocFixture1234 \
+                 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig \
+                 SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n \
                  `fn post(token: &str, session_id: Uuid)`"
             )
         }
@@ -97,6 +102,7 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     for secret in [
         gh.as_str(),
         aws,
+        aws_secret,
         stripe,
         slack,
         openai,
@@ -112,6 +118,10 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     assert!(
         msg.contains("https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993")
     );
+    assert!(msg.contains("https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10"));
+    assert!(msg.contains("sk_test_51NxDocFixture1234"));
+    assert!(msg.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig"));
+    assert!(msg.contains("SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n"));
     assert!(msg.contains("`fn post(token: &str, session_id: Uuid)`"));
 
     // Streaming NDJSON frames redact secrets cleanly without mangling partial normal tokens.

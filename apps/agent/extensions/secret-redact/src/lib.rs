@@ -40,11 +40,15 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}}{MASK}"),
         ),
         (
-            r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+            r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{32,}",
             MASK.to_owned(),
         ),
         (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", MASK.to_owned()),
-        (r"\b[sr]k_(?:live|test)_[A-Za-z0-9]+", MASK.to_owned()),
+        (
+            r#"(?i)(\baws_secret_access_key["']?\s*[:=]\s*["']?)[A-Za-z0-9/+=]{40}\b"#,
+            format!("${{1}}{MASK}"),
+        ),
+        (r"\b[sr]k_live_[A-Za-z0-9]+", MASK.to_owned()),
         (r"\bxox[abeoprs]-[A-Za-z0-9-]+", MASK.to_owned()),
         (r"\bxapp-[A-Za-z0-9-]+", MASK.to_owned()),
         (r"\bpk_live_[A-Za-z0-9]+", MASK.to_owned()),
@@ -74,6 +78,11 @@ static BARE_BEARER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// Additional broader patterns used only for build logs and trace snapshots ([`redact_log`]).
 static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     [
+        (
+            r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+            MASK.to_owned(),
+        ),
+        (r"\b[sr]k_test_[A-Za-z0-9]+", MASK.to_owned()),
         (
             r"(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+|token\s+)?)[^\s'\x22]+",
             format!("${{1}}{MASK}"),
@@ -166,6 +175,7 @@ mod tests {
         let gh_pat = format!("github_pat_{}", "B".repeat(30));
         let aws_akia = "AKIAIOSFODNN7EXAMPLE";
         let aws_asia = "ASIAIOSFODNN7EXAMPLE";
+        let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
         let stripe_live = "sk_live_51NxFixtureSecretKey1234";
         let stripe_pub = "pk_live_51NxFixturePubKey1234";
         let slack_bot = "xoxb-1234567890-1234567890123-fixtureTokenABC";
@@ -176,8 +186,7 @@ mod tests {
         let gitlab_pat = "glpat-fixtureGitLabToken1234";
         let npm_token = "npm_fixtureNpmToken123456";
         let google_key = "AIzaSyFixtureGoogleApiKey12345";
-        let jwt =
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureFixture123";
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
         let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
 
         for (input, secret) in [
@@ -189,6 +198,7 @@ mod tests {
             ),
             (format!("AWS_ACCESS_KEY_ID={aws_akia}"), aws_akia),
             (format!("AWS_ACCESS_KEY_ID={aws_asia}"), aws_asia),
+            (format!("AWS_SECRET_ACCESS_KEY={aws_secret}"), aws_secret),
             (format!("STRIPE={stripe_live}"), stripe_live),
             (format!("PUB={stripe_pub}"), stripe_pub),
             (format!("SLACK={slack_bot}"), slack_bot),
@@ -233,8 +243,15 @@ mod tests {
             "Merged commit 94f76d7 and 2bd39dd71f738416b9bc8f1ae140841a14aca8ff into main.",
             // UUIDs, thread/change/document IDs
             "Thread de486aa3-64a9-4015-a79f-2d18839b1993 and doc 5c3c1be2-0278-49fc-b4c0-1ffdaa819479.",
-            // Foundry & Studio URLs
+            // Foundry & Studio URLs (including query strings)
             "Open in Hamster: https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993",
+            "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z",
+            // Test/sandbox keys and short/unsigned JWT-shaped test fixtures in code/docs
+            "const STRIPE_DOC_EXAMPLE = 'sk_test_51NxExampleFixture1234';",
+            "const TEST_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig';",
+            "const UNSIGNED_JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.';",
+            // Base64 strings in code
+            "const PAYLOAD_B64 = 'SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=';",
             // Slack mrkdwn links and formatting
             "*<https://foundry.tryhamster.dev/#change=b7aee483|View change>*\n> Ready for review in <#C01234567>",
             // Rust & TypeScript code snippets with words like token, key, session_id, auth, password, pwd
