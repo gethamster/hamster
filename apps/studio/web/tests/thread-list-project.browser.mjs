@@ -39,9 +39,13 @@ const rows=page.locator('.thread-list tbody tr.list-row');
 const thread=(name,index)=>page.getByRole('button',{name:new RegExp(`^${name} thread ${index}\\b`)});
 try {
  await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html`);
- await thread('System',0).waitFor();
+ await thread('System',1).waitFor();
  assert.equal(lists[0].get('projectId'),'project-1','the list asks for the open project only');
  assert.equal(lists[0].get('limit'),'50');
+ // The page opens on open threads; All statuses brings the Closed ones back below.
+ await page.getByRole('combobox', { name: 'Filter thread status', exact: true }).click();
+ await page.getByRole('option', { name: 'All statuses', exact: true }).click();
+ await page.keyboard.press('Escape');
  await thread('System',49).waitFor();
  assert.equal(await page.getByRole('button',{name:/^Ops thread/}).count(),0,'another project\'s threads are not listed');
  assert.ok(await page.locator('.thread-list').getByText('Closed',{exact:true}).count()>0,'All statuses lists Closed threads');

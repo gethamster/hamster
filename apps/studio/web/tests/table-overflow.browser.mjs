@@ -45,6 +45,10 @@ try{
   await page.setViewportSize({width,height:900});
   await page.addInitScript(g=>{try{localStorage.setItem('studio.thread-group',g)}catch{}},group);
   await page.goto(`${base}tests/thread-list.html?overflow=${++navigation}`);
+  // All statuses, so the Done row with its long Detail line is listed and checked too.
+  await page.getByRole('combobox',{name:'Filter thread status',exact:true}).click();
+  await page.getByRole('option',{name:'All statuses',exact:true}).click();
+  await page.keyboard.press('Escape');
   await page.locator('.thread-list tr.list-row').first().waitFor();
   if(process.env.SHOTS)await page.screenshot({path:`${process.env.SHOTS}/threads-${group}-${width}.png`});
   await page.locator('.thread-list tr.list-row',{hasText:'Waiting on'}).last().scrollIntoViewIfNeeded();await page.mouse.wheel(0,100000);await page.waitForTimeout(300);
