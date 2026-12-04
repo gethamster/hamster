@@ -316,7 +316,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(doc["status"], "approved");
         assert_eq!(doc["reviews"].as_array().map(Vec::len), Some(1));
         assert_eq!(doc["reviewEvents"].as_array().map(Vec::len), Some(3));
-        assert_eq!(doc["versions"].as_array().map(Vec::len), Some(3));
+        let versions = doc["versions"].as_array().expect("versions array");
+        assert_eq!(versions.len(), 3);
+        // Historical versions emit `null` (never `""`); current version reuses `doc["body"]`.
+        assert!(versions[0]["body"].is_null(), "v1 historical body must be null");
+        assert!(versions[1]["body"].is_null(), "v2 historical body must be null");
+        assert!(
+            versions[2]["body"]
+                .as_str()
+                .is_some_and(|b| b.contains("Current body v3")),
+            "v3 current body must be populated"
+        );
         assert!(doc["attachedBy"].is_string());
         assert!(doc["attachedAt"].is_string());
         assert_eq!(doc["publishedBy"], "Perf Seeder");
@@ -436,4 +446,544 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     println!("============================");
 
     Ok(())
+}
+
+/// Authenticate an additional viewer via `/auth/smoke` and grant them `Read only` on `org`.
+async fn seed_second_viewer(
+    auth_app: &axum::Router,
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    identity: &str,
+) -> anyhow::Result<(Uuid, String)> {
+    let r = auth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/smoke")
+                .header("content-type", "application/json")
+                .header(
+                    "x-studio-smoke-token",
+                    "isolated-smoke-identity-token-0000000000",
+                )
+                .body(Body::from(json!({"identity": identity}).to_string()))?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookie = r
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|v| {
+            let s = v.to_str().ok()?;
+            s.contains("studio-session-")
+                .then(|| s.split(';').next().unwrap().to_owned())
+        })
+        .expect("session cookie for second viewer");
+    let session = crate::model_access::smoke::body(
+        crate::model_access::smoke::get(auth_app, "/auth/session", &cookie).await,
+    )
+    .await;
+    let user_id: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    sqlx::query(
+        "INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,'member',true) \
+         ON CONFLICT (org_id,user_id) DO UPDATE SET active=true",
+    )
+    .bind(org)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    // `/auth/smoke` grants Admin by default; strip existing grants so this second viewer is
+    // strictly a `Read only` member (distinct permissions and closure from the thread owner).
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+        .bind(org)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+         SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok((user_id, cookie))
+}
+
+async fn get_thread_http(
+    app: &axum::Router,
+    thread: Uuid,
+    cookie: &str,
+    if_none_match: Option<&str>,
+) -> anyhow::Result<(StatusCode, Option<String>, Vec<u8>)> {
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/threads/{thread}"))
+        .header(header::COOKIE, HeaderValue::from_str(cookie)?);
+    if let Some(tag) = if_none_match {
+        builder = builder.header(header::IF_NONE_MATCH, HeaderValue::from_str(tag)?);
+    }
+    let res = app.clone().oneshot(builder.body(Body::empty())?).await?;
+    let status = res.status();
+    let etag = res
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = axum::body::to_bytes(res.into_body(), 10 * 1024 * 1024)
+        .await?
+        .to_vec();
+    Ok((status, etag, body))
+}
+
+/// Regression #1 & #2:
+/// - `integrations::project_thread` still runs for threads with source access and no
+///   `backend_runs` row (populating `conversationId`, and surfacing `backend.status = unavailable`
+///   if the thread conversation is denied, matching pre-`f1923c6e`).
+/// - `project_delivery` re-reads `resources.data` and `version` after the live refresh so
+///   concurrent updates to `version` and `backendVersions` are returned immediately.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*"]
+async fn postgres_integrations_without_run_and_fresh_delivery_version() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("projection_fix12", |pool| async move {
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Fix12','fix12')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        let created = super::create_thread_as(
+            &state,
+            actor,
+            CreateThread {
+                org_id: org,
+                project_id: Some(project),
+                idea: "Thread without backend_runs".into(),
+                operation_id: "fix12-seed".into(),
+                attachment_ids: vec![],
+            },
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+
+        // Attach an agent_conversation directly on the thread (with valid execution binding),
+        // with NO backend_runs row.
+        let conv = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(conv)
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,application_id,execution_tenant,execution_project,runtime_url) \
+             VALUES($1,$2,$3,$4,$5,'fix12-conv','discovery','tenant-fix12','proj-fix12','http://127.0.0.1:9')",
+        )
+        .bind(conv)
+        .bind(org)
+        .bind(thread)
+        .bind(project)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
+        // Confirm there is no backend_runs row.
+        let has_run: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1)")
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?;
+        assert!(!has_run);
+
+        let detail = super::project_thread(&state, actor, thread).await?;
+        assert_eq!(
+            detail["conversationId"],
+            json!(conv),
+            "integrations::project_thread must run even without a backend_runs row"
+        );
+
+        // Fix #2: simulate a concurrent update to resources.data.backendVersions and version
+        // after initial read, then invoke project_delivery and assert it returns the fresh
+        // version and backendVersions.
+        let initial_version = detail["version"].as_i64().expect("initial version");
+        let mut stale_result = detail.clone();
+        let new_backend_version = json!({
+            "id": "val-fresh-1",
+            "number": 1,
+            "description": "Fresh delivery version",
+            "at": "2026-12-04T00:00:00Z",
+            "commit": "abc1234",
+            "previewId": "prev-fresh-1",
+            "artifactDigest": "sha256:fresh",
+            "artifactVersions": [],
+            "brief": null,
+            "changes": [],
+            "preview": {"status": "ready", "url": "https://preview.example/1", "checks": []}
+        });
+        sqlx::query(
+            "UPDATE resources \
+             SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{backendVersions}', $2::jsonb), \
+                 version = version + 1, \
+                 updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(thread)
+        .bind(json!([new_backend_version]))
+        .execute(&pool)
+        .await?;
+
+        super::projection::project_delivery(&state, actor, org, thread, &mut stale_result).await?;
+        assert_eq!(
+            stale_result["version"].as_i64(),
+            Some(initial_version + 1),
+            "project_delivery must return the refreshed resources.version"
+        );
+        let lifecycle_versions = stale_result["lifecycle"]["versions"]
+            .as_array()
+            .expect("lifecycle.versions array");
+        assert_eq!(lifecycle_versions.len(), 1);
+        assert_eq!(lifecycle_versions[0]["id"], json!("val-fresh-1"));
+        assert_eq!(lifecycle_versions[0]["previewId"], json!("prev-fresh-1"));
+
+        Ok(())
+    })
+    .await
+}
+
+/// Two-viewer test (Postgres 17): two authenticated viewers fetching the same thread get
+/// distinct viewer-scoped responses and distinct ETags, with zero cross-viewer 304 leakage.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*"]
+async fn postgres_two_viewers_distinct_responses_and_etags() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("projection_two_viewers", |pool| async move {
+        let (state, auth_app, cookie_a, session_a) =
+            crate::model_access::smoke::seed(pool.clone()).await?;
+        let app = super::router().with_state(state.clone());
+        let viewer_a: Uuid = serde_json::from_value(session_a["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session_a["organizations"][0]["id"].clone())?;
+        let (thread, _, _) = seed_heavy_thread(&state, viewer_a, org).await?;
+        let (viewer_b, cookie_b) =
+            seed_second_viewer(&auth_app, &pool, org, "second-viewer-etag").await?;
+        assert_ne!(viewer_a, viewer_b);
+
+        let (status_a, etag_a, bytes_a) = get_thread_http(&app, thread, &cookie_a, None).await?;
+        let (status_b, etag_b, bytes_b) = get_thread_http(&app, thread, &cookie_b, None).await?;
+        assert_eq!(status_a, StatusCode::OK);
+        assert_eq!(status_b, StatusCode::OK);
+        let etag_a = etag_a.expect("viewer A ETag");
+        let etag_b = etag_b.expect("viewer B ETag");
+        assert_ne!(etag_a, etag_b, "two viewers must receive distinct ETags");
+
+        let json_a: serde_json::Value = serde_json::from_slice(&bytes_a)?;
+        let json_b: serde_json::Value = serde_json::from_slice(&bytes_b)?;
+        assert_eq!(json_a["viewerId"], json!(viewer_a));
+        assert_eq!(json_b["viewerId"], json!(viewer_b));
+        assert_eq!(json_a["pinned"], json!(true));
+        assert_eq!(json_b["pinned"], json!(false));
+        assert_eq!(json_a["closure"]["canClose"], json!(true));
+        assert_eq!(json_b["closure"]["canClose"], json!(false));
+        assert_eq!(json_a["permissions"]["edit"], json!(true));
+        assert_eq!(json_b["permissions"]["edit"], json!(false));
+
+        // Cross-viewer If-None-Match must NEVER return 304.
+        let (cross_b_status, cross_b_etag, cross_b_bytes) =
+            get_thread_http(&app, thread, &cookie_b, Some(&etag_a)).await?;
+        assert_eq!(cross_b_status, StatusCode::OK);
+        assert_eq!(cross_b_etag.as_deref(), Some(etag_b.as_str()));
+        let cross_b_json: serde_json::Value = serde_json::from_slice(&cross_b_bytes)?;
+        assert_eq!(cross_b_json["viewerId"], json!(viewer_b));
+
+        let (cross_a_status, cross_a_etag, _) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag_b)).await?;
+        assert_eq!(cross_a_status, StatusCode::OK);
+        assert_eq!(cross_a_etag.as_deref(), Some(etag_a.as_str()));
+
+        // Same-viewer If-None-Match returns 304 Not Modified with empty body.
+        let (poll_a_status, _, poll_a_bytes) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag_a)).await?;
+        assert_eq!(poll_a_status, StatusCode::NOT_MODIFIED);
+        assert!(poll_a_bytes.is_empty());
+
+        let (poll_b_status, _, poll_b_bytes) =
+            get_thread_http(&app, thread, &cookie_b, Some(&etag_b)).await?;
+        assert_eq!(poll_b_status, StatusCode::NOT_MODIFIED);
+        assert!(poll_b_bytes.is_empty());
+
+        Ok(())
+    })
+    .await
+}
+
+/// Private discussion & restricted document test (Postgres 17):
+/// A viewer without access does NOT see the private discussion or restricted document in
+/// the projected JSON, and mutating either does NOT change that viewer's ETag (no side-channel).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*"]
+async fn postgres_private_discussion_and_restricted_doc_no_leak() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("projection_acl_leak", |pool| async move {
+        let (state, auth_app, cookie_a, session_a) =
+            crate::model_access::smoke::seed(pool.clone()).await?;
+        let app = super::router().with_state(state.clone());
+        let viewer_a: Uuid = serde_json::from_value(session_a["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session_a["organizations"][0]["id"].clone())?;
+        let (viewer_b, cookie_b) =
+            seed_second_viewer(&auth_app, &pool, org, "restricted-viewer").await?;
+
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Acl','acl')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(viewer_a)
+            .execute(&pool)
+            .await?;
+        let created = super::create_thread_as(
+            &state,
+            viewer_a,
+            CreateThread {
+                org_id: org,
+                project_id: Some(project),
+                idea: "Thread with public and restricted content".into(),
+                operation_id: "acl-seed-thread".into(),
+                attachment_ids: vec![],
+            },
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+        let storage = Storage::configured()?;
+
+        // 1 public document + 1 restricted document (explicit deny for viewer_b).
+        let public_doc = Uuid::new_v4();
+        let restricted_doc = Uuid::new_v4();
+        apply_system(
+            &state,
+            project,
+            viewer_a,
+            "acl-pub-v1",
+            vec![(
+                public_doc,
+                "docs/public.md".into(),
+                "---\ntype: Document\ntitle: \"Public Doc\"\n---\nVisible to everyone.\n".into(),
+            )],
+            &storage,
+        )
+        .await?;
+        apply_system(
+            &state,
+            project,
+            viewer_a,
+            "acl-res-v1",
+            vec![(
+                restricted_doc,
+                "docs/restricted.md".into(),
+                "---\ntype: Document\ntitle: \"Top Secret Doc\"\n---\nRestricted secret body v1.\n"
+                    .into(),
+            )],
+            &storage,
+        )
+        .await?;
+        let mut tx = pool.begin().await?;
+        artifacts::link_in_transaction(&state, &mut tx, viewer_a, org, thread, public_doc, "document")
+            .await?;
+        artifacts::link_in_transaction(
+            &state,
+            &mut tx,
+            viewer_a,
+            org,
+            thread,
+            restricted_doc,
+            "document",
+        )
+        .await?;
+        tx.commit().await?;
+        sqlx::query(
+            "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+             SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(restricted_doc)
+        .bind(viewer_b)
+        .execute(&pool)
+        .await?;
+
+        // 1 public discussion + 1 private discussion (explicit deny for viewer_b).
+        let public_disc = Uuid::new_v4();
+        let private_disc = Uuid::new_v4();
+        for (disc, title) in [(public_disc, "Public Discussion"), (private_disc, "Private Discussion")] {
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+                .bind(disc)
+                .bind(org)
+                .bind(project)
+                .bind(thread)
+                .bind(viewer_a)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO workspace_discussions(id,thread_id,title,handoff) VALUES($1,$2,$3,'Handoff')")
+                .bind(disc)
+                .bind(thread)
+                .bind(title)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT INTO workspace_messages(id,thread_id,context_id,author_id,text,operation_id) \
+             VALUES($1,$2,$3,$4,'CONFIDENTIAL_DISC_MSG_1','acl-priv-msg-1')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(private_disc)
+        .bind(viewer_a)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+             SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(private_disc)
+        .bind(viewer_b)
+        .execute(&pool)
+        .await?;
+
+        // Initial fetch by both viewers.
+        let (st_a1, etag_a1, bytes_a1) = get_thread_http(&app, thread, &cookie_a, None).await?;
+        let (st_b1, etag_b1, bytes_b1) = get_thread_http(&app, thread, &cookie_b, None).await?;
+        assert_eq!(st_a1, StatusCode::OK);
+        assert_eq!(st_b1, StatusCode::OK);
+        let etag_a1 = etag_a1.expect("etag_a1");
+        let etag_b1 = etag_b1.expect("etag_b1");
+        assert_ne!(etag_a1, etag_b1);
+
+        let json_a1: serde_json::Value = serde_json::from_slice(&bytes_a1)?;
+        let json_b1: serde_json::Value = serde_json::from_slice(&bytes_b1)?;
+        let raw_b1 = String::from_utf8(bytes_b1)?;
+
+        assert_eq!(json_a1["records"]["artifacts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(json_a1["discussions"].as_array().map(Vec::len), Some(2));
+
+        let b_artifacts = json_b1["records"]["artifacts"].as_array().expect("b artifacts");
+        assert_eq!(b_artifacts.len(), 1);
+        assert_eq!(b_artifacts[0]["id"], json!(public_doc));
+        let b_discussions = json_b1["discussions"].as_array().expect("b discussions");
+        assert_eq!(b_discussions.len(), 1);
+        assert_eq!(b_discussions[0]["id"], json!(public_disc));
+        assert!(!raw_b1.contains("Top Secret Doc"));
+        assert!(!raw_b1.contains("Restricted secret body"));
+        assert!(!raw_b1.contains("Private Discussion"));
+        assert!(!raw_b1.contains("CONFIDENTIAL_DISC_MSG_1"));
+
+        // Mutate the private discussion: Viewer A's ETag changes (200), Viewer B stays 304!
+        sqlx::query(
+            "INSERT INTO workspace_messages(id,thread_id,context_id,author_id,text,operation_id) \
+             VALUES($1,$2,$3,$4,'CONFIDENTIAL_DISC_MSG_2','acl-priv-msg-2')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(private_disc)
+        .bind(viewer_a)
+        .execute(&pool)
+        .await?;
+
+        let (st_a2, etag_a2, _) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag_a1)).await?;
+        assert_eq!(st_a2, StatusCode::OK, "viewer A must see private discussion mutation");
+        let etag_a2 = etag_a2.expect("etag_a2");
+        assert_ne!(etag_a1, etag_a2);
+
+        let (st_b2, etag_b2, bytes_b2) =
+            get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        assert_eq!(
+            st_b2,
+            StatusCode::NOT_MODIFIED,
+            "private discussion mutation must NOT leak via Viewer B's ETag"
+        );
+        assert_eq!(etag_b2.as_deref(), Some(etag_b1.as_str()));
+        assert!(bytes_b2.is_empty());
+
+        // Mutate the restricted document's reviews/audit events: Viewer A's ETag changes (200),
+        // Viewer B stays 304 (zero ETag side-channel leakage of restricted document activity).
+        sqlx::query(
+            "INSERT INTO audit_events(org_id,actor_id,action,resource_id,data) \
+             VALUES($1,$2,'document_review',$3,$4)",
+        )
+        .bind(org)
+        .bind(viewer_a)
+        .bind(restricted_doc)
+        .bind(json!({"version": 1, "decision": "approved", "comment": "SECRET_REVIEW_COMMENT"}))
+        .execute(&pool)
+        .await?;
+
+        let (st_a_rev, etag_a_rev, bytes_a_rev) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag_a2)).await?;
+        assert_eq!(st_a_rev, StatusCode::OK, "viewer A must see restricted doc review mutation");
+        let etag_a_rev = etag_a_rev.expect("etag_a_rev");
+        assert_ne!(etag_a2, etag_a_rev);
+        assert!(String::from_utf8(bytes_a_rev)?.contains("SECRET_REVIEW_COMMENT"));
+
+        let (st_b_rev, etag_b_rev, bytes_b_rev) =
+            get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        assert_eq!(
+            st_b_rev,
+            StatusCode::NOT_MODIFIED,
+            "restricted document review mutation must NOT leak via Viewer B's ETag"
+        );
+        assert_eq!(etag_b_rev.as_deref(), Some(etag_b1.as_str()));
+        assert!(bytes_b_rev.is_empty());
+
+        // Publish a new revision of the restricted document: Viewer A sees v2 body, while
+        // Viewer B still sees ONLY the public document and zero trace of the restricted doc.
+        apply_system(
+            &state,
+            project,
+            viewer_a,
+            "acl-res-v2",
+            vec![(
+                restricted_doc,
+                "docs/restricted.md".into(),
+                "---\ntype: Document\ntitle: \"Top Secret Doc\"\n---\nRestricted secret body v2.\n"
+                    .into(),
+            )],
+            &storage,
+        )
+        .await?;
+
+        let (st_a3, etag_a3, bytes_a3) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag_a_rev)).await?;
+        assert_eq!(st_a3, StatusCode::OK, "viewer A must see restricted doc v2");
+        let etag_a3 = etag_a3.expect("etag_a3");
+        assert_ne!(etag_a_rev, etag_a3);
+        assert!(String::from_utf8(bytes_a3)?.contains("Restricted secret body v2."));
+
+        let (st_b3, _, bytes_b3) = get_thread_http(&app, thread, &cookie_b, None).await?;
+        assert_eq!(st_b3, StatusCode::OK);
+        let json_b3: serde_json::Value = serde_json::from_slice(&bytes_b3)?;
+        let raw_b3 = String::from_utf8(bytes_b3)?;
+        assert_eq!(json_b3["records"]["artifacts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json_b3["records"]["artifacts"][0]["id"], json!(public_doc));
+        assert!(!raw_b3.contains("Top Secret Doc"));
+        assert!(!raw_b3.contains("Restricted secret body v2."));
+        assert!(!raw_b3.contains("SECRET_REVIEW_COMMENT"));
+
+        Ok(())
+    })
+    .await
 }
