@@ -18,6 +18,16 @@ const UNRECEIVED: &str = "unreceivedAt";
 /// seconds; after this, an accepted message without `message.received` did not arrive.
 const UNRECEIVED_AFTER_SECONDS: f64 = 60.0;
 const NOT_RECEIVED: &str = "Chief did not receive this message. Send it again.";
+/// Why an ask is refused before it is queued: with no model, Chief's workspace never answers.
+pub(crate) const NO_MODEL: &str = "Chief has no model yet. Open Settings → Inference under Instance, connect one on Connections, then choose Chief's model on Models.";
+
+async fn refuse_without_model(state: &AppState) -> AppResult<()> {
+    if crate::provider_models::chief_has_model(&state.pool).await? {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(NO_MODEL.into()))
+    }
+}
 
 /// SQL for "the conversation's stored events show that a session received the browser
 /// message of operation row `alias`".
@@ -66,6 +76,7 @@ pub(super) async fn accept(
         ));
     }
     let conversation = personal(state, actor, id, "comment").await?;
+    refuse_without_model(state).await?;
     // A reply carries the conversation on: its ended questions leave the person's list.
     super::questions::clear_on_reply(&state.pool, id, actor).await?;
     let mut payload = json!({"text":input.text,"sourceKind":"human"});
@@ -253,6 +264,7 @@ pub(crate) async fn queue_ask(
     operation: &str,
     grant: Uuid,
 ) -> AppResult<bool> {
+    refuse_without_model(state).await?;
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("chief-admit:{conversation}"))

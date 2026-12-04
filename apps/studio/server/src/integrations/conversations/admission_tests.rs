@@ -783,3 +783,145 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     server.abort();
     Ok(())
 }
+
+/// A personal Chief on an installation with a provider registry and no model: no Vertex
+/// default, no hosted transport and no instance choice.
+async fn without_model(
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<(AppState, CurrentUser, Uuid, Uuid, Environment)> {
+    let environment = Environment::keys(&[
+        "STUDIO_ORGANIZATION_EXECUTION_JSON",
+        "STUDIO_HARNESS_SERVICE_SECRET",
+        "STUDIO_HARNESS_URL",
+        "STUDIO_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "STUDIO_VERTEX_BINDING_JSON",
+        "STUDIO_VERTEX_POLICY_JSON",
+        "STUDIO_MODEL_TENANT_ID",
+        "STUDIO_MODEL_BROKER_AUTHORITY",
+        "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+    ]);
+    let state = AppState {
+        pool: pool.clone(),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        config: Arc::new(Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: String::new(),
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "chief-no-model".into(),
+            smoke_token: Some("synthetic-test".into()),
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    };
+    let actor = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Chief member')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Team','team')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    // SAFETY: isolated database smokes run serially and Environment restores these.
+    unsafe {
+        for key in [
+            "STUDIO_VERTEX_BINDING_JSON",
+            "STUDIO_VERTEX_POLICY_JSON",
+            "STUDIO_MODEL_TENANT_ID",
+            "STUDIO_MODEL_BROKER_AUTHORITY",
+            "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+        ] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "chief-no-model");
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":"http://127.0.0.1:9","applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:9");
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let chief = create_chief(
+        &state,
+        actor,
+        &Create {
+            org_id: org,
+            thread_id: None,
+            project_id: Some(project),
+            operation_id: Uuid::new_v4().to_string(),
+            scope: Some(ChiefScope::Personal),
+        },
+        ChiefScope::Personal,
+    )
+    .await?;
+    Ok((state, user, org, chief, environment))
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, no model calls"]
+async fn postgres_browser_ask_without_a_model_is_refused_before_it_is_queued() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chief_no_model_browser", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let (state, user, _org, chief, _environment) = without_model(&pool).await?;
+        let page = crate::provider_models::settings_for(&state, user.user_id, false).await?;
+        assert_eq!(page["chiefHasModel"], false, "the Chief page reads the refusal's own answer");
+        match enqueue(&state, user, chief, "no-model", "What can you do?").await {
+            Err(AppError::Invalid(message)) => assert_eq!(message, admission::NO_MODEL),
+            other => panic!("expected the no-model refusal, got {:?}", other.map(|r| r.status())),
+        }
+        let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM backend_operations WHERE action='agent_message'")
+            .fetch_one(&pool).await?;
+        assert_eq!(queued, 0, "a refused ask is not queued");
+        // An instance Default on an active, selected connection is a model: the ask is queued.
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'chief-no-model','openrouter','oauth','openrouter','instance',$2,'Instance',$3,$4,'active',true)")
+            .bind(connection).bind(user.user_id).bind(system_provider_library::connection_name(&connection.simple().to_string())).bind(system_provider_library::profile_name(&connection.simple().to_string())).execute(&pool).await?;
+        sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('chief-no-model','instance','system',$1,'openai/test-model',$2)")
+            .bind(connection).bind(user.user_id).execute(&pool).await?;
+        let page = crate::provider_models::settings_for(&state, user.user_id, false).await?;
+        assert_eq!(page["chiefHasModel"], true);
+        let admitted = enqueue(&state, user, chief, "with-model", "What can you do?").await?;
+        assert_eq!(admitted.status(), StatusCode::ACCEPTED);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, no model calls"]
+async fn postgres_bot_ask_without_a_model_is_refused_before_it_is_queued() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chief_no_model_bot", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let (state, user, org, chief, _environment) = without_model(&pool).await?;
+        // The bot's ask as its first delivery attempt left it: reserved, pending, never sent.
+        let mut tx = pool.begin().await?;
+        operations::reserve_in_tx(&mut tx, org, chief, user.user_id, "bot-ask", "agent_message", &json!({"text":"What can you do?","sourceKind":"agent"})).await?;
+        tx.commit().await?;
+        match admission::queue_ask(&state, org, chief, user.user_id, "bot-ask", Uuid::new_v4()).await {
+            Err(AppError::Invalid(message)) => assert_eq!(message, admission::NO_MODEL),
+            other => panic!("expected the no-model refusal, got {other:?}"),
+        }
+        let queued: bool = sqlx::query_scalar("SELECT request ? 'browserAdmission' FROM backend_operations WHERE operation_id='bot-ask'")
+            .fetch_one(&pool).await?;
+        assert!(!queued, "a refused ask is not queued");
+        Ok(())
+    })
+    .await
+}
