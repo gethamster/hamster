@@ -16,6 +16,7 @@ Complete System installation:
 
 The retained portable installer defaults to native process packaging and its
 complete hybrid catalog, including the older Discovery/Run/bridge services.
+Services run as native OS processes; the delivery sandboxes still need Docker.
 Use only the exact reviewed catalog when operating or migrating an installation.
 Docker and cloud select their existing catalog adapters.
 Start, stop and status use the installation's recorded profile. Existing Docker
