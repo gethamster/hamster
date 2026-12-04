@@ -9,6 +9,10 @@ description = "Studio sign-in, federation, authorization, agent access and appli
 [features]
 test-util = []
 
+[[example]]
+name = "authz_parity"
+required-features = ["test-util"]
+
 [dependencies]
 system-provider-library = { path = "../../../../../packages/provider-library" }
 system-identity.workspace = true
@@ -16,7 +20,6 @@ system-service-lifecycle.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
-casbin.workspace = true
 chrono.workspace = true
 futures = "0.3"
 getrandom.workspace = true
@@ -43,6 +46,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+casbin.workspace = true
 studio-db = { workspace = true, features = ["test-util"] }
 system-identity = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
