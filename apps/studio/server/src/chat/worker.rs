@@ -261,10 +261,53 @@ pub(super) async fn list_comment(
     else {
         return Ok(true);
     };
-    // Images and videos Studio already shows become media on the comment. A PDF or any
-    // other file stays a Slack permalink in the text: media does not store it, and this
-    // app does not take `files:write`. `remember_event` below is the same echo suppression
-    // a text comment uses, so the list does not post the comment back into Slack.
+    let ingested =
+        ingest_slack_files(state, install, &grant, project, message, event_id).await?;
+    if let Some(note) = ingested.note_only {
+        tell(install, message, note).await?;
+        return Ok(true);
+    }
+    if ingested.text.trim().is_empty() && ingested.media_ids.is_empty() {
+        tell(install, message, super::slack::files::NOTE_EMPTY).await?;
+        return Ok(true);
+    }
+    if !attach_slack_media_to_thread(
+        state,
+        install,
+        &grant,
+        resource,
+        event_id,
+        &ingested.text,
+        &ingested.media_ids,
+    )
+    .await?
+    {
+        tell(
+            install,
+            message,
+            "You cannot comment on this thread. Mention me if you want me to answer here.",
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+pub(super) struct IngestedFiles {
+    pub(super) text: String,
+    pub(super) media_ids: Vec<Uuid>,
+    pub(super) note_only: Option<&'static str>,
+}
+
+/// Downloads and stores any Slack files attached to `message` into project media, turning
+/// unsupported file types into Slack permalinks in `text`.
+pub(super) async fn ingest_slack_files(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    project: Uuid,
+    message: &Message,
+    event_id: &str,
+) -> AppResult<IngestedFiles> {
     let fetch = if !message.files.is_empty() && super::slack::reads_files(install.app_version) {
         match super::slack::files::load(&install.token, &message.files).await {
             Ok(files) => super::slack::files::Fetch::Read(files),
@@ -282,8 +325,11 @@ pub(super) async fn list_comment(
     };
     let planned = match super::slack::files::reply_plan(&message.text, fetch) {
         super::slack::files::ReplyPlan::Note(note) => {
-            tell(install, message, note).await?;
-            return Ok(true);
+            return Ok(IngestedFiles {
+                text: String::new(),
+                media_ids: Vec::new(),
+                note_only: Some(note),
+            });
         }
         super::slack::files::ReplyPlan::Post(planned) => planned,
     };
@@ -291,15 +337,48 @@ pub(super) async fn list_comment(
     let mut media_ids = Vec::new();
     for file in planned.media {
         let caption = file.caption.clone();
-        match store_list_media(state, &grant, project, event_id, file).await? {
+        match store_list_media(state, grant, project, event_id, file).await? {
             Stored::Media(id) => media_ids.push(id),
             Stored::Link(url) => super::slack::files::append_link(&mut text, &caption, &url),
         }
     }
-    if text.trim().is_empty() && media_ids.is_empty() {
-        tell(install, message, super::slack::files::NOTE_EMPTY).await?;
-        return Ok(true);
+    Ok(IngestedFiles {
+        text,
+        media_ids,
+        note_only: None,
+    })
+}
+
+/// Formats a delivery-question answer that may include uploaded media IDs (including image-only
+/// uploads where `text` is empty).
+pub(super) fn answer_text_with_media(text: &str, media_ids: &[Uuid]) -> String {
+    let trimmed = text.trim();
+    if media_ids.is_empty() {
+        return trimmed.to_owned();
     }
+    let list = media_ids
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if trimmed.is_empty() {
+        format!("Uploaded media attached to the thread: {list}")
+    } else {
+        format!("{trimmed}\n\nUploaded media attached to the thread: {list}")
+    }
+}
+
+/// Records a `via: "slack"` comment with `text` and `media_ids` on `resource`, suppressing echo
+/// back to Slack. Returns `Ok(false)` when `grant.actor_id` cannot comment on `resource`.
+pub(super) async fn attach_slack_media_to_thread(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    resource: Uuid,
+    event_id: &str,
+    text: &str,
+    media_ids: &[Uuid],
+) -> AppResult<bool> {
     let operation = format!("slack-{event_id}");
     if let Err(error) = crate::workspace::execute_command(
         state,
@@ -315,13 +394,7 @@ pub(super) async fn list_comment(
     .await
     {
         if matches!(error, AppError::Forbidden | AppError::NotFound) {
-            tell(
-                install,
-                message,
-                "You cannot comment on this thread. Mention me if you want me to answer here.",
-            )
-            .await?;
-            return Ok(true);
+            return Ok(false);
         }
         return Err(error);
     }
@@ -789,7 +862,7 @@ async fn route(
         };
         join(&state.pool, install.id, &message, active.actor_id, via).await?;
     }
-    if message.text.is_empty() {
+    if message.text.is_empty() && message.files.is_empty() {
         tell(
             install,
             &message,
@@ -865,6 +938,36 @@ async fn route(
         let Some(grant) = delivery_grant else {
             return Ok(true);
         };
+        let answer_text = if message.files.is_empty() {
+            message.text.clone()
+        } else {
+            let media_project = delivery_project.unwrap_or(grant.project_id);
+            let ingested =
+                ingest_slack_files(state, install, &grant, media_project, &message, event_id)
+                    .await?;
+            if let Some(note) = ingested.note_only {
+                tell(install, &message, note).await?;
+                return Ok(true);
+            }
+            if !ingested.media_ids.is_empty() {
+                let _ = attach_slack_media_to_thread(
+                    state,
+                    install,
+                    &grant,
+                    delivery,
+                    &format!("answer-{event_id}"),
+                    &ingested.text,
+                    &ingested.media_ids,
+                )
+                .await?;
+            }
+            let combined = answer_text_with_media(&ingested.text, &ingested.media_ids);
+            if combined.is_empty() {
+                tell(install, &message, super::slack::files::NOTE_EMPTY).await?;
+                return Ok(true);
+            }
+            combined
+        };
         match run(
             state,
             &grant,
@@ -873,7 +976,7 @@ async fn route(
                 "threadId": delivery,
                 "questionId": question,
                 "operationId": format!("chat:{event_id}"),
-                "answer": message.text,
+                "answer": answer_text,
             }),
         )
         .await
@@ -1046,14 +1149,17 @@ async fn route(
         // restart) already did its work.
         Some(row) if row.get::<String, _>("last_event_id") == event_id => {}
         None => {
+            let PreparedChief::Send { text, media_ids } =
+                prepare_chief_message(state, install, &message, &grant, event_id, false).await?
+            else {
+                return Ok(true);
+            };
             narrow(state, install, &grant, &message.conversation, &key, project).await?;
-            let started = run(
-                state,
-                &grant,
-                "chief.start",
-                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
-            )
-            .await?;
+            let mut args = json!({"idempotencyKey": key, "message": text});
+            if !media_ids.is_empty() {
+                args["mediaIds"] = json!(media_ids);
+            }
+            let started = run(state, &grant, "chief.start", args).await?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
@@ -1089,14 +1195,17 @@ async fn route(
         // it, so this turn is a new ask as the speaker, with the shared history compacted to
         // the thread's posted messages; the chat ask moves to it.
         Some(row) if !row.get::<bool, _>("last_speaker") || widened_or_narrowed => {
+            let PreparedChief::Send { text, media_ids } =
+                prepare_chief_message(state, install, &message, &grant, event_id, false).await?
+            else {
+                return Ok(true);
+            };
             narrow(state, install, &grant, &message.conversation, &key, project).await?;
-            let started = run(
-                state,
-                &grant,
-                "chief.start",
-                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
-            )
-            .await?;
+            let mut args = json!({"idempotencyKey": key, "message": text});
+            if !media_ids.is_empty() {
+                args["mediaIds"] = json!(media_ids);
+            }
+            let started = run(state, &grant, "chief.start", args).await?;
             let invocation = started["invocationId"]
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
@@ -1117,6 +1226,96 @@ async fn route(
     Ok(true)
 }
 
+enum PreparedChief {
+    NoteSent,
+    Send { text: String, media_ids: Vec<Uuid> },
+}
+
+/// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
+/// into project media, attaches them to any Hamster thread already bound to this Slack thread,
+/// and builds the prompt text (handling image-only uploads cleanly).
+async fn prepare_chief_message(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    event_id: &str,
+    is_follow_up: bool,
+) -> AppResult<PreparedChief> {
+    let mut effective = message.clone();
+    let mut media_ids = Vec::new();
+    if !message.files.is_empty() {
+        let ingested =
+            ingest_slack_files(state, install, grant, grant.project_id, message, event_id).await?;
+        if let Some(note) = ingested.note_only {
+            tell(install, message, note).await?;
+            return Ok(PreparedChief::NoteSent);
+        }
+        if ingested.text.trim().is_empty() && ingested.media_ids.is_empty() {
+            tell(install, message, super::slack::files::NOTE_EMPTY).await?;
+            return Ok(PreparedChief::NoteSent);
+        }
+        media_ids = ingested.media_ids;
+        effective.text = if ingested.text.trim().is_empty() {
+            "Uploaded an attachment in Slack.".to_owned()
+        } else {
+            ingested.text
+        };
+        if !media_ids.is_empty() {
+            if let Some(bound_thread) = bound_thread_for_slack(
+                &state.pool,
+                install.id,
+                &message.conversation,
+                &message.thread,
+            )
+            .await?
+            {
+                let _ = attach_slack_media_to_thread(
+                    state,
+                    install,
+                    grant,
+                    bound_thread,
+                    &format!("chief-{event_id}"),
+                    &effective.text,
+                    &media_ids,
+                )
+                .await?;
+            }
+        }
+    }
+    let text = if is_follow_up {
+        super::addressee::follow_up_text(state, install, &effective, grant.project_id).await
+    } else {
+        chief_text(state, install, &effective, grant).await?
+    };
+    Ok(PreparedChief::Send { text, media_ids })
+}
+
+/// Looks up the Hamster thread bound to `(install, conversation, thread)` if any (either as a
+/// mirrored thread-list parent or as a Slack origin conversation).
+async fn bound_thread_for_slack(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+) -> AppResult<Option<Uuid>> {
+    if let Some(super::thread_list::ParentPlace::Current(resource)) =
+        super::thread_list::resource_for_parent(pool, install, conversation, thread).await?
+    {
+        return Ok(Some(resource));
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT resource_id FROM intelligence_channel_threads \
+         WHERE connection_id=$1 AND origin_channel=$2 AND origin_thread=$3 \
+         ORDER BY created_at LIMIT 1",
+    )
+    .bind(install)
+    .bind(conversation)
+    .bind(thread)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// The text of a new Chief turn: the speaker's words, led by the teammate message they reply
 /// to when they reply under one (`prompts::message_context`).
 async fn chief_text(
@@ -1125,7 +1324,7 @@ async fn chief_text(
     message: &Message,
     grant: &Grant,
 ) -> AppResult<String> {
-    let text = super::addressee::ask_text(state, install, message).await;
+    let text = super::addressee::ask_text(state, install, message, grant.project_id).await;
     if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
         return Ok(format!("{context}\n{text}"));
     }
@@ -1249,14 +1448,16 @@ async fn continue_ask(
     key: &str,
     event_id: &str,
 ) -> AppResult<()> {
-    let text = super::addressee::follow_up_text(state, install, message).await;
-    let continued = run(
-        state,
-        grant,
-        "chief.start",
-        json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier}),
-    )
-    .await;
+    let PreparedChief::Send { text, media_ids } =
+        prepare_chief_message(state, install, message, grant, event_id, true).await?
+    else {
+        return Ok(());
+    };
+    let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier});
+    if !media_ids.is_empty() {
+        args["mediaIds"] = json!(media_ids);
+    }
+    let continued = run(state, grant, "chief.start", args).await;
     // The ask still waits for answers in Studio (the thread stopped following it).
     if let Err(AppError::Conflict(_)) = continued {
         say(install, message, &answer_in_studio(state)).await?;

@@ -79,17 +79,37 @@ pub(crate) fn digest(entries: &[String]) -> String {
 }
 
 /// Facts about this one message. A member's own typed message needs none.
-pub(crate) fn message(source_kind: &str, provenance: Option<&Value>) -> Vec<String> {
+pub(crate) fn message(
+    source_kind: &str,
+    chat_client: Option<&str>,
+    provenance: Option<&Value>,
+) -> Vec<String> {
     let mut entries = Vec::new();
     if source_kind != "human" {
-        entries.push(format!(
-            "{PREFIX} The next message is not the member's own words; its source is {}.",
-            match source_kind {
-                "external_agent" => "an external agent acting for the member",
-                "system" => "a System task",
-                _ => "automated",
+        match (source_kind, chat_client) {
+            ("external_agent", Some("slack")) => {
+                entries.push(format!(
+                    "{PREFIX} The next message came directly from the member in Slack via the {} Slack app, not from an external coding agent session. Your reply will be posted back to that Slack conversation.",
+                    studio_core::product_name!()
+                ));
             }
-        ));
+            ("external_agent", Some("teams")) => {
+                entries.push(format!(
+                    "{PREFIX} The next message came directly from the member in Microsoft Teams via the {} Teams app, not from an external coding agent session. Your reply will be posted back to that Microsoft Teams conversation.",
+                    studio_core::product_name!()
+                ));
+            }
+            _ => {
+                entries.push(format!(
+                    "{PREFIX} The next message is not the member's own words; its source is {}.",
+                    match source_kind {
+                        "external_agent" => "an external agent acting for the member",
+                        "system" => "a System task",
+                        _ => "automated",
+                    }
+                ));
+            }
+        }
     }
     if let Some(source) = provenance.and_then(|p| p["sourceId"].as_str()) {
         entries.push(format!(
@@ -246,17 +266,35 @@ mod tests {
 
     #[test]
     fn a_members_own_message_carries_no_context() {
-        assert!(message("human", None).is_empty());
+        assert!(message("human", None, None).is_empty());
         let forwarded = json!({"sourceId":"s","destinationId":"d","deliveryId":"op-123"});
-        let entries = message("human", Some(&forwarded));
+        let entries = message("human", None, Some(&forwarded));
         assert_eq!(entries.len(), 1);
         assert!(entries[0].starts_with(PREFIX) && entries[0].contains("source s"));
         assert!(
             !entries[0].contains("op-123"),
             "the operation stays out of model text"
         );
-        let relayed = message("external_agent", None);
+        let relayed = message("external_agent", None, None);
         assert!(relayed[0].starts_with(PREFIX) && relayed[0].contains("external agent"));
-        assert!(message("system", None)[0].contains("System task"));
+        assert!(message("system", None, None)[0].contains("System task"));
+
+        let slack = message("external_agent", Some("slack"), None);
+        assert_eq!(slack.len(), 1);
+        assert!(slack[0].starts_with(PREFIX));
+        assert!(slack[0].contains("directly from the member in Slack"));
+        assert!(slack[0].contains("Hamster Slack app"));
+        assert!(!slack[0].contains("not the member's own words"));
+
+        let teams = message("external_agent", Some("teams"), None);
+        assert_eq!(teams.len(), 1);
+        assert!(teams[0].starts_with(PREFIX));
+        assert!(teams[0].contains("directly from the member in Microsoft Teams"));
+        assert!(teams[0].contains("Hamster Teams app"));
+        assert!(!teams[0].contains("not the member's own words"));
+
+        let mcp = message("external_agent", Some("claude-code"), None);
+        assert_eq!(mcp.len(), 1);
+        assert!(mcp[0].contains("an external agent acting for the member"));
     }
 }

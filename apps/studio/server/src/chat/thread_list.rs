@@ -1562,6 +1562,100 @@ pub(crate) fn already_in_parent(
     origin_channel == Some(list_channel) && origin_thread == Some(parent_ts)
 }
 
+/// Returns `Some(origin_ts)` when `thread_id` is the canonical Slack origin thread for a
+/// top-level conversation in `list_channel` (either already recorded in
+/// `intelligence_channel_threads`, or delegated in-flight from an active `chat_asks` in
+/// `list_channel` before `worker::remember_deliveries` finishes), and that Slack thread is not
+/// already owned by another Hamster thread's mirrored parent card in `slack_thread_list_rows`.
+///
+/// In that case `list_channel` already has a top-level entry for this idea (the teammate's
+/// `@mention` or brainstorm thread, with live status via `notice` and review-worthy updates via
+/// `origin_mirror`), so the two-way sync mirror must not post a duplicate second top-level card.
+pub(crate) async fn origin_in_list_channel(
+    pool: &PgPool,
+    install: Uuid,
+    thread_id: Uuid,
+    list_channel: &str,
+) -> AppResult<Option<String>> {
+    let committed: Option<String> = sqlx::query_scalar(
+        "SELECT origin_thread FROM intelligence_channel_threads \
+         WHERE connection_id=$1 AND resource_id=$2 \
+           AND origin_channel=$3 AND origin_thread IS NOT NULL \
+         ORDER BY created_at LIMIT 1",
+    )
+    .bind(install)
+    .bind(thread_id)
+    .bind(list_channel)
+    .fetch_optional(pool)
+    .await?;
+
+    let origin_ts = match committed {
+        Some(ts) => Some(ts),
+        None => {
+            sqlx::query_scalar(
+                "SELECT a.thread_id \
+                 FROM ( \
+                     SELECT d.conversation_id, d.thread_id, d.created_at \
+                     FROM team_delegations d \
+                     WHERE d.thread_id = $2 \
+                     UNION ALL \
+                     SELECT (e.data->>'conversationId')::uuid AS conversation_id, \
+                            e.resource_id AS thread_id, \
+                            e.created_at \
+                     FROM audit_events e \
+                     WHERE e.resource_id = $2 \
+                       AND e.action = 'thread.origin' \
+                       AND e.data->>'conversationId' IS NOT NULL \
+                 ) d \
+                 JOIN chat_asks a \
+                   ON a.install_id = $1 \
+                  AND a.conversation_id = $3 \
+                  AND a.invocation_id = d.conversation_id \
+                 WHERE NOT EXISTS( \
+                     SELECT 1 FROM intelligence_channel_threads t \
+                     WHERE t.connection_id = a.install_id \
+                       AND t.origin_channel = a.conversation_id \
+                       AND t.origin_thread = a.thread_id \
+                       AND t.resource_id <> $2 \
+                 ) \
+                   AND NOT EXISTS( \
+                     SELECT 1 FROM team_delegations earlier \
+                     WHERE earlier.conversation_id = d.conversation_id \
+                       AND earlier.thread_id <> d.thread_id \
+                       AND (earlier.created_at, earlier.thread_id) < (d.created_at, d.thread_id) \
+                 ) \
+                   AND NOT EXISTS( \
+                     SELECT 1 FROM audit_events earlier \
+                     WHERE earlier.action = 'thread.origin' \
+                       AND earlier.resource_id IS NOT NULL \
+                       AND earlier.resource_id <> d.thread_id \
+                       AND earlier.data->>'conversationId' = d.conversation_id::text \
+                       AND (earlier.created_at, earlier.resource_id) < (d.created_at, d.thread_id) \
+                 ) \
+                 ORDER BY d.created_at LIMIT 1",
+            )
+            .bind(install)
+            .bind(thread_id)
+            .bind(list_channel)
+            .fetch_optional(pool)
+            .await?
+        }
+    };
+
+    let Some(origin_ts) = origin_ts else {
+        return Ok(None);
+    };
+
+    if let Some(ParentPlace::Current(owner) | ParentPlace::Retired(owner)) =
+        resource_for_parent(pool, install, list_channel, &origin_ts).await?
+        && owner != thread_id
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(origin_ts))
+}
+
 /// Slack blockquote for a body line: `> quoted words`.
 fn blockquote_body(body: &str) -> String {
     body.lines()
@@ -2583,6 +2677,18 @@ async fn show_in_list_with_cache(
     // not when this parent is posted. A public channel already stopped above.
     let existing = row(&state.pool, install.id, thread_id).await?;
     if !opens_parent(phase, existing.is_some()) {
+        return Ok(());
+    }
+    // When this thread's canonical Slack origin is already a top-level thread in this
+    // same two-way sync channel, keep it on that single Slack thread (via `notice`,
+    // `origin_mirror`, and `origin_reply`) instead of posting a duplicate top-level card.
+    if existing
+        .as_ref()
+        .is_none_or(|stored| stored.channel_id != list_channel)
+        && origin_in_list_channel(&state.pool, install.id, thread_id, list_channel)
+            .await?
+            .is_some()
+    {
         return Ok(());
     }
     let hash = card.render_hash();
@@ -8514,8 +8620,9 @@ pub(super) mod tests {
 
         // Mode: 0 = ok, 1 = transient HTTP 500 on chat.postMessage, 2 = permanent channel_not_found.
         let mode = Arc::new(AtomicUsize::new(1));
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let ts_seq = Arc::new(AtomicUsize::new(1));
 
         let app = Router::new().route(
@@ -8864,8 +8971,9 @@ pub(super) mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let ts_seq = Arc::new(AtomicUsize::new(1));
 
         let app = Router::new().route(
@@ -9095,8 +9203,9 @@ pub(super) mod tests {
         use std::collections::HashMap;
         use std::sync::{Arc, Mutex};
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
             let recorded = recorded.clone();
@@ -9550,8 +9659,9 @@ pub(super) mod tests {
         use axum::{Json, Router, body::Bytes, http::Uri};
         use std::sync::{Arc, Mutex};
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
             let recorded = recorded.clone();
@@ -9899,8 +10009,9 @@ pub(super) mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let ts_seq = Arc::new(AtomicUsize::new(1));
 
         let app = Router::new().route(
@@ -10375,8 +10486,9 @@ pub(super) mod tests {
             atomic::{AtomicUsize, Ordering},
         };
 
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
         let info_calls = Arc::new(AtomicUsize::new(0));
         let ts_seq = Arc::new(AtomicUsize::new(1));
 
@@ -10863,6 +10975,689 @@ pub(super) mod tests {
             match prev_secret {
                 Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
                 None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_origin_in_sync_channel_dedup_and_ask_context()
+    -> anyhow::Result<()> {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::StatusCode,
+            routing::{get, post, put},
+        };
+        use std::collections::HashMap;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let sample_png = Arc::new(crate::media::tests::png(16, 16));
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(100));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/download/asset.png",
+                get({
+                    let sample_png = sample_png.clone();
+                    move |headers: axum::http::HeaderMap| {
+                        let sample_png = sample_png.clone();
+                        async move {
+                            if headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                != Some("Bearer xoxb-dedup-test")
+                            {
+                                return Err(StatusCode::FORBIDDEN);
+                            }
+                            Ok((*sample_png).clone())
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    let sample_png = sample_png.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let ts_seq = ts_seq.clone();
+                        let sample_png = sample_png.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            if method == "chat.postMessage" || method == "chat.update" {
+                                calls.lock().unwrap().push((method.clone(), fields.clone()));
+                            }
+                            match method.as_str() {
+                                "files.info" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "file": {
+                                            "id": "F_ASSET",
+                                            "name": "new-asset.png",
+                                            "title": "New asset",
+                                            "mimetype": "image/png",
+                                            "size": sample_png.len(),
+                                            "url_private_download": format!("http://{addr}/download/asset.png"),
+                                            "permalink": "https://workspace.slack.com/files/UOWNER/F_ASSET/new-asset.png"
+                                        }
+                                    })),
+                                ),
+                                "conversations.info" => {
+                                    let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": {
+                                                "id": ch,
+                                                "name": ch.to_ascii_lowercase(),
+                                                "is_private": true,
+                                                "is_archived": false,
+                                                "is_mpim": false,
+                                                "is_member": true,
+                                                "is_ext_shared": false
+                                            }
+                                        })),
+                                    )
+                                }
+                                "conversations.members" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "members": ["UOWNER"],
+                                        "response_metadata": { "next_cursor": "" }
+                                    })),
+                                ),
+                                "chat.postMessage" => {
+                                    let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": ch,
+                                            "ts": format!("1700.{n}")
+                                        })),
+                                    )
+                                }
+                                "chat.update" => {
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    let ts = fields.get("ts").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({ "ok": true, "channel": ch, "ts": ts })),
+                                    )
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("studio-slack-dedup-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-dedup-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_secret = std::env::var("STUDIO_HARNESS_SERVICE_SECRET").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-harness-secret");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_origin_2way_dedup", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let conn_id = Uuid::new_v4();
+                let link_id = Uuid::new_v4();
+
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,'owner@dedup.test','Edwin Chow')")
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project_id)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TDEDUP','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Slack',md5(random()::text),now()+interval '1 day')",
+                )
+                .bind(conn_id)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'UOWNER',$3,$4)",
+                )
+                .bind(link_id)
+                .bind(install_id)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+
+                let insert_thread = |pool: PgPool, title: &'static str| async move {
+                    let tid = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'discovery')",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(tid)
+                };
+
+                // 1. Thread started from top-level @mention in CSYNC (committed origin).
+                let t_origin = insert_thread(pool.clone(), "Fix Slack app icon").await?;
+                sqlx::query(
+                    "INSERT INTO intelligence_channel_threads \
+                     (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                     VALUES($1,$2,'TDEDUP','CSYNC:1700.0001',$3,$4,ARRAY[$4],'CSYNC','1700.0001')",
+                )
+                .bind(org)
+                .bind(install_id)
+                .bind(t_origin)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                assert_eq!(
+                    origin_in_list_channel(&pool, install_id, t_origin, "CSYNC").await?,
+                    Some("1700.0001".to_owned())
+                );
+
+                // Project thread.updated: must NOT post a duplicate top-level card in CSYNC.
+                let updated_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_origin.to_string(),
+                        "title": "Fix Slack app icon",
+                        "change": "started",
+                        "state": "running"
+                    }
+                })
+                .to_string();
+                project(&state, &updated_body).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "must not post duplicate top-level card for thread originated in CSYNC: {:?}",
+                    calls.lock().unwrap()
+                );
+                assert!(row(&pool, install_id, t_origin).await?.is_none());
+
+                // Project review-worthy thread.activity (change raised): must post ONCE in origin
+                // thread ("CSYNC", "1700.0001") via origin_mirror, with NO duplicate root card.
+                let change_entry = Uuid::new_v4();
+                let change_body = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin.to_string(),
+                        "entryId": change_entry.to_string(),
+                        "change": "change",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow raised a change",
+                        "about": { "id": Uuid::new_v4().to_string(), "title": "Update Hamster Slack icon" }
+                    }
+                })
+                .to_string();
+                project(&state, &change_body).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "expected exactly 1 reply in origin thread: {log:?}");
+                    assert_eq!(log[0].1.get("channel").map(String::as_str), Some("CSYNC"));
+                    assert_eq!(log[0].1.get("thread_ts").map(String::as_str), Some("1700.0001"));
+                }
+                assert!(row(&pool, install_id, t_origin).await?.is_none());
+
+                // Echo guard: comment with via="slack" must not post back.
+                calls.lock().unwrap().clear();
+                let slack_echo = json!({
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_origin.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "body": "Looks good!",
+                        "data": { "via": "slack", "mediaIds": ["m1"] }
+                    }
+                })
+                .to_string();
+                project(&state, &slack_echo).await?;
+                assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
+
+                // 2. In-flight delegation from CSYNC before remember_deliveries commits.
+                let t_inflight = insert_thread(pool.clone(), "In-flight CSYNC thread").await?;
+                let conv_inflight = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'conversation',$4)",
+                )
+                .bind(conv_inflight)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id,runtime_url) \
+                     VALUES($1,$2,$3,$4,'mcp-invocation-inflight','system-agent','http://127.0.0.1:9')",
+                )
+                .bind(conv_inflight)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) \
+                     VALUES($1,'CSYNC','1700.0002',$2,$3,'ev-inflight')",
+                )
+                .bind(install_id)
+                .bind(link_id)
+                .bind(conv_inflight)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) \
+                     VALUES($1,$2,$3,$4,$5,$6,'op-1','sha-1','running')",
+                )
+                .bind(t_inflight)
+                .bind(org)
+                .bind(project_id)
+                .bind(conv_inflight)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) \
+                     VALUES($1,'op-1','sha-1',$2)",
+                )
+                .bind(conv_inflight)
+                .bind(t_inflight)
+                .execute(&pool)
+                .await?;
+                assert_eq!(
+                    origin_in_list_channel(&pool, install_id, t_inflight, "CSYNC").await?,
+                    Some("1700.0002".to_owned())
+                );
+                let inflight_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_inflight.to_string(),
+                        "title": "In-flight CSYNC thread",
+                        "change": "started",
+                        "state": "running"
+                    }
+                })
+                .to_string();
+                project(&state, &inflight_body).await?;
+                assert!(
+                    calls.lock().unwrap().is_empty(),
+                    "in-flight CSYNC origin must not post duplicate top-level card"
+                );
+
+                // 3. Second thread delegated from the SAME Slack thread ("CSYNC", "1700.0002"):
+                //    NOT the canonical first origin, so it DOES get its own mirrored card.
+                let t_second = insert_thread(pool.clone(), "Second thread in same ask").await?;
+                let conv_second_work = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'conversation',$4)",
+                )
+                .bind(conv_second_work)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id,runtime_url) \
+                     VALUES($1,$2,$3,$4,'team-work-second','system-agent','http://127.0.0.1:9')",
+                )
+                .bind(conv_second_work)
+                .bind(org)
+                .bind(project_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) \
+                     VALUES($1,$2,$3,$4,$5,$6,'op-2','sha-2','running')",
+                )
+                .bind(t_second)
+                .bind(org)
+                .bind(project_id)
+                .bind(conv_second_work)
+                .bind(owner)
+                .bind(conn_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id,created_at) \
+                     VALUES($1,'op-2','sha-2',$2,now()+interval '1 second')",
+                )
+                .bind(conv_inflight)
+                .bind(t_second)
+                .execute(&pool)
+                .await?;
+                assert_eq!(
+                    origin_in_list_channel(&pool, install_id, t_second, "CSYNC").await?,
+                    None
+                );
+                let second_body = json!({
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_second.to_string(),
+                        "title": "Second thread in same ask",
+                        "change": "started",
+                        "state": "running"
+                    }
+                })
+                .to_string();
+                project(&state, &second_body).await?;
+                assert_eq!(calls.lock().unwrap().len(), 1);
+                assert!(row(&pool, install_id, t_second).await?.is_some());
+
+                // 4. Thread started inside an existing mirrored parent card in CSYNC:
+                //    must still get its own top-level mirrored card.
+                let t_parent = insert_thread(pool.clone(), "Existing mirrored parent").await?;
+                upsert_row(&pool, install_id, t_parent, "CSYNC", "1700.0050", "h-parent").await?;
+                let t_child = insert_thread(pool.clone(), "Child started inside card").await?;
+                sqlx::query(
+                    "INSERT INTO intelligence_channel_threads \
+                     (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                     VALUES($1,$2,'TDEDUP','CSYNC:1700.0050',$3,$4,ARRAY[$4],'CSYNC','1700.0050')",
+                )
+                .bind(org)
+                .bind(install_id)
+                .bind(t_child)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                assert_eq!(
+                    origin_in_list_channel(&pool, install_id, t_child, "CSYNC").await?,
+                    None
+                );
+
+                // 5. Threads started outside CSYNC (Web UI, DM, other channel) still mirror as before.
+                calls.lock().unwrap().clear();
+                let t_web = insert_thread(pool.clone(), "Web UI thread").await?;
+                let t_other = insert_thread(pool.clone(), "Other channel thread").await?;
+                sqlx::query(
+                    "INSERT INTO intelligence_channel_threads \
+                     (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                     VALUES($1,$2,'TDEDUP','COTHER:1700.0099',$3,$4,ARRAY[$4],'COTHER','1700.0099')",
+                )
+                .bind(org)
+                .bind(install_id)
+                .bind(t_other)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                for (tid, title) in [(t_web, "Web UI thread"), (t_other, "Other channel thread")] {
+                    let body = json!({
+                        "name": "thread.updated",
+                        "data": {
+                            "threadId": tid.to_string(),
+                            "title": title,
+                            "change": "started",
+                            "state": "running"
+                        }
+                    })
+                    .to_string();
+                    project(&state, &body).await?;
+                }
+                assert_eq!(calls.lock().unwrap().len(), 2);
+                assert!(row(&pool, install_id, t_web).await?.is_some());
+                assert!(row(&pool, install_id, t_other).await?.is_some());
+
+                // 6. Verify Chief's Slack origin prompt context for DM, regular channel, and 2-way sync channel.
+                let install = super::super::install(&state, install_id)
+                    .await?
+                    .expect("install");
+                let msg = |conv: &str, direct: bool| super::super::Message {
+                    conversation: conv.to_owned(),
+                    thread: "1700.0001".to_owned(),
+                    in_thread: false,
+                    user: "UOWNER".to_owned(),
+                    text: "I don't like the icon".to_owned(),
+                    mention: !direct,
+                    mentions_other: false,
+                    direct,
+                    files: Vec::new(),
+                };
+                let sync_ask = super::super::addressee::ask_text(
+                    &state,
+                    &install,
+                    &msg("CSYNC", false),
+                    project_id,
+                )
+                .await;
+                assert!(sync_ask.contains("Slack two-way sync channel"));
+                assert!(sync_ask.contains("Hamster Slack app"));
+                assert!(sync_ask.contains("Start your answer with \"Edwin Chow — \"."));
+                assert!(!sync_ask.contains("agent's session"));
+
+                let chan_ask = super::super::addressee::ask_text(
+                    &state,
+                    &install,
+                    &msg("COTHER", false),
+                    project_id,
+                )
+                .await;
+                assert!(chan_ask.contains("Slack channel via the Hamster Slack app"));
+                assert!(!chan_ask.contains("two-way sync"));
+
+                let dm_ask = super::super::addressee::ask_text(
+                    &state,
+                    &install,
+                    &msg("D12345", true),
+                    project_id,
+                )
+                .await;
+                assert!(dm_ask.contains("Slack direct message via the Hamster Slack app"));
+                assert!(!dm_ask.contains("Start your answer with"));
+
+                // 7. End-to-end image-only upload reply in the 2-way sync origin Slack thread:
+                //    downloads PNG from Slack, attaches it to the Hamster thread as a `via=slack`
+                //    comment, and builds Eve image preview parts for Chief / delivery answer text.
+                let file_reply = super::super::Message {
+                    conversation: "CSYNC".to_owned(),
+                    thread: "1700.0001".to_owned(),
+                    in_thread: true,
+                    user: "UOWNER".to_owned(),
+                    text: String::new(),
+                    mention: false,
+                    mentions_other: false,
+                    direct: false,
+                    files: vec![super::super::SharedFile {
+                        id: "F_ASSET".to_owned(),
+                        name: "new-asset.png".to_owned(),
+                    }],
+                };
+                let routed =
+                    super::super::origin_reply::route(&state, &install, &file_reply, "ev-file-1")
+                        .await?;
+                assert_eq!(routed, super::super::origin_reply::Outcome::Handled(true));
+
+                let comment_data: Value = sqlx::query_scalar(
+                    "SELECT data FROM thread_activity WHERE thread_id=$1 AND kind='comment' ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(t_origin)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(comment_data["via"], "slack");
+                let uploaded_media_id = comment_data["mediaIds"][0]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .expect("uploaded media id on thread comment");
+
+                let mut budget = 1_500_000usize;
+                let eve_parts = crate::media::agent_parts(
+                    &state,
+                    owner,
+                    &[uploaded_media_id],
+                    &mut budget,
+                )
+                .await?;
+                assert!(
+                    eve_parts.iter().any(|p| p["type"] == "file" && p["mediaType"] == "image/jpeg"),
+                    "Chief should receive preview image part: {eve_parts:?}"
+                );
+                let answer = super::super::worker::answer_text_with_media("", &[uploaded_media_id]);
+                assert!(answer.contains(&uploaded_media_id.to_string()));
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
+            }
+            match prev_secret {
+                Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
+                None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
             }
         }
         result
