@@ -17,8 +17,9 @@ OPERATOR_SCRIPT = 'config/clickstack-operator.cjs'
 OPERATOR_MARKER = 'config/clickstack-operator.done'
 OPERATOR_EMAIL = 'signals@clickstack.localhost'
 # The installer generates the identity on first install and keeps it in its own
-# state; the fixed prefix meets ClickStack's character-class rules.
-OPERATOR_PASSWORD = 'Signals-1-{uuid:clickstack-operator}'
+# state; the fixed prefix adds the upper case letter, digit and symbol ClickStack
+# requires (its symbols do not include the identity's hyphen).
+OPERATOR_PASSWORD = 'Signals1.{uuid:clickstack-operator}'
 REQUIRED = ('signals', 'clickhouse', 'clickstack-api', 'clickstack')
 
 

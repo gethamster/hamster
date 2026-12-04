@@ -61,7 +61,7 @@ class CatalogTest(unittest.TestCase):
         provisioning = json.loads(environment['CLICKSTACK_PROVISIONING_JSON'])
         self.assertEqual(provisioning, {
             'origin': 'http://127.0.0.1:{port:clickstack-api/http}', 'email': native_signals.OPERATOR_EMAIL,
-            'password': 'Signals-1-{uuid:clickstack-operator}', 'clickhouse_host': 'http://127.0.0.1:{port:clickhouse/http}'})
+            'password': 'Signals1.{uuid:clickstack-operator}', 'clickhouse_host': 'http://127.0.0.1:{port:clickhouse/http}'})
         validate_port_references(result)
 
     def test_the_operator_password_is_generated_by_the_installation(self):
