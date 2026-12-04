@@ -79,8 +79,10 @@ Git objects. Horde consumes the current base-head ref under
 `refs/heads/upstreams/github/base/<base-branch>` before validating checkpoints.
 Only Releases synchronization may write these imported namespaces.
 
-Publication records identify the release's merge commit, separate branch and
-tag completion flags, attempt count, and a safe bounded reason. Their states
+Publication records identify the release's merge commit, the branch completion
+flag, the tag completion flag kept for compatibility (true only on publications
+from before publication stopped creating tags, false from now on), attempt
+count, and a safe bounded reason. Their states
 are `pending`, `published`, `retryable_failure`, and `held`; deployment state
 remains in the existing release record. The 64-character release ID derives
 from the tenant, project, and durable release idempotency identity, so clients

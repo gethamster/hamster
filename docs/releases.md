@@ -135,8 +135,8 @@ Deployment success remains separate from publication status.
 Enable one private repository only after proving its credential scope, GitHub
 branch protection compatibility, WALGIT namespace policy, and authenticated
 human access to WALGIT. Run the import, combined checkpoint, native release,
-and identical GitHub commit/tag canary. Repeat with a concurrent GitHub merge,
-a lost push response, a process restart, and partial branch/tag publication.
+and identical GitHub commit canary. Repeat with a concurrent GitHub merge,
+a lost push response, a process restart, and a publication held on ancestry.
 Retain the release identity and source/destination SHAs when reconciling each
 attempt. GitHub events never authorize deployment.
 
