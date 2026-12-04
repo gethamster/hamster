@@ -79,6 +79,13 @@ turn on:
 Run the installer as your normal user, not as root or with `sudo`: it refuses
 root, because its database does.
 
+On Linux, use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or
+Debian 13. The sandboxes need Landlock version 3, and the installer checks for
+it before it downloads anything. It refuses older kernels, such as the 6.1 kernel
+of Debian 12, and WSL1. If the kernel is new enough but Landlock is off, add
+`landlock` to the kernel's `lsm=` boot parameter, reboot and run the installer
+again.
+
 ### Install
 
 ```sh
