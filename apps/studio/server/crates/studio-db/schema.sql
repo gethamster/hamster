@@ -1200,6 +1200,7 @@ CREATE TABLE public.chat_installs (
     dm_prompts_enabled boolean DEFAULT false NOT NULL,
     thread_list_channel text,
     thread_list_connection uuid,
+    origin_feedback boolean DEFAULT true NOT NULL,
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
     CONSTRAINT chat_installs_app_version_check CHECK ((app_version >= 1)),

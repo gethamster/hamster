@@ -227,7 +227,7 @@ pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> Ap
 }
 
 /// A reply under a thread-list parent, posted as that person's comment. A mention does not come here.
-async fn list_comment(
+pub(super) async fn list_comment(
     state: &AppState,
     install: &Install,
     message: &Message,
@@ -309,7 +309,7 @@ async fn list_comment(
             operation_id: operation.clone(),
             expected_version: None,
             action: "comment".into(),
-            payload: json!({"text": text, "mediaIds": media_ids}),
+            payload: json!({"text": text, "mediaIds": media_ids, "via": "slack"}),
         },
     )
     .await
@@ -682,6 +682,14 @@ async fn route(
             tell(install, &message, &muted_note(&mute.0)).await?;
         }
         return Ok(false);
+    }
+    // Feedback in the Slack thread a thread started from is a comment on that thread
+    // (`origin_reply`). An @mention still asks the app, an open delivery question still takes
+    // the reply as its answer, and any other reply goes on as before.
+    if let super::origin_reply::Outcome::Handled(acted) =
+        super::origin_reply::route(state, install, &message, event_id).await?
+    {
+        return Ok(acted);
     }
     let ask = thread_ask(
         &state.pool,
@@ -2181,6 +2189,25 @@ async fn remember_deliveries(
         .bind(link)
         .execute(&state.pool)
         .await?;
+        let starter = sqlx::query(
+            "SELECT l.actor_id, r.project_id FROM chat_links l JOIN resources r ON r.id=$2 WHERE l.id=$1",
+        )
+        .bind(link)
+        .bind(delivery)
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(row) = starter
+            && let Some(project) = row.get::<Option<Uuid>, _>("project_id")
+            && let Err(error) = super::thread_list::ensure_origin_feed(
+                state,
+                ask.install,
+                row.get("actor_id"),
+                project,
+            )
+            .await
+        {
+            tracing::warn!(%error, "origin conversation feed not started yet");
+        }
     }
     Ok(())
 }
