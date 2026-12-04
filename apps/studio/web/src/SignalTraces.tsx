@@ -1,4 +1,4 @@
-import { type CSSProperties } from "react";
+import { useMemo, useRef, type CSSProperties } from "react";
 import { Copy, X } from "lucide-react";
 import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -9,7 +9,11 @@ import { SignalMore, SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { signalDuration, signalLabel, signalQuery, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
 import { useSignalPages } from "./signals-requests";
+import { useVirtualWindow } from "./hooks/useVirtualWindow";
 import type { SignalInvestigation, SignalWindow, TraceSpan, TraceSummary } from "./signals-types";
+
+const SPAN_VIRTUAL_THRESHOLD = 100;
+const SPAN_ROW_HEIGHT = 44;
 
 export function SignalTraces({ items, selected, onOpen }: {
   items: TraceSummary[];
@@ -53,15 +57,38 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   onCreateAlert?: (span: TraceSpan) => void;
 }) {
   const spans = useSignalPages<TraceSpan>(signalQuery(`${base}/traces/${encodeURIComponent(traceId)}`, window), "spans");
-  const rows = traceRows(spans.items);
+  const waterfallRef = useRef<HTMLOListElement | null>(null);
+  const { rows, end, duration, offsets } = useMemo(() => {
+    const computedRows = traceRows(spans.items);
+    let earliest: bigint | null = null;
+    const parsed = new Map<string, bigint>();
+    for (const span of spans.items) {
+      const ns = timestampNanos(span.timestamp);
+      if (ns !== null) {
+        parsed.set(span.timestamp, ns);
+        if (earliest === null || ns < earliest) earliest = ns;
+      }
+    }
+    const origin = earliest ?? 0n;
+    let latest = 0;
+    const rowOffsets = new Map<string, number>();
+    for (const { key, span } of computedRows) {
+      const ns = parsed.get(span.timestamp) ?? origin;
+      const offset = Number(ns - origin) / 1_000_000;
+      rowOffsets.set(key, offset);
+      latest = Math.max(latest, offset + span.duration_ms);
+    }
+    return { rows: computedRows, end: latest, duration: Math.max(latest, 0.000001), offsets: rowOffsets };
+  }, [spans.items]);
   const first = rows[0]?.span;
   const selectedSpan = rows.find(row => row.key === selected || row.span.span_id === selected)?.span ?? first;
-  const timestamps = spans.items.map(span => timestampNanos(span.timestamp));
-  const origin = timestamps.reduce<bigint | null>((earliest, value) =>
-    value !== null && (earliest === null || value < earliest) ? value : earliest, null) ?? 0n;
-  const offsetMs = (timestamp: string) => Number((timestampNanos(timestamp) ?? origin) - origin) / 1_000_000;
-  const end = spans.items.reduce((latest, span) => Math.max(latest, offsetMs(span.timestamp) + span.duration_ms), 0);
-  const duration = Math.max(end, 0.000001);
+  const spanWindow = useVirtualWindow({
+    count: rows.length,
+    threshold: SPAN_VIRTUAL_THRESHOLD,
+    estimateRowHeight: SPAN_ROW_HEIGHT,
+    overscan: 15,
+    containerRef: waterfallRef,
+  });
 
   async function copyLink() {
     try {
@@ -88,9 +115,10 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
       empty={spans.data && !spans.items.length ? "No spans found in this time range." : undefined}>
       {first && <>
         <div className="signal-waterfall-heading"><h3>Spans</h3><span>{signalDuration(end)}</span></div>
-        <ol className="signal-waterfall" aria-label="Span waterfall">
-          {rows.map(({ key, depth, span }) => {
-            const offset = offsetMs(span.timestamp);
+        <ol ref={waterfallRef} className="signal-waterfall" aria-label="Span waterfall">
+          {spanWindow.topPad > 0 && <li aria-hidden="true" style={{ height: spanWindow.topPad }} />}
+          {rows.slice(spanWindow.start, spanWindow.end).map(({ key, depth, span }) => {
+            const offset = offsets.get(key) ?? 0;
             const style = {
               "--span-depth": Math.min(depth, 8),
               "--span-offset": `${100 * offset / duration}%`,
@@ -106,6 +134,7 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
               </button>
             </li>;
           })}
+          {spanWindow.bottomPad > 0 && <li aria-hidden="true" style={{ height: spanWindow.bottomPad }} />}
         </ol>
         <SignalMore {...spans} />
         {selectedSpan && <SpanDetails span={selectedSpan} onCreateAlert={onCreateAlert} />}

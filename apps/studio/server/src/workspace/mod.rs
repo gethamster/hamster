@@ -116,24 +116,27 @@ async fn directory(
 async fn threads(
     State(state): State<AppState>,
     user: CurrentUser,
+    headers: HeaderMap,
     Query(query): Query<ThreadListQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
     // A `limit` asks for one page and its cursor; without one the whole list answers as before.
-    let Some(limit) = query.limit else {
-        return Ok(Json(
-            list_threads(&state, user.user_id, query.org_id, query.project_id).await?,
-        ));
+    let body = match query.limit {
+        None => list_threads(&state, user.user_id, query.org_id, query.project_id).await?,
+        Some(limit) => {
+            let (threads, next) = list::list_thread_page(
+                &state,
+                user.user_id,
+                query.org_id,
+                query.project_id,
+                query.cursor.as_deref(),
+                limit,
+            )
+            .await?;
+            json!({"threads":threads,"nextCursor":next})
+        }
     };
-    let (threads, next) = list::list_thread_page(
-        &state,
-        user.user_id,
-        query.org_id,
-        query.project_id,
-        query.cursor.as_deref(),
-        limit,
-    )
-    .await?;
-    Ok(Json(json!({"threads":threads,"nextCursor":next})))
+    let etag = thread_list_etag(user.user_id, &body)?;
+    Ok(conditional_json_response(&headers, body, etag))
 }
 
 #[derive(Deserialize)]
@@ -152,6 +155,10 @@ async fn thread(
 ) -> AppResult<Response> {
     let body = project_thread(&state, user.user_id, id).await?;
     let etag = thread_etag(&body)?;
+    Ok(conditional_json_response(&headers, body, etag))
+}
+
+fn conditional_json_response(headers: &HeaderMap, body: Value, etag: String) -> Response {
     let fresh = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
@@ -173,7 +180,21 @@ async fn thread(
     if let Ok(value) = HeaderValue::from_str(&etag) {
         response_headers.insert(header::ETAG, value);
     }
-    Ok(response)
+    response
+}
+
+fn strip_idle_observed_at(thread: &mut Value) {
+    if let Some(activity) = thread
+        .get_mut("teamWork")
+        .and_then(|tw| tw.get_mut("activity"))
+        .and_then(Value::as_object_mut)
+        && matches!(
+            activity.get("kind").and_then(Value::as_str),
+            Some("none" | "restricted")
+        )
+    {
+        activity.remove("observedAt");
+    }
 }
 
 /// Computes a weak ETag (`W/"<sha256>"`) for a projected thread detail response.
@@ -185,19 +206,32 @@ async fn thread(
 /// so a 304 can never return an older timestamp behind `state.lastKnown.observedAt`.
 fn thread_etag(body: &Value) -> AppResult<String> {
     let mut normalized = body.clone();
-    if let Some(activity) = normalized
-        .get_mut("teamWork")
-        .and_then(|tw| tw.get_mut("activity"))
-        .and_then(Value::as_object_mut)
-        && matches!(
-            activity.get("kind").and_then(Value::as_str),
-            Some("none" | "restricted")
-        )
-    {
-        activity.remove("observedAt");
-    }
+    strip_idle_observed_at(&mut normalized);
     let bytes = serde_json::to_vec(&normalized).map_err(anyhow::Error::from)?;
     let digest = Sha256::digest(&bytes);
+    Ok(format!("W/\"{digest:x}\""))
+}
+
+/// Computes a per-viewer weak ETag (`W/"<sha256>"`) for a thread list response (either a paged
+/// `{"threads": [...], "nextCursor": ...}` object or an unpaged `[...]` array), after per-viewer
+/// authorization. Omits `teamWork.activity.observedAt` only for `"none"` / `"restricted"` rows so
+/// active runs never appear stale behind a `304 Not Modified`.
+fn thread_list_etag(viewer_id: Uuid, body: &Value) -> AppResult<String> {
+    let mut normalized = body.clone();
+    if let Some(rows) = normalized.as_array_mut() {
+        for row in rows {
+            strip_idle_observed_at(row);
+        }
+    } else if let Some(rows) = normalized.get_mut("threads").and_then(Value::as_array_mut) {
+        for row in rows {
+            strip_idle_observed_at(row);
+        }
+    }
+    let bytes = serde_json::to_vec(&normalized).map_err(anyhow::Error::from)?;
+    let mut hasher = Sha256::new();
+    hasher.update(viewer_id.as_bytes());
+    hasher.update(&bytes);
+    let digest = hasher.finalize();
     Ok(format!("W/\"{digest:x}\""))
 }
 
@@ -216,8 +250,16 @@ fn etag_matches(if_none_match: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod etag_tests {
-    use super::{etag_matches, thread_etag};
+    use super::{ThreadListQuery, etag_matches, thread_etag, thread_list_etag, threads};
+    use crate::{AppState, auth::CurrentUser};
+    use axum::{
+        body::to_bytes,
+        extract::{Query, State},
+        http::{HeaderMap, HeaderValue, StatusCode, header},
+    };
     use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
 
     #[test]
     fn thread_etag_ignores_observed_at_for_idle_and_includes_it_for_active_work() {
@@ -285,6 +327,251 @@ mod etag_tests {
                 "observedAt must affect ETag when activity.kind={kind}"
             );
         }
+    }
+
+    #[test]
+    fn thread_list_etag_is_per_viewer_and_preserves_active_observed_at() {
+        let viewer_a = Uuid::new_v4();
+        let viewer_b = Uuid::new_v4();
+        let page_a = json!({
+            "threads": [
+                {"id": "t1", "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:00Z"}}},
+                {"id": "t2", "teamWork": {"activity": {"kind": "restricted", "observedAt": "2026-12-04T00:00:00Z"}}}
+            ],
+            "nextCursor": null
+        });
+        let page_b = json!({
+            "threads": [
+                {"id": "t1", "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}}},
+                {"id": "t2", "teamWork": {"activity": {"kind": "restricted", "observedAt": "2026-12-04T00:00:03Z"}}}
+            ],
+            "nextCursor": null
+        });
+        let tag_a1 = thread_list_etag(viewer_a, &page_a).unwrap();
+        let tag_a2 = thread_list_etag(viewer_a, &page_b).unwrap();
+        let tag_b1 = thread_list_etag(viewer_b, &page_a).unwrap();
+        assert!(tag_a1.starts_with("W/\""));
+        assert_eq!(tag_a1, tag_a2);
+        assert_ne!(tag_a1, tag_b1, "distinct viewers must never share an ETag");
+
+        // Unpaged array form also strips idle/restricted observedAt.
+        let arr_a = json!([{"id": "t1", "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:00Z"}}}]);
+        let arr_b = json!([{"id": "t1", "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}}}]);
+        assert_eq!(
+            thread_list_etag(viewer_a, &arr_a).unwrap(),
+            thread_list_etag(viewer_a, &arr_b).unwrap()
+        );
+
+        // Active run observedAt stays in the digest so active rows never look stale.
+        let active_a = json!({
+            "threads": [{"id": "t1", "teamWork": {"activity": {"kind": "active", "observedAt": "2026-12-04T00:00:00Z"}}}],
+            "nextCursor": null
+        });
+        let active_b = json!({
+            "threads": [{"id": "t1", "teamWork": {"activity": {"kind": "active", "observedAt": "2026-12-04T00:00:03Z"}}}],
+            "nextCursor": null
+        });
+        assert_ne!(
+            thread_list_etag(viewer_a, &active_a).unwrap(),
+            thread_list_etag(viewer_a, &active_b).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real policy and projections"]
+    async fn postgres_thread_list_etag_per_viewer_and_304_on_unchanged_polls() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("thread_list_etag", 8).await?;
+        let pool = scratch.pool();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            exercise_thread_list_etag(pool.clone()),
+        )
+        .await?;
+        scratch.drop().await?;
+        result
+    }
+
+    async fn exercise_thread_list_etag(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        studio_db::migrate(&pool).await?;
+        let state = AppState {
+            pool: pool.clone(),
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "thread-list-etag-smoke".into(),
+                smoke_token: Some("synthetic-isolated-token".into()),
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+        };
+        let (viewer_a, viewer_b, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (shared_thread, private_thread) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Viewer A'),($2,'Viewer B')")
+            .bind(viewer_a)
+            .bind(viewer_b)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, viewer_a).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(viewer_b)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'ETag Project','etag-project')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(viewer_a)
+            .execute(&mut *tx)
+            .await?;
+        // Shared thread visible to both viewers.
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)")
+            .bind(shared_thread)
+            .bind(org)
+            .bind(project)
+            .bind(viewer_a)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, shared_thread, viewer_a)
+            .await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, shared_thread, viewer_b)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Shared thread','Visible to all')")
+            .bind(shared_thread)
+            .execute(&mut *tx)
+            .await?;
+        // Private thread visible only to viewer_a.
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+            .bind(private_thread)
+            .bind(org)
+            .bind(project)
+            .bind(viewer_a)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, private_thread, viewer_a)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private thread','Viewer A only')")
+            .bind(private_thread)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let query = || {
+            Query(ThreadListQuery {
+                org_id: Some(org),
+                project_id: Some(project),
+                cursor: None,
+                limit: Some(25),
+            })
+        };
+        let as_user = |user_id: Uuid| CurrentUser {
+            user_id,
+            session_id: Uuid::new_v4(),
+        };
+
+        // 1. Initial 200 OK for Viewer A and Viewer B produce distinct ETags and cache headers.
+        let res_a = threads(State(state.clone()), as_user(viewer_a), HeaderMap::new(), query()).await?;
+        assert_eq!(res_a.status(), StatusCode::OK);
+        assert_eq!(
+            res_a.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("private, no-cache")
+        );
+        assert_eq!(
+            res_a.headers().get(header::VARY).and_then(|v| v.to_str().ok()),
+            Some("Cookie, Authorization")
+        );
+        let etag_a = res_a
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("Viewer A ETag header")
+            .to_string();
+        assert!(etag_a.starts_with("W/\""));
+        let bytes_a = to_bytes(res_a.into_body(), usize::MAX).await?;
+        let json_a: serde_json::Value = serde_json::from_slice(&bytes_a)?;
+        assert_eq!(json_a["threads"].as_array().unwrap().len(), 2);
+
+        let res_b = threads(State(state.clone()), as_user(viewer_b), HeaderMap::new(), query()).await?;
+        assert_eq!(res_b.status(), StatusCode::OK);
+        let etag_b = res_b
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("Viewer B ETag header")
+            .to_string();
+        assert_ne!(etag_a, etag_b, "Viewer A and Viewer B must receive distinct ETags");
+        let bytes_b = to_bytes(res_b.into_body(), usize::MAX).await?;
+        let json_b: serde_json::Value = serde_json::from_slice(&bytes_b)?;
+        assert_eq!(json_b["threads"].as_array().unwrap().len(), 1);
+
+        // 2. Unchanged poll with matching If-None-Match returns 304 Not Modified with 0-byte body.
+        let mut headers_a = HeaderMap::new();
+        headers_a.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag_a)?);
+        let poll_a = threads(State(state.clone()), as_user(viewer_a), headers_a.clone(), query()).await?;
+        assert_eq!(poll_a.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            poll_a.headers().get(header::ETAG).and_then(|v| v.to_str().ok()),
+            Some(etag_a.as_str())
+        );
+        let poll_a_bytes = to_bytes(poll_a.into_body(), usize::MAX).await?;
+        assert_eq!(poll_a_bytes.len(), 0);
+
+        // 3. Viewer B sending Viewer A's ETag gets 200 OK (never 304 across viewers).
+        let cross_b = threads(State(state.clone()), as_user(viewer_b), headers_a.clone(), query()).await?;
+        assert_eq!(cross_b.status(), StatusCode::OK);
+
+        // 4. Viewer B sending its own ETag gets 304 Not Modified with 0-byte body.
+        let mut headers_b = HeaderMap::new();
+        headers_b.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag_b)?);
+        let poll_b = threads(State(state.clone()), as_user(viewer_b), headers_b, query()).await?;
+        assert_eq!(poll_b.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(to_bytes(poll_b.into_body(), usize::MAX).await?.len(), 0);
+
+        // 5. After mutating a thread, Viewer A polling with old ETag gets 200 OK and a fresh ETag.
+        sqlx::query("UPDATE workspace_threads SET title = 'Shared thread (edited)' WHERE id = $1")
+            .bind(shared_thread)
+            .execute(&pool)
+            .await?;
+        let after_mut = threads(State(state.clone()), as_user(viewer_a), headers_a, query()).await?;
+        assert_eq!(after_mut.status(), StatusCode::OK);
+        let etag_a_fresh = after_mut
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("fresh ETag")
+            .to_string();
+        assert_ne!(etag_a, etag_a_fresh);
+        let fresh_bytes = to_bytes(after_mut.into_body(), usize::MAX).await?;
+        let fresh_json: serde_json::Value = serde_json::from_slice(&fresh_bytes)?;
+        assert!(
+            fresh_json["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["title"] == "Shared thread (edited)")
+        );
+        Ok(())
     }
 }
 pub(crate) async fn events(

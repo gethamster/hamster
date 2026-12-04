@@ -44,10 +44,10 @@ const TableHeader: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   />
 );
 
-const TableBody: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
+const TableBody = ({
   className,
   ...props
-}) => (
+}: React.ComponentProps<'tbody'>) => (
   <tbody className={cn('[&_tr:last-child>td]:border-b-0 [&_tr:last-child]:border-0 group-data-[responsive=stacked]/table:@max-xl/table:block', className)} {...props} />
 );
 

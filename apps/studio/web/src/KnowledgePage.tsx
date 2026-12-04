@@ -1,7 +1,7 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { useMemo, useEffect, useState, useRef } from "react";
-import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiSession, request, post, operationId, isTransientError } from "./api";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiSession, request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { BusyLabel } from "./components/BusyLabel";
 import { SearchInput } from "./components/SearchInput";
@@ -40,22 +40,9 @@ function useDisplay() {
   return [display, change] as const;
 }
 
-/** The cache lives with this signed-in workspace, never in persistent browser storage. */
+/** Uses the shared WorkspaceApp QueryClient so Knowledge and thread documents share one cache. */
 export function KnowledgePage(props: Props) {
-  return <KnowledgeCache key={`${apiSession()?.user.id}:${props.orgId}`} {...props} />;
-}
-function KnowledgeCache(props: Props) {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: {
-    staleTime: 30_000, gcTime: 5 * 60_000,
-    retry: (attempt, error) => attempt < 1 && isTransientError(error),
-    refetchOnWindowFocus: "always",
-  } } }));
-  useEffect(() => {
-    const clear = () => client.clear();
-    window.addEventListener("studio-session-expired", clear);
-    return () => { window.removeEventListener("studio-session-expired", clear); client.clear(); };
-  }, [client]);
-  return <QueryClientProvider client={client}><KnowledgeLibrary {...props} /></QueryClientProvider>;
+  return <KnowledgeLibrary key={`${apiSession()?.user.id}:${props.orgId}`} {...props} />;
 }
 function KnowledgeLibrary({ orgId, active = true }: Props) {
   const client = useQueryClient();
