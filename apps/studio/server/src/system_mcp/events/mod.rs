@@ -395,7 +395,7 @@ impl CallbackReason {
     fn of(failure: Failure) -> Self {
         match failure {
             Failure::Timeout => Self::Timeout,
-            Failure::Refused | Failure::Connect => Self::ConnectionRefused,
+            Failure::Address | Failure::Refused | Failure::Connect => Self::ConnectionRefused,
             Failure::Tls => Self::TlsError,
             Failure::Status(400..=499) => Self::Http4xx,
             Failure::Status(500..=599) => Self::Http5xx,
