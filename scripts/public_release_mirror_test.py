@@ -592,7 +592,7 @@ class InstallScriptTests(unittest.TestCase):
                 "local-linux-x86_64": artifact(OSS + "v2.0.0/system.tar.gz", content)}}}},
         }}))
         self.command("uname", """#!/bin/sh
-if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
+if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; elif [ "$1" = -r ]; then echo "${SUPABUILD_TEST_UNAME_R:-$SUPABUILD_TEST_UNAME_M}"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
 """)
         self.command("openssl", "#!/bin/sh\nexit 0\n")
         self.command("xcode-select", "#!/bin/sh\nexit 0\n")
@@ -659,6 +659,38 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
         profile = (self.root / "home/.zprofile").read_text()
         self.assertEqual(profile.count(f'export PATH="{prefix}/bin:$PATH"'), 1)
+
+    def fake_landlock(self, abi):
+        self.command("python3", "#!/bin/sh\nprintf '%s\\n' \"" + str(abi) + "\"\n")
+
+    def test_a_wsl1_kernel_is_told_what_it_is_not_another_distribution(self):
+        self.fake_landlock(0)
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
+                                  SUPABUILD_TEST_UNAME_R="4.4.0-26100-Microsoft")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("4.4.0-26100-Microsoft, which is WSL1", result.stderr)
+        self.assertIn("use a Linux machine with Linux 6.2 or later with Landlock enabled", result.stderr)
+        self.assertNotIn("WSL2", result.stderr)
+        self.assertNotIn("lsm=", result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_a_capital_stamped_kernel_that_is_not_wsl1_gets_the_distribution_advice(self):
+        self.fake_landlock(0)
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
+                                  SUPABUILD_TEST_UNAME_R="6.6.30-1-Microsoft")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13", result.stderr)
+        self.assertIn("lsm=", result.stderr)
+        self.assertNotIn("WSL1", result.stderr)
+
+    def test_an_old_linux_kernel_still_gets_the_distribution_advice(self):
+        self.fake_landlock(0)
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
+                                  SUPABUILD_TEST_UNAME_R="5.15.0-91-generic")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13", result.stderr)
+        self.assertIn("lsm=", result.stderr)
+        self.assertNotIn("WSL1", result.stderr)
 
     def fake_docker(self, info_ok):
         self.command("docker", "#!/bin/sh\n" + ("exit 0\n" if info_ok else "exit 1\n"))
