@@ -306,13 +306,14 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.workspace_id)
     .execute(&mut *tx)
     .await?;
-    // The same app's people, threads, channel settings, thread list and decision history move
-    // to the new install (an app update re-consents into one); another workspace's do not.
+    // The same app's people, threads, channel settings, notices, thread list and decision history
+    // move to the new install (an app update re-consents into one); another workspace's do not.
     for table in [
         "chat_links",
         "chat_asks",
         "chat_link_offers",
         "chat_channels",
+        "chat_channel_notices",
         "chat_mutes",
         "chat_ambient_messages",
         "chat_decisions",
