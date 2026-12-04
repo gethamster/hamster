@@ -15,7 +15,8 @@ use std::time::Duration;
 const BOUND: Duration = Duration::from_secs(30);
 
 /// Runs the delivered agent's wind-down command; `$1` is the generation.
-const COMMAND: &str = r#"agent=/sandbox/.system-agent/bin/system-agent
+const COMMAND: &str = r#"agent=/var/lib/system-agent/current/bin/system-agent
+[ -x "$agent" ] || agent=/sandbox/.system-agent/bin/system-agent
 [ -x "$agent" ] || agent=/usr/local/bin/system-agent
 exec "$agent" coding-wind-down "$1""#;
 

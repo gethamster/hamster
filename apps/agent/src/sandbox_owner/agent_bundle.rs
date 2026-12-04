@@ -31,7 +31,6 @@ if [ ! -f "$contract" ]; then
   if [ "$1" = workspace ]; then exec /usr/local/bin/system-minion-entry /usr/local/bin/system-agent; fi
   exec /usr/local/bin/system-minion-entry
 fi
-agent=/sandbox/.system-agent
 start=/tmp/system-agent.start
 rm -f "$start"
 rm -rf /sandbox/.system-minion/boot
@@ -39,6 +38,8 @@ echo "waiting for the lifecycle owner to deliver the agent" >&2
 t0=$(date +%s%3N 2>/dev/null || echo 0)
 until [ -s "$start" ]; do sleep 0.2 2>/dev/null || sleep 1; done
 echo "step_timing bootstrap step=wait_agent_delivery elapsed_ms=$(( $(date +%s%3N 2>/dev/null || echo 0) - t0 ))" >&2
+agent=/var/lib/system-agent/current
+[ -d "$agent" ] || agent=/sandbox/.system-agent
 digest=$(cat "$start")
 cd "$agent"
 if [ "$(sha256sum SHA256SUMS | cut -c1-64)" != "$digest" ] || ! sha256sum --quiet --strict -c SHA256SUMS; then
@@ -54,7 +55,9 @@ exec "$agent/bin/system-minion-entry" "$1""#;
 
 /// Reports the image contract and the digest of the agent already in the sandbox.
 const PROBE: &str = r#"cat /usr/local/share/system-sandbox/contract 2>/dev/null || echo
-if [ -f /sandbox/.system-agent/SHA256SUMS ]; then
+if [ -f /var/lib/system-agent/current/SHA256SUMS ] && [ -f /var/lib/system-agent/current/.system-agent.sha256 ]; then
+  sha256sum /var/lib/system-agent/current/SHA256SUMS | cut -c1-64
+elif [ ! -d /var/lib/system-agent ] && [ -f /sandbox/.system-agent/SHA256SUMS ]; then
   sha256sum /sandbox/.system-agent/SHA256SUMS | cut -c1-64
 else
   echo
@@ -70,25 +73,52 @@ else echo waiting
 fi"#;
 
 /// `$1` the digest; `$2`, when given, the uploaded archive to install first. The
-/// bundle is extracted beside the current one, verified, made read-only and swapped
-/// in; then the start pointer names it.
+/// bundle is extracted beside the current one (in `/var/lib/system-agent/current`
+/// when the image provides it, otherwise `/sandbox/.system-agent`), verified, sealed
+/// with `.system-agent.sha256`, made read-only and swapped in; then the start pointer
+/// names it.
 const PLACE: &str = r#"set -eu
-agent=/sandbox/.system-agent
+if [ -d /var/lib/system-agent ] && chmod 755 /var/lib/system-agent 2>/dev/null && mkdir -p /var/lib/system-agent/.write-check 2>/dev/null; then
+  rmdir /var/lib/system-agent/.write-check
+  root=/var/lib/system-agent
+  agent=/var/lib/system-agent/current
+else
+  root=/sandbox
+  agent=/sandbox/.system-agent
+fi
 if [ "$#" -gt 1 ]; then
   next=$agent.next
-  if [ -e "$next" ]; then chmod -R u+w "$next"; rm -rf "$next"; fi
-  mkdir -m 700 "$next"
+  if [ -e "$next" ] || [ -L "$next" ]; then chmod -R u+w "$next" 2>/dev/null || true; rm -rf "$next"; fi
+  mkdir -m 755 "$next"
   tar -xzf "$2" -C "$next" --no-same-owner
   cd "$next"
   test "$(sha256sum SHA256SUMS | cut -c1-64)" = "$1"
   sha256sum --quiet --strict -c SHA256SUMS
+  bin_digest=$(awk '$2 == "bin/system-agent" { print $1 }' SHA256SUMS)
+  test "${#bin_digest}" -eq 64
+  printf '%s\n' "$bin_digest" > .system-agent.sha256
+  chmod 444 .system-agent.sha256
   chmod -R a-w "$next"
-  cd /sandbox
-  if [ -e "$agent" ]; then chmod -R u+w "$agent"; rm -rf "$agent"; fi
+  cd "$root"
+  if [ -e "$agent" ] || [ -L "$agent" ]; then chmod -R u+w "$agent" 2>/dev/null || true; rm -rf "$agent"; fi
   mv "$next" "$agent"
   rm -f "$2"
 fi
 test "$(sha256sum "$agent/SHA256SUMS" | cut -c1-64)" = "$1"
+if [ "$root" = /var/lib/system-agent ] && [ -f "$agent/bin/oss-verdict" ]; then
+  if [ -e /sandbox/.system-agent ] || [ -L /sandbox/.system-agent ]; then
+    chmod -R u+w /sandbox/.system-agent 2>/dev/null || true
+    rm -rf /sandbox/.system-agent
+  fi
+  mkdir -p /sandbox/.system-agent/bin
+  cp -p "$agent/bin/oss-verdict" /sandbox/.system-agent/bin/oss-verdict
+  if [ -f "$agent/licenses/oss-verdict/LICENSE" ]; then
+    mkdir -p /sandbox/.system-agent/licenses/oss-verdict
+    cp -p "$agent/licenses/oss-verdict/LICENSE" /sandbox/.system-agent/licenses/oss-verdict/LICENSE
+  fi
+  chmod -R a-w /sandbox/.system-agent
+fi
+if [ "$root" = /var/lib/system-agent ]; then chmod 555 /var/lib/system-agent; fi
 printf %s "$1" > /tmp/system-agent.start.part
 mv /tmp/system-agent.start.part /tmp/system-agent.start"#;
 
@@ -331,5 +361,18 @@ mod tests {
         let command = command(Role::Workspace);
         assert_eq!(command[..2], ["/bin/sh", "-c"]);
         assert_eq!(command[3..], ["system-bootstrap", "workspace"]);
+    }
+
+    #[test]
+    fn place_and_probe_seal_bundle_outside_sandbox_with_binary_digest() {
+        assert!(PLACE.contains("root=/var/lib/system-agent"));
+        assert!(PLACE.contains("agent=/var/lib/system-agent/current"));
+        assert!(PLACE.contains(".system-agent.sha256"));
+        assert!(PLACE.contains("chmod 444 .system-agent.sha256"));
+        assert!(PLACE.contains("chmod -R a-w \"$next\""));
+        assert!(PLACE.contains("chmod 555 /var/lib/system-agent"));
+        assert!(PROBE.contains("/var/lib/system-agent/current/SHA256SUMS"));
+        assert!(PROBE.contains("/var/lib/system-agent/current/.system-agent.sha256"));
+        assert!(BOOTSTRAP.contains("agent=/var/lib/system-agent/current"));
     }
 }
