@@ -32,9 +32,11 @@ def load(path, preparation=False):
 def main():
     path=Path(os.environ["SYSTEM_IDENTITY_CONFIG_FILE"])
     if not path.is_absolute(): raise ValueError("installation identity configuration path must be absolute")
+    parents=path.parents
+    log=(parents[2] if len(parents)>2 else path.parent)/"identity.log"
     deadline=time.monotonic()+120
     while not path.exists():
-        if time.monotonic()>=deadline: raise ValueError("dedicated identity provisioning did not complete; inspect the identity service log")
+        if time.monotonic()>=deadline: raise ValueError(f"dedicated identity provisioning did not complete; see {log}")
         time.sleep(.2)
     environment=os.environ.copy()
     environment.update(load(path))
