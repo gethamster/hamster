@@ -483,11 +483,63 @@ pub(super) fn verify(root: &Path, artifact: &Artifact) -> Result<()> {
     );
     let receipt: Receipt = serde_json::from_slice(&fs::read(receipt_path)?)
         .map_err(|_| anyhow::anyhow!("invalid native preparation receipt"))?;
+    let actual = files(root)?;
     ensure!(
-        receipt.artifact == *artifact && receipt.files == expected && files(root)? == expected,
-        "prepared native archive identity or file contents changed"
+        receipt.artifact == *artifact && receipt.files == expected && actual == expected,
+        "prepared native archive identity or file contents changed: {}",
+        drift(artifact, &receipt, &expected, &actual)
     );
     Ok(())
+}
+/// Name the artifact and the first files that differ, so a refused start says what changed.
+fn drift(
+    artifact: &Artifact,
+    receipt: &Receipt,
+    expected: &BTreeMap<String, String>,
+    actual: &BTreeMap<String, String>,
+) -> String {
+    let mut found = Vec::new();
+    if receipt.artifact != *artifact {
+        found.push("its receipt names another artifact".to_owned());
+    }
+    if receipt.files != *expected {
+        found.push("its receipt lists other files than the archive".to_owned());
+    }
+    let paths = |kind: &str, names: Vec<&String>| {
+        (!names.is_empty()).then(|| {
+            let shown: Vec<_> = names.iter().take(3).map(|name| name.as_str()).collect();
+            let more = names.len().saturating_sub(shown.len());
+            let suffix = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!("{kind} {}{suffix}", shown.join(", "))
+        })
+    };
+    found.extend(paths(
+        "added",
+        actual
+            .keys()
+            .filter(|name| !expected.contains_key(*name))
+            .collect(),
+    ));
+    found.extend(paths(
+        "removed",
+        expected
+            .keys()
+            .filter(|name| !actual.contains_key(*name))
+            .collect(),
+    ));
+    found.extend(paths(
+        "changed",
+        expected
+            .iter()
+            .filter(|(name, digest)| actual.get(*name).is_some_and(|other| other != *digest))
+            .map(|(name, _)| name)
+            .collect(),
+    ));
+    format!("{} ({})", artifact.archive, found.join("; "))
 }
 /// Keeps the archive a prepared artifact is verified against. An archive already in the
 /// installation's private state (the catalog keeps every download there) is hard-linked,
