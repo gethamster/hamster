@@ -1,7 +1,7 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
 import { toast } from "./components/ui/sonner";
-import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
+import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { readThreadGroup, saveThreadGroup } from "./list-preferences.mjs";
@@ -16,11 +16,8 @@ import { ThreadTable, type ThreadSort, type ThreadTableRow } from "./ThreadTable
 import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
-import { SystemConversation } from "./SystemConversation";
-import { GlobalSearchDialog } from "./chief/GlobalSearchDialog";
 import { FirstProject } from "./FirstProject";
 import { FirstModel, useFirstModelChoice } from "./FirstModel";
-import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -39,27 +36,34 @@ import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thre
 import { trackThreadRequest } from "./thread-requests.mjs";
 import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type UncertainScope } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
-import { SharedDocument } from "./SharedDocument";
-import { SignalsPage } from "./SignalsPage";
-import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
 import { navigateReleases, releaseLocation } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
-import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
 import { projectOrganization } from "./project-selection.mjs";
-import { DecisionRequest } from "./DecisionRequest";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
-import { EmailConfirmations } from "./EmailConfirmations";
-import { ChatLink } from "./ChatLink";
-import { HostedDashboard } from "./auth/HostedDashboard";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const threadScope = (threadId: string): UncertainScope => ({ kind: "thread", threadId });
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
+const SignalsPage = lazy(() => import("./SignalsPage").then(module => ({ default: module.SignalsPage })));
+const ManagedReleases = lazy(() => import("./ManagedReleases").then(module => ({ default: module.ManagedReleases })));
+const KnowledgePage = lazy(() => import("./KnowledgePage").then(module => ({ default: module.KnowledgePage })));
+const SettingsPanel = lazy(() => import("./SettingsPanel").then(module => ({ default: module.SettingsPanel })));
+const SystemConversation = lazy(() => import("./SystemConversation").then(module => ({ default: module.SystemConversation })));
+const HostedDashboard = lazy(() => import("./auth/HostedDashboard").then(module => ({ default: module.HostedDashboard })));
+const SharedDocument = lazy(() => import("./SharedDocument").then(module => ({ default: module.SharedDocument })));
+const DecisionRequest = lazy(() => import("./DecisionRequest").then(module => ({ default: module.DecisionRequest })));
+const EmailConfirmations = lazy(() => import("./EmailConfirmations").then(module => ({ default: module.EmailConfirmations })));
+const ChatLink = lazy(() => import("./ChatLink").then(module => ({ default: module.ChatLink })));
+const GlobalSearchDialog = lazy(() => import("./chief/GlobalSearchDialog").then(module => ({ default: module.GlobalSearchDialog })));
+const Detail = lazy(() => import("./ThreadDetail").then(module => ({ default: module.Detail })));
+
+const ScreenFallback = <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>;
+const SurfaceFallback = <PageContent fill><LoadingPulse label="Loading…" /></PageContent>;
 
 function RetainedPage({ active, children }: { active: boolean; children: ReactNode }) {
   const [visited, setVisited] = useState(active);
@@ -88,18 +92,22 @@ export default function App() {
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
-  if (emails) return <EmailConfirmations />;
-  if (chatLink) return <ChatLink key={chatLink} token={chatLink} />;
-  if (designIndex) return <Suspense><McpAppsIndex /></Suspense>;
-  if (session.federationMode === 'dashboard') return <HostedDashboard />;
-  if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
+  if (emails) return <Suspense fallback={ScreenFallback}><EmailConfirmations /></Suspense>;
+  if (chatLink) return <Suspense fallback={ScreenFallback}><ChatLink key={chatLink} token={chatLink} /></Suspense>;
+  if (designIndex) return <Suspense fallback={ScreenFallback}><McpAppsIndex /></Suspense>;
+  if (session.federationMode === 'dashboard') return <Suspense fallback={ScreenFallback}><HostedDashboard /></Suspense>;
+  if (decisionId !== null) return <Suspense fallback={ScreenFallback}><DecisionRequest key={decisionId} decisionId={decisionId} /></Suspense>;
   // A kept copy this build cannot render drops the tab's kept copies once, instead of blanking the app.
-  return documentId === null ? <TabCacheBoundary><WorkspaceApp /></TabCacheBoundary> : <SharedDocument key={documentId} documentId={documentId} />;
+  return documentId === null
+    ? <TabCacheBoundary><WorkspaceApp /></TabCacheBoundary>
+    : <Suspense fallback={ScreenFallback}><SharedDocument key={documentId} documentId={documentId} /></Suspense>;
 }
 
 function WorkspaceApp() {
   const { session } = useAuth();
   const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(window.location.hash) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
+  const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
+  useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : isSystemHash(window.location.hash) ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
@@ -314,6 +322,7 @@ function WorkspaceApp() {
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
       const settings=settingsPageFromHash();
       if(settings!==null){
+        recordSettingsLinkReturn(new URL(event.oldURL).hash);
         const targetProject = settingsProjectFromHash();
         const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
@@ -493,6 +502,8 @@ function WorkspaceApp() {
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
   const [searchOpen,setSearchOpen]=useState(false);
+  const [searchMounted,setSearchMounted]=useState(false);
+  useEffect(()=>{if(searchOpen)setSearchMounted(true);},[searchOpen]);
   useEffect(()=>{
     const onKey=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="k"){event.preventDefault();setSearchOpen(true);}};
     window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
@@ -514,7 +525,7 @@ function WorkspaceApp() {
   return (
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
-      <SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} />
+      {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} /></Suspense>}
       <WorkspaceNavigation
         orgId={orgId}
         projects={availableProjects}
@@ -572,13 +583,13 @@ function WorkspaceApp() {
       >
         {firstModel.needed === undefined && !session.projects.length ? <PageContent fill><LoadingPulse label="Loading setup…" /></PageContent>
         : firstModel.needed ? <FirstModel userId={session.user.id} onDone={firstModel.finish} /> : !availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
-        <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
-        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
+        <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><Suspense fallback={SurfaceFallback}><SignalsPage orgId={orgId} active={section === "Signals"} /></Suspense></RetainedPage>
+        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><Suspense fallback={SurfaceFallback}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></Suspense></RetainedPage>
 
-        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} routeConversationId={chiefConversationId} onConversationChange={syncChiefConversation} onConversationLoaded={conversation => { if (conversation.orgId && conversation.orgId !== orgId && session.organizations.some(org => org.id === conversation.orgId)) setOrgId(conversation.orgId); if (conversation.projectId && conversation.projectId !== projectId && availableProjects.some(project => project.id === conversation.projectId)) setProjectId(conversation.projectId); }} />}
-        {projectId && <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
-          onOpenConversation={id => openChief(id)} />}
-        <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
+        {projectId && <RetainedPage key={`system:${orgId}:${projectId}`} active={section === "System"}><Suspense fallback={SurfaceFallback}><SystemConversation active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onOpenSearch={() => setSearchOpen(true)} routeConversationId={chiefConversationId} onConversationChange={syncChiefConversation} onConversationLoaded={conversation => { if (conversation.orgId && conversation.orgId !== orgId && session.organizations.some(org => org.id === conversation.orgId)) setOrgId(conversation.orgId); if (conversation.projectId && conversation.projectId !== projectId && availableProjects.some(project => project.id === conversation.projectId)) setProjectId(conversation.projectId); }} /></Suspense></RetainedPage>}
+        {projectId && searchMounted && <Suspense fallback={null}><GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
+          onOpenConversation={id => openChief(id)} /></Suspense>}
+        <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><Suspense fallback={SurfaceFallback}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></Suspense></RetainedPage>
         {section === "Threads" && !selected && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
@@ -627,6 +638,7 @@ function WorkspaceApp() {
               <InPlaceOfThread role="alert" message={readFailure.message} onBack={backToThreads} />
             ) : thread && conversation ? (
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>
+              <Suspense fallback={<PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>}>
               <Detail
                 activity={threadActivity.status}
                 key={conversation.id}
@@ -681,6 +693,7 @@ function WorkspaceApp() {
                 }
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
+              </Suspense>
               </ThreadScopeContext.Provider>
             ) : (
               <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>

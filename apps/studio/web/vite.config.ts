@@ -49,4 +49,30 @@ const consentHeaders: Plugin = {
     })
   },
 }
-export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"^/device($|\\?)":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/agent-kit":{target:backend},"/git/":{target:backend},"/chatgpt":{target:backend},"^/m/":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })
+export default defineConfig({
+  plugins: [localCardAssets, consentHeaders, react(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-markdown',
+              test: /node_modules\/(react-markdown|remark-gfm|remark-|rehype-|unified|mdast-|micromark|hast-|unist-|vfile|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|decode-named-character-reference|character-entities|bail|trough|is-plain-obj|devlop|longest-streak|ccount|escape-string-regexp|markdown-table|trim-lines|zwitch)/,
+            },
+            {
+              name: 'vendor-query',
+              test: /node_modules\/@tanstack\/react-query/,
+            },
+            {
+              name: 'vendor-base-ui',
+              test: /node_modules\/@base-ui\/react/,
+            },
+          ],
+        },
+      },
+    },
+  },
+  server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"^/device($|\\?)":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/agent-kit":{target:backend},"/git/":{target:backend},"/chatgpt":{target:backend},"^/m/":{target:backend}}},
+  resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } },
+})
