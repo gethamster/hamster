@@ -33,8 +33,27 @@ import urllib.request
 DEFAULT_IMAGE_REPOSITORY = "ghcr.io/gethamster/zitadel"
 IMAGE_DIGEST = "sha256:b4d26fd8917094311f84826c3a0e61aed1ed2b3c9c53ece8325944d013c29682"
 IMAGE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$")
-VERSION = "4.20.0-system.3"
-REVISION = "bd0b1718c110e4262b4f78d43b8192f242525787"
+
+
+def identity_pin() -> tuple[str, str]:
+    """The identity build this launcher serves: (version, upstream commit).
+
+    build-native.py holds the one pin. In the repository it is read from there; a native
+    archive carries no build recipe, so build-native.py writes the pin beside this file
+    (bin/identity-pin.json) when it builds the archive."""
+    here = Path(__file__).resolve()
+    recipe = here.with_name("build-native.py")
+    if recipe.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("identity_build_recipe", recipe)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.VERSION, module.REVISION
+    pin = json.loads(here.with_name("identity-pin.json").read_text())
+    return pin["version"], pin["revision"]
+
+
+VERSION, REVISION = identity_pin()
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 API_URL = None
 PUBLIC_ISSUER = None

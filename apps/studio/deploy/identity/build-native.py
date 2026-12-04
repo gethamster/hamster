@@ -205,6 +205,8 @@ def main() -> None:
     (output / "identity-build.json").write_text(json.dumps(receipt, indent=2) + "\n")
     shutil.copy2(root / "LICENSE", output / "LICENSE")
     shutil.copy2(Path(__file__).with_name("run.py"), output / "bin/run.py")
+    # run.py reads the one pin, this file's, from here inside the archive.
+    (output / "bin/identity-pin.json").write_text(json.dumps({"version": VERSION, "revision": REVISION}) + "\n")
     shutil.copy2(Path(__file__).with_name("authorization.py"), output / "bin/authorization.py")
     archive_path = output.parent / f"system-zitadel-{system}-{'x86_64' if architecture == 'amd64' else architecture}.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
