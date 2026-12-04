@@ -165,6 +165,11 @@ class SwitchOnTest(Base):
     def test_project_hook_switches_on_and_defers_to_the_installed_kit(self):
         self.connect_claude()
         self.assertIsNone(self.run_hook("start"))
+        self.assertIsNone(self.run_hook("start", extra_args=["--project-hook"]))
+        sh(self.repo, "git", "remote", "add", "github", "https://github.com/gethamster/hamster.git")
+        self.assertIsNone(self.run_hook("start", extra_args=["--project-hook"]))
+        sh(self.repo, "git", "remote", "add", "origin", OUR_GIT)
+        self.assertIsNone(self.run_hook("start"))
         self.assertIsNotNone(self.run_hook("start", extra_args=["--project-hook"]))
         hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "dev+1"})
         self.assertIsNone(self.run_hook("start", extra_args=["--project-hook"]))
@@ -228,6 +233,27 @@ class EditGateTest(Base):
     def test_a_small_fix_is_never_refused(self):
         self.write(".hamster-oss/work.md", "# Typo\nscale: small\n")
         self.assertIsNone(self.edit(tool_name="Write", tool_input={"file_path": "README.md"}))
+
+    def only_remote(self, url):
+        """Leaves one remote, origin, at `url`, so the repository is judged on that alone."""
+        subprocess.run(["git", "-C", str(self.repo), "remote", "remove", "origin"],
+                       capture_output=True)
+        sh(self.repo, "git", "remote", "add", "origin", url)
+
+    def test_project_hook_stays_quiet_in_a_github_only_clone(self):
+        """The reported harm was an edit refused in a clone that is not an Our Git checkout."""
+        self.only_remote("https://github.com/gethamster/hamster.git")
+        self.assertIsNone(self.edit(tool_name="Edit",
+                                    tool_input={"file_path": str(self.repo / "src/app.rs")},
+                                    extra_args=["--project-hook"]),
+                          "GitHub-only clone")
+
+    def test_a_remote_that_merely_contains_git_stays_quiet(self):
+        """A host whose path holds git/ is not an instance's Our Git: /git/<owner>/<name> is."""
+        for url in ("https://git.example.org/git/hamster.git",
+                    "https://git.example.org/git/acme/hamster/extra.git"):
+            self.only_remote(url)
+            self.assertFalse(hooks.switched_on(self.repo, self.home, project_hook=True)[0], url)
 
     def test_the_work_file_itself_can_always_be_written(self):
         for path in (".hamster-oss/work.md", str(self.repo / ".hamster-oss" / "work.md")):
