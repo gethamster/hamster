@@ -272,7 +272,8 @@ pub(super) fn build_with_retirement(
     } else {
         retired.clone()
     };
-    let affected = affected_services(baseline, next, &changed, &selected, scope, &retired)?;
+    let mut affected = affected_services(baseline, next, &changed, &selected, scope, &retired)?;
+    restart_owner_routes(&mut affected, next, owner_migration.as_ref());
     if request.artifact.is_some() {
         for name in services.keys().filter(|name| !affected.contains(*name)) {
             merged["profile"]["services"][name] = baseline["profile"]["services"][name].clone();
@@ -485,16 +486,29 @@ pub(super) fn rollback_services(
         .filter(|id| artifact_sha(&current.catalog, id) != artifact_sha(&previous.catalog, id))
         .cloned()
         .collect();
-    Ok(affected_services(
+    let mut affected = affected_services(
         &current.catalog,
         &previous.catalog,
         &changed,
         &selected,
         ChangeScope::Complete,
         &BTreeSet::new(),
-    )?
-    .into_iter()
-    .collect())
+    )?;
+    restart_owner_routes(&mut affected, &previous.catalog, owner_migration.as_ref());
+    Ok(affected.into_iter().collect())
+}
+/// An owner migration rewrites the organization route in Studio's configuration as well as
+/// the Agent's, so Studio restarts with it even when the release leaves Studio unchanged.
+/// Without it, an Agent-only release with a new owner changed an unselected Studio, and the
+/// update was refused and rolled back.
+fn restart_owner_routes(
+    affected: &mut BTreeSet<String>,
+    next: &Value,
+    owner_migration: Option<&OwnerMigration>,
+) {
+    if owner_migration.is_some() && next["profile"]["services"].get("studio").is_some() {
+        affected.insert("studio".into());
+    }
 }
 fn application_changed(next: &Value, baseline: &Value, id: &str) -> bool {
     ["studio", "agent"].contains(&id)

@@ -448,6 +448,52 @@ fn published(day: &str) -> (ReleaseManifest, Value) {
     (release, serde_json::from_slice(&raw).expect("catalog json"))
 }
 
+/// The exact signed Linux releases of 4 Dec 2026, generations 1070 and 1071: only the
+/// Agent changed, and with it the authored owner. The migration rewrites Studio's
+/// organization route too, so Studio must restart even though its artifact is unchanged.
+#[test]
+fn an_agent_only_owner_change_restarts_studio_with_the_new_route() {
+    let (old_release, old_catalog) = published("2026-12-04-agent-only-before");
+    let (new_release, new_catalog) = published("2026-12-04-agent-only-after");
+    let changed: Vec<_> = new_release
+        .artifacts
+        .iter()
+        .filter(|(id, pin)| old_release.artifacts[*id].sha256 != pin.sha256)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(changed, ["agent"], "only the Agent changes");
+    let current = Applied::from_release(&old_release, old_catalog.clone());
+    let selection = Selection {
+        schema_version: 1,
+        highest_generation: old_release.generation,
+        current: Some(current.clone()),
+        ..Selection::default()
+    };
+    let plan = build(
+        &new_release,
+        &new_catalog,
+        &selection,
+        &old_catalog,
+        &Request::default(),
+    )
+    .expect("the signed owner change is an admitted migration");
+    assert!(plan.owner_migration.is_some());
+    for service in ["agent", "studio"] {
+        assert!(
+            plan.services.iter().any(|name| name == service),
+            "{service} restarts"
+        );
+    }
+    let applied = applied(&new_release, &plan, &selection.current, &old_catalog);
+    assert!(
+        rollback_services(&applied, &current, &old_release, &new_catalog)
+            .expect("reverse migration")
+            .iter()
+            .any(|name| name == "studio"),
+        "rolling back restores Studio's previous route"
+    );
+}
+
 #[test]
 fn a_2_december_install_migrates_its_agent_owner_to_the_next_release() {
     let (old_release, old_catalog) = published("2026-12-02");
