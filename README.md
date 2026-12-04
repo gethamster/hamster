@@ -131,10 +131,13 @@ People → Invitations**; see
 
 ### Update
 
-Hamster OSS updates itself, and `system update` updates it now. If you installed
-it on Linux on 2 December 2026 or earlier, re-run the install command above once:
-your installed tool cannot take the newer releases, and the installer updates
-Hamster OSS in place, keeping your data.
+Hamster OSS updates itself, and `system update` updates it now.
+
+**Installed before 21:30 UTC on 3 December 2026? Re-run the one-line installer.**
+The tool installed then, on Linux or a Mac, cannot take newer releases: it refuses
+them with "authored agent owner changes require an explicit migration". The
+installer updates Hamster OSS in place and keeps your data. Newer tools hand a
+release they cannot apply to that release's own updater, so they update by themselves.
 
 ## How it works
 

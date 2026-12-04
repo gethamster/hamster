@@ -8,6 +8,7 @@ pub(crate) mod model;
 mod plan;
 mod platform_telemetry;
 mod portable;
+mod portable_handoff;
 mod portable_install;
 mod portable_launcher;
 mod portable_poller;

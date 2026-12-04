@@ -16,7 +16,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const CACHE_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+/// The cache keeps the current and rollback releases' archives while it downloads the next
+/// one, so it must hold about two full releases. A full native release is near 3 GiB (Linux,
+/// December 2026), and a 3 GiB budget refused every update that brought more than about
+/// 150 MiB of new artifacts. `reserve` still keeps the disk's own safety margin.
+pub const CACHE_BUDGET: u64 = 16 * 1024 * 1024 * 1024;
 pub struct Resolved {
     pub release: ReleaseManifest,
     pub catalog: Value,
