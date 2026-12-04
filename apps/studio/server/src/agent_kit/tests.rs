@@ -225,15 +225,35 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         "{agy_install}"
     );
     let text = both.to_string();
-    // Words a person or agent reads say Hamster OSS. The MCP server's name keeps its
-    // identifier, which the account MCP's connect steps give.
-    assert!(
-        !text
-            .replace("supabuild-acme", "")
-            .to_lowercase()
-            .contains("supabuild"),
-        "{text}"
-    );
+    // Words a person or agent reads say Hamster OSS, and so does the MCP server's name, as
+    // the account MCP's connect steps give it.
+    assert!(!text.to_lowercase().contains("supabuild"), "{text}");
+    for (client, entry) in [
+        (
+            "claude-code",
+            "claude mcp add --scope user --transport http hamster-acme https://acme.tryhamster.dev/mcp",
+        ),
+        (
+            "codex",
+            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp` and then `codex mcp login hamster-acme`",
+        ),
+        (
+            "cursor",
+            r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+        ),
+        (
+            "antigravity",
+            r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+        ),
+    ] {
+        let install = both["steps"][client]["install"].to_string();
+        assert!(install.contains(entry), "{client}: {install}");
+        // An existing server for the address, under an earlier name, is kept as it is.
+        assert!(
+            install.contains("under any other name stays as it is"),
+            "{client}: {install}"
+        );
+    }
     assert!(!text.to_lowercase().contains("minion"), "{text}");
 }
 
@@ -241,6 +261,12 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
 /// `grok-bots-coordinate-local-coding-agents`): it gets the coordinator skill's text to save in
 /// its own library, and steps that set up a coding agent on the person's computer through its
 /// access to it, never its own computer.
+#[test]
+fn the_server_name_matches_the_account_mcp() {
+    assert_eq!(steps::server_name("acme"), "hamster-acme");
+    assert_eq!(steps::server_name("hamster-acme"), "hamster-acme");
+}
+
 #[test]
 fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_computer() {
     let kit = Kit::build(
@@ -327,8 +353,5 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
     }
     let all = grok.to_string().to_lowercase();
     assert!(!all.contains("minion"));
-    assert!(
-        !all.replace("supabuild-acme", "").contains("supabuild"),
-        "{all}"
-    );
+    assert!(!all.contains("supabuild"), "{all}");
 }
