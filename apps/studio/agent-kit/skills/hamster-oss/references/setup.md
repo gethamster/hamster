@@ -3,7 +3,9 @@
 Ask the developer for their instance name first. The address is
 `https://<instance>.tryhamster.dev/mcp`; a self-hosted instance gives its own. Name the
 MCP server after the instance (the account MCP's connect steps use
-`supabuild-<instance>`; keep whatever name is already configured). Sign-in is OAuth in
+`hamster-<instance>`). Keep whatever name is already configured: clients find the server
+by its address, so one added earlier under another name, such as `supabuild-<instance>`,
+keeps working. Sign-in is OAuth in
 the browser: no token is pasted into a terminal or a file. A connection lasts 30 days
 and does not renew.
 
