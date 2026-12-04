@@ -1650,6 +1650,18 @@ mod tests {
                 client_id: "other".into(),
             };
             let (owner_grant, executor_grant) = (grant_of(actor), grant_of(executor));
+            // Start work off, with the issue's thread already there, as a project with Start work
+            // on would have opened it: each recurrence of the issue joins that one thread and,
+            // since a thread holds one piece of work, signals moves to the next one only once the
+            // first is Done.
+            let mut tx = state.pool.begin().await?;
+            let thread = crate::workspace::create_thread_in_tx(
+                &state, &mut tx, actor, crate::signal_discovery::thread_request(&saved),
+                Some(project), Some(&saved.title),
+            ).await?;
+            sqlx::query("UPDATE signals_discovery_jobs SET thread_id=$2,state='started' WHERE id=$1")
+                .bind(saved.id).bind(thread).execute(&mut *tx).await?;
+            tx.commit().await?;
             record_incident(&state, &owner_grant, &saved).await?;
             state.authz.check(executor, org, project, "execute").await?;
             assert!(matches!(
@@ -1821,7 +1833,11 @@ mod tests {
                 "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
             )
             .bind(legacy.id).fetch_one(&state.pool).await?;
-            assert!(completed.0 != "thread_pending" && completed.1.is_some(), "a job saved before outcomes were kept still gets its thread: {completed:?}");
+            assert_eq!(
+                completed,
+                ("failed".to_owned(), None),
+                "a job saved before outcomes were kept opens no thread either"
+            );
             sqlx::query("UPDATE workspace_threads SET phase='released' WHERE id=$1")
                 .bind(thread)
                 .execute(&state.pool)
@@ -1846,14 +1862,231 @@ mod tests {
                 &state, &mut tx, org, actor, thread, "close-incident-thread", &json!({"reason":"finished"}),
             ).await?;
             tx.commit().await?;
-            let successor = route_again().await?;
-            assert_ne!(successor, thread, "Closed needs a successor");
-            let predecessor: Option<Uuid> = sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
-                .bind(successor)
-                .fetch_one(&state.pool)
-                .await?;
-            assert_eq!(predecessor, Some(thread));
-            assert_eq!(route_again().await?, successor);
+            let mut tx = state.pool.begin().await?;
+            let request = event_job(org, project, event("route", Uuid::new_v4(), Utc::now())).unwrap();
+            let closed_job = insert_job(&mut tx, &request).await?;
+            tx.commit().await?;
+            let reply = parse_analysis(
+                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid cited analysis");
+            settle(&state, &closed_job, Ok(reply)).await?;
+            let closed_job = crate::signal_discovery::load_job(&state, closed_job.id).await?;
+            record_incident(&state, &owner_grant, &closed_job).await?;
+            let closed_again: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(closed_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(
+                closed_again,
+                ("suggested".to_owned(), None),
+                "Start work off opens no successor for a closed thread"
+            );
+
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'",
+                ).bind(project).fetch_one(&state.pool).await?,
+                1,
+                "Start work off opens no successor for a closed thread"
+            );
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+    async fn postgres_incidents_without_start_work_open_no_thread_and_keep_their_analysis()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("signals_reporting", |pool| async move {
+            let state = AppState {
+                authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+                config: Arc::new(crate::config::Config {
+                    local_auth: Default::default(),
+                    federation: Default::default(),
+                    bind: "127.0.0.1:0".parse()?,
+                    database_url: String::new(),
+                    public_origin: "http://localhost".into(),
+                    web_dir: "web/dist".into(),
+                    google_client_id: None,
+                    google_client_secret: None,
+                    bootstrap_subject: None,
+                    installation: "signals-reporting".into(),
+                    smoke_token: None,
+                    local_container: false,
+                    agent_oauth_clients: vec![],
+                    harness_service_secret: None,
+                }),
+                pool,
+            };
+            let (actor, project) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Project owner')")
+                .bind(actor).execute(&mut *tx).await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Signals','signals')")
+                .bind(project).bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+                .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+            let event = |finding, incident, occurred_at| SignalEvent {
+                event_id: Uuid::new_v4(),
+                tenant_id: "tenant".into(),
+                project_id: "project".into(),
+                event_type: "signal.incident.opened.v1".into(),
+                occurred_at,
+                payload: json!({"incident_id":incident,"finding_id":finding}),
+            };
+            let [first, recurrence, other] = [(); 3].map(|_| Uuid::new_v4());
+            let observed = Utc::now();
+            let later = observed + TimeDelta::seconds(1);
+            let mut opened = event("route", first, observed);
+            opened.payload["evidence"] = json!({
+                "fleet": {
+                    "operation": "http_request",
+                    "error_code": "internal",
+                    "track": "general",
+                    "releases": ["v1.2.3"],
+                    "affected_installations": 2,
+                    "reporting_installations": 7
+                }
+            });
+            let first_event = event_job(org, project, opened).unwrap();
+            let next_event = event_job(org, project, event("route", recurrence, later)).unwrap();
+            let other_event = event_job(org, project, event("other", other, later)).unwrap();
+            let mut first_job = insert_job(&mut tx, &first_event).await?;
+            let next_job = insert_job(&mut tx, &next_event).await?;
+            let other_job = insert_job(&mut tx, &other_event).await?;
+            // Same transaction and insertion time; the old UUID sort picks the earlier event.
+            first_job.id = sqlx::query_scalar(
+                "UPDATE signals_discovery_jobs SET id=$2 WHERE id=$1 RETURNING id",
+            )
+            .bind(first_job.id)
+            .bind(Uuid::from_u128(u128::MAX))
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            let reply = parse_analysis(
+                r#"{"outcome":"suggested","summary":"Route errors",
+                "observations":["The route failed"],
+                "hypotheses":["A recent dependency change"],
+                "evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid cited analysis");
+            settle(&state, &first_job, Ok(reply)).await?;
+            settle(&state, &next_job, Err("unparseable_reply")).await?;
+            settle(&state, &other_job, Err("deadline_expired")).await?;
+            let saved = crate::signal_discovery::load_job(&state, first_job.id).await?;
+            let grant_of = |actor_id| agent_access::Grant {
+                id: Uuid::new_v4(),
+                actor_id,
+                org_id: org,
+                project_id: project,
+                client_id: "other".into(),
+            };
+            let owner_grant = grant_of(actor);
+            // Start work off: no analysis outcome opens the issue's thread, since a thread
+            // nothing could work in would stay empty. Each incident keeps its outcome, and a
+            // suggested one keeps Chief's reason readable on the incident.
+            let next_job = crate::signal_discovery::load_job(&state, next_job.id).await?;
+            let other_job = crate::signal_discovery::load_job(&state, other_job.id).await?;
+            record_incident(&state, &owner_grant, &saved).await?;
+            let recorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(saved.id).fetch_one(&state.pool).await?;
+            assert_eq!(recorded, ("suggested".to_owned(), None), "no thread opens while Start work is off");
+            record_incident(&state, &owner_grant, &next_job).await?;
+            let recorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(next_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(recorded, ("failed".to_owned(), None), "a failed analysis opens no thread");
+            record_incident(&state, &owner_grant, &other_job).await?;
+            let recorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(other_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(recorded, ("failed".to_owned(), None), "another issue's failed analysis opens none");
+            let threads: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'",
+            ).bind(project).fetch_one(&state.pool).await?;
+            assert_eq!(threads, 0, "no incident opened a thread");
+            let production = json!({"environment":"production"});
+            let suggested_detail = crate::telemetry::work_for(
+                &state, actor, org, project, first, &production,
+            ).await?;
+            assert_eq!(suggested_detail["analysis_outcome"], "suggested");
+            assert!(suggested_detail.get("thread_id").is_none());
+            assert_eq!(
+                suggested_detail["analysis_summary"], "Route errors",
+                "a threadless suggested incident keeps Chief's reason readable"
+            );
+            let failed_detail = crate::telemetry::work_for(
+                &state, actor, org, project, recurrence, &production,
+            ).await?;
+            assert_eq!(failed_detail["analysis_outcome"], "failed");
+            assert!(
+                failed_detail.get("analysis_summary").is_none(),
+                "a failed analysis is a fixed sentence, so it keeps only its label"
+            );
+            // An insufficient-evidence analysis opens none either, and keeps Chief's first
+            // paragraph as the incident's reason, without the observations after it.
+            let unsupported_incident = Uuid::new_v4();
+            let mut tx = state.pool.begin().await?;
+            let fleet_job = insert_job(
+                &mut tx,
+                &event_job(org, project, event("studio-mcp-401", unsupported_incident, later)).unwrap(),
+            )
+            .await?;
+            tx.commit().await?;
+            let unsupported = parse_analysis(
+                r#"{"outcome":"insufficient_evidence","summary":"One installation reported MCP 401s; no traces or logs support a cause.",
+                "observations":["1 of 3 installations reported 5 mcp.http 401 errors"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid analysis");
+            settle(&state, &fleet_job, Ok(unsupported)).await?;
+            let fleet_job = crate::signal_discovery::load_job(&state, fleet_job.id).await?;
+            record_incident(&state, &owner_grant, &fleet_job).await?;
+            let recorded: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(fleet_job.id).fetch_one(&state.pool).await?;
+            assert_eq!(
+                recorded,
+                ("insufficient_evidence".to_owned(), None),
+                "no thread for an incident with nothing to act on"
+            );
+            let unsupported_detail = crate::telemetry::work_for(
+                &state, actor, org, project, unsupported_incident, &production,
+            ).await?;
+            assert_eq!(
+                unsupported_detail["analysis_summary"],
+                "One installation reported MCP 401s; no traces or logs support a cause.",
+                "a threadless insufficient-evidence incident keeps Chief's reason readable"
+            );
+
+            // A later incident of the same issue opens none either.
+            let mut tx = state.pool.begin().await?;
+            let request = event_job(org, project, event("route", Uuid::new_v4(), Utc::now())).unwrap();
+            let later = insert_job(&mut tx, &request).await?;
+            tx.commit().await?;
+            let reply = parse_analysis(
+                r#"{"outcome":"suggested","summary":"Route errors","observations":["The route failed"],"hypotheses":[],"evidenceIds":["evidence-1"]}"#,
+            )
+            .expect("valid cited analysis");
+            settle(&state, &later, Ok(reply)).await?;
+            let later = crate::signal_discovery::load_job(&state, later.id).await?;
+            record_incident(&state, &owner_grant, &later).await?;
+            let ended: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            )
+            .bind(later.id).fetch_one(&state.pool).await?;
+            assert_eq!(ended, ("suggested".to_owned(), None), "a recurrence of the same issue opens none either");
+            let threads: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM resources WHERE project_id=$1 AND kind='thread'",
+            ).bind(project).fetch_one(&state.pool).await?;
+            assert_eq!(threads, 0, "still no thread on the project");
             Ok(())
         }).await
     }

@@ -265,7 +265,7 @@ pub(crate) struct IncidentLink {
     /// Saved `no_start_reason`: why Start work started nothing, when it would have.
     pub no_start_reason: Option<&'static str>,
     /// The summary sentence of Chief's saved analysis, without its observations and
-    /// hypotheses, when it found insufficient evidence and so opened no thread.
+    /// hypotheses, when the analysis completed but opened no thread.
     pub analysis_summary: Option<String>,
 }
 
@@ -353,7 +353,10 @@ pub(crate) async fn incident_link(
         analysis_outcome,
         no_start_reason,
         analysis_summary: summary
-            .filter(|_| thread.is_none() && analysis_outcome == "insufficient_evidence")
+            .filter(|_| {
+                thread.is_none()
+                    && matches!(analysis_outcome, "insufficient_evidence" | "suggested")
+            })
             .and_then(|summary| {
                 let text = summary.split("\n\nObservations\n").next()?;
                 let text = text.split("\n\nHypotheses\n").next()?;
@@ -588,9 +591,10 @@ pub(crate) async fn is_initial_auto_start(pool: &sqlx::PgPool, thread: Uuid) -> 
 /// that thread's own change merges, since a thread holds one piece of work, unless Signals
 /// shows every failing instance on a revision merged before that change: the fix has not
 /// reached them, so the recurrence joins the merged thread, for up to [`FIX_HOLD`] after the
-/// merge. An incident with no thread to join opens the issue's next thread only when Chief's
-/// analysis suggested work, and the member is told when that happens past the hold; an
-/// analysis with any other outcome ends with that outcome and no thread.
+/// merge. An incident with no thread to join opens the issue's next thread only when Start
+/// work is on and Chief's analysis suggested work, and the member is told when that happens
+/// past the hold; otherwise the incident ends with its outcome and no thread, since a thread
+/// Start work cannot act on would stay empty.
 ///
 /// Work starts when Chief suggested it, Signals still has the incident open, the incident is
 /// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, the
@@ -689,15 +693,14 @@ async fn record_incident(
                     .await?;
                 thread
             }
-            None if job
-                .analysis_outcome
-                .as_deref()
-                .is_some_and(|outcome| outcome != "suggested") =>
-            {
-                sqlx::query("UPDATE signals_discovery_jobs SET state=analysis_outcome WHERE id=$1")
-                    .bind(job.id)
-                    .execute(&mut *tx)
-                    .await?;
+            None if !wants_work => {
+                sqlx::query(
+                    "UPDATE signals_discovery_jobs SET state=COALESCE(analysis_outcome,'failed')
+                     WHERE id=$1",
+                )
+                .bind(job.id)
+                .execute(&mut *tx)
+                .await?;
                 tx.commit().await?;
                 return Ok(None);
             }
