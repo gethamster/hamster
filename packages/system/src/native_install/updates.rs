@@ -182,6 +182,19 @@ pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Resul
             .eq(baseline.profile.services.keys()),
         "installed service set differs from signed baseline"
     );
+    // On a public origin the install sets identity's `--issuer` to that origin, where the
+    // signed template names the loopback issuer (configure::render). Only that one value,
+    // derived from this installation's own Studio origin, may stand in for the template.
+    let configured_issuer = match receipt
+        .catalog
+        .profile
+        .services
+        .get("studio")
+        .and_then(|studio| studio.environment.get("STUDIO_PUBLIC_ORIGIN"))
+    {
+        Some(origin) => configure::public_issuer(origin)?.map(str::to_owned),
+        None => None,
+    };
     let raw = serde_json::to_value(&baseline.profile.services)?;
     let actual = serde_json::to_value(&receipt.catalog.profile.services)?;
     for (name, service) in raw.as_object().context("baseline services missing")? {
@@ -204,14 +217,30 @@ pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Resul
         let arguments = actual[name]["arguments"]
             .as_array()
             .context("installed arguments missing")?;
+        let issuer = (name == "identity")
+            .then(|| {
+                expected
+                    .iter()
+                    .position(|argument| argument.as_str() == Some("--issuer"))
+            })
+            .flatten()
+            .map(|flag| flag + 1);
         ensure!(
             expected.len() == arguments.len()
-                && expected.iter().zip(arguments).all(|(expected, actual)| {
-                    expected
-                        .as_str()
-                        .zip(actual.as_str())
-                        .is_some_and(|(expected, actual)| matches_template(expected, actual))
-                }),
+                && expected
+                    .iter()
+                    .zip(arguments)
+                    .enumerate()
+                    .all(|(index, (expected, actual))| {
+                        expected
+                            .as_str()
+                            .zip(actual.as_str())
+                            .is_some_and(|(expected, actual)| {
+                                matches_template(expected, actual)
+                                    || (Some(index) == issuer
+                                        && configured_issuer.as_deref() == Some(actual))
+                            })
+                    }),
             "installed launch arguments differ from signed baseline: {name}"
         );
         for (key, value) in service["environment"]

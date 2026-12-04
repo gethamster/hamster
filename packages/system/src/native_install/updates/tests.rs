@@ -280,6 +280,75 @@ fn baseline_adoption_rejects_modified_launch_identity_and_literal_arguments() ->
     Ok(())
 }
 
+/// Adopt a baseline whose identity and Studio are installed with `origin`, `issuer` and
+/// `flag` (the signed `--port` flag) in the receipt.
+fn adopt_identity(
+    installation: &Installation,
+    origin: &str,
+    issuer: &str,
+    flag: &str,
+) -> Result<()> {
+    let service = |artifact: &str, arguments: Value, environment: Value| json!({"artifact":artifact,"role":"service","executable":"service","arguments":arguments,"ports":{},"stateDirectories":[],"environment":environment,"inheritEnvironment":[]});
+    let mut baseline = installation.catalog.clone();
+    baseline["profile"]["services"]["identity"] = service(
+        "one",
+        json!([
+            "--studio-origin",
+            "{config:studio.STUDIO_PUBLIC_ORIGIN}",
+            "--issuer",
+            "http://127.0.0.1:{port:identity/http}",
+            "--port",
+            "{port:identity/http}"
+        ]),
+        json!({}),
+    );
+    baseline["profile"]["services"]["studio"] = service(
+        "two",
+        json!([]),
+        json!({"STUDIO_PUBLIC_ORIGIN": "{config:studio.STUDIO_PUBLIC_ORIGIN}"}),
+    );
+    baseline["order"] = json!(["one", "two", "identity", "studio"]);
+    let path = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/identity.json");
+    fs::write(&path, serde_json::to_vec(&baseline)?)?;
+    let receipt_path = installation.state.join("installation.json");
+    let original = fs::read(&receipt_path)?;
+    let mut receipt: Value = serde_json::from_slice(&original)?;
+    let services = &mut receipt["catalog"]["profile"]["services"];
+    services["identity"] = service(
+        "one",
+        json!(["--studio-origin", origin, "--issuer", issuer, flag, "17481"]),
+        json!({}),
+    );
+    services["studio"] = service("two", json!([]), json!({"STUDIO_PUBLIC_ORIGIN": origin}));
+    receipt["catalog"]["order"] = baseline["order"].clone();
+    fs::write(&receipt_path, serde_json::to_vec(&receipt)?)?;
+    let adopted = validate_baseline(&installation.state, "local", &path);
+    fs::write(&receipt_path, original)?;
+    adopted
+}
+
+#[test]
+fn baseline_adoption_accepts_only_the_issuer_set_from_the_installs_own_public_origin() -> Result<()>
+{
+    let installation = installation()?;
+    let public = "https://hamster.example.com";
+    // A custom-domain install: configure::render sets the issuer to the Studio origin.
+    adopt_identity(&installation, public, public, "--port")?;
+    // Any other issuer, or the origin anywhere but the issuer, is still refused.
+    assert!(adopt_identity(&installation, public, "https://other.example.com", "--port").is_err());
+    assert!(adopt_identity(&installation, public, public, "--injected").is_err());
+    // A loopback install is unchanged: its loopback issuer matches the signed template,
+    // and a public issuer is not accepted for it.
+    let local = "http://127.0.0.1:17410";
+    adopt_identity(&installation, local, "http://127.0.0.1:17481", "--port")?;
+    assert!(adopt_identity(&installation, local, public, "--port").is_err());
+    Ok(())
+}
+
 #[test]
 fn failed_render_restores_generated_credentials_before_any_process_change() -> Result<()> {
     let installation = installation()?;
