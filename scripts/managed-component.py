@@ -230,6 +230,7 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs):
     # The launcher serves the build it ships with: run.py reads this pin beside it.
     producer.put(root / 'bin/identity-pin.json', {'version': version,
                                                   'revision': plan['components']['zitadel']['sourceCommit']})
+    producer.require((root / 'bin/identity-pin.json').is_file(), 'Identity runtime must carry the pin its launcher reads')
     producer.put(root / 'identity-build.json', {
         'version': version, 'upstreamCommit': plan['components']['zitadel']['sourceCommit'],
         'loopbackOnly': True, 'platform': plan['platform'],

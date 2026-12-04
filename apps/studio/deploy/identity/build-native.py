@@ -208,6 +208,8 @@ def main() -> None:
     # run.py reads the one pin, this file's, from here inside the archive.
     (output / "bin/identity-pin.json").write_text(json.dumps({"version": VERSION, "revision": REVISION}) + "\n")
     shutil.copy2(Path(__file__).with_name("authorization.py"), output / "bin/authorization.py")
+    if not (output / "bin/identity-pin.json").is_file():
+        raise ValueError("the identity archive must carry bin/identity-pin.json, which run.py reads")
     archive_path = output.parent / f"system-zitadel-{system}-{'x86_64' if architecture == 'amd64' else architecture}.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
         for path in sorted(output.rglob("*")):

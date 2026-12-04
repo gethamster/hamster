@@ -224,10 +224,20 @@ class IdentityInstaller(unittest.TestCase):
             binary=root/"bin/zitadel";binary.parent.mkdir();binary.write_bytes(b"synthetic-archive-binary")
             receipt=root/"identity-build.json";receipt.write_text(json.dumps({"upstreamCommit":boot.REVISION,"loopbackOnly":True,"binarySha256":hashlib.sha256(binary.read_bytes()).hexdigest(),"platform":{"os":"darwin","architecture":"arm64"}}))
             runner=root/"bin/run.py";runner.write_text("# synthetic archive launcher")
-            archive=root/"identity.tar.gz"
-            with tarfile.open(archive,"w:gz") as output:
-                for path in (binary,receipt,runner): output.add(path,arcname=str(path.relative_to(root)))
+            pin=root/"bin/identity-pin.json";pin.write_text(json.dumps({"version":boot.VERSION,"revision":boot.REVISION}))
             catalog={"profile":{"artifacts":{"studio":{"platform":{"os":"darwin","architecture":"arm64"}}},"services":{"postgres":{},"studio":{"artifact":"studio","environment":{}}}},"order":["postgres","studio"]}
+            # An archive without the pin its launcher reads, or naming another build, is refused.
+            for files,message in (((binary,receipt,runner),"lacks the identity pin"),((binary,receipt,runner,pin),None)):
+                archive=root/"identity.tar.gz";archive.unlink(missing_ok=True)
+                with tarfile.open(archive,"w:gz") as output:
+                    for path in files: output.add(path,arcname=str(path.relative_to(root)))
+                if message:
+                    with self.assertRaisesRegex(ValueError,message): assembler.assemble(catalog,archive,"http://localhost:18880",18883)
+            pin.write_text(json.dumps({"version":boot.VERSION,"revision":"0"*40}))
+            other=root/"other.tar.gz"
+            with tarfile.open(other,"w:gz") as output:
+                for path in (binary,receipt,runner,pin): output.add(path,arcname=str(path.relative_to(root)))
+            with self.assertRaisesRegex(ValueError,"another build"): assembler.assemble(catalog,other,"http://localhost:18880",18883)
             value=assembler.assemble(catalog,archive,"http://localhost:18880",18883)
             self.assertEqual(value["order"],["postgres","identity","studio"])
             self.assertIn("--foreground",value["profile"]["services"]["identity"]["arguments"])
@@ -254,6 +264,7 @@ class IdentityInstaller(unittest.TestCase):
                      "platform":{"os":"linux","architecture":"amd64"}}
             with tarfile.open(archive,"w:gz") as output:
                 for name,data in {"bin/zitadel":binary,"bin/run.py":b"# launcher\n",
+                                  "bin/identity-pin.json":json.dumps({"version":boot.VERSION,"revision":boot.REVISION}).encode(),
                                   "identity-build.json":json.dumps(receipt).encode()}.items():
                     info=tarfile.TarInfo(name);info.size=len(data)
                     output.addfile(info,io.BytesIO(data))

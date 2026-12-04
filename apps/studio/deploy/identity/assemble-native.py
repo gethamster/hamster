@@ -26,6 +26,10 @@ def assemble(catalog, archive, studio_origin, identity_port):
         if receipt.get('upstreamCommit')!=boot.REVISION or receipt.get('loopbackOnly') is not True or hashlib.sha256(binary).hexdigest()!=receipt.get('binarySha256'):
             raise ValueError("identity archive does not contain the verified loopback-only binary")
         if 'bin/run.py' not in files: raise ValueError("identity archive lacks its native provisioning launcher")
+        # run.py reads the build it serves from bin/identity-pin.json: without it, sign-in cannot start.
+        if 'bin/identity-pin.json' not in files: raise ValueError("identity archive lacks the identity pin its launcher reads")
+        pin=json.load(source.extractfile(files['bin/identity-pin.json']))
+        if pin.get('revision')!=receipt.get('upstreamCommit'): raise ValueError("identity archive's pin names another build than its receipt")
     value=json.loads(json.dumps(catalog))
     services=value['profile']['services']
     if not {'postgres','studio'}.issubset(services): raise ValueError("native identity requires the existing PostgreSQL and Studio services")
