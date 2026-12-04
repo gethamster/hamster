@@ -75,7 +75,8 @@
             "type": "boolean"
           },
           "tag_published": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Kept for compatibility: true only on publications from before publication stopped creating tags, false from now on."
           },
           "attempts": {
             "type": "integer",
