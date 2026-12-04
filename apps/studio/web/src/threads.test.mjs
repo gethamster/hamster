@@ -108,6 +108,7 @@ test('threadRoute and threadHash round-trip thread and optional document deep li
 
 test('Open stands alone in the status filter, and Pinned stays beside it', () => {
   assert.deepEqual(pickStatuses(['Pinned'], ['Pinned', 'open']), ['Pinned', 'open'], 'Pinned stays picked beside Open');
+  assert.deepEqual(pickStatuses(['open'], ['open', 'Pinned']), ['Pinned', 'open'], 'Pinned picked on Open does not drop Open');
   assert.deepEqual(pickStatuses(['Pinned', 'open'], ['Pinned', 'done']), ['Pinned', 'done'], 'Pinned stays picked when another status replaces Open');
   assert.deepEqual(pickStatuses(['open'], ['open', 'needs_you']), ['needs_you'], 'another status replaces Open');
   assert.deepEqual(pickStatuses(['needs_you', 'done'], ['needs_you', 'done', 'open']), ['open'], 'Open replaces the others');

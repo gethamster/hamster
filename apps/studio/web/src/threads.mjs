@@ -11,8 +11,9 @@ export const FINISHED_STATUSES = ['done', 'done_no_change', 'closed', 'stopped']
  * @param {string[]} previous
  * @param {string[]} next */
 export function pickStatuses(previous, next) {
- if (next.includes('open') && !previous.includes('open')) return next.includes('Pinned') ? ['Pinned', 'open'] : ['open'];
- return next.length > 1 ? next.filter(value => value !== 'open') : next;
+ const pinned = next.includes('Pinned'), statuses = next.filter(value => value !== 'Pinned');
+ const kept = statuses.includes('open') && !previous.includes('open') ? ['open'] : statuses.length > 1 ? statuses.filter(value => value !== 'open') : statuses;
+ return pinned ? ['Pinned', ...kept] : kept;
 }
 
 /** The rows a status filter and a search keep.
