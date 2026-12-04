@@ -37,6 +37,7 @@ import {
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
 import { useFollowLatest } from "./components/useFollowLatest";
+import { useVirtualWindow, VIRTUAL_ROW } from "./hooks/useVirtualWindow";
 import { JumpToLatest } from "./components/JumpToLatest";
 import { useScrollbarSize } from "./components/useScrollbarSize";
 import { PRODUCT_NAME } from "./product-name.mjs";
@@ -241,6 +242,18 @@ export function Detail({
   const follow = useFollowLatest(scrollRef, {
     resetKey: conversation.id,
     activity: [displayedConversation.messages.length, latestMessage?.id ?? latestMessage?.at ?? "", events.length, previews.length, media.length].join(":"),
+  });
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const messageWindow = useVirtualWindow({
+    count: displayedConversation.messages.length,
+    threshold: 50,
+    estimateRowHeight: 120,
+    overscan: 10,
+    containerRef: messageListRef,
+    resetKey: conversation.id,
+    initialAnchor: "bottom",
+    // While following the latest message, the follow logic owns the scroll (and its smooth jump).
+    preserveAnchor: () => !follow.pinned.current,
   });
   // A refused message's text and files go back to the field, also when it was refused while
   // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
@@ -759,14 +772,14 @@ export function Detail({
                 ? <p className="mb-5 text-sm whitespace-pre-wrap text-secondary-foreground">{conversation.handoff}</p>
                 : panelRecordId !== conversation.object.recordId && <MarkdownView frontmatter={false} omitTitle={conversation.title} content={conversation.handoff} />
               )}
-              {displayedConversation.messages.map(
-                (m, index) => {
+              {(() => {
+                const renderTimelineEntry = (m: (typeof displayedConversation.messages)[number], index: number) => {
                   const previous = displayedConversation.messages[index - 1];
                   // Untimed timelines are unsorted, so they get no separators.
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
                   const own = !m.sourceId && (m.authorId ? m.authorId === currentUserId : m.author === "You");
                   return (
-                  <Fragment key={m.id ?? m.deliveryId ?? index}>
+                  <>
                   {placedAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   {timestamp && <p className={CHAT_TIMESTAMP} role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
@@ -834,10 +847,31 @@ export function Detail({
                   {m.undelivered && (
                     <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
-                  </Fragment>
+                  </>
                   );
-                },
-              )}
+                };
+                if (!messageWindow.virtualized) {
+                  return displayedConversation.messages.map((m, index) => (
+                    <Fragment key={m.id ?? m.deliveryId ?? index}>{renderTimelineEntry(m, index)}</Fragment>
+                  ));
+                }
+                return (
+                  <div ref={messageListRef}>
+                    {messageWindow.topPad > 0 && <div aria-hidden="true" style={{ height: messageWindow.topPad }} />}
+                    {displayedConversation.messages
+                      .slice(messageWindow.start, messageWindow.end)
+                      .map((m, offset) => {
+                        const index = messageWindow.start + offset;
+                        return (
+                          <div key={m.id ?? m.deliveryId ?? index} data-virtual-index={index} className={VIRTUAL_ROW}>
+                            {renderTimelineEntry(m, index)}
+                          </div>
+                        );
+                      })}
+                    {messageWindow.bottomPad > 0 && <div aria-hidden="true" style={{ height: messageWindow.bottomPad }} />}
+                  </div>
+                );
+              })()}
               {placedAt(displayedConversation.messages.length)}
               {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
               {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}

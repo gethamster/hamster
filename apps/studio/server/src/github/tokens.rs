@@ -645,15 +645,18 @@ async fn unbind(
 
 /// Keep every project's installation token at least 20 minutes from expiry.
 pub async fn rotate_due(state: &AppState) -> AppResult<()> {
+    let projects: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT DISTINCT org_id,project_id FROM project_repositories")
+            .fetch_all(&state.pool)
+            .await?;
+    if projects.is_empty() {
+        return Ok(());
+    }
     match GitHubApp::configured().await {
         Ok(_) => {}
         Err(AppError::NotConfigured(_)) => return Ok(()),
         Err(error) => return Err(error),
     }
-    let projects: Vec<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT DISTINCT org_id,project_id FROM project_repositories")
-            .fetch_all(&state.pool)
-            .await?;
     let now = chrono::Utc::now();
     for (org, project) in projects {
         if due(project, now)

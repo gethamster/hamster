@@ -1527,7 +1527,8 @@ async fn history_from(
 ) -> AppResult<Value> {
     let id = conversation.id;
     let mut projection = conversation.projection();
-    if freshness == Freshness::Required && before.is_none() {
+    let revalidate = freshness == Freshness::Required && before.is_none();
+    if revalidate {
         if conversation.session.is_some() {
             transcripts::sync(state, conversation, actor).await?;
         }
@@ -1546,9 +1547,12 @@ async fn history_from(
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).
     projection["before"] = json!(page.before);
-    // A history read can wait on the harness while access or source audiences change.
-    // Revalidate the owning conversation before publishing the collected output.
-    authorized(state, actor, id, "read").await?;
+    // A required-fresh read can wait on the harness while access or source audiences
+    // change: revalidate before publishing the collected output. A best-effort or
+    // `?before=` page reads only stored rows after its entry check, like any other read.
+    if revalidate {
+        authorized(state, actor, id, "read").await?;
+    }
     Ok(projection)
 }
 // A stream stays with the binding that opened it. Checking its liveness is read-only

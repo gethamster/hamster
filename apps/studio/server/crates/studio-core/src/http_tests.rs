@@ -213,3 +213,59 @@ async fn spa_headers_sets_clickjacking_and_csp_while_boundary_keeps_stricter_con
         "sandbox allow-scripts; frame-ancestors 'self'"
     );
 }
+
+#[test]
+fn rate_limit_table_sweeps_at_most_once_per_window_and_resets_per_client() {
+    let start = Instant::now();
+    let mut table = RateLimitTable::new(start);
+    let client: IpAddr = "203.0.113.10".parse().unwrap();
+
+    for i in 0..MAX_REQUESTS_PER_WINDOW {
+        let t = start + Duration::from_millis(i as u64);
+        assert!(table.admit(client, t), "request {i} should be admitted");
+    }
+    assert_eq!(table.sweeps, 0, "no full sweep during the first 60s window");
+    assert!(
+        !table.admit(client, start + Duration::from_secs(59)),
+        "3001st request within 60s must be rejected"
+    );
+
+    // After 60s, the periodic sweep fires once and the client's window resets.
+    let next_window = start + WINDOW_DURATION;
+    assert!(table.admit(client, next_window));
+    assert_eq!(table.sweeps, 1);
+
+    // Subsequent requests in the new window do not trigger another sweep.
+    for i in 1..20 {
+        assert!(table.admit(client, next_window + Duration::from_secs(i)));
+    }
+    assert_eq!(table.sweeps, 1);
+}
+
+#[test]
+fn rate_limit_table_enforces_client_cap_and_evicts_expired_on_capacity() {
+    let start = Instant::now();
+    let mut table = RateLimitTable::new(start);
+
+    for i in 0..MAX_TRACKED_CLIENTS {
+        let ip = IpAddr::V4(std::net::Ipv4Addr::new(
+            10,
+            0,
+            ((i >> 8) & 0xff) as u8,
+            (i & 0xff) as u8,
+        ));
+        assert!(table.admit(ip, start));
+    }
+    let overflow: IpAddr = "198.51.100.1".parse().unwrap();
+    // All 4096 entries are active: a new address sweeps, as before, and is refused.
+    assert!(!table.admit(overflow, start + Duration::from_secs(10)));
+    assert_eq!(table.sweeps, 1);
+    // A tracked address in a full table never sweeps.
+    let tracked = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
+    assert!(table.admit(tracked, start + Duration::from_secs(11)));
+    assert_eq!(table.sweeps, 1);
+
+    // Once the 60s window elapses, expired clients are evicted and the new IP is admitted.
+    assert!(table.admit(overflow, start + WINDOW_DURATION));
+    assert_eq!(table.windows.len(), 1);
+}

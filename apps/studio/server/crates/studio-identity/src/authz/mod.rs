@@ -3,6 +3,7 @@ mod admin;
 mod admin_policy;
 mod identity_roles;
 mod people_access;
+mod request_cache;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_roles;
 mod tier_guard;
@@ -18,6 +19,10 @@ pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in
 pub use people_access::{
     LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_failure, listing_snapshot,
     managed_resources, member_listing, tiers as tier_role_list,
+};
+pub use request_cache::{
+    RequestAuthzStats, ensure_request_cache, invalidate_request_cache, request_cache_stats,
+    with_request_cache, without_request_cache,
 };
 pub use tiers::{
     ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
@@ -306,6 +311,55 @@ impl Authorization {
         resource: Uuid,
         actions: &[&str],
     ) -> AppResult<Vec<bool>> {
+        if let Some(cache) = request_cache::current_cache() {
+            let denied = vec![false; actions.len()];
+            let resource_scope = match self.resource_scope {
+                Some((scope_org, _)) if scope_org != org => return Ok(denied),
+                Some((_, scope)) => Some(scope),
+                None => None,
+            };
+            let project_scope = match self.project_scope {
+                Some((scope_org, _)) if scope_org != org => return Ok(denied),
+                Some((_, project)) => Some(project),
+                None => None,
+            };
+            let approved_version = if resource_scope.is_some() {
+                self.approved_read_sources
+                    .as_ref()
+                    .filter(|(scope_org, _)| *scope_org == org)
+                    .and_then(|(_, sources)| sources.iter().find(|(id, _)| *id == resource))
+                    .map(|(_, version)| *version)
+            } else {
+                None
+            };
+            let key = request_cache::RequestAuthzKey {
+                actor,
+                org,
+                resource,
+                project_scope,
+                resource_scope,
+                approved_version,
+            };
+            let (generation, mask) = cache.lookup(&key);
+            let cached: Option<Vec<bool>> = actions
+                .iter()
+                .map(|&action| match request_cache::action_bit(action) {
+                    Some(bit) => mask.get(bit),
+                    None => Some(false),
+                })
+                .collect();
+            if let Some(results) = cached {
+                cache.record_hit();
+                return Ok(results);
+            }
+            // Any miss evaluates the whole requested set, so one call still reads one snapshot.
+            let mut conn = self.pool.acquire().await?;
+            let evaluated = self
+                .evaluate_all(&mut conn, actor, org, resource, actions, false)
+                .await?;
+            cache.record_sql_and_insert(generation, key, actions, &evaluated);
+            return Ok(evaluated);
+        }
         // `evaluate_all` runs one read-only SQL statement over STABLE/IMMUTABLE functions,
         // which executes on a single PostgreSQL MVCC snapshot without BEGIN/REPEATABLE READ/COMMIT.
         let mut conn = self.pool.acquire().await?;
@@ -335,6 +389,7 @@ impl Authorization {
         resource: Uuid,
         action: &str,
     ) -> AppResult<()> {
+        invalidate_request_cache();
         // Hold the revision row until commit, making revocation and guarded mutations linearizable.
         sqlx::query(if self.callback_reads {
             "SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE"
@@ -774,6 +829,7 @@ impl Authorization {
         action: &str,
         data: Value,
     ) -> AppResult<()> {
+        invalidate_request_cache();
         let revision:i64=sqlx::query_scalar("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1 RETURNING auth_revision").bind(org).fetch_one(&mut *conn).await?;
         sqlx::query("INSERT INTO authz_invalidation_outbox(org_id,revision) VALUES($1,$2)")
             .bind(org)
@@ -807,6 +863,7 @@ impl Authorization {
         action: &str,
         data: Value,
     ) -> AppResult<()> {
+        invalidate_request_cache();
         if bump {
             return Self::bump_in_tx(conn, org, actor, resource, action, data).await;
         }
