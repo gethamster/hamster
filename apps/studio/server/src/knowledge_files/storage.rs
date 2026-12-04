@@ -37,6 +37,32 @@ static READ: OnceLock<Mutex<Read>> = OnceLock::new();
 const READ_LIMIT: usize = 64 * 1024 * 1024;
 const READ_OBJECT_LIMIT: usize = 2 * 1024 * 1024;
 
+#[cfg(test)]
+static TEST_READ_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn test_reset_read_counts() {
+    TEST_READ_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    TEST_STORE_READS.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn test_read_counts() -> (usize, usize) {
+    (
+        TEST_READ_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        TEST_STORE_READS.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn test_clear_read_cache() {
+    if let Some(Ok(mut read)) = READ.get().map(Mutex::lock) {
+        *read = Read::default();
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectRef {
@@ -184,6 +210,8 @@ impl Storage {
         }
     }
     pub async fn read(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
+        #[cfg(test)]
+        TEST_READ_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if reference.store != self.identity {
             return Err(AppError::Unavailable(
                 "Published storage identity differs from configured store.".into(),
@@ -250,6 +278,8 @@ impl Storage {
 
     /// `read` from the store itself, checked against the reference's digest.
     async fn read_stored(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
+        #[cfg(test)]
+        TEST_STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let result = self
             .store
             .get_opts(

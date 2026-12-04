@@ -15,6 +15,7 @@ mod configure;
 mod deferred;
 pub(crate) mod host;
 mod our_git;
+mod sandbox_bridge;
 mod provision;
 mod runtime;
 mod studio_snapshot;
@@ -586,9 +587,7 @@ fn refreshed(mut status: Value, options: &InstallOptions) -> Value {
         }
         Ok(None) => {}
         Err(error) => {
-            eprintln!(
-                "The update to a newer release did not finish: {error:#}."
-            );
+            eprintln!("The update to the current release did not finish: {error:#}.");
             status["update"] = json!({"status":"failed","reason":format!("{error:#}")});
         }
     }

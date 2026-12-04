@@ -346,9 +346,10 @@ curl -fsSL https://tryhamster.dev/install.sh | SYSTEM_TRACK=early-release sh
 `distribution/install.sh` defaults to `general-release` (override with
 `SYSTEM_TRACK` or `--track`) and installs under `~/.local` (override with
 `SYSTEM_PREFIX` or `--prefix`), verifies the catalog signature with the embedded public key, and
-downloads only the signed bootstrap for the detected `darwin-arm64`,
-`linux-amd64`, or `linux-arm64` platform. A missing build fails rather than
-substituting another platform.
+downloads only the signed bootstrap for the detected `darwin-arm64` or
+`linux-amd64` platform. It recognises Linux arm64, and the catalog decides: no
+release track has a `linux-arm64` build today, and a missing build fails rather
+than substituting another platform.
 
 After qualified GCS publication, a private-only GitHub mirror also carries the
 same verified payload for authenticated portable clients. The mirror is an

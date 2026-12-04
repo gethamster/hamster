@@ -101,19 +101,16 @@ pub(crate) async fn graph_at(
     // Only immutable corpus data is cached. Every read checks each file's current
     // policy before deriving the caller's view, including on a warm cache hit.
     let visible = readable_files(state, authority, graph.nodes.keys().copied().collect()).await?;
-    authorize(state, authority, "read").await?;
     if visible.len() == graph.nodes.len() {
         return Ok(graph);
     }
-    Ok(Arc::new(Graph::build(
+    Ok(graph::cached_filtered(
+        authority.project_id,
         graph.revision,
-        graph
-            .nodes
-            .values()
-            .filter(|node| visible.contains(&node.id))
-            .map(|node| (node.id, node.path.clone(), node.content.clone()))
-            .collect(),
-    )))
+        storage.identity(),
+        &graph,
+        &visible,
+    ))
 }
 
 /// A listing's or search's `path` filter: a document path prefix, with any leading `/`
@@ -194,7 +191,7 @@ pub(super) async fn execute(
             let limit = input.limit.unwrap_or(100).clamp(1, 500);
             // Pages in document ID order: a project may hold any number of documents, so a
             // list that stops at its limit names the next page instead of ending silently.
-            let matching: Vec<&graph::Node> = graph
+            let matching: Vec<&Arc<graph::Node>> = graph
                 .nodes
                 .values()
                 .filter(|n| input.after.is_none_or(|after| n.id > after))

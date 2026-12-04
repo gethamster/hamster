@@ -35,7 +35,14 @@ case "$(uname -s):$(uname -m)" in
   Darwin:arm64) PLATFORM=darwin-arm64; TARGET=local-darwin-arm64 ;;
   Linux:x86_64|Linux:amd64) PLATFORM=linux-amd64; TARGET=local-linux-x86_64 ;;
   Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; TARGET=local-linux-arm64 ;;
-  *) echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64 and linux-amd64" >&2; exit 1 ;;
+  *)
+    if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+      echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh" >&2
+      exit 1
+    fi
+    echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64 and linux-amd64" >&2
+    exit 1
+    ;;
 esac
 
 # System's databases refuse to run as root, so a root install fails late, after the
@@ -87,7 +94,7 @@ if [ "$PLATFORM" != darwin-arm64 ] && [ "${SYSTEM_SKIP_LANDLOCK_CHECK:-}" != 1 ]
     echo "install: this Linux kernel ($(uname -r)) does not offer Landlock version 3, which System's sandboxes need." >&2
     case "$(uname -r)" in
       4.4.0-*-Microsoft)
-        echo "install: this kernel is $(uname -r), which is WSL1. WSL1 runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
+        echo "install: this is WSL1, which runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
         echo "install: use a Linux machine with Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
         ;;
       *)
@@ -153,12 +160,21 @@ import sys
 from pathlib import Path
 
 catalog, track, target, platform, origin = sys.argv[1:]
+names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
 artifacts = {}
+tracks = None
 try:
-    artifacts = json.loads(Path(catalog).read_bytes())["tracks"][track]["components"]["system-helper"]["artifacts"]
-    artifact = artifacts[target]
+    tracks = json.loads(Path(catalog).read_bytes())["tracks"]
+    artifacts = tracks[track]["components"]["system-helper"]["artifacts"]
 except (KeyError, TypeError, ValueError) as error:
-    names = {"local-darwin-arm64": "darwin-arm64", "local-linux-x86_64": "linux-amd64", "local-linux-arm64": "linux-arm64"}
+    known = ", ".join(sorted(tracks)) if isinstance(tracks, dict) else ""
+    raise SystemExit(
+        f"install: the release catalog has no track {track!r}"
+        + (f"; it has {known}." if known else ".")
+    ) from error
+try:
+    artifact = artifacts[target]
+except (KeyError, TypeError) as error:
     builds = ", ".join(sorted(names[key] for key in artifacts if key in names)) if isinstance(artifacts, dict) else ""
     raise SystemExit(
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted."

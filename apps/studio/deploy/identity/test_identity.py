@@ -244,6 +244,14 @@ class IdentityInstaller(unittest.TestCase):
             config.chmod(0o644)
             with self.assertRaises(ValueError): launcher.load(config)
 
+    def test_the_launcher_names_the_identity_log_beside_the_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"state/config/studio-identity/backend.json"
+            path.parent.mkdir(parents=True)
+            with patch.dict(os.environ,{"SYSTEM_IDENTITY_CONFIG_FILE":str(path)}), patch.object(launcher.time,"monotonic",side_effect=[0.0,10**9]):
+                with self.assertRaises(ValueError) as raised: launcher.main()
+            self.assertIn(f"see {path.parent}/identity.log",str(raised.exception))
+
     def test_linux_native_origins_follow_host_config_and_preserve_explicit_https(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
