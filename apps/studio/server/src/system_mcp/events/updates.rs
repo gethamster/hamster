@@ -421,8 +421,16 @@ async fn send_tests(
     member: Uuid,
     sender: &Sender,
 ) -> AppResult<Value> {
-    let webhooks: Vec<(Uuid, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.auth_header,s.secret FROM mcp_event_subscriptions s \
+    let webhooks: Vec<(
+        String,
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.auth_header,s.auth_header_sealed,s.secret,s.secret_sealed FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
          AND s.origin='studio' AND s.event=$3 ORDER BY s.grant_id,s.updated_at DESC",
@@ -432,8 +440,27 @@ async fn send_tests(
     .bind(MESSAGE_UPDATED)
     .fetch_all(&state.pool)
     .await?;
+    let configured_secret = state.config.harness_service_secret.as_deref();
     let mut results = Vec::new();
-    for (connection, url, authorization, secret) in webhooks {
+    for (sub_id, connection, url, auth_legacy, auth_sealed, secret_legacy, secret_sealed) in webhooks
+    {
+        let owner = connection.to_string();
+        let secret = studio_core::column_seal::open_required_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            &sub_id,
+            &owner,
+            secret_legacy,
+            secret_sealed,
+        )?;
+        let authorization = studio_core::column_seal::open_optional_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+            &sub_id,
+            &owner,
+            auth_legacy,
+            auth_sealed,
+        )?;
         let outcome = settings::send_test(
             sender,
             connection,

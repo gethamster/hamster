@@ -154,6 +154,14 @@ async fn changed_destination_cancels_before_network_request() {
 }
 
 async fn state(pool: PgPool) -> AppState {
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-studio-test-secret-for-column-sealing",
+            );
+        }
+    }
     AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
