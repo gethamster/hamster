@@ -196,9 +196,8 @@ separate.
   to join that thread instead; ask Chief again saying the work is separate only on their word. Then find the
   new thread with `read threads?q=<words>`, join it as above and record it.
 
-**Join before code.** In an Our Git checkout, the kit's pre-edit hook (Claude Code, Codex,
-Cursor and Antigravity) refuses code edits until the work file says `joined: yes` or
-`scale: small`; a clone of a repository that is not one stays quiet.
+**Join before code.** The kit's pre-edit hook (Claude Code, Codex, Cursor and
+Antigravity) refuses code edits until the work file says `joined: yes` or `scale: small`.
 When an edit is refused for that, do step 1 (or mark a small fix), then edit again. If Chief answers that it
   can only start a thread with delivery, do not ask it to start delivery: offer a
   claim note instead, as in the fallback below.
