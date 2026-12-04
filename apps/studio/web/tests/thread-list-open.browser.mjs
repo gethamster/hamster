@@ -138,6 +138,8 @@ try{
   assert.equal(await page.getByText('No open threads.').count(),0,'a failed page never reads as an empty list');
   control.fail=false;
   await page.locator('.thread-list').getByRole('button',{name:'Try again',exact:true}).click();
+  // The press clears the reason before it asks for the page, so a reason still here means the press was lost, not that the scan stalled.
+  await reason.waitFor({state:'detached'});
   await row(page,300).waitFor();
   assert.equal(await reason.count(),0,'a good load replaces the reason');
   console.log('A failed page during the open scan showed its reason and Try again in place; Try again reached the open threads.');
