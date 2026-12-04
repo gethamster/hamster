@@ -6,7 +6,14 @@
 //!   terminal) + optional project/waiting/starter metadata (`context` block with a single `mrkdwn`
 //!   element in Slack, avoiding inline `image` elements that Slack vertically misaligns).
 
-use crate::chat::thread_list;
+use crate::{AppState, chat::thread_list};
+use axum::{
+    Router,
+    extract::Path,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use serde_json::{Value, json};
 
 /// Maximum characters allowed in a Slack Block Kit `section` or `context` mrkdwn text field.
@@ -216,6 +223,43 @@ impl ThreadCardState {
                 tone: StateTone::Ended,
                 emoji: StateTone::Ended.dot_emoji(),
             },
+        }
+    }
+
+    /// Maps a legacy `icon_key` (without `.png`) back to its [`ThreadCardState`].
+    #[must_use]
+    fn from_icon_key(key: &str) -> Option<Self> {
+        match key {
+            "working" => Some(Self::Working),
+            "in-review" => Some(Self::InReview),
+            "change-ready" => Some(Self::ChangeReady),
+            "paused" => Some(Self::Paused),
+            "held" => Some(Self::Held),
+            "blocked" => Some(Self::Blocked),
+            "failed" => Some(Self::Failed),
+            "done" => Some(Self::Done),
+            "stopped" => Some(Self::Stopped),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    /// Returns the embedded legacy 32×32 PNG bytes for this state (retained so rolling deploys and
+    /// previously posted Slack messages referencing `/api/v1/chat/assets/thread-state/{key}.png`
+    /// do not 404).
+    #[must_use]
+    const fn icon_png(self) -> &'static [u8] {
+        match self {
+            Self::Working => include_bytes!("thread_card/icons/working.png"),
+            Self::InReview => include_bytes!("thread_card/icons/in-review.png"),
+            Self::ChangeReady => include_bytes!("thread_card/icons/change-ready.png"),
+            Self::Paused => include_bytes!("thread_card/icons/paused.png"),
+            Self::Held => include_bytes!("thread_card/icons/held.png"),
+            Self::Blocked => include_bytes!("thread_card/icons/blocked.png"),
+            Self::Failed => include_bytes!("thread_card/icons/failed.png"),
+            Self::Done => include_bytes!("thread_card/icons/done.png"),
+            Self::Stopped => include_bytes!("thread_card/icons/stopped.png"),
+            Self::Closed => include_bytes!("thread_card/icons/closed.png"),
         }
     }
 }
@@ -461,9 +505,38 @@ impl ThreadCard {
     }
 }
 
+/// Public unauthenticated route serving legacy 32×32@2x status icon PNGs so rolling deploys and
+/// previously posted Slack messages keep loading cleanly. New Slack cards emit inline emojis.
+pub fn router() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/chat/assets/thread-state/{file}",
+        get(serve_state_icon),
+    )
+}
+
+async fn serve_state_icon(Path(file): Path<String>) -> Response {
+    let Some(key) = file.strip_suffix(".png") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(state) = ThreadCardState::from_icon_key(key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        state.icon_png(),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
 
     #[test]
     fn every_state_has_valid_descriptor_and_inline_emoji_context_block() {
@@ -792,5 +865,69 @@ mod tests {
             "⚪ *Working* · Platform · Started by Edwin Chow"
         );
         assert_ne!(single.render_hash(), multi.render_hash());
+    }
+
+    #[tokio::test]
+    async fn legacy_asset_route_continues_serving_all_state_pngs_and_rejects_unknown_keys() {
+        const STATE_ICON_ROUTE_PREFIX: &str = "/api/v1/chat/assets/thread-state";
+        let app: Router = Router::new().route(
+            "/api/v1/chat/assets/thread-state/{file}",
+            get(serve_state_icon),
+        );
+
+        for (key, state) in [
+            ("working", ThreadCardState::Working),
+            ("in-review", ThreadCardState::InReview),
+            ("change-ready", ThreadCardState::ChangeReady),
+            ("paused", ThreadCardState::Paused),
+            ("held", ThreadCardState::Held),
+            ("blocked", ThreadCardState::Blocked),
+            ("failed", ThreadCardState::Failed),
+            ("done", ThreadCardState::Done),
+            ("stopped", ThreadCardState::Stopped),
+            ("closed", ThreadCardState::Closed),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{STATE_ICON_ROUTE_PREFIX}/{key}.png"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "failed for {key}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE).unwrap(),
+                "image/png"
+            );
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL).unwrap(),
+                "public, max-age=31536000, immutable"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], state.icon_png());
+        }
+
+        for bad in ["unknown.png", "working", "working.svg", "../icon.png"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{STATE_ICON_ROUTE_PREFIX}/{bad}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "expected 404 for {bad}"
+            );
+        }
     }
 }
