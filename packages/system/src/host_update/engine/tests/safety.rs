@@ -578,17 +578,30 @@ fn healthy_no_change_reports_cleanup_hold_without_deleting_unknown_entries() -> 
 fn required_live_artifacts_over_budget_refuse_before_journal_or_host_mutation() -> Result<()> {
     let fixture = Fixture::new();
     rewrite(&fixture, |manifest, catalog, _| {
-        let studio = 2_u64 * 1024 * 1024 * 1024;
-        let database = 1024_u64 * 1024 * 1024 + 1;
-        assert!(studio + database > stage::CACHE_BUDGET);
-        for (id, archive, bytes) in [
-            ("studio", "studio.tgz", studio),
-            ("postgresql", "pg.tgz", database),
-        ] {
-            manifest["artifacts"][id]["bytes"] = bytes.into();
-            catalog["profile"]["artifacts"][id]["bytes"] = bytes.into();
-            catalog["applications"]["manifest"]["assets"][archive]["bytes"] = bytes.into();
+        let largest = crate::host_update::model::MAX_ARTIFACT_BYTES;
+        for (id, archive) in [("studio", "studio.tgz"), ("postgresql", "pg.tgz")] {
+            manifest["artifacts"][id]["bytes"] = largest.into();
+            catalog["profile"]["artifacts"][id]["bytes"] = largest.into();
+            catalog["applications"]["manifest"]["assets"][archive]["bytes"] = largest.into();
         }
+        // Each artifact is at most MAX_ARTIFACT_BYTES, so more of them exceed the budget.
+        let extra = stage::CACHE_BUDGET / largest;
+        for index in 0..extra {
+            let id = format!("extra{index}");
+            let archive = format!("{id}.tgz");
+            let sha = format!("{:x}", Sha256::digest(id.as_bytes()));
+            let mut pin = manifest["artifacts"]["studio"].clone();
+            pin["sha256"] = sha.clone().into();
+            pin["uri"] = format!("gs://system-test-system-artifacts/releases/r2/{archive}").into();
+            manifest["artifacts"][&id] = pin;
+            let mut row = catalog["profile"]["artifacts"]["studio"].clone();
+            row["archive"] = archive.clone().into();
+            row["sha256"] = sha.clone().into();
+            catalog["profile"]["artifacts"][&id] = row;
+            catalog["applications"]["manifest"]["assets"][&archive] =
+                serde_json::json!({"sha256": sha, "bytes": largest});
+        }
+        assert!((extra + 2) * largest > stage::CACHE_BUDGET);
     });
     let engine = fixture.engine();
     let initial = engine.initialise()?.current.context("initial selection")?;
@@ -600,14 +613,18 @@ fn required_live_artifacts_over_budget_refuse_before_journal_or_host_mutation() 
         &fixture.config.release_dir,
     )?;
     let roots = retained_roots(&engine)?;
+    let refusal = engine
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )
+        .expect_err("over-budget release");
+    let refusal = format!("{refusal:#}");
     assert!(
-        engine
-            .apply(
-                &fixture.config.update_manifest_uri,
-                &Request::default(),
-                &BTreeMap::new()
-            )
-            .is_err()
+        refusal.contains("artifact cache budget reached")
+            || refusal.contains("selected distribution exceeds bounded native cache"),
+        "{refusal}"
     );
     assert_eq!(
         engine

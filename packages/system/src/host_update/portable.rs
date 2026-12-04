@@ -734,7 +734,13 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     if options.update.version.is_none() && options.update.request.artifact.is_none() {
         let selected = match options.update.action {
             Action::Plan => engine.maybe_plan_track()?,
-            Action::Apply => engine.maybe_apply_track()?,
+            Action::Apply => match engine.maybe_apply_track() {
+                Ok(selected) => selected,
+                Err(refusal) => {
+                    super::portable_handoff::hand_off(&engine, args, &format!("{refusal:#}"))?;
+                    return Err(refusal);
+                }
+            },
             _ => None,
         };
         if let Some(selected) = selected {
@@ -770,7 +776,13 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
                 maintenance: None,
                 candidate_digest: None,
             };
-            Ok(engine.settings_tick(&desired)?.unwrap_or_else(
+            let outcome = engine.settings_tick(&desired)?;
+            drop(_lease);
+            if let Some(failed) = outcome.as_ref().filter(|value| value["status"] == "failed") {
+                let refusal = failed["reason"].as_str().unwrap_or("the update failed");
+                super::portable_handoff::hand_off(&engine, args, refusal)?;
+            }
+            Ok(outcome.unwrap_or_else(
                 || json!({"status":"held","reason":"Settings updates are not configured"}),
             ))
         }
