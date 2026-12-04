@@ -206,10 +206,29 @@ pub(crate) async fn authorized(
         )
         .await?;
     }
-    let sources:Vec<String>=sqlx::query_scalar("SELECT DISTINCT request->'provenance'->>'sourceId' FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND request->'provenance'->>'sourceId' IS NOT NULL").bind(org).bind(id).fetch_all(&state.pool).await?;
-    for source in sources {
-        let source = source.parse::<Uuid>().map_err(|_| AppError::Forbidden)?;
-        state.authz.check(actor, org, source, "read").await?;
+    let sources: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT request->'provenance'->>'sourceId' FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND request->'provenance'->>'sourceId' IS NOT NULL",
+    )
+    .bind(org)
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    if !sources.is_empty() {
+        let unique: Vec<Uuid> = sources
+            .into_iter()
+            .map(|source| source.parse::<Uuid>().map_err(|_| AppError::Forbidden))
+            .collect::<AppResult<std::collections::HashSet<_>>>()?
+            .into_iter()
+            .collect();
+        for chunk in unique.chunks(500) {
+            let visible = state
+                .authz
+                .filter_visible(actor, org, chunk.to_vec(), "read")
+                .await?;
+            if visible.len() != chunk.len() {
+                return Err(AppError::Forbidden);
+            }
+        }
     }
     crate::intelligence::sources::revalidate_conversation(state, actor, id).await?;
     let application_id: String = row.get("application_id");
