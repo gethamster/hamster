@@ -1717,6 +1717,43 @@ struct PasskeyBegin {
     auth_request: Option<String>,
     return_path: Option<String>,
 }
+fn seal_login_flow_token(
+    s: &AppState,
+    id_hash: &str,
+    binding_hash: &str,
+    token: &str,
+) -> AppResult<String> {
+    if token.is_empty() {
+        return Ok(String::new());
+    }
+    studio_core::column_seal::seal(
+        s.config.harness_service_secret.as_deref(),
+        studio_core::column_seal::IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+        id_hash,
+        binding_hash,
+        token,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn open_login_flow_token(
+    configured_secret: Option<&str>,
+    id_hash: &str,
+    binding_hash: &str,
+    stored: &str,
+) -> AppResult<String> {
+    if stored.is_empty() {
+        return Ok(String::new());
+    }
+    studio_core::column_seal::open_or_legacy(
+        configured_secret,
+        studio_core::column_seal::IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+        id_hash,
+        binding_hash,
+        stored,
+    )
+}
+
 async fn passkey_begin(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -1752,10 +1789,18 @@ async fn passkey_begin_inner(s: &AppState, h: &HeaderMap, i: PasskeyBegin) -> Ap
         .to_owned();
     let v=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":checks,"challenges":{"webAuthN":{"domain":domain,"userVerificationRequirement":"USER_VERIFICATION_REQUIREMENT_REQUIRED"}},"lifetime":"300s"}))).await?;
     let flow = random()?;
+    let flow_hash = hash(&flow);
+    let binding_hash = hash(&i.login_token);
+    let sealed_session_token = seal_login_flow_token(
+        s,
+        &flow_hash,
+        &binding_hash,
+        value_string(&v, "/sessionToken")?,
+    )?;
     sqlx::query("DELETE FROM identity_login_flows WHERE expires_at<=now()")
         .execute(&s.pool)
         .await?;
-    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(&flow_hash).bind(&binding_hash).bind(value_string(&v,"/sessionId")?).bind(&sealed_session_token).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
         json!({"flowId":flow,"expiresIn":300,"publicKey":v.pointer("/challenges/webAuthN/publicKeyCredentialRequestOptions").cloned().unwrap_or_else(||v["challenges"]["webAuthN"].clone())}),
@@ -1950,6 +1995,10 @@ async fn complete_at(
         && session.pointer("/factors/totp").is_none()
     {
         let flow = random()?;
+        let flow_hash = hash(&flow);
+        let binding_hash = hash(login_token);
+        let sealed_session_token =
+            seal_login_flow_token(s, &flow_hash, &binding_hash, session_token)?;
         let mut tx = s.pool.begin().await?;
         let return_path = destination.take(&mut tx, login_token).await?;
         sqlx::query(
@@ -1958,10 +2007,10 @@ async fn complete_at(
               auth_request, return_path) \
              VALUES ($1, $2, $3, $4, $5, $6)",
         )
-        .bind(hash(&flow))
-        .bind(hash(login_token))
+        .bind(&flow_hash)
+        .bind(&binding_hash)
         .bind(session_id)
-        .bind(session_token)
+        .bind(&sealed_session_token)
         .bind(auth_request)
         .bind(return_path.as_deref())
         .execute(&mut *tx)

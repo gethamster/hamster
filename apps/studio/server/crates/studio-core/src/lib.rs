@@ -3,6 +3,7 @@
 //! Foundations shared by every Studio crate: the application error, HTTP middleware,
 //! operation ids, backend credentials and project bindings.
 
+pub mod column_seal;
 pub mod credentials;
 pub mod db_pool;
 pub mod env;
