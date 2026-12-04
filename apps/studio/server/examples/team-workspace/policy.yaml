@@ -2,7 +2,7 @@ version: 1
 filesystem_policy:
   include_workdir: false
   read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
-  read_write: [/tmp, /dev/null, /sandbox]
+  read_write: [/tmp, /dev/null, /sandbox, /var/lib/system-agent]
 landlock:
   compatibility: hard_requirement
 network_policies:
