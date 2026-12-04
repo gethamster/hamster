@@ -23,6 +23,10 @@ const LONG_TRANSACTION: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// The `application_name` Studio's pool connections carry, so the watcher finds them.
 const APPLICATION: &str = "studio";
+/// How long an idle connection may sit before [`check_before_acquire`] sends a wire-level ping.
+/// Connections returned more recently were just verified in `after_release` and sqlx's own
+/// release ping, so re-checking them on acquire only adds a round trip on the caller's path.
+pub const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
 
 /// Connect options for Studio's pool, named so the watcher finds its connections.
 pub fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Error> {
@@ -35,16 +39,55 @@ pub fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Err
     Ok(options)
 }
 
+/// Pool options shared by Studio's main and model-admission pools.
+///
+/// Transaction safety runs in `after_release` so a connection left inside an untracked or
+/// aborted transaction is discarded immediately on drop (before it re-enters the idle queue),
+/// instead of blocking every subsequent `acquire()` with a `SELECT now() = statement_timestamp()`
+/// round trip. `before_acquire` only sends a wire-level `ping()` when a connection has sat idle
+/// for at least [`IDLE_PING_AFTER`].
+pub fn pool_options(max_connections: u32) -> sqlx::postgres::PgPoolOptions {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| Box::pin(check_before_acquire(conn, meta)))
+        .after_release(|conn, _| Box::pin(outside_transaction(conn)))
+}
+
+/// Keeps recently-released idle connections at zero round trips on acquire, and sends a
+/// wire-level `ping()` only after [`IDLE_PING_AFTER`] to catch sockets closed while idle.
+pub async fn check_before_acquire(
+    conn: &mut sqlx::PgConnection,
+    meta: sqlx::pool::PoolConnectionMetadata,
+) -> Result<bool, sqlx::Error> {
+    if meta.idle_for >= IDLE_PING_AFTER {
+        conn.ping().await?;
+    }
+    Ok(true)
+}
+
 /// Keeps a pooled connection only when it is outside a server transaction.
 ///
 /// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
 /// dropped before it completes, and its rollback guard does nothing at that
-/// depth. Reusing the connection would run later queries inside that stray
-/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
+/// depth. `sqlx-postgres` tracks PostgreSQL's `ReadyForQuery` transaction
+/// status internally (`pub(crate)`), so `Connection::is_in_transaction()` only
+/// reflects `transaction_depth` and misses a cancelled `begin()`. Running this
+/// check in `after_release` discards any leaked or aborted transaction
+/// immediately on drop (releasing locks and MVCC snapshots) while keeping clean
+/// acquires free of per-acquire SQL probes.
+///
 /// A bare string runs over the simple protocol, where `now()` equals
 /// `statement_timestamp()` unless an earlier statement opened the transaction.
+/// An aborted transaction returns SQLSTATE `25P02`, which causes `after_release`
+/// to hard-close and discard the connection.
 pub async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
     use sqlx::{Executor, Row};
+    if conn.is_in_transaction() {
+        tracing::warn!(target: "studio", "Discarded a pooled connection left inside a transaction");
+        return Ok(false);
+    }
     let idle: bool = conn
         .fetch_one("SELECT now() = statement_timestamp()")
         .await?
@@ -165,10 +208,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
     async fn postgres_pool_discards_untracked_transactions() -> anyhow::Result<()> {
         studio_db::test_util::isolated("db_pool_transaction", |schema_pool| async move {
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(1)
-                .test_before_acquire(false)
-                .before_acquire(|conn, _| Box::pin(super::outside_transaction(conn)))
+            let pool = super::pool_options(1)
                 .connect_with(schema_pool.connect_options().as_ref().clone())
                 .await?;
             let mut leaked = pool.acquire().await?;
@@ -202,6 +242,268 @@ mod tests {
                 .await?;
             assert_eq!(replacement, reused, "healthy connections remain reusable");
             pool.close().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+    async fn postgres_pool_discards_aborted_and_cancelled_transactions() -> anyhow::Result<()> {
+        use std::task::{Context, Waker};
+
+        studio_db::test_util::isolated("db_pool_aborted_cancelled", |schema_pool| async move {
+            let pool = super::pool_options(1)
+                .connect_with(schema_pool.connect_options().as_ref().clone())
+                .await?;
+
+            // 1. Aborted transaction (SQLSTATE 25P02) left on a released connection.
+            let mut aborted = pool.acquire().await?;
+            let aborted_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *aborted)
+                .await?;
+            aborted.execute("BEGIN").await?;
+            let err = aborted
+                .execute("SELECT 1 / 0")
+                .await
+                .expect_err("division by zero aborts the transaction");
+            assert!(err.as_database_error().is_some(), "{err:?}");
+            drop(aborted);
+
+            let mut after_abort = pool.acquire().await?;
+            let fresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *after_abort)
+                .await?;
+            assert_ne!(
+                aborted_pid, fresh_pid,
+                "aborted transaction connection must be discarded on release"
+            );
+            let mut tx = after_abort.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("SELECT 1").execute(&mut *tx).await?;
+            tx.commit().await?;
+            drop(after_abort);
+
+            // 2. Normal dropped sqlx::Transaction rolls back cleanly and reuses the connection.
+            let mut dropped_tx_conn = pool.acquire().await?;
+            let before_drop_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *dropped_tx_conn)
+                .await?;
+            assert_eq!(fresh_pid, before_drop_pid);
+            let mut tx = dropped_tx_conn.begin().await?;
+            sqlx::query("SELECT 1").execute(&mut *tx).await?;
+            drop(tx);
+            drop(dropped_tx_conn);
+
+            let reused_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(
+                before_drop_pid, reused_pid,
+                "normal dropped Transaction rolls back cleanly and reuses the connection"
+            );
+
+            // 3. Deliberately cancelling a `begin()` future after its first poll (which flushes
+            //    `BEGIN` onto the socket) never leaks an open transaction to the next caller.
+            for _ in 0..5 {
+                let mut conn = pool.acquire().await?;
+                {
+                    let mut begin_fut = conn.begin();
+                    let waker = Waker::noop();
+                    let mut cx = Context::from_waker(waker);
+                    let _ = begin_fut.as_mut().poll(&mut cx);
+                }
+                drop(conn);
+
+                let mut next = pool.acquire().await?;
+                let mut tx = next.begin().await?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SELECT 1").execute(&mut *tx).await?;
+                tx.commit().await?;
+                drop(next);
+            }
+
+            pool.close().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+    async fn postgres_pool_concurrent_burst_and_zero_before_acquire_probes() -> anyhow::Result<()> {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Instant,
+        };
+
+        studio_db::test_util::isolated("db_pool_concurrent_burst", |schema_pool| async move {
+            let connect = schema_pool.connect_options().as_ref().clone();
+
+            // Baseline ("before"): before_acquire runs outside_transaction on every acquire.
+            let baseline_probes = Arc::new(AtomicUsize::new(0));
+            let bp = Arc::clone(&baseline_probes);
+            let baseline_pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(super::MAX_CONNECTIONS)
+                .acquire_timeout(super::ACQUIRE_TIMEOUT)
+                .test_before_acquire(false)
+                .before_acquire(move |conn, _| {
+                    let bp = Arc::clone(&bp);
+                    Box::pin(async move {
+                        bp.fetch_add(1, Ordering::Relaxed);
+                        super::outside_transaction(conn).await
+                    })
+                })
+                .connect_with(connect.clone())
+                .await?;
+
+            // New ("after"): stale-only before_acquire + after_release(outside_transaction).
+            let after_probes = Arc::new(AtomicUsize::new(0));
+            let ap = Arc::clone(&after_probes);
+            let after_pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(super::MAX_CONNECTIONS)
+                .acquire_timeout(super::ACQUIRE_TIMEOUT)
+                .test_before_acquire(false)
+                .before_acquire(move |conn, meta| {
+                    let ap = Arc::clone(&ap);
+                    Box::pin(async move {
+                        if meta.idle_for >= super::IDLE_PING_AFTER {
+                            ap.fetch_add(1, Ordering::Relaxed);
+                        }
+                        super::check_before_acquire(conn, meta).await
+                    })
+                })
+                .after_release(|conn, _| Box::pin(super::outside_transaction(conn)))
+                .connect_with(connect)
+                .await?;
+
+            // Warm both pools to MAX_CONNECTIONS idle connections.
+            for pool in [&baseline_pool, &after_pool] {
+                let mut warm = Vec::with_capacity(super::MAX_CONNECTIONS as usize);
+                for _ in 0..super::MAX_CONNECTIONS {
+                    warm.push(pool.acquire().await?);
+                }
+                drop(warm);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            baseline_probes.store(0, Ordering::Relaxed);
+            after_probes.store(0, Ordering::Relaxed);
+
+            // 1. 100 sequential clean acquires (acquire + SELECT 1).
+            let t0 = Instant::now();
+            for _ in 0..100 {
+                let mut conn = baseline_pool.acquire().await?;
+                let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+                assert_eq!(one, 1);
+            }
+            let baseline_seq_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let baseline_seq_probes = baseline_probes.swap(0, Ordering::Relaxed);
+
+            let t1 = Instant::now();
+            for _ in 0..100 {
+                let mut conn = after_pool.acquire().await?;
+                let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+                assert_eq!(one, 1);
+            }
+            let after_seq_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let after_seq_probes = after_probes.swap(0, Ordering::Relaxed);
+
+            assert_eq!(baseline_seq_probes, 100);
+            assert_eq!(
+                after_seq_probes, 0,
+                "clean acquires within IDLE_PING_AFTER must not probe on acquire"
+            );
+
+            // 2. 100 sequential pure acquire+drop (isolating acquire overhead).
+            let t2 = Instant::now();
+            for _ in 0..100 {
+                let conn = baseline_pool.acquire().await?;
+                drop(conn);
+            }
+            let baseline_acq_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            let baseline_acq_probes = baseline_probes.swap(0, Ordering::Relaxed);
+
+            let t3 = Instant::now();
+            for _ in 0..100 {
+                let conn = after_pool.acquire().await?;
+                drop(conn);
+            }
+            let after_acq_ms = t3.elapsed().as_secs_f64() * 1000.0;
+            let after_acq_probes = after_probes.swap(0, Ordering::Relaxed);
+
+            assert_eq!(baseline_acq_probes, 100);
+            assert_eq!(after_acq_probes, 0);
+
+            // 3. 24 concurrent callers (> MAX_CONNECTIONS=12), 10 transactions each (240 total).
+            let t4 = Instant::now();
+            let mut tasks = tokio::task::JoinSet::new();
+            for _ in 0..24 {
+                let pool = baseline_pool.clone();
+                tasks.spawn(async move {
+                    for _ in 0..10 {
+                        let mut tx = pool.begin().await?;
+                        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                            .execute(&mut *tx)
+                            .await?;
+                        let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *tx).await?;
+                        assert_eq!(one, 1);
+                        tx.commit().await?;
+                    }
+                    anyhow::Ok(())
+                });
+            }
+            while let Some(res) = tasks.join_next().await {
+                res??;
+            }
+            let baseline_burst_ms = t4.elapsed().as_secs_f64() * 1000.0;
+            let baseline_burst_probes = baseline_probes.swap(0, Ordering::Relaxed);
+
+            let t5 = Instant::now();
+            let mut tasks = tokio::task::JoinSet::new();
+            for _ in 0..24 {
+                let pool = after_pool.clone();
+                tasks.spawn(async move {
+                    for _ in 0..10 {
+                        let mut tx = pool.begin().await?;
+                        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                            .execute(&mut *tx)
+                            .await?;
+                        let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *tx).await?;
+                        assert_eq!(one, 1);
+                        tx.commit().await?;
+                    }
+                    anyhow::Ok(())
+                });
+            }
+            while let Some(res) = tasks.join_next().await {
+                res??;
+            }
+            let after_burst_ms = t5.elapsed().as_secs_f64() * 1000.0;
+            let after_burst_probes = after_probes.swap(0, Ordering::Relaxed);
+
+            assert_eq!(baseline_burst_probes, 240);
+            assert_eq!(
+                after_burst_probes, 0,
+                "concurrent burst acquires within IDLE_PING_AFTER must not probe on acquire"
+            );
+
+            println!(
+                "BENCHMARK_RESULTS seq_100_query_before_ms={baseline_seq_ms:.2} seq_100_query_after_ms={after_seq_ms:.2} \
+                 seq_100_acq_before_ms={baseline_acq_ms:.2} seq_100_acq_after_ms={after_acq_ms:.2} \
+                 burst_24x10_before_ms={baseline_burst_ms:.2} burst_24x10_after_ms={after_burst_ms:.2} \
+                 seq_probes_before={baseline_seq_probes} seq_probes_after={after_seq_probes} \
+                 burst_probes_before={baseline_burst_probes} burst_probes_after={after_burst_probes}"
+            );
+
+            baseline_pool.close().await;
+            after_pool.close().await;
             Ok(())
         })
         .await
