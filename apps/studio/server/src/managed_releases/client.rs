@@ -1,9 +1,18 @@
 use crate::error::{AppError, AppResult};
 use reqwest::Url;
 use serde_json::Value;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use studio_core::credentials::Credentials;
 use uuid::Uuid;
+
+// The transport carries no credentials; clones share DNS and keep-alive pools.
+static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+});
 
 pub(crate) struct Client {
     http: reqwest::Client,
@@ -77,12 +86,7 @@ impl Client {
             .map_err(|_| unavailable())?
             .pop_if_empty()
             .extend(["v1", "managed", tenant, project]);
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| unavailable())?;
+        let http = HTTP.as_ref().map_err(|_| unavailable())?.clone();
         Ok(Self {
             http,
             endpoint,
