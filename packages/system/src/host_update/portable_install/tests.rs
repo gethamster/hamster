@@ -324,6 +324,41 @@ fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()>
 }
 
 #[test]
+fn a_release_directory_reads_foundry_component_addresses_by_filename() -> Result<()> {
+    let commit = "a".repeat(40);
+    let digest = "b".repeat(64);
+    let uri = format!(
+        "https://dl.tryhamster.dev/releases/components/local-sandbox-access/local-linux-x86_64/{commit}/{digest}/system-native-local-linux-x86_64-local-sandbox-access-e1dccae03da53ced.tar.gz"
+    );
+    assert_eq!(
+        crate::host_update::model::component_asset(&uri)?,
+        "system-native-local-linux-x86_64-local-sandbox-access-e1dccae03da53ced.tar.gz"
+    );
+    let root = tempfile::tempdir()?;
+    fs::write(
+        root.path()
+            .join("system-native-local-linux-x86_64-local-sandbox-access-e1dccae03da53ced.tar.gz"),
+        b"component",
+    )?;
+    let mut bytes = Vec::new();
+    assert!(DirectoryStorage::new(root.path())?.fetch_uri(&uri, 1024, &mut bytes)?);
+    assert_eq!(bytes, b"component");
+    for bad in [
+        format!("https://dl.tryhamster.dev/releases/components/a/b/{commit}/{digest}/../x.tar.gz"),
+        format!("https://dl.tryhamster.dev/releases/components/a/b/short/{digest}/x.tar.gz"),
+        format!("https://dl.tryhamster.dev/releases/components/a/b/{commit}/short/x.tar.gz"),
+        format!("https://dl.tryhamster.dev/releases/components/a/{commit}/{digest}/x.tar.gz"),
+        format!("https://elsewhere.test/releases/components/a/b/{commit}/{digest}/x.tar.gz"),
+    ] {
+        assert!(
+            crate::host_update::model::component_asset(&bad).is_err(),
+            "reject {bad}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn public_install_assets_reject_mutable_and_untrusted_locations() {
     for uri in [
         "https://dl.tryhamster.dev/channels/v1/catalog.json",

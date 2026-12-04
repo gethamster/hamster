@@ -226,6 +226,30 @@ pub fn release_asset(uri: &str) -> Result<(&str, &str)> {
     Ok((release, filename))
 }
 
+/// The filename of a component archive at its content address, the form Foundry's points
+/// name: `releases/components/<component>/<target>/<commit>/<sha256>/<file>`. Only a
+/// release directory reads it, by filename; the caller still verifies the signed digest.
+pub fn component_asset(uri: &str) -> Result<&str> {
+    let key = if uri.starts_with("gs://") {
+        object_uri(uri)?.1
+    } else {
+        public_object(uri)?
+    };
+    let parts: Vec<&str> = key.split('/').collect();
+    ensure!(
+        parts.len() == 7
+            && parts[0] == "releases"
+            && parts[1] == "components"
+            && identifier(parts[2])
+            && identifier(parts[3])
+            && hex(parts[4], 40)
+            && hex(parts[5], 64)
+            && identifier(parts[6]),
+        "invalid component asset address"
+    );
+    Ok(parts[6])
+}
+
 /// The supported native distribution platform and its catalog spelling.
 pub fn platform_parts(platform: &str) -> Result<(&str, &str)> {
     match platform {
