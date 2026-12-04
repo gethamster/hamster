@@ -207,6 +207,7 @@ try {
   delete fixWork.shipping;
   delete fixWork.work_state;
   fixWork.no_start_reason = "blocked";
+  fixWork.analysis_outcome = "unknown";
   fixWork.merge_verification_unavailable = true;
   fixWork.releases = [{
     stage: "deployed", build_id: "build-1", commit_sha: fixWork.fix_merge_commit, artifacts: [],
@@ -220,12 +221,19 @@ try {
   assert.equal(await activity.getByText("No verified merge thread", { exact: true }).count(), 0);
   await evidence.getByText("Work did not start", { exact: true }).waitFor();
   assert.equal(await evidence.locator("strong").filter({ hasText: "Work did not start" })
-    .locator("xpath=..").innerText(), "Work did not start");
+    .locator("xpath=..").innerText(), "Work did not start\n\nStart work could not run for this incident. A project admin can look at why.",
+  "a reader who is not the recipient gets a neutral status, not a personal ask");
+  assert.equal(await evidence.getByText(/Ask whoever/).count(), 0);
+  assert.equal(await evidence.getByRole("link", { name: "Source", exact: true }).count(), 0, "a blocked reason does not link to Source");
+  for (const row of await activity.getByRole("listitem").all()) {
+    assert.notEqual((await row.innerText()).trim(), "", "an unknown analysis outcome leaves no empty row on the timeline");
+  }
   await activity.getByText("Deployment verified", { exact: true }).waitFor();
   assert.equal(await activity.getByText("Release evidence", { exact: true }).count(), 1);
   assert.equal(await activity.locator("details[open]").count(), 0);
   assert.equal(await fix.count(), 1);
   delete fixWork.merge_verification_unavailable;
+  delete fixWork.analysis_outcome;
   fixWork.shipping = { status: "unknown" };
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await detailPanel.getByText("Merge verification is temporarily unavailable.").waitFor({ state: "hidden" });
