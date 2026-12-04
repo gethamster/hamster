@@ -87,7 +87,7 @@ if [ "$PLATFORM" != darwin-arm64 ] && [ "${SYSTEM_SKIP_LANDLOCK_CHECK:-}" != 1 ]
     echo "install: this Linux kernel ($(uname -r)) does not offer Landlock version 3, which System's sandboxes need." >&2
     case "$(uname -r)" in
       4.4.0-*-Microsoft)
-        echo "install: this kernel is $(uname -r), which is WSL1. WSL1 runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
+        echo "install: this is WSL1, which runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
         echo "install: use a Linux machine with Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
         ;;
       *)

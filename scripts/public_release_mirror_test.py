@@ -668,7 +668,9 @@ esac
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1",
                                   SUPABUILD_TEST_UNAME_R="4.4.0-26100-Microsoft")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("4.4.0-26100-Microsoft, which is WSL1", result.stderr)
+        self.assertIn("this Linux kernel (4.4.0-26100-Microsoft) does not offer Landlock version 3", result.stderr)
+        self.assertIn("install: this is WSL1, which runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help.", result.stderr)
+        self.assertEqual(result.stderr.count("4.4.0-26100-Microsoft"), 1, result.stderr)
         self.assertIn("use a Linux machine with Linux 6.2 or later with Landlock enabled", result.stderr)
         self.assertNotIn("WSL2", result.stderr)
         self.assertNotIn("lsm=", result.stderr)
