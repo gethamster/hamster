@@ -2,7 +2,8 @@
 /** @import { ThreadSummary } from "./thread-shapes" */
 /** The list loads this many threads at first and per further page. */
 export const THREAD_PAGE_SIZE = 50;
-/** The server's largest page; a poll refreshes at most this many loaded threads. */
+/** The server's largest page, which is one request's `limit`: a poll refreshes at most this many loaded threads, and the
+ * open scan reads to this many on its own before it leaves the rest to the person's Load more. */
 export const THREAD_POLL_LIMIT = 500;
 
 /** How many threads a poll asks for: every loaded one, within the server's limit.

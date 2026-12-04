@@ -27,7 +27,7 @@ import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
+import { THREAD_PAGE_SIZE, THREAD_POLL_LIMIT, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
 import { filterByOwner, filterThreads, pickStatuses, sortThreads, threadRoute } from "./threads.mjs";
@@ -123,6 +123,8 @@ function WorkspaceApp() {
   // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
   const [items,setItems] = useState<ThreadSummary[]>(()=>orgId?readCachedList({getItem:key=>sessionStorage.getItem(`studio:${session.user.id}:${key}`)},orgId,projectId):[]);
   const itemsRef = useRef(items); itemsRef.current = items;
+  // The rows the table shows, which a failure reads: under Open it holds none of the finished rows `items` keeps.
+  const shownRef = useRef(0);
   // Whether a poll answered for this organization; until then the list shows the tab cache.
   const loadedRef = useRef(false);
   // The list holds summaries; the open thread's full detail (messages, members, records) is read on its own.
@@ -139,12 +141,17 @@ function WorkspaceApp() {
   };
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const openSearchCursor=useRef<string|null>(null);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
   const [loading,setLoading] = useState(true);
   const [loaded,setLoaded] = useState(false);
   // The list's failed read, said in the list area: a refusal (which also clears the rows, wherever they came from), or any failure
   // while nothing is listed. "Try again" restarts the poll (`listAttempt`); a good poll clears it.
   const [listFailure,setListFailure] = useState<{message:string;refused:boolean}|null>(null);
+  // The page the open scan failed on: it says why in place until a page loads (one the person asks for, or the scan's next),
+  // or the person tries again; the poll of the first page leaves it alone.
+  const [openFailure,setOpenFailure]=useState<string|null>(null);
   const [listAttempt,setListAttempt] = useState(0);
   // The open thread's failed read that shows in place of it: a refusal, or any failure while nothing of it is shown. `route` is the read's `activityRoute`.
   const [readFailure,setReadFailure] = useState<{route:string;message:string;refused:boolean}|null>(null);
@@ -241,6 +248,8 @@ function WorkspaceApp() {
     loadedRef.current=false;
     const cached=orgId?readCachedList(listCache,orgId,projectId):[];
     itemsRef.current=cached;setItems(cached);setNextCursor(null);setLoading(true);setLoaded(false);setListFailure(null);
+    // A fresh list asks for its pages again, Try again included.
+    openSearchCursor.current=null;setOpenFailure(null);
     // A project change keeps the details read so far; an organization change drops them.
     if(listedOrganization.current!==orgId)detailCache.current.clear();
     listedOrganization.current=orgId;
@@ -285,14 +294,17 @@ function WorkspaceApp() {
    * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
    * as out of date) and one they started toasts. Resolves whether it toasted. */
   function failedList(error:unknown,started:boolean){
-    const outcome=failedReadOutcome(error,{shown:itemsRef.current.length>0,started});
+    const outcome=failedReadOutcome(error,{shown:shownRef.current>0,started});
     if(outcome==="refused"){itemsRef.current=[];setItems([]);setNextCursor(null);writeCachedList(listCache,orgId,projectId,[]);}
     if(outcome==="refused"||outcome==="in-place")setListFailure({message:userMessage(error),refused:outcome==="refused"});
     return outcome==="toast";
   }
-  /** `started`: the person pressed Load more, so its failure toasts over the list; a load the list started itself says nothing; a refusal replaces the list. */
-  async function loadMore(started=false){
-    if(!nextCursor||loadingMore)return;
+  /** `started`: the person pressed Load more, so its failure toasts over the list; a load the list started itself says nothing; a refusal replaces the list.
+   * `scanned`: the open scan asked for the page, so its failure shows in place, where the scan's table holds nothing else. */
+  async function loadMore(started=false,scanned=false){
+    // Two loaders can ask for the same page in one render (a narrowed list and the open scan), so the guard is the ref.
+    if(!nextCursor||loadingMoreRef.current)return;
+    loadingMoreRef.current=true;
     const generation=organizationGeneration.current, requested=listScope;
     const stale=()=>generation!==organizationGeneration.current||requested!==listScopeRef.current;
     setLoadingMore(true);
@@ -305,11 +317,14 @@ function WorkspaceApp() {
       itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
       toast.dismiss("threads:load-more");
+      // A page that loads answers the scan's failure, so the list never keeps an error a good load has passed.
+      setOpenFailure(null);
     }catch(error){
       if(stale())return;
       threadActivity.failList(error,scope);
+      if(scanned){setOpenFailure(userMessage(error));return;}
       if(failedList(error,started))toast.error(userMessage(error),{id:"threads:load-more"});
-    }finally{setLoadingMore(false);}
+    }finally{loadingMoreRef.current=false;setLoadingMore(false);}
   }
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
@@ -471,6 +486,15 @@ function WorkspaceApp() {
   type ListItem=typeof listItems[number];
   const matchingIds=new Set<string>(filterByOwner(filterThreads(listItems,filter,query),owners).map(row=>row.id));
   const visible:ListItem[]=sortThreads(listItems.filter(row=>matchingIds.has(row.id)),sort);
+  shownRef.current=visible.length;
+  // While no loaded thread is open, the Open list keeps loading pages until one is, the list ends, or it has read 500 threads
+  // on its own; past that a further page waits for the person's Load more. Each page is asked for once, so a failed page
+  // stops the loading and leaves Load more to try it again, and the claim is taken only when the load really starts: another
+  // loader holding the page (a narrowed list asks for the same one) leaves the cursor for the scan to ask for next time.
+  const capped=openOnly&&!visible.length&&items.length>=THREAD_POLL_LIMIT&&!!nextCursor&&!query.trim()&&!owners.length;
+  const findingOpen=section==="Threads"&&openOnly&&!visible.length&&loaded&&!!nextCursor&&!listFailure&&!openFailure&&!capped;
+  useEffect(()=>{if(!findingOpen||loadingMore||loadingMoreRef.current||openSearchCursor.current===nextCursor)return;openSearchCursor.current=nextCursor;void loadMore(false,true);},[findingOpen,loadingMore,nextCursor]);
+  const searchingOpen=findingOpen&&(loadingMore||openSearchCursor.current!==nextCursor);
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
   function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
@@ -603,11 +627,16 @@ function WorkspaceApp() {
                   const activity=owner?.teamWork?.activity&&(!t.statusKey||t.statusKey==="in_progress")&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,statusKey:t.statusKey,detail:t.detail,action:t.action,statusContext:t.statusContext,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined,canClose:owner?.closure?.canClose,projectId:owner?.projectId};
                 }) }))} />}
-              {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
-              {loading && !items.length && <LoadingPulse label="Loading threads…" />}
+              {/* A failure reads in place where the table shows no rows: a refusal, nothing loaded, or an Open list holding only finished rows. */}
+              {listFailure && (listFailure.refused || !visible.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
+              {/* A page the open scan failed on says why in place, and Try again asks for it again; the poll of the first page never clears it. */}
+              {openFailure && !listFailure && !visible.length && <EmptyList role="alert" message={openFailure} action={{ label: "Try again", onClick: () => { openSearchCursor.current=null; setOpenFailure(null); } }} />}
+              {/* The open scan stops at the server's page limit and says how far it read; Load more below reads on. */}
+              {capped && !listFailure && <EmptyList message={`No open threads in the latest ${items.length}.`} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />}
+              {(loading && !visible.length || searchingOpen) && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
-              {loaded && !nextCursor && !listFailure && !visible.length && (openOnly && listItems.length
+              {loaded && !nextCursor && !listFailure && !openFailure && !visible.length && (openOnly && listItems.length
                 ? <EmptyList message={query.trim() || owners.length ? "No matching open threads." : "No open threads."} action={{ label: "Show all statuses", onClick: () => setFilter([]) }} />
                 : listItems.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter(DEFAULT_THREAD_FILTER); setOwners([]); } }} />
