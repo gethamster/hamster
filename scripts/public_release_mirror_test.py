@@ -765,6 +765,13 @@ esac
         self.assertIn("This track has builds for linux-amd64.", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
 
+    def test_an_unsupported_platform_is_told_the_two_platforms_that_have_builds(self):
+        result = self.run_install(system="Darwin", machine="x86_64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported platform Darwin/x86_64; supported platforms are darwin-arm64 and linux-amd64", result.stderr)
+        self.assertNotIn("linux-arm64", result.stderr)
+        self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
+
     def test_a_mac_without_command_line_tools_is_told_before_python3_runs(self):
         self.command("xcode-select", "#!/bin/sh\nexit 2\n")
         self.mac_catalog(OSS + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
