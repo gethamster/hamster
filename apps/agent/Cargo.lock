@@ -5723,6 +5723,7 @@ dependencies = [
  "adam",
  "adam-build",
  "adam-extension",
+ "regex",
 ]
 
 [[package]]

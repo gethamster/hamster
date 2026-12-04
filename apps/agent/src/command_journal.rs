@@ -345,7 +345,9 @@ pub fn bash() -> adam::Export {
     definition.label = base.label;
     definition.available_in_subagents = base.available_in_subagents;
     // The receipt and the .stdout/.stderr files keep the raw output.
-    adam::Export::Tool(Arc::new(crate::redaction::model_output(definition)))
+    adam::Export::Tool(Arc::new(crate::redaction::model_output_fenced(
+        "bash", definition,
+    )))
 }
 
 /// A thread minion's shell gets [`crate::sandbox_env::command_env`] with the coding `HOME`

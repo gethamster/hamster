@@ -2,6 +2,6 @@
 //! Chief prefers its file tools for the workspace knowledge tree over bash.
 pub fn __adam_default() -> adam::Export {
     adam::Export::Tool(std::sync::Arc::new(
-        system_agent::redaction::model_output(adam::tools::grep()),
+        system_agent::redaction::model_output_fenced("grep", adam::tools::grep()),
     ))
 }
