@@ -29,7 +29,8 @@ attach evidence when a UI change was raised without any.
 
 Both speak only in a repository that is switched on (see `switched_on`): one of its git
 remotes is a repository of a configured instance's project, the developer wrote
-`.hamster-oss/on`, or the repository ships these hooks itself (`--project-hook`).
+`.hamster-oss/on`, or the repository ships these hooks itself (`--project-hook`) and one of
+its remotes is an instance's Our Git (`<instance>/git/<owner>/<name>`).
 Everywhere else they print nothing.
 
 Other commands:
@@ -397,6 +398,16 @@ def repository_keys(instance_url, repository):
     return keys | {clone} if clone else keys
 
 
+def is_our_git(path):
+    """Whether a normalized remote path is `git/<owner>/<name>`, an instance's Our Git.
+
+    The server refuses a project repository whose full name is not exactly
+    `<owner>/<name>`, so the path never carries a deeper group.
+    """
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == "git" and bool(parts[1]) and bool(parts[2])
+
+
 def remotes(root):
     keys = set()
     for line in (git(root, "remote", "-v") or "").splitlines():
@@ -429,7 +440,7 @@ def switched_on(root, home, project_hook=False):
         for repository in entry.get("repositories") or []:
             if isinstance(repository, dict) and repository_keys(url, repository) & found:
                 return True, url, "project"
-    if project_hook:
+    if project_hook and any(is_our_git(path) for _, path in found):
         return True, None, "project-hook"
     return False, None, "unmatched"
 
