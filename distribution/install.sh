@@ -35,7 +35,7 @@ case "$(uname -s):$(uname -m)" in
   Darwin:arm64) PLATFORM=darwin-arm64; TARGET=local-darwin-arm64 ;;
   Linux:x86_64|Linux:amd64) PLATFORM=linux-amd64; TARGET=local-linux-x86_64 ;;
   Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; TARGET=local-linux-arm64 ;;
-  *) echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64, linux-amd64, and linux-arm64" >&2; exit 1 ;;
+  *) echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64 and linux-amd64" >&2; exit 1 ;;
 esac
 
 # System's databases refuse to run as root, so a root install fails late, after the
