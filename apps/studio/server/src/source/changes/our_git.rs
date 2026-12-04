@@ -136,6 +136,41 @@ fn add_to_group(
     }
 }
 
+async fn thread_repositories(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    threads: &[Uuid],
+) -> AppResult<std::collections::HashMap<Uuid, AppResult<Vec<RepositoryBinding>>>> {
+    if threads.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT b.thread_id, b.repositories \
+         FROM thread_source_bindings b \
+         JOIN resources r ON r.id = b.thread_id AND r.project_id = b.project_id \
+         WHERE b.thread_id = ANY($1) AND b.project_id = $2 AND r.org_id = $3 AND r.kind = 'thread'",
+    )
+    .bind(threads)
+    .bind(project)
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    let mut by_thread = std::collections::HashMap::with_capacity(rows.len());
+    for (thread_id, value) in rows {
+        let parsed = serde_json::from_value::<Vec<RepositoryBinding>>(value)
+            .map(|bindings| {
+                bindings
+                    .into_iter()
+                    .filter(|binding| binding.provider == crate::source::Provider::OurGit)
+                    .collect()
+            })
+            .map_err(|_| AppError::Invalid("Invalid thread source binding.".into()));
+        by_thread.insert(thread_id, parsed);
+    }
+    Ok(by_thread)
+}
+
 async fn list_threads(
     state: &AppState,
     actor: Uuid,
@@ -147,52 +182,63 @@ async fn list_threads(
     // does one metadata request per source instead of fetching Git objects.
     let mut groups: Vec<(RepositoryBinding, Vec<(Uuid, String)>)> = Vec::new();
     let mut results = Vec::new();
+    let thread_ids: Vec<Uuid> = threads.iter().map(|(id, _)| *id).collect();
+    let mut by_thread = match thread_repositories(&state.pool, org, project, &thread_ids).await {
+        Ok(map) => map,
+        Err(error) => {
+            results.push(Err(error));
+            return results;
+        }
+    };
     // The member's access and the repository's state are the same for every thread bound
     // to it, so each binding is checked once per list. A failed check is not remembered.
     let mut checked: Vec<(RepositoryBinding, bool)> = Vec::new();
     for (thread, title) in threads {
-        match submissions::repositories(state, org, project, thread).await {
-            Ok(bindings) => {
-                let mut tx = match state.pool.begin().await {
-                    Ok(tx) => tx,
-                    Err(error) => {
-                        results.push(Err(error.into()));
-                        continue;
-                    }
-                };
-                for binding in bindings {
-                    if let Some((_, live)) = checked.iter().find(|(known, _)| *known == binding) {
-                        if *live {
-                            add_to_group(&mut groups, binding, thread, &title);
-                        }
-                        continue;
-                    }
-                    let access = crate::source::require_repository_access_in(
-                        state, &mut tx, actor, org, project, &binding, "git_read",
-                    )
-                    .await;
-                    match access {
-                        Ok(()) => {}
-                        Err(AppError::Forbidden | AppError::NotFound) => {
-                            checked.push((binding, false));
-                            continue;
-                        }
-                        Err(error) => {
-                            results.push(Err(error));
-                            continue;
-                        }
-                    }
-                    match submissions::require_live(&mut tx, org, project, &binding).await {
-                        Ok(()) => {
-                            checked.push((binding.clone(), true));
-                            add_to_group(&mut groups, binding, thread, &title);
-                        }
-                        Err(AppError::Forbidden) => checked.push((binding, false)),
-                        Err(error) => results.push(Err(error)),
-                    }
+        let bindings = match by_thread.remove(&thread) {
+            Some(Ok(bindings)) => bindings,
+            Some(Err(error)) => {
+                results.push(Err(error));
+                continue;
+            }
+            None => continue,
+        };
+        for binding in bindings {
+            if let Some((_, live)) = checked.iter().find(|(known, _)| *known == binding) {
+                if *live {
+                    add_to_group(&mut groups, binding, thread, &title);
+                }
+                continue;
+            }
+            let mut tx = match state.pool.begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    results.push(Err(error.into()));
+                    continue;
+                }
+            };
+            let access = crate::source::require_repository_access_in(
+                state, &mut tx, actor, org, project, &binding, "git_read",
+            )
+            .await;
+            match access {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => {
+                    checked.push((binding, false));
+                    continue;
+                }
+                Err(error) => {
+                    results.push(Err(error));
+                    continue;
                 }
             }
-            Err(error) => results.push(Err(error)),
+            match submissions::require_live(&mut tx, org, project, &binding).await {
+                Ok(()) => {
+                    checked.push((binding.clone(), true));
+                    add_to_group(&mut groups, binding, thread, &title);
+                }
+                Err(AppError::Forbidden) => checked.push((binding, false)),
+                Err(error) => results.push(Err(error)),
+            }
         }
     }
     let fetched = stream::iter(groups)
@@ -1488,5 +1534,77 @@ mod tests {
         assert!(change.can_approve);
         assert!(change.checks.is_empty());
         assert_eq!(change.state, "pending");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_thread_repositories_batches_all_threads_in_one_query() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("our_git_batch_repos", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO projects(id,org_id,slug,name) VALUES($1,$2,'batch-project','Batch project')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+
+            let repo_id = Uuid::new_v4().to_string();
+            let mut thread_ids = Vec::new();
+            for i in 0..5 {
+                let thread = Uuid::new_v4();
+                thread_ids.push(thread);
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                    .bind(thread)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let repos = serde_json::to_value(vec![
+                    RepositoryBinding {
+                        provider: crate::source::Provider::OurGit,
+                        repository_id: repo_id.clone(),
+                        full_name: "acme/app".into(),
+                        base_branch: "main".into(),
+                        remote: Some("http://127.0.0.1/git/acme/app.git".into()),
+                    },
+                    RepositoryBinding {
+                        provider: crate::source::Provider::Github,
+                        repository_id: format!("gh-{i}"),
+                        full_name: "acme/gh".into(),
+                        base_branch: "main".into(),
+                        remote: None,
+                    },
+                ])?;
+                sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
+                    .bind(thread)
+                    .bind(project)
+                    .bind(repos)
+                    .execute(&pool)
+                    .await?;
+            }
+
+            let empty = thread_repositories(&state.pool, org, project, &[]).await?;
+            assert!(empty.is_empty());
+
+            let batched = thread_repositories(&state.pool, org, project, &thread_ids).await?;
+            assert_eq!(batched.len(), 5);
+            for id in &thread_ids {
+                let bindings = batched.get(id).expect("thread present").as_ref().unwrap();
+                assert_eq!(bindings.len(), 1);
+                assert_eq!(bindings[0].repository_id, repo_id);
+                assert_eq!(bindings[0].provider, crate::source::Provider::OurGit);
+            }
+            Ok(())
+        })
+        .await
     }
 }

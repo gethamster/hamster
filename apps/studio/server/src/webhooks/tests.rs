@@ -399,3 +399,63 @@ async fn local_development_allows_only_explicit_loopback_http() {
         );
     }
 }
+
+/// A loopback or private callback is refused before anything is sent, in plain words that name
+/// the product, and a public one still passes the check.
+#[tokio::test]
+async fn loopback_and_private_callbacks_are_refused_up_front() {
+    let public = Sender::default();
+    for url in [
+        "https://127.0.0.1:18095/hook",
+        "https://localhost/hook",
+        "https://app.localhost./hook",
+        "https://[::1]/hook",
+        "https://10.1.2.3/hook",
+        "https://192.168.1.20/hook",
+        "https://169.254.169.254/hook",
+        "https://[fd00::1]/hook",
+    ] {
+        let error = public.check_destination(url).unwrap_err();
+        assert_eq!(
+            format!("Webhook URL: {error}."),
+            "Webhook URL: use a public HTTPS address, not a loopback or private network address.",
+            "{url}"
+        );
+        let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([5u8; 32]))).unwrap();
+        let sent = public
+            .post(url, "m", &secret, &[], b"{}")
+            .await
+            .unwrap_err();
+        assert_eq!(sent.failure, Failure::Address, "{url}");
+    }
+    assert!(
+        public
+            .check_destination("https://hooks.example.com/hook")
+            .is_ok()
+    );
+    assert_eq!(
+        Failure::Address.describe(),
+        "The webhook address is a loopback or private network address, which Hamster does not send to. Use a public HTTPS address."
+    );
+    assert_eq!(
+        Failure::Connect.describe(),
+        "Hamster could not connect to the webhook."
+    );
+    // cargo dev's explicit loopback opt-in keeps loopback, never a private network address.
+    let local = Sender::development(
+        true,
+        "127.0.0.1:28800".parse().unwrap(),
+        "http://localhost:28765",
+    );
+    assert!(
+        local
+            .check_destination("https://127.0.0.1:18095/hook")
+            .is_ok()
+    );
+    assert!(local.check_destination("https://10.1.2.3/hook").is_err());
+    // A name that resolves to a private address is refused with the same category.
+    let error = public
+        .vet("internal.example", &["10.0.0.7".parse().unwrap()])
+        .unwrap_err();
+    assert_eq!(refused(error).failure, Failure::Address);
+}

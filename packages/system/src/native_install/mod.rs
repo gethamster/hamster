@@ -14,6 +14,7 @@ use std::{
 mod configure;
 mod deferred;
 pub(crate) mod host;
+mod our_git;
 mod provision;
 mod runtime;
 mod studio_snapshot;

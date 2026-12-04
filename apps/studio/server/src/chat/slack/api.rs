@@ -1,6 +1,15 @@
 //! The few Slack Web API calls Studio makes with an install's bot token.
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+// Shared Slack Web API transport: carries no credentials; retains DNS and keep-alive pools.
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+});
 
 /// Slack's Web API; a live eval points it at a stub.
 pub(crate) fn base() -> String {
@@ -44,8 +53,7 @@ pub(crate) async fn oauth_access(
     code: &str,
     redirect_url: &str,
 ) -> AppResult<Value> {
-    reqwest::Client::new()
-        .post(format!("{}/oauth.v2.access", base()))
+    HTTP.post(format!("{}/oauth.v2.access", base()))
         .basic_auth(client_id, Some(client_secret))
         .form(&[("code", code), ("redirect_uri", redirect_url)])
         .timeout(std::time::Duration::from_secs(10))
@@ -84,10 +92,7 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
             Box::pin(async move { Ok(token) })
         }),
         base_url: base(),
-        client: reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_default(),
+        client: HTTP.clone(),
         // A 429 sleeps for Slack's Retry-After (at most 30s) and tries again. One attempt
         // dropped a list post the sweep would not send a second time.
         retry: SlackRetryPolicy {
@@ -102,7 +107,7 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
 pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> {
     let mut body = reply.clone();
     body["replace_original"] = Value::Bool(true);
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(response_url)
         .json(&body)
         .timeout(std::time::Duration::from_secs(10))
@@ -173,7 +178,7 @@ pub(crate) async fn unfurl(
 }
 
 async fn post_unfurl(token: &str, channel: &str, ts: &str, body: &Value) -> AppResult<Value> {
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(format!("{}/chat.unfurl", base()))
         .bearer_auth(token)
         .json(body)
@@ -224,7 +229,7 @@ pub(crate) async fn present_entity_details(
         "trigger_id": trigger_id,
         "metadata": metadata,
     });
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(format!("{}/entity.presentDetails", base()))
         .bearer_auth(token)
         .json(&body)
@@ -620,7 +625,13 @@ pub(crate) async fn update_mrkdwn(
     ts: &str,
     text: &str,
 ) -> AppResult<bool> {
-    let body = json!({"channel": channel, "ts": ts, "text": bounded(text)});
+    let body = json!({
+        "channel": channel,
+        "ts": ts,
+        "text": bounded(text),
+        "unfurl_links": false,
+        "unfurl_media": false,
+    });
     let response = request(token, "chat.update", body).await?;
     update_outcome(&response)
 }
@@ -662,14 +673,33 @@ pub(crate) async fn update_blocks(
 fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value {
     if blocks.is_empty() {
         if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
-            json!({"channel": channel, "ts": ts, "markdown_text": text})
+            json!({
+                "channel": channel,
+                "ts": ts,
+                "markdown_text": text,
+                "unfurl_links": false,
+                "unfurl_media": false,
+            })
         } else {
             let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text));
-            json!({"channel": channel, "ts": ts, "text": text})
+            json!({
+                "channel": channel,
+                "ts": ts,
+                "text": text,
+                "unfurl_links": false,
+                "unfurl_media": false,
+            })
         }
     } else {
         let text = bounded(&plain(text));
-        json!({"channel": channel, "ts": ts, "text": text, "blocks": blocks})
+        json!({
+            "channel": channel,
+            "ts": ts,
+            "text": text,
+            "blocks": blocks,
+            "unfurl_links": false,
+            "unfurl_media": false,
+        })
     }
 }
 
@@ -1151,6 +1181,8 @@ mod tests {
         assert_eq!(md["channel"], "C9");
         assert_eq!(md["ts"], "1.1");
         assert_eq!(md["markdown_text"], short);
+        assert_eq!(md["unfurl_links"], false);
+        assert_eq!(md["unfurl_media"], false);
         assert!(md.get("text").is_none());
         assert!(md.get("blocks").is_none());
 
@@ -1161,6 +1193,8 @@ mod tests {
         let mrkdwn = update_body("C9", "1.1", &long, Vec::new());
         assert!(mrkdwn.get("markdown_text").is_none());
         assert!(mrkdwn.get("blocks").is_none());
+        assert_eq!(mrkdwn["unfurl_links"], false);
+        assert_eq!(mrkdwn["unfurl_media"], false);
         let mrkdwn_text = mrkdwn["text"].as_str().expect("long update text");
         assert!(
             mrkdwn_text.contains(&format!("<{url}|Open in Hamster>")),
@@ -1173,6 +1207,8 @@ mod tests {
         assert!(with_blocks.get("markdown_text").is_none());
         assert_eq!(with_blocks["text"], "Title\nStatus\nOpen in Hamster");
         assert_eq!(with_blocks["blocks"], json!(blocks));
+        assert_eq!(with_blocks["unfurl_links"], false);
+        assert_eq!(with_blocks["unfurl_media"], false);
     }
 
     static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1475,6 +1511,16 @@ mod tests {
         assert!(
             !update_fields.contains_key("markdown_text"),
             "chat.update for root card must use Slack mrkdwn text, not markdown_text: {update_fields:?}"
+        );
+        assert_eq!(
+            update_fields.get("unfurl_links").map(String::as_str),
+            Some("false"),
+            "chat.update must disable link unfurling: {update_fields:?}"
+        );
+        assert_eq!(
+            update_fields.get("unfurl_media").map(String::as_str),
+            Some("false"),
+            "chat.update must disable media unfurling: {update_fields:?}"
         );
     }
 

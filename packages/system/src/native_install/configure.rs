@@ -227,6 +227,9 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             }
         }
     }
+    if !deferred && catalog.applications.is_some() {
+        super::our_git::wire(catalog)?;
+    }
     if let Some(path) = config[crate::install::apps::service_identity::INPUT].as_str() {
         let environment = crate::install::apps::service_identity::environment(Path::new(path))?;
         let service = catalog
@@ -252,9 +255,9 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             .and_then(|service| service.environment.get("STUDIO_PUBLIC_ORIGIN"))
             .context("Studio identity origin missing")?
             .clone();
-        let parsed = url::Url::parse(&studio_origin)?;
-        let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        let issuer = if loopback {
+        let issuer = if let Some(origin) = public_issuer(&studio_origin)? {
+            origin.to_owned()
+        } else {
             // OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback
             // address, so catalogs with local sandbox access name 127.0.0.1. An
             // existing identity keeps the issuer its tokens already carry.
@@ -266,8 +269,6 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             let numeric = template.is_some_and(|issuer| issuer.starts_with(NUMERIC_ISSUER));
             let host = if numeric { "127.0.0.1" } else { "localhost" };
             recorded.unwrap_or_else(|| format!("http://{host}:{identity_port}"))
-        } else {
-            studio_origin.clone()
         };
         let identity = catalog
             .profile
@@ -378,6 +379,14 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     Ok(())
 }
 const NUMERIC_ISSUER: &str = "http://127.0.0.1:";
+
+/// The identity issuer of an installation whose Studio origin is public: that origin.
+/// A loopback origin keeps its signed (or already recorded) loopback issuer, so `None`.
+pub(super) fn public_issuer(studio_origin: &str) -> Result<Option<&str>> {
+    let parsed = url::Url::parse(studio_origin)?;
+    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    Ok((!loopback).then_some(studio_origin))
+}
 
 /// The signed `--issuer` value of the identity launcher, before substitution.
 pub(super) fn issuer_template(arguments: &[String]) -> Option<&str> {

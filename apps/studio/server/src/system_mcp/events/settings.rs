@@ -255,7 +255,7 @@ pub(super) async fn configure(
         return Err(invalid("The webhook URL is too long."));
     }
     sender
-        .check_url(url)
+        .check_destination(url)
         .map_err(|error| AppError::Invalid(format!("Webhook URL: {error}.")))?;
     let (authorization, secret) = receiver_credentials(url, input.authorization.as_deref())?;
     let authorization = authorization.as_deref();

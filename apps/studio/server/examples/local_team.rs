@@ -74,6 +74,7 @@ async fn serve() -> anyhow::Result<()> {
     studio_core::db_pool::register(&pool);
     studio::db_watch::start(connect, pool.clone());
     studio_db::migrate(&pool).await?;
+    studio::variables::start_app_secrets(&pool);
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
     let public = std::env::var("SYSTEM_TEAM_PUBLIC_ORIGIN")

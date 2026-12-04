@@ -182,6 +182,19 @@ pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Resul
             .eq(baseline.profile.services.keys()),
         "installed service set differs from signed baseline"
     );
+    // On a public origin the install sets identity's `--issuer` to that origin, where the
+    // signed template names the loopback issuer (configure::render). Only that one value,
+    // derived from this installation's own Studio origin, may stand in for the template.
+    let configured_issuer = match receipt
+        .catalog
+        .profile
+        .services
+        .get("studio")
+        .and_then(|studio| studio.environment.get("STUDIO_PUBLIC_ORIGIN"))
+    {
+        Some(origin) => configure::public_issuer(origin)?.map(str::to_owned),
+        None => None,
+    };
     let raw = serde_json::to_value(&baseline.profile.services)?;
     let actual = serde_json::to_value(&receipt.catalog.profile.services)?;
     for (name, service) in raw.as_object().context("baseline services missing")? {
@@ -204,14 +217,30 @@ pub(crate) fn validate_baseline(state: &Path, scope: &str, path: &Path) -> Resul
         let arguments = actual[name]["arguments"]
             .as_array()
             .context("installed arguments missing")?;
+        let issuer = (name == "identity")
+            .then(|| {
+                expected
+                    .iter()
+                    .position(|argument| argument.as_str() == Some("--issuer"))
+            })
+            .flatten()
+            .map(|flag| flag + 1);
         ensure!(
             expected.len() == arguments.len()
-                && expected.iter().zip(arguments).all(|(expected, actual)| {
-                    expected
-                        .as_str()
-                        .zip(actual.as_str())
-                        .is_some_and(|(expected, actual)| matches_template(expected, actual))
-                }),
+                && expected
+                    .iter()
+                    .zip(arguments)
+                    .enumerate()
+                    .all(|(index, (expected, actual))| {
+                        expected
+                            .as_str()
+                            .zip(actual.as_str())
+                            .is_some_and(|(expected, actual)| {
+                                matches_template(expected, actual)
+                                    || (Some(index) == issuer
+                                        && configured_issuer.as_deref() == Some(actual))
+                            })
+                    }),
             "installed launch arguments differ from signed baseline: {name}"
         );
         for (key, value) in service["environment"]
@@ -392,10 +421,19 @@ pub(crate) fn transition(
         config: Some(private_input.path().to_owned()),
     };
     let original = RenderBackup::capture(&state)?;
+    // The services this update restarts: the selected ones, and Studio and the Git service
+    // when this update first wires Our Git, so both start with the new settings.
+    let mut restart = services.to_vec();
     let rendered = (|| -> Result<()> {
         configure::render(&mut next, &options, &state)?;
+        for name in super::our_git::introduced(&previous.catalog, &next) {
+            if !restart.iter().any(|selected| selected == name) {
+                restart.push((*name).to_owned());
+            }
+        }
+        let selected: BTreeSet<_> = restart.iter().collect();
         // Studio keeps the telemetry settings it started with until an update restarts it.
-        if !services.iter().any(|name| name == "studio")
+        if !restart.iter().any(|name| name == "studio")
             && let Some(studio) = next.profile.services.get_mut("studio")
             && let Some(recorded) = previous.catalog.profile.services.get("studio")
         {
@@ -438,7 +476,7 @@ pub(crate) fn transition(
     }
     // Configuration is rendered completely before stopping an owned process. A durable
     // engine journal makes the following transition recoverable after interruption.
-    let existing: Vec<_> = services
+    let existing: Vec<_> = restart
         .iter()
         .filter(|name| previous.catalog.profile.services.contains_key(*name))
         .cloned()
@@ -476,9 +514,9 @@ pub(crate) fn transition(
             catalog: next.clone(),
         },
     )?;
-    let mut report = runtime::start_selected(&next, &state, services)?;
+    let mut report = runtime::start_selected(&next, &state, &restart)?;
     // The replaced Studio took its sign-ins along; a later one gets its own wait.
-    if services.iter().any(|name| name == "studio") {
+    if restart.iter().any(|name| name == "studio") {
         clear_sign_in_hold(&state)?;
     }
     report["healthy"] = report["ready"].clone();
