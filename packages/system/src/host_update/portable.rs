@@ -597,7 +597,12 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         private_config: None,
     };
     let engine = Engine::new(config, &source, &host)?;
-    let lease = MaintenanceLease::acquire(&state)?;
+    // The background poll never queues behind a person's command; the next one retries.
+    let lease = if action == "update" && args.iter().any(|arg| arg == "--poll") {
+        MaintenanceLease::try_acquire(&state)?
+    } else {
+        MaintenanceLease::acquire(&state)?
+    };
     let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
@@ -752,7 +757,7 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
             options.update.version.as_deref(),
         ),
         Action::Poll => {
-            let _lease = MaintenanceLease::acquire(&state)?;
+            let _lease = MaintenanceLease::try_acquire(&state)?;
             let desired = super::engine::Desired {
                 schema_version: 1,
                 generation: 1,
