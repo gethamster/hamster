@@ -72,6 +72,18 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
     out
 }
 
+/// The MCP server name a client adds for this instance: `hamster-<instance>`, as the account
+/// MCP's connect steps name it. A client finds its server by address, never by name, so a
+/// server added under an earlier name (kits before this one used `supabuild-<instance>`)
+/// keeps working and is never added twice.
+pub(super) fn server_name(instance: &str) -> String {
+    if instance.starts_with("hamster-") {
+        instance.to_owned()
+    } else {
+        format!("hamster-{instance}")
+    }
+}
+
 /// `claude-code` → (the hooks' `--client`, the label, the version command, the minimum key).
 fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     match client {
@@ -92,7 +104,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let version = &kit.version;
     let folder = format!("{HOME}/{version}");
     let mcp_url = &kit.instance.mcp_url;
-    let server = format!("supabuild-{}", kit.instance.name);
+    let server = server_name(&kit.instance.name);
     let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
     // One standard-library command: no curl, shasum or deletes, which some clients' approval
     // checks refuse (Codex refused `rm -rf`).
@@ -120,19 +132,19 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     );
     let mcp = if flag == "codex" {
         format!(
-            "When `codex mcp list` has no server with {mcp_url}, run `codex mcp add {server} --url {mcp_url}` and then `codex mcp login {server}`; the person signs in in the browser."
+            "When `codex mcp list` has no server with {mcp_url}, run `codex mcp add {server} --url {mcp_url}` and then `codex mcp login {server}`; the person signs in in the browser. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else if flag == "cursor" {
         format!(
-            "When ~/.cursor/mcp.json has no server with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Cursor's MCP settings."
+            "When ~/.cursor/mcp.json has no server with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Cursor's MCP settings. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else if flag == "antigravity" {
         format!(
-            "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/config/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity."
+            "When Antigravity's MCP servers (Manage MCP servers, ~/.gemini/config/mcp_config.json) have none with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in from Antigravity. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else {
         format!(
-            "When `claude mcp list` has no server with {mcp_url}, run `claude mcp add --scope user --transport http {server} {mcp_url}`; the person then signs in from /mcp in Claude Code."
+            "When `claude mcp list` has no server with {mcp_url}, run `claude mcp add --scope user --transport http {server} {mcp_url}`; the person then signs in from /mcp in Claude Code. A server already set up for {mcp_url} under any other name stays as it is."
         )
     };
     let session = if flag == "cursor" || flag == "antigravity" {

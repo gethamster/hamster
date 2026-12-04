@@ -93,8 +93,11 @@ pub enum Outcome {
 /// Why a signed request failed, in categories safe to report to the receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// Studio would not send it: the URL, an address its host resolves to or the body broke a
-    /// rule, or the host does not resolve.
+    /// The URL's host is, or resolves to, a loopback or private network address this
+    /// installation does not send to.
+    Address,
+    /// Studio would not send it: the URL or the body broke another rule, or the host does not
+    /// resolve.
     Refused,
     /// No connection, or it closed before an answer.
     Connect,
@@ -113,7 +116,11 @@ impl Failure {
     pub fn describe(self) -> &'static str {
         match self {
             Failure::Timeout => "The webhook did not answer in time.",
-            Failure::Refused | Failure::Connect => "Studio could not connect to the webhook.",
+            Failure::Address => NotPublic::MESSAGE,
+            Failure::Refused | Failure::Connect => concat!(
+                studio_core::product_name!(),
+                " could not connect to the webhook."
+            ),
             Failure::Tls => "The TLS handshake with the webhook failed.",
             Failure::Status(400..=499) => "The webhook answered with a client error status.",
             Failure::Status(500..=599) => "The webhook answered with a server error status.",
@@ -191,6 +198,37 @@ pub enum Delivery {
     Failed(Failure),
 }
 
+/// A callback address that is loopback or private where only public ones are allowed.
+#[derive(Debug)]
+struct NotPublic;
+
+impl NotPublic {
+    const MESSAGE: &str = concat!(
+        "The webhook address is a loopback or private network address, which ",
+        studio_core::product_name!(),
+        " does not send to. Use a public HTTPS address."
+    );
+}
+
+impl std::fmt::Display for NotPublic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Callers prefix it with the field ("Webhook URL: ...").
+        f.write_str("use a public HTTPS address, not a loopback or private network address")
+    }
+}
+
+impl std::error::Error for NotPublic {}
+
+/// `Address` for a loopback or private address, else `Refused`.
+fn refused(error: anyhow::Error) -> PostError {
+    let failure = if error.downcast_ref::<NotPublic>().is_some() {
+        Failure::Address
+    } else {
+        Failure::Refused
+    };
+    PostError::new(failure, error)
+}
+
 /// Which callback addresses may be contacted. Default installations use public HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressPolicy {
@@ -214,6 +252,12 @@ impl Default for Sender {
             retry_waits: RETRY_WAITS,
         }
     }
+}
+
+/// `localhost` and its subdomains, which resolvers answer with loopback.
+fn localhost(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
 }
 
 fn loopback_host(url: &url::Url) -> bool {
@@ -280,6 +324,26 @@ impl Sender {
         Ok(parsed)
     }
 
+    /// `check_url`, and a literal loopback or private address (or `localhost`) is refused too,
+    /// in words for the person saving a webhook, before anything is sent. A name is vetted
+    /// again on every resolution. MCP Events subscriptions keep `check_url`: their spec reports
+    /// such an address as a failed challenge.
+    pub fn check_destination(&self, url: &str) -> Result<url::Url> {
+        let parsed = self.check_url(url)?;
+        let literal = match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            Some(url::Host::Domain(host)) if localhost(host) => Some(IpAddr::from([127, 0, 0, 1])),
+            _ => None,
+        };
+        if let Some(ip) = literal
+            && !self.allowed(ip)
+        {
+            return Err(NotPublic.into());
+        }
+        Ok(parsed)
+    }
+
     /// One signed POST. `headers`, and any the receiver's API requires, are added beside the
     /// Standard Webhooks headers.
     pub async fn post(
@@ -322,19 +386,14 @@ impl Sender {
                     anyhow!("event body exceeds 256 KiB"),
                 ));
             }
-            let url = self
-                .check_url(url)
-                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let url = self.check_url(url).map_err(refused)?;
             let body = if raw {
                 Cow::Borrowed(body)
             } else {
                 receiver_body(&url, body)
                     .map_err(|error| PostError::new(Failure::Refused, error))?
             };
-            let client = self
-                .pinned(&url)
-                .await
-                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let client = self.pinned(&url).await.map_err(refused)?;
             let timestamp = chrono::Utc::now().timestamp();
             let required = if raw { &[][..] } else { receiver_headers(&url) };
             let mut request = client
@@ -401,6 +460,7 @@ impl Sender {
                         Failure::Timeout => "timeout",
                         Failure::Tls => "tls",
                         Failure::Connect => "connect",
+                        Failure::Address => "address",
                         Failure::Refused => "refused",
                         Failure::Response => "response",
                         Failure::Status(_) => "http_status",
@@ -574,15 +634,20 @@ impl Sender {
 
     /// Every address the host resolves to must be allowed, not just the first.
     fn vet(&self, host: &str, ips: &[IpAddr]) -> Result<()> {
-        let allowed = |ip: IpAddr| match self.policy {
+        if let Some(bad) = ips.iter().find(|ip| !self.allowed(**ip)) {
+            return Err(anyhow::Error::new(NotPublic).context(format!(
+                "callback host {host} resolves to non-public address {bad}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn allowed(&self, ip: IpAddr) -> bool {
+        match self.policy {
             AddressPolicy::Public => is_public(ip),
             AddressPolicy::Development => is_public(ip) || ip.is_loopback(),
             AddressPolicy::Loopback => ip.is_loopback(),
-        };
-        if let Some(bad) = ips.iter().find(|ip| !allowed(**ip)) {
-            bail!("callback host {host} resolves to non-public address {bad}");
         }
-        Ok(())
     }
 }
 
