@@ -1,6 +1,15 @@
 //! The few Slack Web API calls Studio makes with an install's bot token.
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+// Shared Slack Web API transport: carries no credentials; retains DNS and keep-alive pools.
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+});
 
 /// Slack's Web API; a live eval points it at a stub.
 pub(crate) fn base() -> String {
@@ -44,8 +53,7 @@ pub(crate) async fn oauth_access(
     code: &str,
     redirect_url: &str,
 ) -> AppResult<Value> {
-    reqwest::Client::new()
-        .post(format!("{}/oauth.v2.access", base()))
+    HTTP.post(format!("{}/oauth.v2.access", base()))
         .basic_auth(client_id, Some(client_secret))
         .form(&[("code", code), ("redirect_uri", redirect_url)])
         .timeout(std::time::Duration::from_secs(10))
@@ -84,10 +92,7 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
             Box::pin(async move { Ok(token) })
         }),
         base_url: base(),
-        client: reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap_or_default(),
+        client: HTTP.clone(),
         // A 429 sleeps for Slack's Retry-After (at most 30s) and tries again. One attempt
         // dropped a list post the sweep would not send a second time.
         retry: SlackRetryPolicy {
@@ -102,7 +107,7 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
 pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> {
     let mut body = reply.clone();
     body["replace_original"] = Value::Bool(true);
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(response_url)
         .json(&body)
         .timeout(std::time::Duration::from_secs(10))
@@ -173,7 +178,7 @@ pub(crate) async fn unfurl(
 }
 
 async fn post_unfurl(token: &str, channel: &str, ts: &str, body: &Value) -> AppResult<Value> {
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(format!("{}/chat.unfurl", base()))
         .bearer_auth(token)
         .json(body)
@@ -224,7 +229,7 @@ pub(crate) async fn present_entity_details(
         "trigger_id": trigger_id,
         "metadata": metadata,
     });
-    let sent = reqwest::Client::new()
+    let sent = HTTP
         .post(format!("{}/entity.presentDetails", base()))
         .bearer_auth(token)
         .json(&body)
