@@ -15,6 +15,10 @@ await page.route("**/auth/session",r=>reply(r,{user:{id:"me",name:"Me"},csrfToke
 await page.route(u=>u.pathname==="/api/v1/threads",r=>reply(r,{threads:[row],nextCursor:null}));
 await page.route(u=>u.pathname.includes("/releases/changes/"),r=>{if(r.request().method()==="POST"){posts.push(JSON.parse(r.request().postData()));return reply(r,{});}return reply(r,{title:"A finished thread",description:null});});
 await page.goto(server.resolvedUrls.local[0]+"#threads");
+// The thread is Done with its commits never sent for review; Open leaves it out, so ask for Done.
+await page.getByRole('combobox',{name:'Filter thread status',exact:true}).click();
+await page.getByRole('option',{name:'Done',exact:true}).click();
+await page.keyboard.press('Escape');
 await page.getByRole("button",{name:"Send for review",exact:true}).click();
 const d=page.getByRole("dialog"); const desc=d.getByRole("textbox",{name:"Description"});
 await desc.waitFor();

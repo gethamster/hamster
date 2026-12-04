@@ -1,5 +1,21 @@
 // @ts-check
 /** @import { ConversationRow } from "./thread-shapes" */
+/** The statuses of finished threads, which the Open filter leaves out. The filter reads a row's status key, the server's own
+ * key for how the work ended, not the attention object beside it: `done_no_change` is finished work with no change merged,
+ * and `stopped` is what an older server sends where a current one sends `closed`. */
+export const FINISHED_STATUSES = ['done', 'done_no_change', 'closed', 'stopped'];
+
+/** The status filter after a pick. Open already holds every unfinished status, so it stands alone against the status
+ * values: picking Open clears them, and picking another status drops Open. Pinned is not a status and stays picked
+ * beside Open, as it does beside every other status.
+ * @param {string[]} previous
+ * @param {string[]} next */
+export function pickStatuses(previous, next) {
+ const pinned = next.includes('Pinned'), statuses = next.filter(value => value !== 'Pinned');
+ const kept = statuses.includes('open') && !previous.includes('open') ? ['open'] : statuses.length > 1 ? statuses.filter(value => value !== 'open') : statuses;
+ return pinned ? ['Pinned', ...kept] : kept;
+}
+
 /** The rows a status filter and a search keep.
  * @template {ConversationRow & { description: string, pinned: boolean, statusKey?: string }} Row
  * @param {Row[]} items
@@ -8,7 +24,7 @@
 export function filterThreads(items, filter, query) {
  const search = query.trim().toLowerCase();
  const filters = Array.isArray(filter) ? filter : filter === 'All' ? [] : [filter];
- return items.filter(item => (!filters.length || filters.some(value => value === 'Pinned' ? item.pinned : (item.statusKey ?? item.state) === value)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
+ return items.filter(item => (!filters.length || filters.some(value => value === 'Pinned' ? item.pinned : value === 'open' ? !FINISHED_STATUSES.includes((item.statusKey ?? item.state).toLowerCase()) : (item.statusKey ?? item.state) === value)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
 }
 
 /** The rows an owner filter keeps: the threads whose creator is one of `owners` (none selected keeps all).
