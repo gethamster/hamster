@@ -41,6 +41,11 @@ test('Open leaves a finished thread out when its status arrives as a label', () 
   const items = [{id:'1',title:'a',state:'Done'}, {id:'2',title:'b',state:'Closed'}, {id:'3',title:'c',state:'Working'}];
   assert.deepEqual(filterThreads(items, ['open'], '').map(item => item.id), ['3']);
 });
+test('a thread finished with no change merged stays out of Open', () => {
+  // The server sends done_no_change for finished work whose commits were never merged; the row still reads Done.
+  const items = [{id:'1',title:'a',state:'Done',statusKey:'done_no_change'}, {id:'2',title:'b',state:'Open',statusKey:'open'}];
+  assert.deepEqual(filterThreads(items, ['open'], '').map(item => item.id), ['2']);
+});
 test('a thread that reads Closed from a stopped attention key stays out of Open', () => {
   // An older server sends `stopped` where a current one sends `closed`, and the row reads Closed.
   const items = [{id:'1',title:'a',state:'Open',statusKey:'stopped'}, {id:'2',title:'b',state:'Working',statusKey:'in_progress'}];

@@ -1,8 +1,9 @@
 // @ts-check
 /** @import { ConversationRow } from "./thread-shapes" */
-/** The statuses of finished threads, which the Open filter leaves out. `stopped` is what an older server sends
- * where a current one sends `closed`, and a thread that reads Closed never shows under Open. */
-export const FINISHED_STATUSES = ['done', 'closed', 'stopped'];
+/** The statuses of finished threads, which the Open filter leaves out. The filter reads a row's status key, the server's own
+ * key for how the work ended, not the attention object beside it: `done_no_change` is finished work with no change merged,
+ * and `stopped` is what an older server sends where a current one sends `closed`. */
+export const FINISHED_STATUSES = ['done', 'done_no_change', 'closed', 'stopped'];
 
 /** The status filter after a pick. Open already holds every unfinished status, so it stands alone against the status
  * values: picking Open clears them, and picking another status drops Open. Pinned is not a status and stays picked
