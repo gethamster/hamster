@@ -253,6 +253,27 @@ mod openssl_tests {
     }
 
     #[test]
+    fn a_host_without_openssl_3_keeps_the_bundled_copy() -> Result<()> {
+        let bundled = library_directory(&OPENSSL)?;
+        let only_ssl = library_directory(&["libssl.so.3"])?;
+        let only_crypto = library_directory(&["libcrypto.so.3"])?;
+        let absent = bundled.path().join("no-such-host-directory");
+        for host in [
+            vec![],
+            vec![absent.clone()],
+            vec![only_ssl.path().into()],
+            vec![only_crypto.path().into(), absent],
+        ] {
+            let mut env = environment(bundled.path());
+            env.insert("LD_PRELOAD".to_owned(), "/existing.so".into());
+            let before = env.clone();
+            preload_host_openssl(&mut env, &host);
+            assert_eq!(env, before, "host directories {host:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn host_openssl_is_preloaded_only_for_a_bundled_copy() -> Result<()> {
         let other = library_directory(&["libicuuc.so.74"])?;
         let bundled = library_directory(&OPENSSL)?;
