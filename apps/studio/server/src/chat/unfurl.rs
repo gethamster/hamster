@@ -23,7 +23,7 @@
 use super::{
     Install,
     slack::{EntityDetailsRequestedEvent, LinkSharedEvent, UnfurlChannel},
-    thread_card::{StateEmphasis, StateTone, ThreadCard, ThreadCardState, state_icon_url},
+    thread_card::{StateEmphasis, ThreadCard, ThreadCardState},
     thread_list,
 };
 use crate::{AppState, error::AppResult, knowledge_files, media};
@@ -794,16 +794,6 @@ async fn maybe_nudge_unlinked_user(state: &AppState, install: &Install, external
     }
 }
 
-/// Maps a [`StateTone`] to a colored dot emoji matching Hamster's web UI `StatusPill` palette.
-fn tone_dot_emoji(tone: StateTone) -> &'static str {
-    match tone {
-        StateTone::Done => "🟢",
-        StateTone::Waiting => "🔵",
-        StateTone::Attention => "🟠",
-        StateTone::InProgress | StateTone::Ended => "⚪",
-    }
-}
-
 /// Builds a compact at-a-glance subtitle for Slack's inline Work Object card (`display_type`),
 /// surfacing a web-matching colored status dot, status label, project, and owner/author directly
 /// beneath the title while keeping the Hamster logo clean on the left.
@@ -815,7 +805,7 @@ fn work_object_summary(
     let mut parts = Vec::new();
     let status = status_label.trim();
     if !status.is_empty() {
-        let dot = tone_dot_emoji(card_state.descriptor().tone);
+        let dot = card_state.descriptor().emoji;
         parts.push(format!("{dot} {status}"));
     }
     for part in meta_parts {
@@ -941,7 +931,6 @@ async fn unfurl_thread(
         &snapshot.effective_phase,
         &canonical_url,
         &snapshot.meta,
-        Some(public_origin),
     );
     let card_state = ThreadCardState::resolve(&snapshot.effective_phase, &snapshot.meta);
     let status_label = card_state.descriptor().label;
@@ -1121,7 +1110,6 @@ async fn unfurl_change(
         emphasis,
         &meta_parts,
         line3.as_deref(),
-        Some(public_origin),
     );
     let mut inline_meta: Vec<&str> = Vec::new();
     if let Some(first) = meta_parts.first() {
@@ -1324,7 +1312,6 @@ async fn unfurl_knowledge(
         emphasis,
         &meta_parts,
         excerpt.as_deref(),
-        Some(public_origin),
     );
     let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
     let display_summary = work_object_summary(card_state, &kind_label, &meta_refs);
@@ -1504,7 +1491,6 @@ async fn unfurl_incident(
         emphasis,
         &meta_parts,
         line3.as_deref(),
-        Some(public_origin),
     );
     let meta_refs: Vec<&str> = meta_parts.iter().map(String::as_str).collect();
     let display_summary = work_object_summary(card_state, status_label, &meta_refs);
@@ -2024,8 +2010,6 @@ async fn flexpane_incident(
 
 /// Maximum characters in a Slack Block Kit `section` or `context` mrkdwn text field.
 const SLACK_BLOCK_TEXT_MAX: usize = 3000;
-/// Maximum characters in a Slack Block Kit `image` element's `alt_text`.
-const SLACK_ALT_TEXT_MAX: usize = 2000;
 
 fn fit_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
@@ -2050,10 +2034,8 @@ fn render_entity_unfurl(
     emphasis: StateEmphasis,
     meta_parts: &[String],
     optional_line3: Option<&str>,
-    public_origin: Option<&str>,
 ) -> Value {
     let desc = card_state.descriptor();
-    let icon_url = public_origin.and_then(|origin| state_icon_url(origin, card_state));
     let reserve = canonical_url.chars().count() + 5; // *<url|...>*
     let title_room = SLACK_BLOCK_TEXT_MAX.saturating_sub(reserve).max(1);
     let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2069,10 +2051,9 @@ fn render_entity_unfurl(
     } else {
         trimmed_status
     };
-    let safe_status = fit_chars(status_text, SLACK_ALT_TEXT_MAX);
     let styled_status = match emphasis {
-        StateEmphasis::Active => format!("*{}*", thread_list::mrkdwn_escape_text(&safe_status)),
-        StateEmphasis::Muted => thread_list::mrkdwn_escape_text(&safe_status),
+        StateEmphasis::Active => format!("*{}*", thread_list::mrkdwn_escape_text(status_text)),
+        StateEmphasis::Muted => thread_list::mrkdwn_escape_text(status_text),
     };
     let mut parts = vec![styled_status];
     for part in meta_parts {
@@ -2081,21 +2062,7 @@ fn render_entity_unfurl(
             parts.push(thread_list::mrkdwn_escape_text(trimmed));
         }
     }
-    let mut context_elements = Vec::with_capacity(2);
-    let line2 = if let Some(url) = icon_url {
-        context_elements.push(json!({
-            "type": "image",
-            "image_url": url,
-            "alt_text": safe_status,
-        }));
-        parts.join(" · ")
-    } else {
-        format!("{} {}", desc.fallback_glyph, parts.join(" · "))
-    };
-    context_elements.push(json!({
-        "type": "mrkdwn",
-        "text": fit_chars(&line2, SLACK_BLOCK_TEXT_MAX),
-    }));
+    let line2 = format!("{} {}", desc.emoji, parts.join(" · "));
 
     let mut blocks = vec![
         json!({
@@ -2107,7 +2074,10 @@ fn render_entity_unfurl(
         }),
         json!({
             "type": "context",
-            "elements": context_elements,
+            "elements": [{
+                "type": "mrkdwn",
+                "text": fit_chars(&line2, SLACK_BLOCK_TEXT_MAX),
+            }],
         }),
     ];
     if let Some(line3) = optional_line3.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2392,12 +2362,12 @@ mod tests {
             StateEmphasis::Active,
             std::slice::from_ref(&huge),
             Some(&huge),
-            Some("https://foundry.tryhamster.dev"),
         );
         let blocks = card["blocks"].as_array().unwrap();
         assert!(blocks[0]["text"]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
-        assert!(blocks[1]["elements"][0]["alt_text"].as_str().unwrap().chars().count() <= SLACK_ALT_TEXT_MAX);
-        assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
+        assert_eq!(blocks[1]["elements"].as_array().unwrap().len(), 1);
+        assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().starts_with("🔵 "));
+        assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
         assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
     }
 
@@ -2839,8 +2809,9 @@ mod tests {
                 assert_eq!(sent[0]["unfurls"][&change_url]["color"], "#006DE2");
                 let blocks = sent[0]["unfurls"][&change_url]["blocks"].as_array().unwrap();
                 assert_eq!(blocks.len(), 3);
-                assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().contains("*In review*"));
-                assert!(blocks[1]["elements"][1]["text"].as_str().unwrap().contains("oss-system"));
+                assert_eq!(blocks[1]["elements"].as_array().unwrap().len(), 1);
+                assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().contains("🔵 *In review*"));
+                assert!(blocks[1]["elements"][0]["text"].as_str().unwrap().contains("oss-system"));
                 assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().contains("2 files · +120 -14"));
 
                 // 3. Private channel with 1 unlinked member → skip

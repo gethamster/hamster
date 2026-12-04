@@ -1053,16 +1053,14 @@ fn mrkdwn_link_label(text: &str) -> String {
     mrkdwn_escape_text(&collapsed).replace('|', "¦")
 }
 
-/// Builds the platform-agnostic 2-line parent thread card for Slack Block Kit (and future
-/// Microsoft Teams Adaptive Cards).
+/// Builds the platform-agnostic 2-line parent thread card for Slack Block Kit.
 pub(crate) fn channel_parent_card(
     title: &str,
     phase: &str,
     url_or_summary: &str,
     meta: &ParentMeta,
-    public_origin: Option<&str>,
 ) -> super::thread_card::ThreadCard {
-    super::thread_card::ThreadCard::from_thread(title, phase, url_or_summary, meta, public_origin)
+    super::thread_card::ThreadCard::from_thread(title, phase, url_or_summary, meta)
 }
 
 /// The channel root card in Slack mrkdwn (used as fallback when Slack refuses Block Kit blocks):
@@ -1074,7 +1072,7 @@ pub(crate) fn channel_parent(
     url_or_summary: &str,
     meta: &ParentMeta,
 ) -> String {
-    channel_parent_card(title, phase, url_or_summary, meta, None).slack_fallback_text()
+    channel_parent_card(title, phase, url_or_summary, meta).slack_fallback_text()
 }
 
 fn is_valid_studio_url(url: &str) -> bool {
@@ -2338,13 +2336,7 @@ pub(crate) async fn project_with_cache(
     } else {
         phase.as_str()
     };
-    let card = channel_parent_card(
-        &title,
-        effective_phase,
-        &self_url,
-        &meta,
-        Some(&public_origin),
-    );
+    let card = channel_parent_card(&title, effective_phase, &self_url, &meta);
     let installs = sqlx::query(
         "SELECT id, thread_list_channel FROM chat_installs \
          WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL \
@@ -4650,7 +4642,6 @@ pub(crate) async fn reopen_parent(
         &snapshot.effective_phase,
         &url,
         &snapshot.meta,
-        Some(&public_origin),
     );
     let hash = card.render_hash();
     let ts = fresh_parent(state, install, channel_id, resource, &card, &hash).await?;
@@ -5560,14 +5551,12 @@ pub(super) mod tests {
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             };
-            let origin = "https://foundry.tryhamster.dev";
             let thread_link = "https://foundry.tryhamster.dev/#thread=1";
             let starter_meta = ParentMeta {
                 starter: Some("Max Tuzzolino".into()),
                 ..Default::default()
             };
-            let visible =
-                channel_parent_card("Checkout", "building", thread_link, &starter_meta, Some(origin));
+            let visible = channel_parent_card("Checkout", "building", thread_link, &starter_meta);
             let visible_hash = visible.render_hash();
             let held_event = json!({
                 "eventId": "evt-1",
@@ -5628,14 +5617,10 @@ pub(super) mod tests {
                     "*<https://foundry.tryhamster.dev/#thread=1|Checkout>*"
                 );
                 assert_eq!(blocks[1]["type"], "context");
-                assert_eq!(
-                    blocks[1]["elements"][0]["image_url"],
-                    "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/working.png"
-                );
-                assert_eq!(
-                    blocks[1]["elements"][1]["text"],
-                    "*Working* · Started by Max Tuzzolino"
-                );
+                let elems = blocks[1]["elements"].as_array().unwrap();
+                assert_eq!(elems.len(), 1);
+                assert_eq!(elems[0]["type"], "mrkdwn");
+                assert_eq!(elems[0]["text"], "⚪ *Working* · Started by Max Tuzzolino");
                 assert_eq!(posted[1].0, "chat.postMessage");
                 assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
                 assert_eq!(
@@ -5676,8 +5661,7 @@ pub(super) mod tests {
             // A thread.updated event covered by thread.activity (merged) updates parent to
             // Done in place via chat.update but does NOT post a duplicate status reply.
             calls.lock().unwrap().clear();
-            let released =
-                channel_parent_card("Checkout", "released", thread_link, &starter_meta, Some(origin));
+            let released = channel_parent_card("Checkout", "released", thread_link, &starter_meta);
             let merged_event = json!({
                 "eventId": "evt-3",
                 "name": "thread.updated",
@@ -5715,14 +5699,10 @@ pub(super) mod tests {
                     posted[0].1.get("blocks").expect("updated parent blocks"),
                 )
                 .expect("valid blocks JSON");
-                assert_eq!(
-                    blocks[1]["elements"][0]["image_url"],
-                    "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/done.png"
-                );
-                assert_eq!(
-                    blocks[1]["elements"][1]["text"],
-                    "Done · Started by Max Tuzzolino"
-                );
+                let elems = blocks[1]["elements"].as_array().unwrap();
+                assert_eq!(elems.len(), 1);
+                assert_eq!(elems[0]["type"], "mrkdwn");
+                assert_eq!(elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
             }
 
             // Two linked members, only one can read: the real parent.
@@ -5751,8 +5731,7 @@ pub(super) mod tests {
 
             // No linked member can read: still the real parent, including a new one.
             let secret = Uuid::new_v4();
-            let quiet =
-                channel_parent_card("Quiet", "building", thread_link, &starter_meta, Some(origin));
+            let quiet = channel_parent_card("Quiet", "building", thread_link, &starter_meta);
             show_in_list(
                 &state,
                 &install,
@@ -7457,7 +7436,6 @@ pub(super) mod tests {
                     starter: Some("Edwin Chow".into()),
                     ..Default::default()
                 },
-                Some("https://foundry.tryhamster.dev"),
             );
 
             let media_event = |entry_id: &str, member_id: &str, name: &str, media_id: &str, caption: &str| {
@@ -7938,7 +7916,6 @@ pub(super) mod tests {
                 "building",
                 &thread_link,
                 &ParentMeta::default(),
-                Some(origin),
             );
             let event = json!({
                 "eventId": "evt-stop-1",

@@ -1600,7 +1600,6 @@ mod tests {
         // SAFETY: serialized by SLACK_API_URL_LOCK across api::tests.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
 
-        let origin = "https://foundry.tryhamster.dev";
         let url = "https://foundry.tryhamster.dev/#thread=abc";
         let working = crate::chat::thread_list::ParentMeta {
             starter: Some("Max Tuzzolino".into()),
@@ -1616,14 +1615,12 @@ mod tests {
             "building",
             url,
             &working,
-            Some(origin),
         );
         let done_card = crate::chat::thread_list::channel_parent_card(
             "Qualify Docker",
             "released",
             url,
             &done,
-            Some(origin),
         );
 
         let posted = post_blocks(
@@ -1679,13 +1676,12 @@ mod tests {
             format!("*<{url}|Qualify Docker>*")
         );
         assert_eq!(post_blocks[1]["type"], "context");
+        let post_elems = post_blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(post_elems.len(), 1);
+        assert_eq!(post_elems[0]["type"], "mrkdwn");
         assert_eq!(
-            post_blocks[1]["elements"][0]["image_url"],
-            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/working.png"
-        );
-        assert_eq!(
-            post_blocks[1]["elements"][1]["text"],
-            "*Working* · Started by Max Tuzzolino"
+            post_elems[0]["text"],
+            "⚪ *Working* · Started by Max Tuzzolino"
         );
 
         let (update_method, update_payload) = &calls[1];
@@ -1695,14 +1691,10 @@ mod tests {
             Some("Qualify Docker — Done · Started by Max Tuzzolino")
         );
         let update_blocks = parse_blocks(update_payload);
-        assert_eq!(
-            update_blocks[1]["elements"][0]["image_url"],
-            "https://foundry.tryhamster.dev/api/v1/chat/assets/thread-state/done.png"
-        );
-        assert_eq!(
-            update_blocks[1]["elements"][1]["text"],
-            "Done · Started by Max Tuzzolino"
-        );
+        let update_elems = update_blocks[1]["elements"].as_array().unwrap();
+        assert_eq!(update_elems.len(), 1);
+        assert_eq!(update_elems[0]["type"], "mrkdwn");
+        assert_eq!(update_elems[0]["text"], "🟢 Done · Started by Max Tuzzolino");
     }
 
     #[test]
