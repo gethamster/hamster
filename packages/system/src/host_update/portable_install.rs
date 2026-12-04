@@ -1,6 +1,6 @@
 //! Acquire a signed native installation before any application process is started.
 use super::{
-    model::{MAX_MANIFEST_BYTES, ReleaseManifest, identifier, release_asset},
+    model::{MAX_MANIFEST_BYTES, ReleaseManifest, component_asset, identifier, release_asset},
     plan::validate_catalog,
     portable_source::GithubStorage,
     source::Storage,
@@ -208,7 +208,12 @@ impl DirectoryStorage {
 }
 impl Storage for DirectoryStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
-        let (_, asset) = release_asset(uri)?;
+        // A signed track names releases flatly (releases/<tag>/<file>) and Foundry's
+        // component archives at their content address; the directory holds both by filename.
+        let asset = match release_asset(uri) {
+            Ok((_, asset)) => asset,
+            Err(error) => component_asset(uri).map_err(|_| error)?,
+        };
         self.copy(asset, limit, out)
     }
     fn fetch_tracks(&self, _: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
