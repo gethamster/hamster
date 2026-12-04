@@ -20,6 +20,8 @@ mod list_smoke;
 #[cfg(test)]
 mod message_stored_smoke;
 mod projection;
+#[cfg(test)]
+mod projection_perf_smoke;
 mod reviews;
 pub use titles::end_cut_titles_at_a_word;
 mod titles;
@@ -35,6 +37,8 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 pub(crate) use list::summaries_in_tx;
@@ -143,9 +147,101 @@ struct ThreadListQuery {
 async fn thread(
     State(state): State<AppState>,
     user: CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(project_thread(&state, user.user_id, id).await?))
+) -> AppResult<Response> {
+    let body = project_thread(&state, user.user_id, id).await?;
+    let etag = thread_etag(&body)?;
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| etag_matches(value, &etag));
+    let mut response = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(body).into_response()
+    };
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    response_headers.insert(
+        header::VARY,
+        HeaderValue::from_static("Cookie, Authorization"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response_headers.insert(header::ETAG, value);
+    }
+    Ok(response)
+}
+
+/// Computes a weak ETag (`W/"<sha256>"`) for a projected thread detail response.
+/// Ephemeral observation timestamps (`teamWork.activity.observedAt`) are excluded
+/// from the digest so unchanged 3s polls match `If-None-Match` and return `304`.
+fn thread_etag(body: &Value) -> AppResult<String> {
+    let mut normalized = body.clone();
+    if let Some(activity) = normalized
+        .get_mut("teamWork")
+        .and_then(|tw| tw.get_mut("activity"))
+        .and_then(Value::as_object_mut)
+    {
+        activity.remove("observedAt");
+    }
+    let bytes = serde_json::to_vec(&normalized).map_err(anyhow::Error::from)?;
+    let digest = Sha256::digest(&bytes);
+    Ok(format!("W/\"{digest:x}\""))
+}
+
+/// RFC 9110 §13.1.2 weak comparison for `If-None-Match`.
+fn etag_matches(if_none_match: &str, current: &str) -> bool {
+    fn strip_weak(tag: &str) -> &str {
+        let trimmed = tag.trim();
+        trimmed.strip_prefix("W/").unwrap_or(trimmed)
+    }
+    let current_opaque = strip_weak(current);
+    if_none_match.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || strip_weak(candidate) == current_opaque
+    })
+}
+
+#[cfg(test)]
+mod etag_tests {
+    use super::{etag_matches, thread_etag};
+    use serde_json::json;
+
+    #[test]
+    fn thread_etag_ignores_observed_at_and_changes_on_content_mutation() {
+        let a = json!({
+            "id": "t1",
+            "version": 1,
+            "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:00Z"}},
+            "messages": [{"id": "m1", "text": "hello"}]
+        });
+        let b = json!({
+            "id": "t1",
+            "version": 1,
+            "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}},
+            "messages": [{"id": "m1", "text": "hello"}]
+        });
+        let c = json!({
+            "id": "t1",
+            "version": 1,
+            "teamWork": {"activity": {"kind": "none", "observedAt": "2026-12-04T00:00:03Z"}},
+            "messages": [{"id": "m1", "text": "updated"}]
+        });
+        let tag_a = thread_etag(&a).unwrap();
+        let tag_b = thread_etag(&b).unwrap();
+        let tag_c = thread_etag(&c).unwrap();
+        assert!(tag_a.starts_with("W/\""));
+        assert_eq!(tag_a, tag_b);
+        assert_ne!(tag_a, tag_c);
+        assert!(etag_matches(&tag_a, &tag_b));
+        assert!(etag_matches(&format!("\"other\", {tag_a}"), &tag_b));
+        assert!(etag_matches("*", &tag_b));
+        assert!(!etag_matches(&tag_c, &tag_b));
+    }
 }
 pub(crate) async fn events(
     State(state): State<AppState>,
