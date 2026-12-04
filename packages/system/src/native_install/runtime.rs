@@ -291,14 +291,27 @@ pub(super) fn start_selected(
         return Err(error);
     }
     // A failed start must not leave a half-started installation for the next start.
-    match stop_selected(catalog, state, &launched) {
-        Ok(_) => Err(error.context(format!(
-            "start failed; stopped what it launched: {}",
+    // The CLI prints only the outermost error, so it names the cause itself.
+    Err(failed_start(
+        &error,
+        &launched,
+        stop_selected(catalog, state, &launched).err(),
+    ))
+}
+/// The error of a failed start: its cause first, then what the cleanup did.
+fn failed_start(
+    cause: &anyhow::Error,
+    launched: &[String],
+    cleanup: Option<anyhow::Error>,
+) -> anyhow::Error {
+    match cleanup {
+        None => anyhow::anyhow!(
+            "{cause:#}. Start failed, so it stopped what it launched: {}",
             launched.join(", ")
-        ))),
-        Err(cleanup) => Err(error.context(format!(
-            "start failed and cleanup was incomplete: {cleanup:#}"
-        ))),
+        ),
+        Some(cleanup) => {
+            anyhow::anyhow!("{cause:#}. Start failed, and its cleanup was incomplete: {cleanup:#}")
+        }
     }
 }
 fn launch_selected(
@@ -609,24 +622,108 @@ struct Sweep {
     /// Processes left running because they could belong to a service that is not stopping.
     skipped: Vec<String>,
 }
+/// Where a service runs from: its artifact, and how its processes name it.
+struct Footprint {
+    /// The unpacked artifact the service runs from.
+    root: PathBuf,
+    /// The executables it runs from inside its artifact.
+    executables: Vec<PathBuf>,
+    /// The script an interpreter runs as the service, such as identity's `run.py`.
+    script: Option<PathBuf>,
+}
 
-/// The executables a service runs from inside its artifact.
-fn expected_executables(catalog: &Catalog, state: &Path, name: &str) -> Vec<PathBuf> {
-    let service = &catalog.profile.services[name];
-    let Some(artifact) = catalog.profile.artifacts.get(&service.artifact) else {
-        return Vec::new();
-    };
-    let Ok(root) = paths::under(state, &format!("artifacts/{}", artifact.sha256)) else {
-        return Vec::new();
-    };
-    [
-        Some(&service.executable),
-        service.runtime_executable.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|executable| paths::under(&root, executable).ok())
-    .collect()
+impl Footprint {
+    fn of(catalog: &Catalog, state: &Path, name: &str) -> Option<Self> {
+        let service = catalog.profile.services.get(name)?;
+        let artifact = catalog.profile.artifacts.get(&service.artifact)?;
+        let root = paths::under(state, &format!("artifacts/{}", artifact.sha256)).ok()?;
+        let executables = [
+            Some(&service.executable),
+            service.runtime_executable.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|executable| paths::under(&root, executable).ok())
+        .collect();
+        let script = service
+            .interpreter
+            .as_ref()
+            .and_then(|_| paths::under(&root, &service.executable).ok());
+        Some(Self {
+            root,
+            executables,
+            script,
+        })
+    }
+
+    /// Whether `pid` runs as this service: one of its executables, or an interpreter
+    /// running its script. A Python launcher runs as the system interpreter, so its
+    /// kernel executable alone never names the service; its command line does.
+    fn launches(&self, pid: u32) -> bool {
+        let Some(exe) = executable(pid) else {
+            return false;
+        };
+        self.executables.contains(&exe)
+            || self
+                .script
+                .as_ref()
+                .is_some_and(|script| runs_script(pid, &exe, script))
+    }
+
+    /// Whether `pid` runs from this service's artifact outside any other program's
+    /// process group: it leads its own group, as identity's zitadel does beside its
+    /// Python launcher, or its group's leader is gone or is this service. A process
+    /// whose group another running program leads belongs to that program's service,
+    /// as a client one service runs from another's artifact.
+    fn runs_from_artifact(&self, pid: u32, group: u32, table: &[(u32, u32)]) -> bool {
+        executable(pid).is_some_and(|exe| exe.starts_with(&self.root))
+            && (pid == group
+                || !table.iter().any(|(other, _)| *other == group)
+                || self.launches(group))
+    }
+
+    fn matches(&self, pid: u32, group: u32, table: &[(u32, u32)]) -> bool {
+        self.launches(pid) || self.runs_from_artifact(pid, group, table)
+    }
+}
+
+/// Whether `pid` is a Python interpreter running `script`: its first argument that is
+/// not an option names the script.
+fn runs_script(pid: u32, exe: &Path, script: &Path) -> bool {
+    exe.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("python"))
+        && arguments(pid).is_some_and(|arguments| {
+            arguments
+                .iter()
+                .skip(1)
+                .find(|argument| !argument.starts_with('-'))
+                .is_some_and(|argument| Path::new(argument) == script)
+        })
+}
+
+/// The arguments a process was started with, its program first.
+fn arguments(pid: u32) -> Option<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(
+            bytes
+                .split(|byte| *byte == 0)
+                .filter(|argument| !argument.is_empty())
+                .map(|argument| String::from_utf8_lossy(argument).into_owned())
+                .collect(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Development hosts only: `ps` joins the arguments with spaces.
+        Some(
+            command_line(pid)?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
 }
 
 /// The command line a process was started with, as `ps` prints it.
@@ -653,10 +750,16 @@ fn launch_line(catalog: &Catalog, state: &Path, name: &str) -> Option<String> {
     Some(parts.join(" "))
 }
 
-/// Stops processes running a service's executable that the registry does not record.
+/// Stops processes of a service that the registry does not record.
 ///
-/// An artifact's executable names an artifact, not a service, so two services can run the
-/// same one. A process the registry records for another service is never touched, with its
+/// A process is the service's when it runs one of the service's executables, when it is
+/// an interpreter running the service's script (identity's Python launcher), or when it
+/// runs from the service's artifact outside another program's process group (identity's
+/// zitadel). Each one is stopped with the processes of its group that run from this
+/// installation.
+///
+/// An artifact names an artifact, not a service, so two services can run from the same
+/// one. A process the registry records for another service is never touched, with its
 /// process group. A process that no record claims, and that another service staying up
 /// could own, is stopped only when its command line is this service's and no other's;
 /// otherwise it is left running and named in the result.
@@ -667,7 +770,13 @@ fn stop_unrecorded(
     selected: &[String],
     recorded: &BTreeMap<String, Process>,
 ) -> Result<Sweep> {
-    let expected = expected_executables(catalog, state, name);
+    let mut skipped = Vec::new();
+    let Some(footprint) = Footprint::of(catalog, state, name) else {
+        return Ok(Sweep {
+            found: false,
+            skipped,
+        });
+    };
     let others: Vec<u32> = recorded
         .iter()
         .filter(|(other, _)| other.as_str() != name)
@@ -678,9 +787,7 @@ fn stop_unrecorded(
         .iter()
         .filter(|other| other.as_str() != name && !selected.contains(other))
         .filter(|other| {
-            expected_executables(catalog, state, other)
-                .iter()
-                .any(|path| expected.contains(path))
+            Footprint::of(catalog, state, other).is_some_and(|other| other.root == footprint.root)
         })
         .collect();
     let own_line = launch_line(catalog, state, name);
@@ -688,18 +795,14 @@ fn stop_unrecorded(
         .iter()
         .map(|other| launch_line(catalog, state, other))
         .collect();
-    let mut skipped = Vec::new();
     let own = std::process::id();
+    let claimed =
+        |pid: u32, group: u32| pid == own || others.contains(&pid) || others.contains(&group);
     let table = process_table();
     let leaders: Vec<(u32, u32)> = table
         .iter()
         .copied()
-        .filter(|(pid, group)| {
-            *pid != own
-                && !others.contains(pid)
-                && !others.contains(group)
-                && executable(*pid).is_some_and(|exe| expected.contains(&exe))
-        })
+        .filter(|(pid, group)| !claimed(*pid, *group) && footprint.matches(*pid, *group, &table))
         .filter(|(pid, _)| {
             if siblings.is_empty() {
                 return true;
@@ -731,14 +834,14 @@ fn stop_unrecorded(
     }
     let groups: Vec<u32> = leaders.iter().map(|(_, group)| *group).collect();
     let victims = || -> Vec<u32> {
-        process_table()
-            .into_iter()
+        let table = process_table();
+        table
+            .iter()
+            .copied()
             .filter(|(pid, group)| {
-                *pid != own
-                    && !others.contains(pid)
-                    && !others.contains(group)
+                !claimed(*pid, *group)
                     && ((leaders.iter().any(|(leader, _)| leader == pid)
-                        && executable(*pid).is_some_and(|exe| expected.contains(&exe)))
+                        && footprint.matches(*pid, *group, &table))
                         || (groups.contains(group) && owned(*pid, state)))
             })
             .map(|(pid, _)| pid)
@@ -1239,6 +1342,166 @@ mod identity_tests {
         assert_eq!(alive, (true, true));
         assert_eq!(report["stopped"], false);
         assert_eq!(report["skipped"].as_array().map(Vec::len), Some(2));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_start_names_its_cause_and_what_it_stopped() {
+        let cause = anyhow::anyhow!("native openshell-gateway exited; inspect private log");
+        let launched = ["postgres".to_owned(), "identity".to_owned()];
+        assert_eq!(
+            failed_start(&cause, &launched, None).to_string(),
+            "native openshell-gateway exited; inspect private log. Start failed, so it stopped \
+             what it launched: postgres, identity"
+        );
+        let cleanup = anyhow::anyhow!("these native services did not stop: identity");
+        assert_eq!(
+            failed_start(&cause, &launched, Some(cleanup)).to_string(),
+            "native openshell-gateway exited; inspect private log. Start failed, and its cleanup \
+             was incomplete: these native services did not stop: identity"
+        );
+    }
+
+    /// A service launched as identity is: the system Python runs the artifact's script,
+    /// which starts the artifact's server in its own process group, as zitadel runs.
+    #[cfg(target_os = "linux")]
+    fn python_launched_catalog(state: &Path) -> Result<Catalog> {
+        let bin = state.join("artifacts/abc/bin");
+        fs::create_dir_all(&bin)?;
+        fs::copy("/bin/sleep", bin.join("server"))?;
+        // A parallel test's fork can hold the copy open for a moment: retry a busy exec.
+        fs::write(
+            bin.join("run.py"),
+            "import errno, subprocess, sys, time\n\
+             for _ in range(50):\n    \
+                 try:\n        subprocess.Popen([sys.argv[1], '300'], start_new_session=True); break\n    \
+                 except OSError as error:\n        \
+                     if error.errno != errno.ETXTBSY: raise\n        time.sleep(0.02)\n\
+             time.sleep(300)\n",
+        )?;
+        Ok(serde_json::from_value(json!({
+            "schemaVersion":1,"order":["identity"],
+            "profile":{"schemaVersion":1,"name":"test","artifacts":{"zitadel":{
+                "archive":"zitadel.tar.gz","sha256":"abc","bytes":1,
+                "platform":{"os":"linux","architecture":"x86_64"},"sourceCommit":"x"}},
+            "services":{"identity":{"artifact":"zitadel","role":"service","executable":"bin/run.py",
+                "interpreter":"python3","arguments":["{artifact}/bin/server"],"ports":{},
+                "stateDirectories":[],"environment":{},"inheritEnvironment":[]}}},
+            "readiness":{}
+        }))?)
+    }
+
+    /// Starts the Python launcher in its own process group and waits for its server.
+    #[cfg(target_os = "linux")]
+    fn spawn_python_launched(state: &Path) -> Result<(std::process::Child, u32)> {
+        let bin = state.join("artifacts/abc/bin");
+        let launcher = Command::new("python3")
+            .arg(bin.join("run.py"))
+            .arg(bin.join("server"))
+            .process_group(0)
+            .spawn()?;
+        let server = bin.join("server");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((pid, _)) = process_table()
+                .into_iter()
+                .find(|(pid, _)| executable(*pid).as_deref() == Some(server.as_path()))
+            {
+                return Ok((launcher, pid));
+            }
+            ensure!(Instant::now() < deadline, "the launcher started no server");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn running(pid: u32) -> bool {
+        process_table().iter().any(|(other, _)| *other == pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_finds_a_python_launched_service_and_its_server_the_registry_does_not_record()
+    -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        let catalog = python_launched_catalog(&state_path)?;
+        let (mut launcher, server) = spawn_python_launched(&state_path)?;
+        // Another Python program runs too, and is no service's: it must keep running.
+        let mut unrelated = Command::new("python3")
+            .args(["-c", "import time; time.sleep(300)"])
+            .process_group(0)
+            .spawn()?;
+        let report = stop_selected(&catalog, &state_path, &["identity".into()]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while launcher.try_wait()?.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let launcher_gone = launcher.try_wait()?.is_some();
+        let server_gone = !running(server);
+        let unrelated_alive = unrelated.try_wait()?.is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+        unsafe { libc::kill(server as i32, libc::SIGKILL) };
+        let report = report?;
+        assert!(launcher_gone, "the Python launcher is still running");
+        assert!(server_gone, "the launcher's server is still running");
+        assert!(unrelated_alive, "an unrelated Python program was stopped");
+        assert_eq!(report["services"], json!(["identity"]));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_leaves_an_artifact_process_another_program_leads() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        let catalog = python_launched_catalog(&state_path)?;
+        // Another program runs the artifact's binary in its own process group, as one
+        // service runs a client from another's artifact: it is not this service's.
+        let server = state_path.join("artifacts/abc/bin/server");
+        let mut leader = Command::new("sh")
+            .args(["-c", &format!("{} 300 & wait", server.display())])
+            .process_group(0)
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let child = loop {
+            if let Some((pid, _)) = process_table()
+                .into_iter()
+                .find(|(pid, _)| executable(*pid).as_deref() == Some(server.as_path()))
+            {
+                break pid;
+            }
+            ensure!(Instant::now() < deadline, "the program started no server");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let report = stop_selected(&catalog, &state_path, &["identity".into()]);
+        let alive = running(child);
+        unsafe { libc::kill(-(leader.id() as i32), libc::SIGKILL) };
+        let _ = leader.wait();
+        assert!(alive, "a process another program leads was stopped");
+        assert_eq!(report?["stopped"], false);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_finds_a_server_its_launcher_left_behind() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let state_path = state.path().canonicalize()?;
+        let catalog = python_launched_catalog(&state_path)?;
+        let (mut launcher, server) = spawn_python_launched(&state_path)?;
+        // The launcher dies alone, so its server runs on without it.
+        launcher.kill()?;
+        launcher.wait()?;
+        ensure!(running(server), "the server should outlive its launcher");
+        let report = stop_selected(&catalog, &state_path, &["identity".into()]);
+        let server_gone = !running(server);
+        unsafe { libc::kill(server as i32, libc::SIGKILL) };
+        assert!(server_gone, "the server left behind is still running");
+        assert_eq!(report?["services"], json!(["identity"]));
         Ok(())
     }
 
