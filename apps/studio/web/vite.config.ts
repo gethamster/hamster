@@ -58,7 +58,6 @@ export default defineConfig({
           groups: [
             {
               name: 'vendor-markdown',
-              includeDependenciesRecursively: false,
               test: /node_modules\/(react-markdown|remark-gfm|remark-|rehype-|unified|mdast-|micromark|hast-|unist-|vfile|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|decode-named-character-reference|character-entities|bail|trough|is-plain-obj|devlop|longest-streak|ccount|escape-string-regexp|markdown-table|trim-lines|zwitch)/,
             },
             {
