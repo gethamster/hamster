@@ -1,8 +1,11 @@
+import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { markdownDocument } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
+
+const REMARK_PLUGINS = [remarkGfm];
 
 // Every message renders GFM footnotes with the same ids, so look only inside this link's document.
 function scrollToFragment(link: HTMLAnchorElement, href: string) {
@@ -34,13 +37,13 @@ const components: Components = {
  * `compact` renders a snippet (agent progress, questions) at UI body size instead of as a document.
  * `frontmatter={false}` is for chat text: a leading `---` block stays in the body instead of being parsed.
  * `omitTitle` drops what repeats the title the surrounding header already shows: a leading H1 or title line, and the frontmatter's title row. */
-export function MarkdownView({ content, frontmatter = true, compact = false, omitTitle }: { content: string; frontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
+export const MarkdownView = memo(function MarkdownView({ content, frontmatter = true, compact = false, omitTitle }: { content: string; frontmatter?: boolean; compact?: boolean; omitTitle?: string }) {
   const { meta, body } = markdownDocument(content, { frontmatter, omitTitle });
   const Root = compact ? "div" : "article";
   return <Root className={compact ? "markdown-view markdown-view-compact" : "markdown-view"}>
     {meta.length > 0 && <dl className="markdown-frontmatter">
       {meta.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
     </dl>}
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{body}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>{body}</ReactMarkdown>
   </Root>;
-}
+});
