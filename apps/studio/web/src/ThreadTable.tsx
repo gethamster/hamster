@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, UserRound } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ThreadCommand } from "./api";
@@ -9,6 +9,7 @@ import { PersonAvatar } from "./components/PersonAvatar";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableSortHead, TableTitle, TableTitleText } from "./components/ui/table";
 import { formatUpdated } from "./threads.mjs";
+import { useVirtualWindow } from "./hooks/useVirtualWindow";
 
 export type ThreadSort = { key: "title" | "status" | "creator" | "updated"; direction: "asc" | "desc" };
 export type ThreadTableRow = {
@@ -76,64 +77,119 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
         {hasAction && <TableHead className={hasClosure ? COLUMN.actionWithClosure : COLUMN.action}><span className="sr-only">Action</span></TableHead>}
       </TableRow>
     </TableHeader>
-    {groups.map(({ label, rows }) => {
-      const isFolded = folded.has(label);
-      const limit = COLLAPSED_ROWS[label];
-      const shown = limit && !expanded.has(label) && rows.length > limit ? rows.slice(0, limit) : rows;
-      return <TableBody key={label} aria-label={label ? `${label} threads` : undefined}
-        className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
-        {label && <tr className="@max-xl/table:block"><th colSpan={columns} scope="colgroup" className="px-2 pt-4 pb-2 text-left font-sans text-label font-medium tracking-wider text-muted-foreground uppercase @max-xl/table:block">
-          <Button type="button" variant="ghost" size="xs" className="uppercase" aria-expanded={!isFolded} onClick={() => setFolded(toggle(folded, label))}>
-            {isFolded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{label}<span className="font-normal">{rows.length}</span>
-          </Button>
-        </th></tr>}
-        {!isFolded && shown.map(row => {
-          const updated = formatUpdated(row.updatedAt);
-          return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
-            <TableCell className="min-w-0">
-              <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
-                <TableTitleText>{row.title}</TableTitleText>
-              </TableTitle>
-            </TableCell>
-            <TableCell className="list-row-trailing">
-              {row.statusKey === "waiting" ? <Tooltip>
-                <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="group" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
-                  aria-label={row.statusContext || row.status} onClick={event => event.stopPropagation()}>
-                  <StatusPill tone="waiting">Waiting</StatusPill>
-                </TooltipTrigger>
-                <TooltipContent role="tooltip">{row.statusContext || row.status}</TooltipContent>
-              </Tooltip> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
-            </TableCell>
-            {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:basis-full @max-xl/table:order-last @max-xl/table:empty:hidden">
-              {/* Done with an action means unreviewed commits, including when the action nudges their owner. */}
-              {row.detail ? <span className={row.statusKey === "done" && row.action ? "block truncate text-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
-            </TableCell>}
-            <TableCell className="hidden min-w-0 @xl/table:table-cell">
-              {row.creator ? <Tooltip>
-                <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="img" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
-                  aria-label={`Owner: ${row.creator}`} onClick={event => event.stopPropagation()}>
-                  <PersonAvatar name={row.creator} size="sm" />
-                </TooltipTrigger>
-                <TooltipContent role="tooltip">{row.creator}</TooltipContent>
-              </Tooltip> : <span className="text-muted-foreground">Unknown</span>}
-            </TableCell>
-            <TableCell className="hidden whitespace-nowrap text-muted-foreground @xl/table:table-cell @max-xl/table:block @max-xl/table:empty:hidden">
-              {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}
-            </TableCell>
-            {hasAction && <TableCell className="text-right @max-xl/table:empty:hidden">
-              <span className="inline-flex items-center justify-end gap-2" onClick={event => event.stopPropagation()}>
-                {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
-                  ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
-                  : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
-                {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure size="xs" threadId={row.id} orgId={orgId} projectId={row.projectId}
-                  status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
-                  canClose command={command(row.id)} onDone={onClosed} />}
-              </span>
-            </TableCell>}
-          </TableRow>;
-        })}
-        {!isFolded && shown.length < rows.length && <tr className="@max-xl/table:block"><td colSpan={columns} className="px-2 py-2 @max-xl/table:block"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setExpanded(toggle(expanded, label))}>Show all {rows.length}</Button></td></tr>}
-      </TableBody>;
-    })}
+    {groups.map(({ label, rows }) => (
+      <ThreadTableGroupBody
+        key={label}
+        label={label}
+        rows={rows}
+        columns={columns}
+        hasDetail={hasDetail}
+        hasClosure={hasClosure}
+        hasAction={hasAction}
+        isFolded={folded.has(label)}
+        isExpanded={expanded.has(label)}
+        onToggleFold={() => setFolded(toggle(folded, label))}
+        onToggleExpand={() => setExpanded(toggle(expanded, label))}
+        onOpen={onOpen}
+        onAction={onAction}
+        nudged={nudged}
+        orgId={orgId}
+        command={command}
+        onClosed={onClosed}
+      />
+    ))}
   </Table>;
+}
+
+const THREAD_TABLE_VIRTUAL_THRESHOLD = 50;
+const THREAD_TABLE_ROW_HEIGHT = 56;
+
+function ThreadTableGroupBody({
+  label, rows, columns, hasDetail, hasClosure, hasAction, isFolded, isExpanded,
+  onToggleFold, onToggleExpand, onOpen, onAction, nudged, orgId, command, onClosed,
+}: {
+  label: string;
+  rows: ThreadTableRow[];
+  columns: number;
+  hasDetail: boolean;
+  hasClosure: boolean;
+  hasAction: boolean;
+  isFolded: boolean;
+  isExpanded: boolean;
+  onToggleFold: () => void;
+  onToggleExpand: () => void;
+  onOpen: (id: string) => void;
+  onAction?: (row: ThreadTableRow) => void;
+  nudged?: ReadonlySet<string>;
+  orgId?: string;
+  command?: (id: string) => ThreadCommand;
+  onClosed?: () => void;
+}) {
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const limit = COLLAPSED_ROWS[label];
+  const shown = limit && !isExpanded && rows.length > limit ? rows.slice(0, limit) : rows;
+  const window = useVirtualWindow({
+    count: isFolded ? 0 : shown.length,
+    threshold: THREAD_TABLE_VIRTUAL_THRESHOLD,
+    estimateRowHeight: THREAD_TABLE_ROW_HEIGHT,
+    overscan: 12,
+    containerRef: tbodyRef,
+  });
+  const renderedRows = isFolded ? [] : shown.slice(window.start, window.end);
+  return <TableBody ref={tbodyRef} aria-label={label ? `${label} threads` : undefined}
+    className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
+    {label && <tr className="@max-xl/table:block"><th colSpan={columns} scope="colgroup" className="px-2 pt-4 pb-2 text-left font-sans text-label font-medium tracking-wider text-muted-foreground uppercase @max-xl/table:block">
+      <Button type="button" variant="ghost" size="xs" className="uppercase" aria-expanded={!isFolded} onClick={onToggleFold}>
+        {isFolded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{label}<span className="font-normal">{rows.length}</span>
+      </Button>
+    </th></tr>}
+    {!isFolded && window.topPad > 0 && <tr aria-hidden="true" className="pointer-events-none"><td colSpan={columns} style={{ height: window.topPad, padding: 0, border: 0 }} /></tr>}
+    {renderedRows.map(row => {
+      const updated = formatUpdated(row.updatedAt);
+      return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
+        <TableCell className="min-w-0">
+          <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
+            <TableTitleText>{row.title}</TableTitleText>
+          </TableTitle>
+        </TableCell>
+        <TableCell className="list-row-trailing">
+          {row.statusKey === "waiting" ? <Tooltip>
+            <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="group" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
+              aria-label={row.statusContext || row.status} onClick={event => event.stopPropagation()}>
+              <StatusPill tone="waiting">Waiting</StatusPill>
+            </TooltipTrigger>
+            <TooltipContent role="tooltip">{row.statusContext || row.status}</TooltipContent>
+          </Tooltip> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
+        </TableCell>
+        {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:basis-full @max-xl/table:order-last @max-xl/table:empty:hidden">
+          {/* Done with an action means unreviewed commits, including when the action nudges their owner. */}
+          {row.detail ? <span className={row.statusKey === "done" && row.action ? "block truncate text-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
+        </TableCell>}
+        <TableCell className="hidden min-w-0 @xl/table:table-cell">
+          {row.creator ? <Tooltip>
+            <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="img" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
+              aria-label={`Owner: ${row.creator}`} onClick={event => event.stopPropagation()}>
+              <PersonAvatar name={row.creator} size="sm" />
+            </TooltipTrigger>
+            <TooltipContent role="tooltip">{row.creator}</TooltipContent>
+          </Tooltip> : <span className="text-muted-foreground">Unknown</span>}
+        </TableCell>
+        <TableCell className="hidden whitespace-nowrap text-muted-foreground @xl/table:table-cell @max-xl/table:block @max-xl/table:empty:hidden">
+          {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}
+        </TableCell>
+        {hasAction && <TableCell className="text-right @max-xl/table:empty:hidden">
+          <span className="inline-flex items-center justify-end gap-2" onClick={event => event.stopPropagation()}>
+            {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
+              ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
+              : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
+            {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure size="xs" threadId={row.id} orgId={orgId} projectId={row.projectId}
+              status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
+              canClose command={command(row.id)} onDone={onClosed} />}
+          </span>
+        </TableCell>}
+      </TableRow>;
+    })}
+    {!isFolded && window.bottomPad > 0 && <tr aria-hidden="true" className="pointer-events-none"><td colSpan={columns} style={{ height: window.bottomPad, padding: 0, border: 0 }} /></tr>}
+    {!isFolded && shown.length < rows.length && <tr className="@max-xl/table:block"><td colSpan={columns} className="px-2 py-2 @max-xl/table:block"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={onToggleExpand}>Show all {rows.length}</Button></td></tr>}
+  </TableBody>;
 }

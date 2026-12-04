@@ -62,7 +62,7 @@ export default defineConfig({
             },
             {
               name: 'vendor-query',
-              test: /node_modules\/@tanstack\/react-query/,
+              test: /node_modules\/@tanstack\/(react-query|query-core)/,
             },
             {
               name: 'vendor-base-ui',

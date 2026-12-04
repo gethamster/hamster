@@ -52,6 +52,24 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
   if (response.status === 204) return undefined as T;
   return response.json();
 }
+export type ConditionalResult<T> =
+  | { status: 304; etag: string | null }
+  | { status: 200; data: T; etag: string | null };
+/** Conditional GET using `If-None-Match`. Returns `{ status: 304 }` without parsing JSON when unchanged. */
+export async function requestConditional<T = any>(
+  path: string,
+  etag: string | null,
+  options: RequestInit = {},
+): Promise<ConditionalResult<T>> {
+  const headers = new Headers(options.headers);
+  if (etag) headers.set('If-None-Match', etag);
+  const response = await studioFetch(path, { ...options, headers, credentials: 'same-origin' });
+  if (response.status === 304) {
+    return { status: 304, etag: response.headers.get('ETag') ?? etag };
+  }
+  if (!response.ok) throw await responseError(response);
+  return { status: 200, data: await response.json(), etag: response.headers.get('ETag') };
+}
 export const operationId = () => crypto.randomUUID();
 export function post<T = any>(path: string, body: unknown) {
   return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
