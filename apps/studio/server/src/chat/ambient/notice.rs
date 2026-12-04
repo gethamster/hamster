@@ -12,7 +12,7 @@ use uuid::Uuid;
 pub(super) const NOTICE: &str = concat!(
     "Hi! I'm ",
     studio_core::product_name!(),
-    " — I'll quietly follow along here and chime in with a short note when something connects to your team's work (in English). You can also @mention or DM me anytime. Remove me from this channel if you'd rather I stay out."
+    " — I'll quietly follow along here and chime in with a short note when something connects to your team's work. You can also @mention or DM me anytime. Remove me from this channel if you'd rather I stay out."
 );
 
 /// Posts the notice in the background, so the provider's acknowledgement does not wait.
@@ -156,7 +156,7 @@ mod tests {
         assert!(!message("D1", Mode::On, false).await.unwrap());
         assert_eq!(*posts.borrow(), ["C1", "C2", "C3"]);
         assert!(NOTICE.contains(studio_core::PRODUCT_NAME));
-        assert!(NOTICE.contains("English"));
+        assert!(!NOTICE.contains("English"));
         assert!(NOTICE.contains("@mention"));
         assert!(NOTICE.contains("DM"));
         assert!(NOTICE.contains("Remove me from this channel"));
