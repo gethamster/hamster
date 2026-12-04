@@ -526,6 +526,8 @@ class PackagingTests(unittest.TestCase):
                    "binarySha256":hashlib.sha256(MACHO).hexdigest(),"platform":recipe.PLATFORM}
         with tarfile.open(archive,"w:gz") as output:
             for name, content in {"bin/zitadel":MACHO,"bin/run.py":b"# fixture\n",
+                                  "bin/identity-pin.json":json.dumps({"version":identity.boot.VERSION,
+                                                                      "revision":identity.boot.REVISION}).encode(),
                                   "identity-build.json":json.dumps(receipt).encode()}.items():
                 member = tarfile.TarInfo(name)
                 member.size, member.mode = len(content), 0o755
