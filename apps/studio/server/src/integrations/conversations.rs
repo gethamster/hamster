@@ -1561,6 +1561,56 @@ async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResu
         .bind(binding).fetch_one(&state.pool).await?)
 }
 
+/// How often an open conversation stream re-validates session liveness, route
+/// liveness, and conversation authorization. Stream open always validates before
+/// any bytes are sent; mid-stream checks are bounded to this interval so token
+/// bursts do not multiply into per-chunk DB and authz round-trips.
+const STREAM_REAUTHZ_INTERVAL: Duration = Duration::from_secs(5);
+
+fn throttle_stream_reauthz<S, E, F, Fut>(
+    chunks: S,
+    interval: Duration,
+    verified_at: tokio::time::Instant,
+    check: F,
+) -> impl futures::Stream<Item = Result<Vec<u8>, std::io::Error>>
+where
+    S: futures::Stream<Item = Vec<Result<axum::body::Bytes, E>>> + Send + 'static,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<bool, std::io::Error>> + Send,
+{
+    futures::stream::unfold(
+        (Box::pin(chunks), verified_at, check, false),
+        move |(mut chunks, mut last_checked, check, terminated)| async move {
+            if terminated {
+                return None;
+            }
+            let batch = chunks.next().await?;
+            if last_checked.elapsed() >= interval {
+                match check().await {
+                    Ok(true) => last_checked = tokio::time::Instant::now(),
+                    Ok(false) => {
+                        return Some((
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                "Access revoked",
+                            )),
+                            (chunks, last_checked, check, true),
+                        ));
+                    }
+                    Err(error) => return Some((Err(error), (chunks, last_checked, check, true))),
+                }
+            }
+            let bytes = batch.into_iter().try_fold(Vec::new(), |mut output, chunk| {
+                output.extend_from_slice(&chunk.map_err(std::io::Error::other)?);
+                Ok(output)
+            });
+            let failed = bytes.is_err();
+            Some((bytes, (chunks, last_checked, check, failed)))
+        },
+    )
+}
+
 async fn stream(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1577,6 +1627,7 @@ async fn stream(
         }
         result => result?,
     };
+    let verified_at = tokio::time::Instant::now();
     let session = conversation
         .session
         .as_deref()
@@ -1614,13 +1665,13 @@ async fn stream(
         ));
     }
     let route_binding = conversation.minion.as_ref().map(|route| route.binding);
-    // Reauthorize each outgoing batch without resolving or touching the workspace
-    // route again. Reading already-ready chunks together avoids per-token checks.
-    // ready_chunks never waits to fill a batch.
-    let stream = response
-        .bytes_stream()
-        .ready_chunks(16)
-        .then(move |chunks| {
+    // Reauthorize open streams at most once per STREAM_REAUTHZ_INTERVAL without
+    // resolving or touching the workspace route again.
+    let stream = throttle_stream_reauthz(
+        response.bytes_stream().ready_chunks(16),
+        STREAM_REAUTHZ_INTERVAL,
+        verified_at,
+        move || {
             let state = state.clone();
             async move {
                 let active = crate::auth::session_active(&state, user.session_id, user.user_id)
@@ -1632,19 +1683,12 @@ async fn stream(
                         .map_err(std::io::Error::other)?
                     || authorized(&state, user.user_id, id, "read").await.is_err()
                 {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "Access revoked",
-                    ));
+                    return Ok(false);
                 }
-                chunks
-                    .into_iter()
-                    .try_fold(Vec::new(), |mut output, chunk| {
-                        output.extend_from_slice(&chunk.map_err(std::io::Error::other)?);
-                        Ok(output)
-                    })
+                Ok(true)
             }
-        });
+        },
+    );
     let stream = crate::intelligence::outbound_connections::redacted_stream(stream);
     let mut output = (StatusCode::OK, Body::from_stream(stream)).into_response();
     output.headers_mut().insert(
@@ -1928,5 +1972,112 @@ mod dream_run_tests {
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
         assert_eq!(dream_run(true, Some("wl-chat")), None);
         assert_eq!(dream_run(true, None), None);
+    }
+}
+
+#[cfg(test)]
+mod stream_reauthz_tests {
+    use super::{STREAM_REAUTHZ_INTERVAL, throttle_stream_reauthz};
+    use axum::body::Bytes;
+    use futures::StreamExt;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn throttled_stream_skips_reauthz_within_interval_and_rechecks_after_interval() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<Result<Bytes, std::io::Error>>>();
+        let incoming = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let checks = Arc::new(AtomicUsize::new(0));
+        let checks_clone = checks.clone();
+        let verified_at = tokio::time::Instant::now();
+        let mut stream = Box::pin(throttle_stream_reauthz(
+            incoming,
+            STREAM_REAUTHZ_INTERVAL,
+            verified_at,
+            move || {
+                let checks = checks_clone.clone();
+                async move {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                }
+            },
+        ));
+
+        // 20 rapid chunks inside the 5s window trigger 0 mid-stream re-authz checks
+        // (before throttling, this ran 20 full session+route+authz checks).
+        for i in 0..20 {
+            tx.send(vec![Ok(Bytes::from(format!("chunk-{i}\n")))])
+                .unwrap();
+            let out = stream.next().await.unwrap().unwrap();
+            assert_eq!(out, format!("chunk-{i}\n").into_bytes());
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+        // Advance past the interval: the next chunk triggers exactly 1 re-authz check.
+        tokio::time::advance(STREAM_REAUTHZ_INTERVAL + Duration::from_millis(1)).await;
+        for i in 20..25 {
+            tx.send(vec![Ok(Bytes::from(format!("chunk-{i}\n")))])
+                .unwrap();
+            let out = stream.next().await.unwrap().unwrap();
+            assert_eq!(out, format!("chunk-{i}\n").into_bytes());
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+        // Advance past a second interval: triggers a 2nd re-authz check.
+        tokio::time::advance(STREAM_REAUTHZ_INTERVAL).await;
+        tx.send(vec![Ok(Bytes::from_static(b"chunk-25\n"))])
+            .unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), b"chunk-25\n");
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn throttled_stream_terminates_when_session_is_revoked_after_interval() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<Result<Bytes, std::io::Error>>>();
+        let incoming = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let allowed = Arc::new(AtomicBool::new(true));
+        let allowed_clone = allowed.clone();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let checks_clone = checks.clone();
+        let verified_at = tokio::time::Instant::now();
+        let mut stream = Box::pin(throttle_stream_reauthz(
+            incoming,
+            STREAM_REAUTHZ_INTERVAL,
+            verified_at,
+            move || {
+                let allowed = allowed_clone.clone();
+                let checks = checks_clone.clone();
+                async move {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Ok(allowed.load(Ordering::SeqCst))
+                }
+            },
+        ));
+
+        // First chunk passes immediately.
+        tx.send(vec![Ok(Bytes::from_static(b"ok\n"))]).unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), b"ok\n");
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+        // Revoke access and advance past the re-authz interval.
+        allowed.store(false, Ordering::SeqCst);
+        tokio::time::advance(STREAM_REAUTHZ_INTERVAL).await;
+        tx.send(vec![Ok(Bytes::from_static(b"secret\n"))]).unwrap();
+        tx.send(vec![Ok(Bytes::from_static(b"more-secret\n"))])
+            .unwrap();
+
+        let err = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+        // Once revoked, the stream terminates and never yields subsequent chunks.
+        assert!(stream.next().await.is_none());
     }
 }

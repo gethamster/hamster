@@ -2272,37 +2272,112 @@ pub(super) async fn audit_identity(
         .bind(user).bind(action).bind(data).execute(&s.pool).await?;
     Ok(())
 }
+/// How long a verified provider session and its synced tenant role are trusted
+/// before re-checking Zitadel. Matches agent `tenant_roles::reusable()` (30s).
+const PROVIDER_VERIFIED_TTL_SECS: i64 = 30;
+
+pub(super) fn provider_verification_fresh(
+    verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    verified_at
+        .is_some_and(|t| now.signed_duration_since(t).num_seconds() < PROVIDER_VERIFIED_TTL_SECS)
+}
+
+pub(super) struct ActiveSessionRow {
+    pub(super) id: Uuid,
+    pub(super) user_id: Uuid,
+    pub(super) provider_session_id: Option<String>,
+    pub(super) provider_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) subject: Option<String>,
+    pub(super) issuer: Option<String>,
+    pub(super) has_active_membership: bool,
+}
+
 pub async fn active(s: &AppState, id: Uuid, user: Uuid) -> AppResult<bool> {
-    let row=sqlx::query("SELECT b.provider_session_id,b.provider_verified_at,b.authentication_time,e.subject,e.issuer,e.recovery FROM browser_sessions b JOIN external_identities e ON e.id=b.identity_id JOIN users u ON u.id=e.user_id WHERE b.id=$1 AND b.user_id=$2 AND b.expires_at>now() AND u.active AND EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active)").bind(id).bind(user).fetch_optional(&s.pool).await?;
+    let row = sqlx::query(
+        "SELECT b.provider_session_id, b.provider_verified_at, \
+                e.subject, e.issuer, \
+                EXISTS(SELECT 1 FROM memberships WHERE user_id = u.id AND active) AS has_active_membership \
+         FROM browser_sessions b \
+         JOIN external_identities e ON e.id = b.identity_id \
+         JOIN users u ON u.id = e.user_id \
+         WHERE b.id = $1 AND b.user_id = $2 AND b.expires_at > now() AND u.active",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&s.pool)
+    .await?;
     let Some(row) = row else { return Ok(false) };
-    let z = ZitadelClient::for_state(s)?;
-    if row.get::<String, _>("issuer") != z.config.issuer {
+    active_with_session(
+        s,
+        ActiveSessionRow {
+            id,
+            user_id: user,
+            provider_session_id: row.get("provider_session_id"),
+            provider_verified_at: row.get("provider_verified_at"),
+            subject: Some(row.get("subject")),
+            issuer: Some(row.get("issuer")),
+            has_active_membership: row.get("has_active_membership"),
+        },
+    )
+    .await
+}
+
+pub(super) async fn active_with_session(s: &AppState, row: ActiveSessionRow) -> AppResult<bool> {
+    if !row.has_active_membership || row.subject.is_none() || row.issuer.is_none() {
         return Ok(false);
     }
-    let tenant_role = super::tenant_roles::current(&z, &row.get::<String, _>("subject"))
-        .await
-        .map_err(super::identity_sessions::provider_error)?;
-    if tenant_role != super::tenant_roles::CurrentRole::Unmanaged {
-        let mut tx = s.pool.begin().await?;
-        super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
-        tx.commit().await?;
+    let z = ZitadelClient::for_state(s)?;
+    active_in(s, &z, row, super::tenant_roles::role_sync(), None).await
+}
+
+pub(super) async fn active_in(
+    s: &AppState,
+    z: &ZitadelClient,
+    row: ActiveSessionRow,
+    role_sync: bool,
+    org: Option<Uuid>,
+) -> AppResult<bool> {
+    if !row.has_active_membership {
+        return Ok(false);
     }
-    let verified: Option<chrono::DateTime<chrono::Utc>> = row.get("provider_verified_at");
-    let verified_seconds_ago =
-        verified.map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds());
-    if verified_seconds_ago.is_some_and(|age| age < 30) {
-        return Ok(true);
-    }
-    let provider_session: Option<String> = row.get("provider_session_id");
-    let Some(provider_session) = provider_session else {
+    let (Some(subject), Some(issuer)) = (row.subject, row.issuer) else {
         return Ok(false);
     };
-    let subject: String = row.get("subject");
+    if issuer != z.config.issuer {
+        return Ok(false);
+    }
+    // Warm fast-path: skip Zitadel session/user verification and tenant role sync
+    // while `provider_verified_at` is within the 30s window. Login and every cold
+    // re-check refresh both together; a refusal or error clears `provider_verified_at`.
+    if provider_verification_fresh(row.provider_verified_at, chrono::Utc::now()) {
+        return Ok(true);
+    }
+    let Some(provider_session) = row.provider_session_id else {
+        return Ok(false);
+    };
+    if role_sync {
+        let tenant_role = super::tenant_roles::current_in(z, &subject)
+            .await
+            .map_err(super::identity_sessions::provider_error)?;
+        let mut tx = s.pool.begin().await?;
+        match org {
+            Some(org) => {
+                super::tenant_roles::synchronize_for_org(s, &mut tx, org, row.user_id, tenant_role)
+                    .await?;
+            }
+            None => {
+                super::tenant_roles::synchronize(s, &mut tx, row.user_id, tenant_role).await?;
+            }
+        }
+        tx.commit().await?;
+    }
     // Stamped before the question goes out: an answer that settles late is no fresher
     // than its question, and never outruns a refusal given meanwhile.
     let asked = std::time::Instant::now();
-    let checked = provider_session_and_user_active(&z, &provider_session, &subject).await;
-    apply_session_check(&s.pool, id, user, &subject, asked, checked).await
+    let checked = provider_session_and_user_active(z, &provider_session, &subject).await;
+    apply_session_check(&s.pool, row.id, row.user_id, &subject, asked, checked).await
 }
 
 /// Settles a session check and records it on the session: a real pass moves the
@@ -3944,5 +4019,228 @@ mod recovery_email_tests {
             calls[3].starts_with("POST /v2/users/member/email/verify")
                 && calls[3].contains("issued-email-code")
         );
+    }
+}
+
+#[cfg(test)]
+mod active_role_cache_tests {
+    use super::*;
+    use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+    use std::io::Write;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn provider_verification_fresh_respects_30s_window() {
+        let now = chrono::Utc::now();
+        assert!(!provider_verification_fresh(None, now));
+        assert!(provider_verification_fresh(Some(now), now));
+        assert!(provider_verification_fresh(
+            Some(now - chrono::Duration::seconds(29)),
+            now
+        ));
+        assert!(!provider_verification_fresh(
+            Some(now - chrono::Duration::seconds(30)),
+            now
+        ));
+        assert!(!provider_verification_fresh(
+            Some(now - chrono::Duration::seconds(60)),
+            now
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_active_skips_zitadel_role_sync_when_warm_and_refreshes_when_stale_or_invalidated()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("active_role_cache", |pool| async move {
+            let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let grant_calls = Arc::new(AtomicUsize::new(0));
+            let session_calls = Arc::new(AtomicUsize::new(0));
+            let user_calls = Arc::new(AtomicUsize::new(0));
+            let session_valid = Arc::new(AtomicBool::new(true));
+
+            let gc = grant_calls.clone();
+            let sc = session_calls.clone();
+            let uc = user_calls.clone();
+            let sv = session_valid.clone();
+            let app = Router::new()
+                .route(
+                    "/management/v1/users/grants/_search",
+                    post(move || {
+                        let gc = gc.clone();
+                        async move {
+                            gc.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({
+                                "result": [{
+                                    "userId": "hosted-subject",
+                                    "projectId": "project",
+                                    "state": "USER_GRANT_STATE_ACTIVE",
+                                    "roleKeys": ["tenant_member"]
+                                }]
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v2/sessions/prov-sess",
+                    get(move || {
+                        let sc = sc.clone();
+                        let sv = sv.clone();
+                        async move {
+                            sc.fetch_add(1, Ordering::SeqCst);
+                            if sv.load(Ordering::SeqCst) {
+                                let expires = (chrono::Utc::now() + chrono::Duration::hours(1))
+                                    .to_rfc3339();
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "session": {
+                                            "id": "prov-sess",
+                                            "expirationDate": expires,
+                                            "factors": { "user": { "id": "hosted-subject" } }
+                                        }
+                                    })),
+                                )
+                            } else {
+                                (StatusCode::NOT_FOUND, Json(json!({})))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/v2/users/hosted-subject",
+                    get(move || {
+                        let uc = uc.clone();
+                        async move {
+                            uc.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({
+                                "user": {
+                                    "userId": "hosted-subject",
+                                    "state": "USER_STATE_ACTIVE"
+                                }
+                            }))
+                        }
+                    }),
+                );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut credential = tempfile::NamedTempFile::new()?;
+            writeln!(credential, "disposable-mock-token")?;
+            let z = ZitadelClient::new(IdentityConfig {
+                api_url: format!("http://{address}"),
+                issuer: format!("http://{address}"),
+                service_token_file: credential.path().into(),
+                service_key_file: None,
+                client_id: "fixture".into(),
+                client_secret_file: None,
+                org_id: "fixture".into(),
+                project_id: "project".into(),
+                hosted: true,
+                bootstrap_subject: None,
+                setup_token_file: None,
+            })?;
+
+            let owner = Uuid::new_v4();
+            let user = Uuid::new_v4();
+            for id in [owner, user] {
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,'Role cache test')")
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+            }
+            let org = state.authz.bootstrap_org(owner).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                .bind(org)
+                .bind(user)
+                .execute(&pool)
+                .await?;
+            let identity_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO external_identities(id,user_id,issuer,subject,recovery) \
+                 VALUES($1,$2,$3,'hosted-subject',false)",
+            )
+            .bind(identity_id)
+            .bind(user)
+            .bind(&z.config.issuer)
+            .execute(&pool)
+            .await?;
+            let session_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,login_kind,expires_at,provider_session_id,provider_verified_at) \
+                 VALUES($1,$2,$3,'warm-hash','csrf','oidc',now()+interval '1 hour','prov-sess',now())",
+            )
+            .bind(session_id)
+            .bind(user)
+            .bind(identity_id)
+            .execute(&pool)
+            .await?;
+
+            let make_row = |verified_at: Option<chrono::DateTime<chrono::Utc>>, active_member: bool| {
+                ActiveSessionRow {
+                    id: session_id,
+                    user_id: user,
+                    provider_session_id: Some("prov-sess".into()),
+                    provider_verified_at: verified_at,
+                    subject: Some("hosted-subject".into()),
+                    issuer: Some(z.config.issuer.clone()),
+                    has_active_membership: active_member,
+                }
+            };
+
+            // Warm requests within 30s must make 0 Zitadel calls.
+            for _ in 0..5 {
+                assert!(
+                    active_in(&state, &z, make_row(Some(chrono::Utc::now()), true), true, Some(org))
+                        .await?
+                );
+            }
+            assert_eq!(grant_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(session_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(user_calls.load(Ordering::SeqCst), 0);
+
+            // Stale (>30s) request refreshes role sync and session check, and re-warms DB.
+            let stale = chrono::Utc::now() - chrono::Duration::seconds(31);
+            assert!(active_in(&state, &z, make_row(Some(stale), true), true, Some(org)).await?);
+            assert_eq!(grant_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(session_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(user_calls.load(Ordering::SeqCst), 1);
+            state.authz.check(user, org, org, "read").await?;
+
+            // Re-read provider_verified_at from DB and verify next request is warm again.
+            let refreshed: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+                "SELECT provider_verified_at FROM browser_sessions WHERE id=$1",
+            )
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await?;
+            assert!(provider_verification_fresh(refreshed, chrono::Utc::now()));
+            assert!(active_in(&state, &z, make_row(refreshed, true), true, Some(org)).await?);
+            assert_eq!(grant_calls.load(Ordering::SeqCst), 1);
+
+            // Invalidated (None) + revoked provider session must re-check and fail closed.
+            session_valid.store(false, Ordering::SeqCst);
+            assert!(!active_in(&state, &z, make_row(None, true), true, Some(org)).await?);
+            assert_eq!(grant_calls.load(Ordering::SeqCst), 2);
+            let cleared: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+                "SELECT provider_verified_at FROM browser_sessions WHERE id=$1",
+            )
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await?;
+            assert!(cleared.is_none());
+
+            // Inactive membership fails immediately without calling Zitadel.
+            assert!(!active_in(&state, &z, make_row(None, false), true, Some(org)).await?);
+            assert_eq!(grant_calls.load(Ordering::SeqCst), 2);
+
+            server.abort();
+            Ok(())
+        })
+        .await
     }
 }
