@@ -7305,6 +7305,12 @@ CREATE UNIQUE INDEX authz_roles_org_tier ON public.authz_roles USING btree (org_
 CREATE INDEX backend_operations_browser_admission_pending ON public.backend_operations USING btree (updated_at, operation_id) WHERE ((action = 'agent_message'::text) AND ((request ->> 'browserAdmission'::text) = 'true'::text) AND (state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'unknown'::text])));
 
 --
+-- Name: backend_operations_org_resource_action; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX backend_operations_org_resource_action ON public.backend_operations USING btree (org_id, resource_id, action);
+
+--
 -- Name: browser_logins_created; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7621,6 +7627,12 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 --
 
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
+
+--
+-- Name: knowledge_file_acceptances_file_action_accepted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX knowledge_file_acceptances_file_action_accepted ON public.knowledge_file_acceptances USING btree (file_id, action, accepted_at DESC);
 
 --
 -- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
@@ -8175,10 +8187,28 @@ CREATE INDEX workspace_artifacts_thread ON public.workspace_artifacts USING btre
 CREATE INDEX workspace_attachments_thread ON public.workspace_attachments USING btree (thread_id, created_at, id);
 
 --
+-- Name: workspace_discussions_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_discussions_thread ON public.workspace_discussions USING btree (thread_id);
+
+--
+-- Name: workspace_links_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_links_thread ON public.workspace_links USING btree (thread_id);
+
+--
 -- Name: workspace_messages_thread; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX workspace_messages_thread ON public.workspace_messages USING btree (thread_id, created_at, id);
+
+--
+-- Name: workspace_pins_user_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_pins_user_thread ON public.workspace_pins USING btree (user_id, thread_id);
 
 --
 -- Name: workspace_reviews_document; Type: INDEX; Schema: public; Owner: -
