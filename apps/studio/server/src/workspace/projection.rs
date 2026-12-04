@@ -28,6 +28,10 @@ const THREAD_ACTIONS: [&str; 8] = [
 ];
 
 pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
+    studio_identity::authz::ensure_request_cache(project_thread_inner(state, actor, id)).await
+}
+
+async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
     let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name,(p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL) AS backend_provisioned FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
         .bind(id)
         .fetch_optional(&state.pool)
@@ -461,7 +465,12 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         if evidence.is_some() || backend_provisioned {
             remote_refreshed = true;
         }
-        match crate::integrations::project_thread(state, actor, id).await {
+        // The backend projection rechecks access after its own waits: keep it uncached.
+        match studio_identity::authz::without_request_cache(crate::integrations::project_thread(
+            state, actor, id,
+        ))
+        .await
+        {
             Ok(patch) => {
                 if let Some(object) = patch.as_object() {
                     for (key, value) in object {
@@ -494,8 +503,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         backend.remove("contextAgent");
     }
     if remote_refreshed {
-        // The live refresh may outlast a grant change. Use one fresh evaluation for both
-        // the read gate and the action permissions displayed to the viewer.
+        // The live refresh may outlast a grant change. Clear any request-scoped cache
+        // and use one fresh evaluation for both the read gate and the action permissions
+        // displayed to the viewer.
+        studio_identity::authz::invalidate_request_cache();
         permissions = state
             .authz
             .permissions(actor, org, id, &THREAD_ACTIONS)

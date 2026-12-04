@@ -524,18 +524,37 @@ pub async fn browser_context(
     let revision = revision.ok_or(AppError::Forbidden)?;
     let mut project = None;
     let audience = if let Some(resource) = resource {
-        state.authz.check(actor, org, resource, "read").await?;
-        project = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1 AND org_id=$2")
-            .bind(resource)
-            .bind(org)
-            .fetch_one(&state.pool)
-            .await?;
-        let members:Vec<Uuid>=sqlx::query_scalar("SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id LIMIT 501").bind(org).bind(resource).fetch_all(&state.pool).await?;
+        // One audience statement, run beside the project lookup. A caller in the audience
+        // passed the same read check, so the separate caller check runs only otherwise.
+        let (members, resolved_project) = tokio::try_join!(
+            async {
+                sqlx::query_scalar::<_, Uuid>("SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id LIMIT 501")
+                    .bind(org)
+                    .bind(resource)
+                    .fetch_all(&state.pool)
+                    .await
+                    .map_err(AppError::from)
+            },
+            async {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2",
+                )
+                .bind(resource)
+                .bind(org)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(AppError::from)
+            }
+        )?;
+        if !members.contains(&actor) {
+            state.authz.check(actor, org, resource, "read").await?;
+        }
         if members.len() > 500 {
             return Err(AppError::Invalid(
                 "Select a conversation with a bounded audience.".into(),
             ));
         }
+        project = resolved_project.ok_or(AppError::NotFound)?;
         members
     } else {
         vec![actor]
