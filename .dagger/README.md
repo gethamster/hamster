@@ -295,3 +295,15 @@ transfer allowance, so the guests are built at publication from the retained
 bases. A layer instruction the plan does not recognize fails the build instead of
 being skipped. SRE resolves the four references by tag and pins them into
 Standalone releases and hosted Access through the release track.
+
+## Mac local sandbox access
+
+`sandbox-access-darwin.json` is the Releases recipe of the Mac sandbox access
+project; its `source_paths` are the access service's own inputs, so a merged
+change to them builds once. The project's `NATIVE_RECIPE` is
+`.dagger/sandbox-access-native.json`: the `test` check runs the service's
+`config::` tests and the build compiles `system-sandbox-access` and packages it
+with `scripts/package-sandbox-access.py` as `sandbox-access-darwin-arm64.tar.gz`
+(`bin/system-sandbox-access` and `LICENSE`, the Mac `local-sandbox-access`
+payload). The Mac developer-preview publisher makes that archive the component's
+point, so a merged fix reaches Mac installs without a hand-made release.
