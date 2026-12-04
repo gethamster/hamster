@@ -32,7 +32,7 @@ pub(super) async fn current(z: &ZitadelClient, subject: &str) -> AppResult<Curre
     current_in(z, subject).await
 }
 /// The person's role from the tenant identity project's grants.
-async fn current_in(z: &ZitadelClient, subject: &str) -> AppResult<CurrentRole> {
+pub(super) async fn current_in(z: &ZitadelClient, subject: &str) -> AppResult<CurrentRole> {
     if z.config.project_id.is_empty() {
         return Err(AppError::Unavailable(
             "Tenant role synchronization requires an identity project.".into(),
@@ -79,6 +79,16 @@ pub(super) async fn synchronize(
         .and_then(|v| Uuid::parse_str(&v).ok())
         .filter(|v| !v.is_nil())
         .ok_or_else(|| AppError::Unavailable("Tenant organization is not configured.".into()))?;
+    synchronize_for_org(s, conn, org, user, role).await
+}
+
+pub(super) async fn synchronize_for_org(
+    s: &AppState,
+    conn: &mut PgConnection,
+    org: Uuid,
+    user: Uuid,
+    role: CurrentRole,
+) -> AppResult<()> {
     let role = match role {
         CurrentRole::Admin => Some("admin"),
         CurrentRole::Member => Some("member"),

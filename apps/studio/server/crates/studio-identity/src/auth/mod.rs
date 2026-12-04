@@ -177,14 +177,40 @@ async fn authenticated(
     method: &Method,
 ) -> AppResult<CurrentUser> {
     let token = cookie(headers, &cookie_name(state, "session"))?;
-    let row = sqlx::query("SELECT s.id,s.user_id,s.csrf_token,s.login_kind,u.google_subject FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.expires_at>now() AND u.active")
-        .bind(hash(&token)).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
+    let row = sqlx::query(
+        "SELECT s.id, s.user_id, s.csrf_token, s.login_kind, u.google_subject, \
+                s.provider_session_id, s.provider_verified_at, \
+                e.subject AS identity_subject, e.issuer AS identity_issuer, \
+                CASE WHEN s.login_kind IN ('oidc','recovery') \
+                     THEN EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active) \
+                     ELSE false END AS has_active_membership \
+         FROM browser_sessions s \
+         JOIN users u ON u.id = s.user_id \
+         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
+         WHERE s.session_hash = $1 AND s.expires_at > now() AND u.active",
+    )
+    .bind(hash(&token))
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
     let kind: String = row.get("login_kind");
     if !session_kind_allowed(&kind)? {
         return Err(AppError::Unauthorized);
     }
     if matches!(kind.as_str(), "oidc" | "recovery")
-        && !identity::active(state, row.get("id"), row.get("user_id")).await?
+        && !identity::active_with_session(
+            state,
+            identity::ActiveSessionRow {
+                id: row.get("id"),
+                user_id: row.get("user_id"),
+                provider_session_id: row.get("provider_session_id"),
+                provider_verified_at: row.get("provider_verified_at"),
+                subject: row.get("identity_subject"),
+                issuer: row.get("identity_issuer"),
+                has_active_membership: row.get("has_active_membership"),
+            },
+        )
+        .await?
     {
         return Err(AppError::Unauthorized);
     }
@@ -671,8 +697,22 @@ async fn smoke(
 
 /// For upgraded connections: revocation and user suspension still apply after handshake.
 pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -> AppResult<bool> {
-    let row=sqlx::query("SELECT s.login_kind,u.google_subject FROM browser_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND s.expires_at>now() AND u.active")
-        .bind(session_id).bind(user_id).fetch_optional(&state.pool).await?;
+    let row = sqlx::query(
+        "SELECT s.login_kind, u.google_subject, \
+                s.provider_session_id, s.provider_verified_at, \
+                e.subject AS identity_subject, e.issuer AS identity_issuer, \
+                CASE WHEN s.login_kind IN ('oidc','recovery') \
+                     THEN EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active) \
+                     ELSE false END AS has_active_membership \
+         FROM browser_sessions s \
+         JOIN users u ON u.id = s.user_id \
+         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
+         WHERE s.id = $1 AND s.user_id = $2 AND s.expires_at > now() AND u.active",
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
     let Some(row) = row else { return Ok(false) };
     let kind: String = row.get("login_kind");
     if !session_kind_allowed(&kind)? {
@@ -685,7 +725,19 @@ pub async fn session_active(state: &AppState, session_id: Uuid, user_id: Uuid) -
         return local::session_active(state, user_id).await;
     }
     if matches!(kind.as_str(), "oidc" | "recovery") {
-        return identity::active(state, session_id, user_id).await;
+        return identity::active_with_session(
+            state,
+            identity::ActiveSessionRow {
+                id: session_id,
+                user_id,
+                provider_session_id: row.get("provider_session_id"),
+                provider_verified_at: row.get("provider_verified_at"),
+                subject: row.get("identity_subject"),
+                issuer: row.get("identity_issuer"),
+                has_active_membership: row.get("has_active_membership"),
+            },
+        )
+        .await;
     }
     if kind == "federation" {
         return federation::identity_session_active(state, session_id, user_id).await;
