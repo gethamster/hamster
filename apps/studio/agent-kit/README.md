@@ -39,8 +39,9 @@ Only in a switched-on repository, outside delivery sandboxes and Chief's workspa
    instance in `~/.hamster-oss/agent-kit/instances.json`: for GitHub, `github.com/<fullName>`;
    for Our Git, the instance's own host at `/git/<fullName>`. The agent saves that list
    from `read source` with `hooks.py repos --url <MCP address>`.
-3. Otherwise on only with `--project-hook` (a repository that ships the hooks), and the
-   project hook stays quiet when the user-level kit is installed for that client.
+3. Otherwise on only with `--project-hook` (a repository that ships the hooks) and a remote
+   that is an instance's Our Git at `/git/<fullName>`, and the project hook stays quiet when
+   the user-level kit is installed for that client.
 
 Where it is on but the client has no MCP server for the matched instance, the start hook
 suggests connecting it once and never blocks. Everywhere else it prints nothing.
