@@ -557,14 +557,15 @@ pub(crate) async fn archive_in_tx(tx: &mut sqlx::PgConnection, projects: &[Uuid]
 /// workspace to a newly installed agent only once it has been quiet for a while.
 /// `applicationRevision` is the revision Studio signs for the current generation, when
 /// its owner reported one: the owner keeps that generation across a release that
-/// changes only the revision.
+/// changes only the revision. An archived project's stopped workspace stays listed as
+/// `stop` while it holds a sandbox, so its owner keeps retiring the sandboxes it replaced.
 pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     let mut tx = state.pool.begin().await?;
     let archived: Vec<Uuid> = sqlx::query_scalar("SELECT w.project_id FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NOT NULL")
         .fetch_all(&mut *tx).await?;
     archive_in_tx(&mut tx, &archived).await?;
     tx.commit().await?;
-    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN w.phase IN ('requested','lost') THEN w.wake_requested_at END AS resume,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN w.phase IN ('requested','lost') THEN w.wake_requested_at END AS resume,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') OR (w.phase='suspended' AND w.sandbox_id IS NOT NULL) ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),

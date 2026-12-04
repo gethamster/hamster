@@ -2322,7 +2322,11 @@ async fn archived_workspace(
         &json!({"action":"workspace_stopped","projectId":project,"generation":before.0}),
     )
     .await?;
-    assert_eq!(desired_of(state, project).await?, None);
+    // Still listed, stopped, so its owner keeps retiring the sandboxes it replaced.
+    assert_eq!(
+        desired_of(state, project).await?,
+        wants("stop", "suspended")
+    );
     assert!(
         lifecycle_action(
             state,
