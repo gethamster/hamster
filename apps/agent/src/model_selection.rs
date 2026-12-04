@@ -19,6 +19,9 @@ use std::sync::Arc;
 struct Selection {
     provider: String,
     model_id: String,
+    /// The base URL of a provider whose endpoint comes from its connection
+    /// (`openai-compatible`), as this sandbox reaches it.
+    base_url: Option<String>,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
     /// The reasoning level Settings asks of this model; absent keeps the model's own default.
@@ -97,9 +100,12 @@ async fn resolve(
         matches!(
             selection.provider.as_str(),
             "openrouter" | "tuara" | "openai" | "anthropic" | "vertex" | "chatgpt"
-        ),
+        ) || selection.provider == OPENAI_COMPATIBLE,
         "Unsupported selected API provider"
     );
+    if selection.provider == OPENAI_COMPATIBLE {
+        return compatible_selection(&selection, &fallback);
+    }
     let mut config =
         ExecutionConfig::parse("studio", &selection.provider, Some(&selection.model_id))?;
     if let Some(tokens) = selection.context_window_tokens {
@@ -130,6 +136,70 @@ async fn resolve(
         crate::model_broker::ask_for_output(&mut chosen, tokens);
     }
     Ok(chosen)
+}
+
+/// Studio's name for a connection to any server that speaks OpenAI's Chat Completions API,
+/// such as Ollama, LM Studio or vLLM.
+const OPENAI_COMPATIBLE: &str = "openai-compatible";
+/// What the packaged default assumes when the server advertises no window.
+const COMPATIBLE_CONTEXT_WINDOW_TOKENS: u64 = 32_000;
+
+/// An OpenAI-compatible server is OpenAI's Chat Completions API at the connection's base
+/// URL, with the connection's key. Adam builds it with or without the host factory.
+fn compatible_selection(
+    selection: &Selection,
+    fallback: &ModelSelection,
+) -> anyhow::Result<ModelSelection> {
+    let base_url = selection
+        .base_url
+        .as_deref()
+        .filter(|url| compatible_base_url(url))
+        .ok_or_else(|| anyhow::anyhow!("Invalid selected model endpoint"))?;
+    anyhow::ensure!(
+        !selection.model_id.trim().is_empty()
+            && selection.model_id.len() <= 256
+            && !selection.model_id.chars().any(char::is_control),
+        "Invalid selected model"
+    );
+    let window = match selection.context_window_tokens {
+        Some(tokens) => {
+            anyhow::ensure!(
+                valid_window(tokens),
+                "Invalid selected model context window"
+            );
+            tokens
+        }
+        None => COMPATIBLE_CONTEXT_WINDOW_TOKENS,
+    };
+    let model = StaticModel::Instance(ModelInstance {
+        provider: "openai".into(),
+        model_id: selection.model_id.clone(),
+        base_url: Some(base_url.into()),
+        api_key_env: Some("OPENAI_API_KEY".into()),
+        api: Some(ModelApi::ChatCompletions),
+        provider_options: None,
+    });
+    let mut chosen = selected(model, window, fallback);
+    chosen.reasoning = selection_reasoning(selection.reasoning_effort.as_deref());
+    if let Some(tokens) = selection_output_tokens(selection.max_output_tokens) {
+        crate::model_broker::ask_for_output(&mut chosen, tokens);
+    }
+    Ok(chosen)
+}
+
+/// Studio sends a public HTTPS endpoint, or a server on the installation's computer as this
+/// sandbox reaches it (OpenShell's host alias). The sandbox proxy enforces the same host.
+fn compatible_base_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    let host_alias = url.host_str() == Some("host.openshell.internal");
+    (url.scheme() == "https" || (host_alias && url.scheme() == "http"))
+        && url.host_str().is_some_and(|host| host.contains('.'))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 /// A level Studio names is one this model advertises. `provider-default` is not a level.
@@ -192,20 +262,32 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         }
         return codex::attached_model(instance);
     }
+    let compatible = instance.provider == "openai"
+        && instance.api == Some(ModelApi::ChatCompletions)
+        && instance
+            .base_url
+            .as_deref()
+            .is_some_and(compatible_base_url);
     let (key, api) = match instance.provider.as_str() {
+        "openai" if compatible => ("OPENAI_API_KEY", ModelApi::ChatCompletions),
         "openrouter" => ("OPENROUTER_API_KEY", ModelApi::ChatCompletions),
         "tuara" => ("TUARA_API_KEY", ModelApi::ChatCompletions),
         "openai" => ("OPENAI_API_KEY", ModelApi::Responses),
         "anthropic" => ("ANTHROPIC_API_KEY", ModelApi::Messages),
         _ => return Err(ModelError::config("Unsupported selected API provider.")),
     };
-    if instance.base_url.is_some()
+    if (instance.base_url.is_some() && !compatible)
         || instance.provider_options.is_some()
         || instance.api_key_env.as_deref() != Some(key)
         || instance.api.is_some_and(|selected| selected != api)
     {
         return Err(ModelError::config(
             "Selected provider descriptor does not match its attached transport.",
+        ));
+    }
+    if compatible && crate::model_broker::enabled() {
+        return Err(ModelError::config(
+            "The hosted transport does not support this selected provider.",
         ));
     }
     let auth = if crate::model_broker::enabled() {
@@ -232,6 +314,10 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
                     .with_provider(format!("{}.chat", instance.provider), &instance.provider),
             )
         }
+        "openai" if compatible => Arc::new(
+            OpenAiChatModel::new(&instance.model_id, auth)
+                .with_base_url(instance.base_url.as_deref().unwrap_or_default()),
+        ),
         "openai" => Arc::new(OpenAiResponsesModel::new(&instance.model_id, auth)),
         "anthropic" => Arc::new(AnthropicModel::new(&instance.model_id, auth)),
         _ => unreachable!(),
@@ -326,6 +412,35 @@ mod advertised_window_tests {
         assert_eq!(selection_output_tokens(None), None);
         assert_eq!(selection_output_tokens(Some(0)), None);
         assert_eq!(selection_output_tokens(Some(1_000_000)), None);
+    }
+
+    #[test]
+    fn an_openai_compatible_selection_is_openai_chat_at_the_connection_base_url() {
+        let studio: Response = serde_json::from_value(json!({"selection":{
+            "provider":"openai-compatible","modelId":"qwen2.5:1.5b",
+            "baseUrl":"http://host.openshell.internal:11434/v1",
+            "connectionId":"c","connectionRevision":1}}))
+        .unwrap();
+        let chosen = compatible_selection(&studio.selection.unwrap(), &packaged()).unwrap();
+        let StaticModel::Instance(instance) = &chosen.model else {
+            panic!("an explicit descriptor")
+        };
+        assert_eq!(instance.provider, "openai");
+        assert_eq!(instance.api, Some(ModelApi::ChatCompletions));
+        assert_eq!(
+            instance.base_url.as_deref(),
+            Some("http://host.openshell.internal:11434/v1")
+        );
+        assert_eq!(chosen.model_context_window_tokens, Some(32_000));
+        for refused in [
+            "http://127.0.0.1:11434/v1",
+            "http://models.example.com/v1",
+            "https://user:secret@models.example.com/v1",
+            "https://models.example.com/v1?x=1",
+        ] {
+            assert!(!compatible_base_url(refused), "{refused}");
+        }
+        assert!(compatible_base_url("https://models.example.com/v1"));
     }
 
     #[test]

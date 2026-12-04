@@ -68,6 +68,9 @@ pub struct Policy {
 pub struct OwnerRules {
     pub runtime: crate::runtime::Runtime,
     pub provider_execution_scope: system_provider_library::ExecutionScope,
+    /// Whether a model connection may name a server on the installation's own computer:
+    /// local and standalone installations only, never a hosted tenant.
+    pub endpoint_reach: system_provider_library::EndpointReach,
     pub policies: Vec<(String, Vec<u8>)>,
     pub installation_providers: BTreeSet<String>,
     /// A hosted tenant's own Studio host, which its Docker (Kata) placements may add
@@ -79,6 +82,15 @@ impl OwnerRules {
         Self {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
+            endpoint_reach: match config.deployment_profile {
+                crate::config::DeploymentProfile::Hosted => {
+                    system_provider_library::EndpointReach::Public
+                }
+                crate::config::DeploymentProfile::Standalone
+                | crate::config::DeploymentProfile::Local => {
+                    system_provider_library::EndpointReach::Host
+                }
+            },
             policies: sized_policies(config),
             installation_providers: config
                 .owner_installation_providers
@@ -901,6 +913,7 @@ mod tests {
         OwnerRules {
             runtime: Default::default(),
             provider_execution_scope: Default::default(),
+            endpoint_reach: Default::default(),
             policies: vec![("thread-minion".into(), policy.canonical())],
             installation_providers: ["vertex".to_owned()].into(),
             own_origin: None,

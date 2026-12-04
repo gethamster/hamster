@@ -101,6 +101,51 @@ fn parse(value: &Value) -> Option<Vec<Value>> {
             .collect(),
     )
 }
+/// The models a server on this installation's own computer lists (Ollama, LM Studio), so a
+/// person picks one instead of typing its name. Studio shares that computer and such a list
+/// needs no key. Any other endpoint, or a server that does not answer, lists nothing, and
+/// the person enters a model ID.
+pub(super) async fn local_compatible(endpoint: &str) -> AppResult<Vec<Value>> {
+    let Some(base) =
+        system_provider_library::local_endpoint(endpoint, crate::providers::endpoint_reach()?)
+    else {
+        return Ok(Vec::new());
+    };
+    let url = format!("{}/models", base.as_str().trim_end_matches('/'));
+    let fetched = async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let response = client.get(&url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        (bytes.len() <= 1024 * 1024).then_some(())?;
+        serde_json::from_slice::<Value>(&bytes).ok()
+    }
+    .await;
+    let Some(value) = fetched else {
+        tracing::info!("the local model server listed no models; a model ID can be entered");
+        return Ok(Vec::new());
+    };
+    Ok(compatible_models(&value))
+}
+/// The model ids an OpenAI-compatible `/models` answer lists.
+fn compatible_models(value: &Value) -> Vec<Value> {
+    value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(500)
+        .filter_map(|item| item["id"].as_str())
+        .filter(|id| super::selection::model_for_library("openai-compatible", id))
+        .map(|id| json!({"id":id,"name":id}))
+        .collect()
+}
 /// The OpenRouter id under which each agent provider's model advertises its limits.
 fn advertised_id(provider: &str, model: &str) -> Option<String> {
     match provider {

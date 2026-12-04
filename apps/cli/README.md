@@ -98,7 +98,7 @@ The fixture's founder and teammate get verified password accounts there, linked
 to their Studio users; `cargo dev login [--teammate]` prints the email and
 password. The local launcher makes the founder the instance owner; the teammate
 keeps ordinary member access. Instance model defaults are managed in
-Settings → Models → Entire instance and use providers connected for the entire instance.
+Settings → Inference (under Instance) → Models and use providers connected for the entire instance.
 Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 `STUDIO_ZITADEL_*`/`STUDIO_OIDC_*` settings from another helper's `backend.env`)
 in your shell or `.env` uses that identity service instead.
@@ -141,7 +141,7 @@ A stack created before sandbox access placed its sandboxes in the old
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.
-Connect Claude, Codex, Cursor, or API credentials in **Settings → Providers**.
+Connect Claude, Codex, Cursor, or API credentials in **Settings → Inference → Connections**.
 For an explicitly authorized local Codex import, start the stack with
 `SYSTEM_TEAM_IMPORT_CODEX=/absolute/path/to/auth.json cargo dev up --no-open`.
 The loopback team fixture imports that file for its founder through the provider

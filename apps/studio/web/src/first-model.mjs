@@ -25,7 +25,7 @@ export function chiefModelChosen(settings) {
     && settings.connections.some(connection => connection.id === item.connectionId && usableModelConnection(connection)))
 }
 
-export const LATER = 'To add a model later, open Settings → Providers and connect one, then choose Chief’s model in Settings → Models.'
+export const LATER = 'To add a model later, open Settings → Inference under Instance, connect one on Connections, then choose Chief’s model on Models.'
 
 function storage(scope) {
   try { return scope.localStorage } catch { return undefined }

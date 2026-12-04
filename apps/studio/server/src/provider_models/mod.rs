@@ -14,7 +14,8 @@ use crate::{
     intelligence::ExecutionContext,
 };
 pub(crate) use selection::{
-    Selection, authorize_call, authorize_selected, hosted_coding, native, selected,
+    Selection, authorize_call, authorize_selected, hosted_coding, hosted_transport, native,
+    selected,
 };
 use serde_json::{Value, json};
 pub use settings::router;
@@ -37,6 +38,7 @@ fn compatible(library: &str) -> Option<&'static str> {
         "anthropic" => Some("anthropic"),
         "codex" => Some("chatgpt"),
         "gcp" => Some("vertex"),
+        "openai-compatible" => Some("openai-compatible"),
         _ => None,
     }
 }
