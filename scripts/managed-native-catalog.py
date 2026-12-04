@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 ORIGIN = 'https://dl.tryhamster.dev/'
@@ -40,8 +41,25 @@ def file_sha(path):
     return digest.hexdigest()
 
 
+def collector_ready(native_signals, plan, payloads, assembly_inputs):
+    """Whether this catalog's Signals carries the collector and its System CLI stops it with telemetry."""
+    def member(name, path):
+        if name in plan['components']:
+            file = payloads / name / path
+            return file.read_bytes() if file.is_file() else None
+        with tarfile.open(Path(assembly_inputs[name]['archive'])) as bundle:
+            for item in bundle.getmembers():
+                if item.isfile() and item.name.removeprefix('./') == path:
+                    return bundle.extractfile(item).read()
+        return None
+    signals = [member('signals', path) for path in (native_signals.COLLECTOR, native_signals.COLLECTOR_CONFIG)]
+    helper = member('system-helper', 'bin/system')
+    return all(item is not None for item in signals) and helper is not None and native_signals.helper_stops_collector(helper)
+
+
 def assemble(scripts, inputs, sources, selection, output):
     sys.path.insert(0, str(scripts))
+    import native_signals
     managed = module(scripts, 'managed-component')
     native = module(scripts, 'native-local-darwin')
     portable = module(scripts, 'portable-native-release')
@@ -122,6 +140,7 @@ def assemble(scripts, inputs, sources, selection, output):
             preparation.configure_catalog(catalog)
         elif prepared_studio:
             preparation.configure_catalog(catalog)
+        native_signals.configure_catalog(catalog, collector_ready(native_signals, plan, payloads, assembly_inputs))
         application = catalog['applications']['manifest']
         application.update(version=selection['version'], sourceCommit=plan['systemCommit'], sourceTree=subprocess.check_output(['git', '-C', str(repositories['source']), 'rev-parse', plan['systemCommit'] + '^{tree}'], text=True).strip())
         native.assemble(tracks, 'developer-preview', catalog, native.load(reference), assembly_inputs, output)
