@@ -16,6 +16,7 @@ mod bindings;
 mod bundle;
 mod catalog;
 mod git;
+mod git_mirror;
 mod imports;
 mod landing;
 mod merge;

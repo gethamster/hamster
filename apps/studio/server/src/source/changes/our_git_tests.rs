@@ -1642,11 +1642,8 @@ async fn finished_thread_resolves_its_conflict(
 /// Requests that fetch a branch's history (`Checkout::fetch`; one fetch may take several),
 /// the download a review avoids. The database tests run one at a time, so one count serves
 /// them all.
-pub(super) static DEEP_FETCHES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 pub(super) fn deep_fetches() -> usize {
-    DEEP_FETCHES.load(std::sync::atomic::Ordering::SeqCst)
+    crate::source::git::branch_fetch_count()
 }
 
 #[derive(Clone)]
@@ -1736,9 +1733,6 @@ async fn source_http(
         Ok(body) => body,
         Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
     };
-    if body.windows(11).any(|window| window == b"deepen 1000") {
-        DEEP_FETCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
     let output = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
         use std::io::Write;
         let executable = git(&state.repo, &["--exec-path"])?;
