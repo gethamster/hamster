@@ -283,12 +283,10 @@ COPY --from=source --chmod=755 /src/docker-gate /usr/local/lib/system/docker-gat
 FROM team-workspace-system AS thread-minion-system
 COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
 
-# /sandbox belongs to the sandbox user (uid 1000); /var/lib/system-agent holds the
-# owner-delivered agent bundle outside /sandbox, locked read-only by agent-launcher.c.
+# /sandbox belongs to the sandbox user (uid 1000); the owner delivers the agent there.
 FROM os AS team-workspace-base
 COPY --from=shared / /
-RUN install -d -o 1000 -g 1000 /sandbox \
- && install -d -o 1000 -g 1000 -m 755 /var/lib/system-agent
+RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
 
@@ -360,8 +358,7 @@ RUN mkdir -p /usr/local/share/system-minion \
  && printf '%s\n' '[build]' 'incremental = false' '' '[profile.dev]' 'debug = "line-tables-only"' \
       '' '[profile.dev.package."*"]' 'debug = false' > /usr/local/share/system-minion/cargo-config.toml
 COPY --from=shared / /
-RUN install -d -o 1000 -g 1000 /sandbox \
- && install -d -o 1000 -g 1000 -m 755 /var/lib/system-agent
+RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /usr/local/bin/
