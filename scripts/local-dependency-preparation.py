@@ -116,6 +116,9 @@ def serve(args):
         return
     tokens = json.loads((state / 'tokens.json').read_text())
     environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG') if key in os.environ}
+    # The controller runs from the verified Studio artifact: bytecode written beside it
+    # would change that artifact, and the next start or update refuses it.
+    environment['PYTHONDONTWRITEBYTECODE'] = '1'
     environment.update(RELEASES_API_TOKEN=tokens['preparation'], RELEASES_PREPARATION_TOKEN=tokens['preparation'],
                        RELEASES_SOURCE_BROKER_URL=config['studio_url'].rstrip('/') + '/internal/managed-releases')
     children = []
@@ -149,7 +152,7 @@ def serve(args):
                 time.sleep(.1)
         environment['RELEASES_API_TOKEN'] = tokens['preparation']
         environment.pop('RELEASES_PREPARATION_TOKEN')
-        children.append(subprocess.Popen([config['python'], config['controller'], '--config', str(state / 'controller.json'),
+        children.append(subprocess.Popen([config['python'], '-B', config['controller'], '--config', str(state / 'controller.json'),
                                          '--state', str(state / 'workers')], env=environment))
         while not stopping and all(child.poll() is None for child in children): time.sleep(.2)
         if not stopping: raise RuntimeError('Preparation service exited; supervisor will restart it')
