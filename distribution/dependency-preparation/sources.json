@@ -6,7 +6,7 @@
   },
   "sre": {
     "remote": "https://foundry.tryhamster.dev/git/gethamster/oss-sre.git",
-    "commit": "40bfb02f23c3bd6c53a90aee12b913b63d2bb7e9"
+    "commit": "1d9814acb3d6d022dcb6035bfb0f1b2428d1abf0"
   },
   "rust_image": "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959",
   "engine_image": "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334",
