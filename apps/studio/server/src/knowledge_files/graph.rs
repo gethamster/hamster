@@ -15,6 +15,7 @@ pub struct Node {
     length: f64,
 }
 
+#[derive(Clone)]
 pub struct Edge {
     pub from: Uuid,
     pub to: Uuid,
@@ -39,10 +40,11 @@ impl Walk {
 
 pub struct Graph {
     pub revision: Uuid,
-    pub nodes: BTreeMap<Uuid, Node>,
+    pub nodes: BTreeMap<Uuid, Arc<Node>>,
     pub edges: Vec<Edge>,
     /// Targets that resolve to no document at this revision, reported, never guessed.
     pub dangling: Vec<(Uuid, String, String)>,
+    by_path: HashMap<String, Uuid>,
     document_frequency: HashMap<String, usize>,
     average_length: f64,
     vocabulary: OnceLock<super::vocabulary::TermIndex>,
@@ -147,47 +149,20 @@ impl Graph {
             by_path.insert(path.clone(), id);
             nodes.insert(
                 id,
-                Node {
+                Arc::new(Node {
                     id,
                     path,
                     content,
                     concept,
                     terms,
                     length,
-                },
+                }),
             );
         }
         let mut edges = Vec::new();
         let mut dangling = Vec::new();
         for node in nodes.values() {
-            for link in node.concept.iter().flat_map(|c| &c.links) {
-                let to = okf::target_id(&link.target)
-                    .filter(|id| nodes.contains_key(id))
-                    .or_else(|| {
-                        okf::link_paths(&node.path, &link.target)
-                            .find_map(|p| by_path.get(&p).copied())
-                    });
-                match to {
-                    // One relation to one document is one edge: a body link to a document the
-                    // front matter already `references` adds nothing, and the first link (with
-                    // its cardinality) stands. A body link to a document named under another
-                    // relation is still its own `references` edge.
-                    Some(to)
-                        if to == node.id
-                            || edges
-                                .iter()
-                                .rev()
-                                .take_while(|e: &&Edge| e.from == node.id)
-                                .any(|e: &Edge| e.to == to && e.rel == link.rel) => {}
-                    Some(to) => edges.push(Edge {
-                        from: node.id,
-                        to,
-                        rel: link.rel.clone(),
-                        cardinality: link.cardinality,
-                    }),
-                    None => dangling.push((node.id, link.rel.clone(), link.target.clone())),
-                }
-            }
+            resolve_node_links(node, &nodes, &by_path, &mut edges, &mut dangling);
         }
         let average_length = if nodes.is_empty() {
             1.0
@@ -199,6 +174,129 @@ impl Graph {
             nodes,
             edges,
             dangling,
+            by_path,
+            document_frequency,
+            average_length,
+            vocabulary: OnceLock::new(),
+        }
+    }
+
+    /// Derives an exact visibility-filtered subgraph from an already-built immutable graph
+    /// without re-parsing OKF frontmatter or re-tokenizing document text. The resulting
+    /// nodes, edges, dangling targets, BM25 statistics and lazy vocabulary index match
+    /// `Graph::build` over only the `visible` documents.
+    pub fn filtered(&self, visible: &BTreeSet<Uuid>) -> Self {
+        let mut nodes = BTreeMap::new();
+        let mut total = 0.0;
+        let mut excluded: Vec<&Arc<Node>> = Vec::new();
+        for (id, node) in &self.nodes {
+            if visible.contains(id) {
+                total += node.length;
+                nodes.insert(*id, Arc::clone(node));
+            } else {
+                excluded.push(node);
+            }
+        }
+        let by_path: HashMap<String, Uuid> = self
+            .by_path
+            .iter()
+            .filter(|(_, id)| visible.contains(id))
+            .map(|(path, id)| (path.clone(), *id))
+            .collect();
+        let document_frequency = if excluded.len() < nodes.len() {
+            let mut df = self.document_frequency.clone();
+            for node in &excluded {
+                for term in node.terms.keys() {
+                    if let Some(count) = df.get_mut(term) {
+                        if *count <= 1 {
+                            df.remove(term);
+                        } else {
+                            *count -= 1;
+                        }
+                    }
+                }
+            }
+            df
+        } else {
+            let mut df: HashMap<String, usize> = HashMap::new();
+            for node in nodes.values() {
+                for term in node.terms.keys() {
+                    *df.entry(term.clone()).or_default() += 1;
+                }
+            }
+            df
+        };
+        // Any visible node that linked to an excluded document must re-resolve its links so
+        // restricted targets either fall back to a visible target or become unresolved, matching
+        // `Graph::build` without leaking restricted documents.
+        let affected: BTreeSet<Uuid> = self
+            .edges
+            .iter()
+            .filter(|e| visible.contains(&e.from) && !visible.contains(&e.to))
+            .map(|e| e.from)
+            .collect();
+        let (edges, dangling) = if affected.is_empty() {
+            (
+                self.edges
+                    .iter()
+                    .filter(|e| visible.contains(&e.from) && visible.contains(&e.to))
+                    .cloned()
+                    .collect(),
+                self.dangling
+                    .iter()
+                    .filter(|d| visible.contains(&d.0))
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            let mut edges = Vec::with_capacity(self.edges.len());
+            let mut dangling = Vec::with_capacity(self.dangling.len());
+            let mut edge_idx = 0;
+            let mut dangling_idx = 0;
+            for node in nodes.values() {
+                while edge_idx < self.edges.len() && self.edges[edge_idx].from < node.id {
+                    edge_idx += 1;
+                }
+                while dangling_idx < self.dangling.len() && self.dangling[dangling_idx].0 < node.id
+                {
+                    dangling_idx += 1;
+                }
+                if affected.contains(&node.id) {
+                    resolve_node_links(node, &nodes, &by_path, &mut edges, &mut dangling);
+                    while edge_idx < self.edges.len() && self.edges[edge_idx].from == node.id {
+                        edge_idx += 1;
+                    }
+                    while dangling_idx < self.dangling.len()
+                        && self.dangling[dangling_idx].0 == node.id
+                    {
+                        dangling_idx += 1;
+                    }
+                } else {
+                    while edge_idx < self.edges.len() && self.edges[edge_idx].from == node.id {
+                        edges.push(self.edges[edge_idx].clone());
+                        edge_idx += 1;
+                    }
+                    while dangling_idx < self.dangling.len()
+                        && self.dangling[dangling_idx].0 == node.id
+                    {
+                        dangling.push(self.dangling[dangling_idx].clone());
+                        dangling_idx += 1;
+                    }
+                }
+            }
+            (edges, dangling)
+        };
+        let average_length = if nodes.is_empty() {
+            1.0
+        } else {
+            (total / nodes.len() as f64).max(1.0)
+        };
+        Self {
+            revision: self.revision,
+            nodes,
+            edges,
+            dangling,
+            by_path,
             document_frequency,
             average_length,
             vocabulary: OnceLock::new(),
@@ -448,8 +546,48 @@ pub fn term_json(term: &okf::TermSpec) -> Value {
     })
 }
 
+fn resolve_node_links(
+    node: &Node,
+    nodes: &BTreeMap<Uuid, Arc<Node>>,
+    by_path: &HashMap<String, Uuid>,
+    edges: &mut Vec<Edge>,
+    dangling: &mut Vec<(Uuid, String, String)>,
+) {
+    for link in node.concept.iter().flat_map(|c| &c.links) {
+        let to = okf::target_id(&link.target)
+            .filter(|id| nodes.contains_key(id))
+            .or_else(|| {
+                okf::link_paths(&node.path, &link.target).find_map(|p| by_path.get(&p).copied())
+            });
+        match to {
+            // One relation to one document is one edge: a body link to a document the
+            // front matter already `references` adds nothing, and the first link (with
+            // its cardinality) stands. A body link to a document named under another
+            // relation is still its own `references` edge.
+            Some(to)
+                if to == node.id
+                    || edges
+                        .iter()
+                        .rev()
+                        .take_while(|e: &&Edge| e.from == node.id)
+                        .any(|e: &Edge| e.to == to && e.rel == link.rel) => {}
+            Some(to) => edges.push(Edge {
+                from: node.id,
+                to,
+                rel: link.rel.clone(),
+                cardinality: link.cardinality,
+            }),
+            None => dangling.push((node.id, link.rel.clone(), link.target.clone())),
+        }
+    }
+}
+
 type Cache = Mutex<VecDeque<((Uuid, Uuid, String), Arc<Graph>)>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
+
+type FilteredCache = Mutex<VecDeque<((Uuid, Uuid, String, Vec<Uuid>), Arc<Graph>)>>;
+static FILTERED_CACHE: OnceLock<FilteredCache> = OnceLock::new();
+const FILTERED_CACHE_CAPACITY: usize = 32;
 
 /// Immutable graphs belong to an exact project revision in one object store.
 pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<Graph>> {
@@ -457,11 +595,14 @@ pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<
         .get_or_init(Default::default)
         .lock()
         .ok()
-        .and_then(|cache| {
-            cache
+        .and_then(|mut cache| {
+            let pos = cache
                 .iter()
-                .find(|((p, r, s), _)| *p == project && *r == revision && s == storage)
-                .map(|(_, graph)| graph.clone())
+                .position(|((p, r, s), _)| *p == project && *r == revision && s == storage)?;
+            let entry = cache.remove(pos)?;
+            let graph = entry.1.clone();
+            cache.push_front(entry);
+            Some(graph)
         })
 }
 
@@ -479,6 +620,45 @@ pub fn cached(
     if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
         cache.push_front(((project, revision, storage.to_owned()), graph.clone()));
         cache.truncate(16);
+    }
+    graph
+}
+
+/// Derives or reuses an immutable filtered subgraph for an exact `(project, revision, storage,
+/// excluded_ids)` tuple. Live per-request authorization always runs before calling this;
+/// permissions are never cached, only the pure subgraph for the already-authorized visible set.
+pub fn cached_filtered(
+    project: Uuid,
+    revision: Uuid,
+    storage: &str,
+    full: &Graph,
+    visible: &BTreeSet<Uuid>,
+) -> Arc<Graph> {
+    let excluded: Vec<Uuid> = full
+        .nodes
+        .keys()
+        .filter(|id| !visible.contains(id))
+        .copied()
+        .collect();
+    let cache = FILTERED_CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().ok().and_then(|mut cache| {
+        let pos = cache.iter().position(|((p, r, s, ex), _)| {
+            *p == project && *r == revision && s == storage && *ex == excluded
+        })?;
+        let entry = cache.remove(pos)?;
+        let graph = entry.1.clone();
+        cache.push_front(entry);
+        Some(graph)
+    }) {
+        return hit;
+    }
+    let graph = Arc::new(full.filtered(visible));
+    if let Ok(mut cache) = cache.lock() {
+        cache.push_front((
+            (project, revision, storage.to_owned(), excluded),
+            graph.clone(),
+        ));
+        cache.truncate(FILTERED_CACHE_CAPACITY);
     }
     graph
 }

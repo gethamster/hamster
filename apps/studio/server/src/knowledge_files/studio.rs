@@ -11,7 +11,7 @@ use axum::{
 use futures::{StreamExt, TryStreamExt};
 use std::collections::HashMap;
 
-mod browse;
+pub(super) mod browse;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -141,11 +141,9 @@ pub(super) async fn create_with_storage(
     let prior: Option<Uuid> = sqlx::query_scalar("SELECT revision FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
         .bind(project).bind(actor).bind(&input.operation_id).fetch_optional(&state.pool).await?;
     if let Some(revision) = prior {
-        let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
-        let matches = snapshot
-            .files
-            .iter()
-            .any(|entry| entry.0 == file.id && entry.1 == file.path && entry.2 == file.content);
+        let matches = file_unchecked(state, project, revision, file.id, storage)
+            .await?
+            .is_some_and(|(path, content, _)| path == file.path && content == file.content);
         if !matches {
             return Err(AppError::Conflict(
                 "This operation already created different content.".into(),
@@ -158,35 +156,33 @@ pub(super) async fn create_with_storage(
     let revision = head(state, project).await?;
     // Preserve every existing file, including private records the creator is
     // not allowed to read. Only the new document is returned to the caller.
-    let mut files = match revision {
-        Some(revision) => load_unchecked(state, project, Some(revision), storage)
-            .await?
-            .files
-            .into_iter()
-            .map(|(id, path, content, _)| File { id, path, content })
-            .collect::<Vec<_>>(),
-        None => Vec::new(),
-    };
-    if files.iter().any(|existing| existing.id == file.id) {
-        return Err(AppError::Conflict(
-            "This document already exists. Refresh before trying again.".into(),
-        ));
-    }
-    files.push(file);
-    let result = publish(
-        state,
-        &authority,
-        Publish {
+    let publication = match revision {
+        Some(revision) => {
+            let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+            if manifest.files.iter().any(|existing| existing.id == file.id) {
+                return Err(AppError::Conflict(
+                    "This document already exists. Refresh before trying again.".into(),
+                ));
+            }
+            Publish {
+                operation_id: input.operation_id,
+                expected_revision: Some(revision),
+                files: None,
+                changed: Some(vec![file]),
+                removed: None,
+                topic_optional: false,
+            }
+        }
+        None => Publish {
             operation_id: input.operation_id,
-            expected_revision: revision,
-            files: Some(files),
+            expected_revision: None,
+            files: Some(vec![file]),
             changed: None,
             removed: None,
             topic_optional: false,
         },
-        storage,
-    )
-    .await?;
+    };
+    let result = publish(state, &authority, publication, storage).await?;
     Ok(json!({"id":input.id,"revision":result["revision"]}))
 }
 
@@ -506,9 +502,9 @@ fn pending_reason(current: &str, pending: &str) -> Option<String> {
 }
 
 /// How many of the project's latest publications `history` reads.
-const HISTORY_WINDOW: usize = 100;
+pub(super) const HISTORY_WINDOW: usize = 100;
 /// How many of those publications' manifests `history` reads from storage at once.
-const MANIFEST_READS: usize = 16;
+pub(super) const MANIFEST_READS: usize = 16;
 
 /// Revisions at which this file's bytes changed, newest first. Each entry is the
 /// earliest publication of those bytes, so the first names who wrote the current content.
