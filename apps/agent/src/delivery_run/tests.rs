@@ -2997,7 +2997,7 @@ async fn the_built_in_session_is_not_offered_when_settings_chose_another_deliver
 }
 
 #[test]
-fn the_built_in_session_needs_a_hosted_vertex_route() {
+fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delivery_model() {
     let route = |pairs: &[(&str, &str)]| {
         hosted_route(|name| {
             pairs
@@ -3007,15 +3007,18 @@ fn the_built_in_session_needs_a_hosted_vertex_route() {
         })
     };
     let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
-    assert!(route(&[vertex, ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1")]));
+    let relay = ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1");
+    assert!(route(&[vertex, relay]));
+    assert!(!route(&[
+        ("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter"),
+        relay
+    ]));
     // Hosted instances: OpenShell's Vertex provider, no relay.
     assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]));
-    assert!(!route(&[vertex]));
-    assert!(!route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "")]));
-    assert!(!route(&[
-        ("SYSTEM_AGENT_MODEL_PROVIDER", "anthropic"),
-        ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
-    ]));
+    // Self-hosted installs: the Delivery model with the sandbox's own credential.
+    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt")]));
+    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter")]));
+    assert!(route(&[]));
 }
 
 #[test]

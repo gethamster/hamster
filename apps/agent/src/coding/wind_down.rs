@@ -18,6 +18,7 @@ impl Supervisor {
             app,
             generation,
             scope: None,
+            model: None,
         }
     }
 

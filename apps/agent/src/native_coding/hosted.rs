@@ -1,5 +1,7 @@
-//! The session's model calls: the hosted model through the sandbox relay, each reserved in
-//! Studio's `coding` budget class (`model_broker::coding_stream`).
+//! The session's model calls, by [`super::Route`]: the hosted model through the sandbox relay,
+//! each reserved in Studio's `coding` budget class (`model_broker::coding_stream`); the
+//! hosted model through OpenShell's Vertex provider; or the thread's Delivery model with the
+//! credential the sandbox holds for it.
 use crate::client::StudioClient;
 use crate::model_broker::{self, CodingFailure};
 use adam::model::{GenerateResult, ModelError, ModelRequest, SharedModel};
@@ -31,7 +33,7 @@ pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding s
     model calls: a newer session or sandbox replaced it, or the thread's Delivery model \
     changed. The session stopped. Start a new round of delivery.";
 pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation is too large for \
-    one hosted model call, so it stopped. Start a new round of delivery with a smaller task.";
+    one model call, so it stopped. Start a new round of delivery with a smaller task.";
 
 /// Studio's refusals that name a used budget window: the session waits for it to reopen.
 const BUDGET_REASONS: &[&str] = &[
@@ -85,7 +87,7 @@ pub(crate) fn classify(error: ModelError) -> Failure {
     }
 }
 
-const REFUSED: &str = "The hosted model refused the built-in coding session's request, so the \
+const REFUSED: &str = "The model refused the built-in coding session's request, so the \
     session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
     Settings";
 
@@ -142,22 +144,30 @@ impl Hosted for Box<dyn Hosted> {
     }
 }
 
-/// The session's model in this sandbox: the relay where the sandbox has one, else
-/// OpenShell's Vertex provider, as the supervisor's own calls go in each.
-pub(crate) fn from_environment(scope: Option<&Value>) -> anyhow::Result<Box<dyn Hosted>> {
-    if std::env::var("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Ok("1") {
-        return Ok(Box::new(Relay::from_environment(scope)?));
+/// The session's model in this sandbox, by [`super::route`]: the relay where the sandbox has
+/// one, OpenShell's Vertex provider on hosted instances, else the thread's Delivery model
+/// (`model`, which the supervisor reads from Studio for this route).
+pub(crate) fn from_environment(
+    scope: Option<&Value>,
+    model: Option<&Value>,
+) -> anyhow::Result<Box<dyn Hosted>> {
+    match super::route(|name| std::env::var(name).ok()) {
+        super::Route::Relay => Ok(Box::new(Relay::from_environment(scope)?)),
+        super::Route::Gateway => Ok(Box::new(Gateway::from_environment()?)),
+        super::Route::Delivery => Ok(Box::new(Gateway::delivery(
+            model.context("The supervisor named no Delivery model")?,
+        )?)),
     }
-    Ok(Box::new(Gateway::from_environment()?))
 }
 
 /// One call may think and write for this long before the session sends it again.
 const GATEWAY_CALL: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The hosted model through OpenShell's Vertex provider, which puts the credential on the
-/// request outside the sandbox (hosted instances).
-// ponytail: no Studio reservation on this route, as the supervisor's own calls have none
-// here; reserve `class: "coding"` when this route gets native budgets.
+/// A model whose credential the gateway puts on the request outside the sandbox: the hosted
+/// model through OpenShell's Vertex provider (hosted instances), or the thread's Delivery
+/// model through its OpenShell provider (self-hosted installs).
+// ponytail: no Studio reservation on these routes, as the supervisor's own calls have none
+// here; reserve `class: "coding"` when they get native budgets.
 pub(crate) struct Gateway {
     model: SharedModel,
 }
@@ -175,6 +185,13 @@ impl Gateway {
             crate::vertex::gateway_model(&model_id).map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Self { model })
     }
+
+    /// The thread's Delivery model, as Studio's `model.selection` names it.
+    pub(crate) fn delivery(selection: &Value) -> anyhow::Result<Self> {
+        Ok(Self {
+            model: crate::model_selection::coding_model(selection)?,
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -191,7 +208,7 @@ impl Hosted for Gateway {
         match tokio::time::timeout(GATEWAY_CALL, call).await {
             Ok(result) => result.map_err(classify),
             Err(_) => Err(Failure::Transient(
-                "The hosted model did not answer in time.".into(),
+                "The model did not answer in time.".into(),
             )),
         }
     }

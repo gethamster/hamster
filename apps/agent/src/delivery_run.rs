@@ -408,8 +408,9 @@ pub(crate) trait Effects: Send + Sync {
     /// The coding harnesses the member has a subscription connected for, in the order a
     /// new session prefers them.
     fn connected(&self) -> Vec<Harness>;
-    /// Whether the thread's Delivery model is the hosted model the built-in coding session
-    /// runs on. Studio refuses that session's reservations for any other model.
+    /// Whether the built-in coding session can run on the thread's Delivery model. On the
+    /// hosted routes it runs on the hosted model only, and Studio refuses that session's
+    /// reservations for any other; on the Delivery route it runs on whichever is chosen.
     async fn hosted_model_selected(&self) -> bool;
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
@@ -2631,22 +2632,27 @@ pub(crate) async fn run<E: Effects>(
 }
 
 /// Whether a built-in coding session can start here: Studio offers it (`hostedCoding`), and
-/// this agent sends hosted Vertex calls as the session does: through the sandbox relay, or
-/// through OpenShell's Vertex provider (hosted instances).
+/// this agent can send the session's calls as its own go ([`crate::native_coding::route`]):
+/// hosted Vertex calls through the sandbox relay or OpenShell's Vertex provider, or the
+/// thread's Delivery model with the sandbox's credential (self-hosted installs).
 fn hosted_coding() -> bool {
     crate::provider_environment::hosted_coding() && hosted_route(|name| std::env::var(name).ok())
 }
 
+/// The relay sends only the hosted Vertex model's calls; the other routes send any.
 fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
-    read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
-        && (read("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Some("1")
-            || read("GOOGLE_VERTEX_AI_TOKEN").is_some_and(|token| !token.is_empty()))
+    match crate::native_coding::route(&read) {
+        crate::native_coding::Route::Relay => {
+            read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
+        }
+        crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => true,
+    }
 }
 
 /// Whether Studio's `model.selection` answer leaves the Delivery model on the packaged hosted
 /// model `packaged`: no Settings choice, or that same Vertex model chosen.
-// ponytail: another Vertex model chosen in Settings makes the built-in session unavailable;
-// pass the selected model to the session if that choice ever matters.
+// ponytail: another Vertex model chosen in Settings makes the built-in session unavailable
+// on the hosted routes; pass the selected model to the session if that choice ever matters.
 fn hosted_selection(selection: &Value, packaged: &str) -> bool {
     selection.is_null() || (selection["provider"] == "vertex" && selection["modelId"] == packaged)
 }
@@ -2734,6 +2740,11 @@ impl Effects for Sandbox {
     }
 
     async fn hosted_model_selected(&self) -> bool {
+        if crate::native_coding::route(|name| std::env::var(name).ok())
+            == crate::native_coding::Route::Delivery
+        {
+            return true;
+        }
         let packaged = std::env::var("SYSTEM_AGENT_MODEL_ID").unwrap_or_default();
         let answer = self
             .client

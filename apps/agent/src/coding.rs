@@ -52,7 +52,8 @@ pub enum Harness {
     Claude,
     Codex,
     Cursor,
-    /// The built-in coding session (`native_coding`): the hosted model, no subscription.
+    /// The built-in coding session (`native_coding`): the installation's own model (hosted,
+    /// or the thread's Delivery model), no subscription.
     Native,
 }
 
@@ -380,6 +381,9 @@ pub struct Supervisor {
     /// The broker scope of the turn that starts or steers a session, which a built-in
     /// coding session reserves its model calls in (`StudioClient::for_coding_session`).
     scope: Option<Value>,
+    /// The thread's Delivery model a built-in coding session runs on, on the Delivery route
+    /// (`native_coding::Route::Delivery`); `None` on the hosted routes.
+    model: Option<Value>,
 }
 
 impl Supervisor {
@@ -392,6 +396,7 @@ impl Supervisor {
             app: sandbox_dirs().1,
             generation: binding.generation,
             scope: None,
+            model: None,
         })
     }
 
@@ -402,6 +407,7 @@ impl Supervisor {
             app: app.into(),
             generation,
             scope: None,
+            model: None,
         }
     }
 
@@ -630,6 +636,9 @@ impl Supervisor {
                 if let Some(scope) = &self.scope {
                     command.args(["--scope", &scope.to_string()]);
                 }
+                if let Some(model) = &self.model {
+                    command.args(["--model", &model.to_string()]);
+                }
                 command.arg("--").arg(text);
             }
         }
@@ -683,6 +692,10 @@ impl Supervisor {
         command.envs(subscription_env(harness, snapshot)?);
         if harness == Harness::Native {
             command.envs(native_env(std::env::vars()));
+            command.envs(delivery_key(
+                self.model.as_ref(),
+                crate::provider_environment::var,
+            )?);
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
@@ -757,6 +770,7 @@ impl Supervisor {
                     app,
                     generation,
                     scope: None,
+                    model: None,
                 };
                 match supervisor.lock() {
                     Ok(_guard) => {
@@ -1367,6 +1381,45 @@ fn subscription_env(
     Ok(found)
 }
 
+/// The credential reference a built-in coding session on the Delivery route needs for the
+/// Delivery `model`, read with `snapshot` (the refreshed provider environment): an OpenShell
+/// placeholder, never the key itself. None on the hosted routes, where `model` is `None`.
+fn delivery_key(
+    model: Option<&Value>,
+    snapshot: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let Some(key) = model
+        .and_then(|model| model["provider"].as_str())
+        .and_then(crate::model_selection::coding_key)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(snapshot(key)?
+        .filter(|reference| !reference.is_empty())
+        .map(|reference| (key.to_owned(), reference))
+        .into_iter()
+        .collect())
+}
+
+/// The thread's Delivery model for a built-in coding session on the Delivery route: the
+/// Settings choice Studio's `model.selection` returns, else the packaged model this agent
+/// runs on, as the delivery agent's own model calls choose it.
+async fn delivery_model(client: &StudioClient) -> anyhow::Result<Value> {
+    let packaged = crate::execution::ExecutionConfig::from_env()?;
+    let packaged = json!({"provider": packaged.provider.name(), "modelId": packaged.model_id});
+    let answer = client
+        .execute(
+            "model.selection",
+            json!({"role":"delivery","model":packaged.clone()}),
+        )
+        .await
+        .context("The Delivery model could not be read")?;
+    Ok(match &answer["selection"] {
+        Value::Null => packaged,
+        selection => selection.clone(),
+    })
+}
+
 fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
     let session: Vec<(String, String)> = vars
         .into_iter()
@@ -1633,10 +1686,25 @@ fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
 
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
-    let supervisor = Supervisor {
+    let mut supervisor = Supervisor {
         scope: Some(client.broker_scope()),
         ..Supervisor::in_sandbox()?
     };
+    // A built-in session on the Delivery route runs on the thread's Delivery model, read
+    // at each start and steer so a Settings change reaches its next turn.
+    let native = match &input {
+        Input::Start { harness, .. } => *harness == Harness::Native,
+        Input::Steer { attempt_id, .. } => supervisor
+            .attempt(attempt_id)
+            .is_ok_and(|attempt| attempt.harness == Harness::Native),
+        Input::Inspect { .. } | Input::Cancel { .. } => false,
+    };
+    if native
+        && crate::native_coding::route(|name| std::env::var(name).ok())
+            == crate::native_coding::Route::Delivery
+    {
+        supervisor.model = Some(delivery_model(&client).await?);
+    }
     watch_captures(&client);
     let (operation, started, wait) = match &input {
         Input::Start {
@@ -2687,6 +2755,51 @@ mod tests {
                 assert!(!env.contains_key(*key), "{harness:?} {key}");
             }
         }
+    }
+
+    /// On the Delivery route the session is told the Delivery model and gets only that
+    /// provider's credential reference; on the hosted routes it gets neither.
+    #[test]
+    fn a_built_in_session_on_the_delivery_route_gets_its_model_and_only_its_key_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let model = json!({"provider":"openrouter","modelId":"openai/gpt-oss-120b"});
+        let s = Supervisor {
+            model: Some(model.clone()),
+            ..Supervisor::at(&dir.path().join("coding"), &app, 3)
+        };
+        let command = s
+            .command_with(Harness::Native, Some("id-1"), false, "task", &[], &[])
+            .unwrap();
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&args[at + 1]).unwrap(), model);
+        let snapshot = |key: &str| anyhow::Ok(Some(format!("openshell:resolve:env:{key}")));
+        assert_eq!(
+            delivery_key(Some(&model), snapshot).unwrap(),
+            pairs(&[(
+                "OPENROUTER_API_KEY",
+                "openshell:resolve:env:OPENROUTER_API_KEY"
+            )])
+        );
+        let compatible = json!({"provider":"openai-compatible","modelId":"llama3"});
+        assert_eq!(
+            delivery_key(Some(&compatible), snapshot).unwrap()[0].0,
+            "OPENAI_API_KEY"
+        );
+        assert!(delivery_key(None, snapshot).unwrap().is_empty());
+        let vertex = json!({"provider":"vertex","modelId":"gemini"});
+        assert!(delivery_key(Some(&vertex), snapshot).unwrap().is_empty());
+        assert!(
+            delivery_key(Some(&model), |_| anyhow::Ok(None))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

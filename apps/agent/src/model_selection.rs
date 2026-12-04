@@ -187,6 +187,65 @@ fn compatible_selection(
     Ok(chosen)
 }
 
+/// The model a built-in coding session calls on the Delivery route
+/// (`native_coding::Route::Delivery`): the thread's Delivery model as Studio's
+/// `model.selection` names it (or the packaged model when Settings chose none), with the
+/// credential the sandbox holds for that provider ([`coding_key`]), as [`attached_model`]
+/// builds the delivery agent's own.
+pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<SharedModel> {
+    let selection: Selection = serde_json::from_value(selection.clone())
+        .map_err(|_| anyhow::anyhow!("The Delivery model is not named"))?;
+    anyhow::ensure!(
+        !selection.model_id.trim().is_empty()
+            && selection.model_id.len() <= 256
+            && !selection.model_id.chars().any(char::is_control),
+        "Invalid Delivery model"
+    );
+    let key = coding_key(&selection.provider).ok_or_else(|| {
+        anyhow::anyhow!(
+            "The built-in coding session cannot run on the {} Delivery model",
+            selection.provider
+        )
+    })?;
+    let (provider, api, base_url) = match selection.provider.as_str() {
+        "openrouter" | "tuara" => (selection.provider.as_str(), ModelApi::ChatCompletions, None),
+        "openai" => ("openai", ModelApi::Responses, None),
+        "anthropic" => ("anthropic", ModelApi::Messages, None),
+        _ => (
+            "openai",
+            ModelApi::ChatCompletions,
+            Some(
+                selection
+                    .base_url
+                    .clone()
+                    .filter(|url| compatible_base_url(url))
+                    .ok_or_else(|| anyhow::anyhow!("Invalid selected model endpoint"))?,
+            ),
+        ),
+    };
+    attached_model(&ModelInstance {
+        provider: provider.into(),
+        model_id: selection.model_id,
+        base_url,
+        api_key_env: Some(key.into()),
+        api: Some(api),
+        provider_options: None,
+    })
+    .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// The credential a built-in coding session needs for a Delivery `provider` on the Delivery
+/// route; `None` for a provider it cannot run on there.
+pub(crate) fn coding_key(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openrouter" => Some("OPENROUTER_API_KEY"),
+        "tuara" => Some("TUARA_API_KEY"),
+        "openai" | OPENAI_COMPATIBLE => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        _ => None,
+    }
+}
+
 /// Studio sends a public HTTPS endpoint, or a server on the installation's computer as this
 /// sandbox reaches it (OpenShell's host alias). The sandbox proxy enforces the same host.
 fn compatible_base_url(value: &str) -> bool {

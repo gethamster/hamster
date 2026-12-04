@@ -68,28 +68,49 @@ pub(crate) fn hosted_transport() -> AppResult<bool> {
 }
 
 /// Whether a delivery thread may use the built-in coding session (`hostedCoding` in its
-/// desired environment): model calls go through the hosted transport with the
-/// installation's Vertex binding, so its calls can reserve the coding budget class.
-/// A Vertex configuration Studio cannot read admits no coding session; it does not fail
-/// the owner's whole desired-state read.
+/// desired environment). Two installations admit it:
+/// - the hosted transport with the installation's Vertex binding, so its calls can reserve
+///   the coding budget class;
+/// - no hosted transport at all (a self-hosted install with its own provider keys or a
+///   local model), where the session calls the thread's Delivery model with the credential
+///   placed in the sandbox, as the delivery agent's own calls do.
+///
+/// Native Vertex (sandbox credentials) and a broker without a Vertex binding admit none.
+/// A model configuration Studio cannot read admits no coding session; it does not fail the
+/// owner's whole desired-state read.
 /// Off while the operator's off-switch (`model_access::coding::SWITCH`) is off.
 pub(crate) fn hosted_coding() -> bool {
     crate::model_access::coding::switched_on()
-        && hosted_coding_from(crate::model_access::vertex::from_env())
+        && hosted_coding_from(crate::model_access::vertex::from_env(), || {
+            crate::model_access::config::from_env().map(|broker| broker.is_some())
+        })
 }
 
-fn hosted_coding_from(vertex: AppResult<Option<crate::model_access::vertex::Config>>) -> bool {
-    match vertex {
-        Ok(vertex) => hosted_coding_with(vertex.as_ref()),
+fn hosted_coding_from(
+    vertex: AppResult<Option<crate::model_access::vertex::Config>>,
+    broker: impl FnOnce() -> AppResult<bool>,
+) -> bool {
+    let vertex = match vertex {
+        Ok(vertex) => vertex,
         Err(error) => {
             tracing::error!(%error, "hosted coding is off: Studio cannot read the Vertex configuration");
+            return false;
+        }
+    };
+    match broker() {
+        Ok(broker) => hosted_coding_with(vertex.as_ref(), broker),
+        Err(error) => {
+            tracing::error!(%error, "hosted coding is off: Studio cannot read the hosted model configuration");
             false
         }
     }
 }
 
-fn hosted_coding_with(vertex: Option<&crate::model_access::vertex::Config>) -> bool {
-    vertex.is_some_and(|cfg| cfg.brokered)
+fn hosted_coding_with(vertex: Option<&crate::model_access::vertex::Config>, broker: bool) -> bool {
+    match vertex {
+        Some(cfg) => cfg.brokered,
+        None => !broker,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,23 +451,27 @@ mod hosted_coding_tests {
         cfg
     }
 
-    /// Only the hosted transport with a Vertex binding admits the built-in coding session:
-    /// not native Vertex (sandbox credentials), and not a broker without a Vertex binding.
+    /// The hosted transport with a Vertex binding admits the built-in coding session, and
+    /// so does an install with no hosted transport, where the session runs on the Delivery
+    /// model with the sandbox's credential. Native Vertex (sandbox credentials) and a
+    /// broker without a Vertex binding admit none.
     #[test]
-    fn hosted_coding_needs_the_brokered_vertex_binding() {
-        assert!(hosted_coding_with(Some(&vertex(true))));
-        assert!(!hosted_coding_with(Some(&vertex(false))));
-        assert!(!hosted_coding_with(None));
+    fn hosted_coding_needs_the_brokered_vertex_binding_or_no_hosted_transport() {
+        assert!(hosted_coding_with(Some(&vertex(true)), true));
+        assert!(!hosted_coding_with(Some(&vertex(false)), false));
+        assert!(!hosted_coding_with(None, true));
+        assert!(hosted_coding_with(None, false));
     }
 
-    /// A Vertex configuration Studio cannot read turns the session off; it is no error.
+    /// A model configuration Studio cannot read turns the session off; it is no error.
     #[test]
-    fn unreadable_vertex_configuration_means_no_hosted_coding() {
+    fn unreadable_model_configuration_means_no_hosted_coding() {
         use super::hosted_coding_from;
-        assert!(!hosted_coding_from(Err(crate::error::AppError::Invalid(
-            "Invalid Vertex transport.".into()
-        ))));
-        assert!(hosted_coding_from(Ok(Some(vertex(true)))));
-        assert!(!hosted_coding_from(Ok(None)));
+        let invalid = || crate::error::AppError::Invalid("Invalid Vertex transport.".into());
+        assert!(!hosted_coding_from(Err(invalid()), || Ok(false)));
+        assert!(!hosted_coding_from(Ok(None), || Err(invalid())));
+        assert!(hosted_coding_from(Ok(Some(vertex(true))), || Ok(true)));
+        assert!(!hosted_coding_from(Ok(None), || Ok(true)));
+        assert!(hosted_coding_from(Ok(None), || Ok(false)));
     }
 }
