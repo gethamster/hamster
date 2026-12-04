@@ -46,7 +46,8 @@ try{
   const requests=lists.length, ms=Date.now()-started;
   const pages=scannedPages(lists);
   assert.equal(new Set(pages).size,pages.length,'the open scan asks for each page once');
-  assert.ok(requests<=8,'at most the 7 pages the 350 threads need, plus a poll; asked '+requests);
+  assert.equal(pages.length,6,'the 6 further pages the 350 threads hold');
+  assert.ok(requests<=9,'the first page, the 6 further ones and the polls beside them; asked '+requests);
   assert.equal(await row(page,0).count(),0,'finished threads stay hidden');
   assert.equal(await page.getByText('No open threads.').count(),0);
   console.log(`Open list over 300 finished threads: first open row after ${requests} list requests in ${ms} ms.`);
@@ -61,7 +62,8 @@ try{
   const requests=lists.length, ms=Date.now()-started;
   const pages=scannedPages(lists);
   assert.equal(new Set(pages).size,pages.length,'the open scan asks for each page once');
-  assert.ok(requests<=11,'the 10 pages the limit holds, plus a poll; asked '+requests);
+  assert.equal(pages.length,9,'the 9 further pages 500 threads hold, and not the 14 more the list has');
+  assert.ok(requests<=12,'the first page, the 9 further ones and the polls beside them; asked '+requests);
   assert.equal(await page.getByText('Loading threads…').count(),0,'the scan stopped at the limit');
   assert.equal(await page.getByText('No open threads.',{exact:true}).count(),0,'a list that has not ended is not empty');
   assert.equal(await row(page,0).count(),0,'finished threads stay hidden');
