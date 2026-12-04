@@ -1655,3 +1655,397 @@ fn decisions_bind_by_keys_the_work_names_not_keys_of_word_matched_notes() {
         .1;
     assert_eq!(why[0]["matched"], "seed");
 }
+
+#[test]
+fn filtered_graph_matches_rebuilt_graph_and_never_leaks_restricted_docs() {
+    let rev = Uuid::new_v4();
+    let (pub_a, pub_b, pub_root_plan, restricted_secret, restricted_local_plan, restricted_term) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let all_files = vec![
+        (
+            pub_a,
+            "decisions/public-a.md".into(),
+            format!(
+                "---\ntype: Decision\ntitle: Public caching policy\nsupabuild:\n  status: accepted\n  applies_to: [knowledge, caching]\n  rationale: \"Keep lookups bounded.\"\n  links:\n    - rel: references\n      target: {pub_b}\n    - rel: references\n      target: {restricted_secret}\n    - rel: references\n      target: notes/plan.md\n---\nPublic caching policy body for distributed retrieval.\n"
+            ),
+        ),
+        (
+            pub_b,
+            "decisions/public-b.md".into(),
+            "---\ntype: Feature\ntitle: Retrieval pipeline\nsupabuild:\n  status: accepted\n  applies_to: [retrieval]\n---\nRetrieval pipeline uses bounded graph views.\n".into(),
+        ),
+        (
+            pub_root_plan,
+            "notes/plan.md".into(),
+            "---\ntype: Note\ntitle: Root public plan\n---\nPublic root plan fallback target.\n".into(),
+        ),
+        (
+            restricted_secret,
+            "decisions/secret.md".into(),
+            format!(
+                "---\ntype: Decision\ntitle: Secret Acquisition Canary\nsupabuild:\n  status: accepted\n  applies_to: [knowledge, caching]\n  rationale: \"CONFIDENTIAL_RATIONALE_TOKEN\"\n  links:\n    - rel: supersedes\n      target: {pub_a}\n    - rel: references\n      target: {pub_b}\n---\nCONFIDENTIAL_BODY_TOKEN distributed retrieval secret plan.\n"
+            ),
+        ),
+        (
+            restricted_local_plan,
+            "decisions/notes/plan.md".into(),
+            "---\ntype: Note\ntitle: Secret local plan\n---\nCONFIDENTIAL_LOCAL_PLAN_TOKEN.\n".into(),
+        ),
+        (
+            restricted_term,
+            "terms/secret-term.md".into(),
+            "---\ntype: term\ntitle: SecretCodename\nsupabuild:\n  status: accepted\n  term:\n    origin: team\n    preferred: SecretCodename\n    aliases: [CONFIDENTIAL_ALIAS_TOKEN]\n    definition: Restricted glossary entry.\n---\nRestricted glossary entry.\n".into(),
+        ),
+    ];
+
+    let visible: BTreeSet<Uuid> = [pub_a, pub_b, pub_root_plan].into_iter().collect();
+    let visible_files: Vec<_> = all_files
+        .iter()
+        .filter(|(id, _, _)| visible.contains(id))
+        .cloned()
+        .collect();
+
+    let full = graph::Graph::build(rev, all_files);
+    let filtered = full.filtered(&visible);
+    let rebuilt = graph::Graph::build(rev, visible_files);
+
+    // 1. Exact node set & order
+    let filtered_ids: Vec<Uuid> = filtered.nodes.keys().copied().collect();
+    let rebuilt_ids: Vec<Uuid> = rebuilt.nodes.keys().copied().collect();
+    assert_eq!(filtered_ids, rebuilt_ids);
+    assert!(!filtered.nodes.contains_key(&restricted_secret));
+    assert!(!filtered.nodes.contains_key(&restricted_local_plan));
+    assert!(!filtered.nodes.contains_key(&restricted_term));
+
+    // 2. Exact edges & dangling targets (including relative->root path fallback when local is restricted)
+    let edge_tuples = |g: &graph::Graph| -> Vec<(Uuid, Uuid, String)> {
+        g.edges
+            .iter()
+            .map(|e| (e.from, e.to, e.rel.clone()))
+            .collect()
+    };
+    assert_eq!(edge_tuples(&filtered), edge_tuples(&rebuilt));
+    assert_eq!(filtered.dangling, rebuilt.dangling);
+    // pub_a's link to notes/plan.md must fall back to pub_root_plan, never restricted_local_plan.
+    assert!(
+        filtered
+            .outgoing(pub_a)
+            .any(|e| e.to == pub_root_plan && e.rel == "references")
+    );
+    // Restricted doc's supersedes edge to pub_a must not appear in backlinks.
+    assert!(filtered.incoming(pub_a).next().is_none());
+
+    // 3. Search: exact scores & results; zero leakage of restricted tokens/docs
+    for query in [
+        "distributed retrieval",
+        "CONFIDENTIAL_BODY_TOKEN",
+        "CONFIDENTIAL_RATIONALE_TOKEN",
+        "SecretCodename",
+        "caching policy",
+    ] {
+        let f_hits = filtered.search(query, None, &[], 50);
+        let r_hits = rebuilt.search(query, None, &[], 50);
+        assert_eq!(f_hits.len(), r_hits.len(), "query={query}");
+        for ((fid, fscore), (rid, rscore)) in f_hits.iter().zip(&r_hits) {
+            assert_eq!(fid, rid, "query={query}");
+            assert!(
+                (fscore - rscore).abs() < 1e-12,
+                "score mismatch for {query}: {fscore} vs {rscore}"
+            );
+            assert!(visible.contains(fid));
+        }
+    }
+
+    // 4. Get / links / summary / snippet
+    for &id in &visible {
+        assert_eq!(filtered.summary(id), rebuilt.summary(id));
+        assert_eq!(filtered.links(id), rebuilt.links(id));
+        assert_eq!(
+            filtered.snippet(id, "distributed retrieval"),
+            rebuilt.snippet(id, "distributed retrieval")
+        );
+    }
+    assert!(filtered.summary(restricted_secret).is_null());
+
+    // 5. Neighbors / traverse in all directions
+    for direction in ["in", "out", "both"] {
+        for &start in &visible {
+            let fw = filtered.traverse(start, 3, &[], direction, 50);
+            let rw = rebuilt.traverse(start, 3, &[], direction, 50);
+            assert_eq!(fw.neighbors, rw.neighbors);
+            assert_eq!(fw.limit_reached, rw.limit_reached);
+            assert_eq!(fw.depth_reached, rw.depth_reached);
+            assert_eq!(fw.complete(), rw.complete());
+        }
+    }
+
+    // 6. Context selection
+    let fg = super::context::select_guidance(&filtered, &[pub_a], "distributed retrieval caching");
+    let rg = super::context::select_guidance(&rebuilt, &[pub_a], "distributed retrieval caching");
+    assert_eq!(fg.selected.required, rg.selected.required);
+    assert_eq!(fg.selected.methods, rg.selected.methods);
+    assert_eq!(fg.selected.lessons, rg.selected.lessons);
+    assert_eq!(fg.selected.scoped_proposals, rg.selected.scoped_proposals);
+
+    // 7. Vocabulary index excludes restricted term
+    let fv = filtered.vocabulary();
+    let rv = rebuilt.vocabulary();
+    assert_eq!(fv.entries.len(), rv.entries.len());
+    assert!(!fv.entries.contains_key(&restricted_term));
+    assert!(fv.scan("SecretCodename CONFIDENTIAL_ALIAS_TOKEN").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; measures Phase 2C performance"]
+async fn postgres_phase2c_knowledge_perf_benchmark() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let scratch = studio_db::test_util::TestSchema::create("knowledge_phase2c_bench", 8).await?;
+    let pool = scratch.pool();
+    let result = async {
+        studio_db::migrate(&pool).await?;
+        let state = AppState {
+            pool: pool.clone(),
+            config: std::sync::Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: url,
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "knowledge-phase2c-bench".into(),
+                smoke_token: Some("knowledge-smoke".into()),
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+            authz: std::sync::Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        };
+        let storage = Storage::configured()?;
+        let (owner, member) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        for (user, name) in [(owner, "Owner"), (member, "Member")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(user)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(org)
+            .bind(member)
+            .execute(&mut *tx)
+            .await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Bench','bench')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(member)
+            .execute(&mut *tx)
+            .await?;
+
+        // Create a private thread owned by owner (not shared with member) and 1 restricted doc in it.
+        let private_thread = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
+            .bind(private_thread)
+            .bind(org)
+            .bind(project)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let restricted_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
+            .bind(restricted_id)
+            .bind(org)
+            .bind(project)
+            .bind(private_thread)
+            .bind(owner)
+            .bind(json!({"format":"okf","fileId":restricted_id,"projectId":project}))
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, private_thread, owner)
+            .await?;
+        tx.commit().await?;
+
+        // Build 400 realistic OKF documents (399 public + 1 restricted).
+        let mut upserts = Vec::with_capacity(400);
+        let mut public_ids = Vec::with_capacity(399);
+        for i in 0..399usize {
+            let id = Uuid::new_v4();
+            public_ids.push(id);
+            let link_line = if i > 0 {
+                format!("  links:\n    - rel: references\n      target: {}\n", public_ids[i - 1])
+            } else {
+                String::new()
+            };
+            let content = format!(
+                "---\ntype: Decision\ntitle: \"Architecture guideline {i:03} for distributed caching\"\nsupabuild:\n  status: accepted\n  applies_to: [knowledge, retrieval, caching]\n  rationale: \"Improves throughput and avoids redundant parsing for service {i:03}.\"\n{link_line}---\n\n# Architecture guideline {i:03}\n\nThis document specifies how service {i:03} handles caching, indexing, and incremental updates across object storage and Postgres. Latency budgets remain under ten milliseconds for warm lookups and bounded traversals.\n"
+            );
+            upserts.push((id, format!("decisions/guideline-{i:03}.md"), content));
+        }
+        upserts.push((
+            restricted_id,
+            "decisions/secret-roadmap.md".into(),
+            format!(
+                "---\ntype: Decision\ntitle: \"Confidential Acquisition Roadmap\"\nsupabuild:\n  status: accepted\n  applies_to: [knowledge, retrieval, caching]\n  links:\n    - rel: references\n      target: {}\n---\n\nTOPSECRET_CANARY_TOKEN_9999 confidential acquisition plan for distributed caching.\n",
+                public_ids[0]
+            ),
+        ));
+        let rev0 = apply_system(&state, project, owner, "bench-seed-400", upserts, &storage).await?;
+
+        let member_auth = Authority {
+            actor_id: member,
+            org_id: org,
+            project_id: project,
+            grant: None,
+            native: None,
+        };
+
+        // Warm published_graph once.
+        let _ = retrieval::published_graph(&state, project, Some(rev0), &storage).await?;
+
+        // 1. Measure restricted-corpus graph_at, search, list (20 iterations each).
+        let iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let g = retrieval::graph_at(&state, &member_auth, Some(rev0), &storage).await?;
+            assert_eq!(g.nodes.len(), 399);
+            assert!(!g.nodes.contains_key(&restricted_id));
+        }
+        let graph_at_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let res = retrieval::execute(
+                &state,
+                &member_auth,
+                "knowledge.search",
+                &json!({"query": "distributed caching TOPSECRET_CANARY_TOKEN_9999", "revision": rev0}),
+                &storage,
+            )
+            .await?;
+            let text = res.to_string();
+            assert!(!text.contains("TOPSECRET_CANARY_TOKEN_9999"));
+            assert!(!text.contains(&restricted_id.to_string()));
+        }
+        let search_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let res = retrieval::execute(
+                &state,
+                &member_auth,
+                "knowledge.list",
+                &json!({"revision": rev0, "limit": 500}),
+                &storage,
+            )
+            .await?;
+            assert_eq!(res["documents"].as_array().unwrap().len(), 399);
+            assert!(!res.to_string().contains(&restricted_id.to_string()));
+        }
+        let list_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. Measure create_with_storage S3 reads on 400-doc corpus (cold READ cache, warm graph).
+        storage::test_clear_read_cache();
+        storage::test_reset_read_counts();
+        let new_id = Uuid::new_v4();
+        let t0 = std::time::Instant::now();
+        let created = studio::create_with_storage(
+            &state,
+            owner,
+            project,
+            serde_json::from_value(json!({
+                "operationId": "bench-create-1",
+                "id": new_id,
+                "title": "New incremental document",
+                "content": "Added via studio create_with_storage."
+            }))?,
+            &storage,
+        )
+        .await?;
+        let create_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (create_read_calls, create_store_reads) = storage::test_read_counts();
+        let rev1: Uuid = serde_json::from_value(created["revision"].clone())?;
+
+        // 3. Measure stamps() S3 manifest reads on a new revision after 25 publications.
+        let mut latest_rev = rev1;
+        for step in 0..24usize {
+            let doc_id = Uuid::new_v4();
+            let res = studio::create_with_storage(
+                &state,
+                owner,
+                project,
+                serde_json::from_value(json!({
+                    "operationId": format!("bench-hist-{step}"),
+                    "id": doc_id,
+                    "title": format!("History doc {step}"),
+                    "content": format!("Content for history step {step}.")
+                }))?,
+                &storage,
+            )
+            .await?;
+            latest_rev = serde_json::from_value(res["revision"].clone())?;
+        }
+        // Warm stamps cache at latest_rev (26 publications total).
+        let _ = studio::browse::stamps(&state, project, latest_rev, &storage).await;
+        // Publish 1 more revision (27th publication).
+        let final_doc = Uuid::new_v4();
+        let final_res = studio::create_with_storage(
+            &state,
+            owner,
+            project,
+            serde_json::from_value(json!({
+                "operationId": "bench-hist-final",
+                "id": final_doc,
+                "title": "Final history doc",
+                "content": "Final content."
+            }))?,
+            &storage,
+        )
+        .await?;
+        let final_rev: Uuid = serde_json::from_value(final_res["revision"].clone())?;
+        // Warm published_graph for final_rev so we measure stamps() manifest reads cleanly.
+        let _ = retrieval::published_graph(&state, project, Some(final_rev), &storage).await?;
+
+        storage::test_clear_read_cache();
+        storage::test_reset_read_counts();
+        let t0 = std::time::Instant::now();
+        let st = studio::browse::stamps(&state, project, final_rev, &storage).await;
+        let stamps_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (stamps_read_calls, stamps_store_reads) = storage::test_read_counts();
+        assert!(st.contains_key(&final_doc));
+        assert!(st.contains_key(&public_ids[0]));
+
+        println!(
+            "BENCH_METRICS graph_at_ms={graph_at_ms:.3} search_ms={search_ms:.3} list_ms={list_ms:.3} create_ms={create_ms:.3} create_read_calls={create_read_calls} create_store_reads={create_store_reads} stamps_ms={stamps_ms:.3} stamps_read_calls={stamps_read_calls} stamps_store_reads={stamps_store_reads}"
+        );
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    scratch.drop().await?;
+    result
+}

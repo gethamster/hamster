@@ -1696,6 +1696,29 @@ pub(crate) async fn load_unchecked(
     storage: &Storage,
 ) -> AppResult<Snapshot> {
     let (revision, manifest) = manifest_at(state, project, revision, storage).await?;
+    if let Some(graph) = graph::cached_graph(project, revision, storage.identity())
+        && graph.nodes.len() == manifest.files.len()
+        && manifest.files.iter().all(|file| {
+            graph
+                .nodes
+                .get(&file.id)
+                .is_some_and(|node| node.path == file.path)
+        })
+    {
+        let files = manifest
+            .files
+            .into_iter()
+            .map(|file| {
+                let content = graph.nodes[&file.id].content.clone();
+                (file.id, file.path, content, file.object)
+            })
+            .collect();
+        return Ok(Snapshot {
+            revision,
+            parent_revision: manifest.parent_revision,
+            files,
+        });
+    }
     let files = futures::stream::iter(manifest.files)
         .map(|file| async move {
             let bytes = storage.read(&file.object).await?;
