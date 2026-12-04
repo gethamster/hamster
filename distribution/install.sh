@@ -85,10 +85,18 @@ if [ "$PLATFORM" != darwin-arm64 ] && [ "${SYSTEM_SKIP_LANDLOCK_CHECK:-}" != 1 ]
   landlock=$(python3 -I -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); print(max(libc.syscall(444, None, 0, 1), 0))' 2>/dev/null || echo 0)
   if [ "${landlock:-0}" -lt 3 ]; then
     echo "install: this Linux kernel ($(uname -r)) does not offer Landlock version 3, which System's sandboxes need." >&2
-    echo "install: use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
-    if [ "${landlock:-0}" -eq 0 ]; then
-      echo "install: if the kernel is new enough, add landlock to its lsm= boot parameter, reboot and run this installer again." >&2
-    fi
+    case "$(uname -r)" in
+      4.4.0-*-Microsoft)
+        echo "install: this kernel is $(uname -r), which is WSL1. WSL1 runs a 4.4 kernel that cannot be upgraded, so a newer distribution does not help." >&2
+        echo "install: use a Linux machine with Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
+        ;;
+      *)
+        echo "install: use Linux 6.2 or later with Landlock enabled, such as Ubuntu 24.04 or Debian 13." >&2
+        if [ "${landlock:-0}" -eq 0 ]; then
+          echo "install: if the kernel is new enough, add landlock to its lsm= boot parameter, reboot and run this installer again." >&2
+        fi
+        ;;
+    esac
     exit 1
   fi
 fi
