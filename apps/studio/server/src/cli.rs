@@ -434,6 +434,9 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(own_proxy) = own_proxy {
         app = app.layer(axum::Extension(own_proxy));
     }
+    // Thread sandboxes reach Our Git on the container bridge address, where only `/git/`
+    // is served.
+    let git_listener = crate::our_git_listener::start(app.clone(), shutdown.requested());
     // Open requests finish after a stop request, but a stream that never ends (an event
     // stream, a transcript) must not hold the process until the platform kills it: the
     // telemetry flush below would be lost and the port would stay shared for that long.
@@ -464,6 +467,9 @@ async fn serve() -> anyhow::Result<()> {
     }
     if let Some(sender) = hosted_feedback {
         sender.abort();
+    }
+    if let Some(listener) = git_listener {
+        listener.abort();
     }
     team_dispatch.abort();
     chief_dispatch.abort();
