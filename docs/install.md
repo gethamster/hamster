@@ -27,8 +27,8 @@ After identity and Studio are ready:
    the operator account's administrative access. Keep this credential private.
 2. Open the installation's HTTPS Studio origin at `/#setup=<code>`, replacing
    `<code>` with that file's contents. The fragment is not sent to the server.
-3. Create the administrator's account with an email and password, name your
-   first project when Hamster asks for one, then sign in and open Settings to
+3. Create the administrator's account with an email and password, then sign in,
+   name your first project when Hamster asks for one, and open Settings to
    configure the installation's identity providers.
 
 The capability works only while both Studio's user and organization stores are

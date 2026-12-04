@@ -98,8 +98,7 @@ Hamster in your browser; on Linux it prints its address. Then:
    `http://127.0.0.1:11434/v1`. You can skip this step and add a model later:
    open **Settings → Inference** under Instance, connect one on **Connections**,
    then choose Chief's model on **Models**.
-3. Give your first project a name, then press Create. Hamster opens the
-   workspace once a project exists.
+3. Give your first project a name, then press Create.
 4. Ask Chief something, then connect a repository and ask Chief for a change.
 
 On a server without a browser, forward Hamster's port from your own computer
