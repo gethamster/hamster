@@ -421,14 +421,14 @@ pub(crate) fn transition(
         config: Some(private_input.path().to_owned()),
     };
     let original = RenderBackup::capture(&state)?;
-    // The services this update restarts: the selected ones, and Studio and the Git service
-    // when this update first wires Our Git, so both start with the new settings.
+    // The services this update restarts: the selected ones, and Studio or the Git service
+    // when their Our Git settings change, so each starts with its new settings.
     let mut restart = services.to_vec();
     let rendered = (|| -> Result<()> {
         configure::render(&mut next, &options, &state)?;
-        for name in super::our_git::introduced(&previous.catalog, &next) {
+        for name in super::our_git::restarts(&previous.catalog, &next) {
             if !restart.iter().any(|selected| selected == name) {
-                restart.push((*name).to_owned());
+                restart.push(name.to_owned());
             }
         }
         let selected: BTreeSet<_> = restart.iter().collect();

@@ -15,6 +15,7 @@ mod configure;
 mod deferred;
 pub(crate) mod host;
 mod our_git;
+mod sandbox_bridge;
 mod provision;
 mod runtime;
 mod studio_snapshot;

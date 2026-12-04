@@ -6,19 +6,47 @@ use super::*;
 fn our_git_is_under_the_public_origin_unless_named() {
     let origin = || Some("https://studio.example".to_owned());
     assert_eq!(
-        default_base(None, origin(), true).as_deref(),
+        default_base(None, origin(), None, true).as_deref(),
         Some("https://studio.example/git/")
     );
     assert_eq!(
-        default_base(None, Some("https://studio.example/".into()), true).as_deref(),
+        default_base(None, Some("https://studio.example/".into()), None, true).as_deref(),
         Some("https://studio.example/git/")
     );
     assert_eq!(
-        default_base(Some("http://10.0.0.4:17420/".into()), origin(), true).as_deref(),
+        default_base(Some("http://10.0.0.4:17420/".into()), origin(), None, true).as_deref(),
         Some("http://10.0.0.4:17420/")
     );
-    assert_eq!(default_base(None, origin(), false), None);
-    assert_eq!(default_base(None, None, true), None);
+    assert_eq!(default_base(None, origin(), None, false), None);
+    assert_eq!(default_base(None, None, None, true), None);
+}
+
+/// A loopback origin, which thread sandboxes cannot reach, uses the Git listener on the
+/// sandbox bridge, and a credential may go only to that listener's address. A public origin
+/// keeps its own address.
+#[test]
+fn a_loopback_origin_uses_the_sandbox_git_listener() {
+    let listen = Some("192.168.139.3:17411".parse().unwrap());
+    let local = || Some("http://127.0.0.1:17410".to_owned());
+    let base = default_base(None, local(), listen, true);
+    assert_eq!(base.as_deref(), Some("http://192.168.139.3:17411/git/"));
+    assert_eq!(
+        default_base(None, Some("https://studio.example".into()), listen, true).as_deref(),
+        Some("https://studio.example/git/")
+    );
+    assert_eq!(
+        default_base(Some("http://10.0.0.4:17420/".into()), local(), listen, true).as_deref(),
+        Some("http://10.0.0.4:17420/")
+    );
+    assert_eq!(default_base(None, local(), listen, false), None);
+    let base = url::Url::parse(&base.unwrap()).unwrap();
+    assert_eq!(
+        listener_ips(&base, listen).as_deref(),
+        Some(r#"["192.168.139.3"]"#)
+    );
+    let public = url::Url::parse("https://studio.example/git/").unwrap();
+    assert_eq!(listener_ips(&public, listen), None);
+    assert_eq!(listener_ips(&base, None), None);
 }
 
 #[tokio::test]

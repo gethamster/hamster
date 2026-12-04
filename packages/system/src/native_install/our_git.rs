@@ -26,6 +26,12 @@ fn token_env(principal: &str) -> String {
 /// Wire Studio to the installation's Git service. A catalog without the Git service or
 /// Studio has no Our Git; one whose Git configuration has an unexpected form is left as it is.
 pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
+    wire_with(catalog, super::sandbox_bridge::address())
+}
+
+/// [`wire`] with the sandbox bridge address of this machine, if it has one: Studio then
+/// serves `/git/` there too, the one place thread sandboxes reach it on a local install.
+fn wire_with(catalog: &mut Catalog, bridge: Option<std::net::Ipv4Addr>) -> Result<()> {
     let (Some(walgit), true) = (
         catalog.profile.services.get("walgit"),
         catalog.profile.services.contains_key("studio"),
@@ -91,24 +97,81 @@ pub(super) fn wire(catalog: &mut Catalog) -> Result<()> {
     for (name, value) in settings {
         studio.environment.entry(name).or_insert(value);
     }
-    Ok(())
-}
-
-/// The services an update must restart because it wires Our Git for the first time:
-/// Studio and the Git service start together with the new settings, or neither changes.
-pub(super) fn introduced(previous: &Catalog, next: &Catalog) -> &'static [&'static str] {
-    let wired = |catalog: &Catalog| {
+    if let Some(listen) = listen_address(catalog, bridge) {
         catalog
             .profile
             .services
-            .get("studio")
-            .is_some_and(|studio| studio.environment.contains_key(WIRED))
-    };
-    if wired(next) && !wired(previous) {
-        &["walgit", "studio"]
-    } else {
-        &[]
+            .get_mut("studio")
+            .context("Studio service missing")?
+            .environment
+            .entry(LISTEN.into())
+            .or_insert(listen);
     }
+    Ok(())
+}
+
+/// Studio's Git listener: the port after Studio's own, on the sandbox bridge. `None`
+/// without a bridge, or when a service of this release already uses that port.
+fn listen_address(catalog: &Catalog, bridge: Option<std::net::Ipv4Addr>) -> Option<String> {
+    let bridge = bridge?;
+    let port = catalog.profile.services["studio"]
+        .ports
+        .get("http")?
+        .checked_add(1)?;
+    let taken = catalog
+        .profile
+        .services
+        .values()
+        .any(|service| service.ports.values().any(|used| *used == port));
+    if taken {
+        eprintln!(
+            "Thread sandboxes cannot reach Our Git: port {port} is in use by another service."
+        );
+        return None;
+    }
+    Some(format!("{bridge}:{port}"))
+}
+
+/// The Studio setting that opens its Git-only listener.
+const LISTEN: &str = "STUDIO_GIT_LISTEN";
+
+/// The services an update must restart because their Our Git settings change, such as
+/// the update that first wires Our Git, or one that moves the sandbox bridge: the Git
+/// service when its Studio credentials change, and Studio when its settings do. A service
+/// restarts with its new settings, or keeps the ones it runs with.
+pub(super) fn restarts(previous: &Catalog, next: &Catalog) -> Vec<&'static str> {
+    let walgit: Vec<String> = PRINCIPALS.iter().map(|(p, ..)| token_env(p)).collect();
+    let studio: Vec<String> = [WIRED, LISTEN, "STUDIO_OUR_GIT_ENROLL_TOKEN"]
+        .into_iter()
+        .chain([
+            "STUDIO_GIT_SERVICE_PRINCIPALS_JSON",
+            "STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON",
+        ])
+        .chain(PRINCIPALS.iter().map(|(_, setting, ..)| *setting))
+        .map(str::to_owned)
+        .collect();
+    let differs = |service: &str, keys: &[String]| {
+        let values = |catalog: &Catalog| {
+            let environment = catalog
+                .profile
+                .services
+                .get(service)
+                .map(|service| &service.environment);
+            keys.iter()
+                .map(|key| {
+                    environment
+                        .and_then(|environment| environment.get(key))
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        values(previous) != values(next)
+    };
+    [("walgit", &walgit), ("studio", &studio)]
+        .into_iter()
+        .filter(|(service, keys)| differs(service, keys))
+        .map(|(service, _)| service)
+        .collect()
 }
 
 /// The Studio setting whose presence says this installation's Studio has Our Git.
@@ -190,7 +253,7 @@ mod tests {
     #[test]
     fn studio_and_the_git_service_share_studio_principals() -> Result<()> {
         let mut catalog = catalog()?;
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         let config = &catalog.files[0].content;
         assert!(config.contains("principal = \"operator\""));
         for (principal, setting, ..) in PRINCIPALS {
@@ -233,7 +296,7 @@ mod tests {
         let mut catalog: Catalog = serde_json::from_str(include_str!(
             "../host_update/plan/fixtures/2026-12-03-catalog.json"
         ))?;
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         let config = catalog
             .files
             .iter()
@@ -257,22 +320,57 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_wiring_restarts_studio_and_the_git_service() -> Result<()> {
+    fn an_update_restarts_the_services_whose_our_git_settings_change() -> Result<()> {
         let before = catalog()?;
-        let mut after = catalog()?;
-        wire(&mut after)?;
-        assert_eq!(introduced(&before, &after), ["walgit", "studio"]);
-        assert!(introduced(&after, &after).is_empty());
-        assert!(introduced(&before, &before).is_empty());
+        let mut wired = catalog()?;
+        wire_with(&mut wired, None)?;
+        assert_eq!(restarts(&before, &wired), ["walgit", "studio"]);
+        assert!(restarts(&wired, &wired).is_empty());
+        assert!(restarts(&before, &before).is_empty());
+        let mut listening = catalog()?;
+        wire_with(&mut listening, Some([192, 168, 139, 3].into()))?;
+        assert_eq!(restarts(&wired, &listening), ["studio"]);
+        Ok(())
+    }
+
+    #[test]
+    fn studio_listens_for_git_on_the_sandbox_bridge_only() -> Result<()> {
+        let mut listening = catalog()?;
+        wire_with(&mut listening, Some([192, 168, 139, 3].into()))?;
+        assert_eq!(
+            listening.profile.services["studio"].environment[LISTEN],
+            "192.168.139.3:17406"
+        );
+        let mut without = catalog()?;
+        wire_with(&mut without, None)?;
+        assert!(
+            !without.profile.services["studio"]
+                .environment
+                .contains_key(LISTEN)
+        );
+        let mut taken = catalog()?;
+        taken
+            .profile
+            .services
+            .get_mut("walgit")
+            .unwrap()
+            .ports
+            .insert("http".into(), 17406);
+        wire_with(&mut taken, Some([192, 168, 139, 3].into()))?;
+        assert!(
+            !taken.profile.services["studio"]
+                .environment
+                .contains_key(LISTEN)
+        );
         Ok(())
     }
 
     #[test]
     fn wiring_twice_adds_each_principal_once() -> Result<()> {
         let mut catalog = catalog()?;
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         let once = catalog.files[0].content.clone();
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         assert_eq!(catalog.files[0].content, once);
         assert_eq!(once.matches("principal = \"member\"").count(), 1);
         Ok(())
@@ -282,7 +380,7 @@ mod tests {
     fn a_configuration_without_a_token_list_leaves_studio_without_our_git() -> Result<()> {
         let mut catalog = catalog()?;
         catalog.files[0].content = "[server]\n".into();
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         assert_eq!(catalog.files[0].content, "[server]\n");
         assert!(
             !catalog.profile.services["studio"]
@@ -296,7 +394,7 @@ mod tests {
     fn a_catalog_without_the_git_service_is_unchanged() -> Result<()> {
         let mut catalog = catalog()?;
         catalog.profile.services.remove("walgit");
-        wire(&mut catalog)?;
+        wire_with(&mut catalog, None)?;
         assert!(
             !catalog.profile.services["studio"]
                 .environment
