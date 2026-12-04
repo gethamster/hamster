@@ -379,3 +379,38 @@ fn access_log_strips_query_strings_and_suppresses_2xx_probes() {
     assert!(config.contains("~^1:2[0-9][0-9]$ 0;"));
     assert!(config.contains("access_log /dev/stdout main if=$log_access;"));
 }
+
+#[test]
+fn gzip_is_enabled_for_compressible_types_and_excludes_streams() {
+    let config = proxy(FULL)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET);
+    for directive in [
+        "gzip on;",
+        "gzip_vary on;",
+        "gzip_proxied any;",
+        "gzip_comp_level 5;",
+        "gzip_min_length 256;",
+    ] {
+        assert!(config.contains(directive), "missing {directive}");
+    }
+    let types_line = config
+        .lines()
+        .find(|line| line.trim_start().starts_with("gzip_types "))
+        .expect("gzip_types directive");
+    for mime in [
+        "application/json",
+        "application/javascript",
+        "text/css",
+        "image/svg+xml",
+    ] {
+        assert!(types_line.contains(mime), "gzip_types missing {mime}");
+    }
+    for excluded in ["text/event-stream", "application/x-ndjson"] {
+        assert!(
+            !types_line.contains(excluded),
+            "gzip_types must exclude streaming type {excluded}"
+        );
+    }
+}

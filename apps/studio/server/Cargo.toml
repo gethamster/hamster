@@ -99,7 +99,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tonic.workspace = true
 tower.workspace = true
-tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id", "compression-gzip", "compression-br"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
