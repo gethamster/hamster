@@ -580,21 +580,26 @@ fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
         .timeout(std::time::Duration::from_millis(200))
         .no_proxy()
         .build()?;
-    let held = |id: &str| -> Result<()> {
-        // Replacement services start asynchronously. Observe the fixture's
-        // sign-in hold before asking the updater to preserve it.
+    // Studio starts asynchronously and may not listen yet. Wait, within a bound, for
+    // the fixture's sign-in hold, and return the value Studio advertises.
+    let advertised = || -> Result<String> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !health
-            .get(format!("http://{studio}/health"))
-            .send()
-            .is_ok_and(|response| response.headers().contains_key("x-system-rollout-hold"))
-        {
+        loop {
+            if let Ok(response) = health.get(format!("http://{studio}/health")).send()
+                && let Some(value) = response.headers().get("x-system-rollout-hold")
+            {
+                return Ok(value.to_str()?.to_owned());
+            }
             ensure!(
                 std::time::Instant::now() < deadline,
                 "Studio did not advertise its sign-in hold"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    };
+    let held = |id: &str| -> Result<()> {
+        // Observe the fixture's sign-in hold before asking the updater to preserve it.
+        advertised()?;
         let before = processes(&fixture.state)?;
         let error = engine
             .apply(&uri(id), &full, &none)
@@ -613,12 +618,7 @@ fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
         Ok(())
     };
     fs::write(&sign_in, "540")?;
-    let health = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .build()?
-        .get(format!("http://{studio}/health"))
-        .send()?;
-    assert_eq!(health.headers()["x-system-rollout-hold"], "540");
+    assert_eq!(advertised()?, "540");
 
     held("portable-r2")?;
     // A scan without a hold ends the wait, so the next sign-in gets its own.
