@@ -1813,9 +1813,10 @@ mod tests {
             let linked_detail = work_of(linked_incident).await?;
             assert_eq!(linked_detail["analysis_outcome"], "insufficient_evidence");
             assert_eq!(linked_detail["thread_id"].as_str(), Some(thread_id.as_str()));
-            assert!(
-                linked_detail.get("analysis_summary").is_none(),
-                "an incident on a thread keeps the analysis on the thread"
+            assert_eq!(
+                linked_detail["analysis_summary"],
+                "The route recovered; nothing points at a cause.",
+                "a recurrence that joined the thread keeps its own reason readable"
             );
 
             let mut tx = state.pool.begin().await?;
