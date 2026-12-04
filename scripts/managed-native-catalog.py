@@ -10,7 +10,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 ORIGIN = 'https://dl.tryhamster.dev/'
@@ -43,18 +42,9 @@ def file_sha(path):
 
 def collector_ready(native_signals, plan, payloads, assembly_inputs):
     """Whether this catalog's Signals carries the collector and its System CLI stops it with telemetry."""
-    def member(name, path):
-        if name in plan['components']:
-            file = payloads / name / path
-            return file.read_bytes() if file.is_file() else None
-        with tarfile.open(Path(assembly_inputs[name]['archive'])) as bundle:
-            for item in bundle.getmembers():
-                if item.isfile() and item.name.removeprefix('./') == path:
-                    return bundle.extractfile(item).read()
-        return None
-    signals = [member('signals', path) for path in (native_signals.COLLECTOR, native_signals.COLLECTOR_CONFIG)]
-    helper = member('system-helper', 'bin/system')
-    return all(item is not None for item in signals) and helper is not None and native_signals.helper_stops_collector(helper)
+    def source(name):
+        return payloads / name if name in plan['components'] else Path(assembly_inputs[name]['archive'])
+    return native_signals.ready(source('signals'), source('system-helper'))
 
 
 def assemble(scripts, inputs, sources, selection, output):
