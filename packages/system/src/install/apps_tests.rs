@@ -537,6 +537,62 @@ fn native_configuration_retry_preserves_identity_without_docker_image_metadata()
 }
 
 #[test]
+fn native_install_connects_studio_to_its_own_signals() {
+    let grants = |configured: &Value| -> Value {
+        serde_json::from_str(
+            configured["studio"]["STUDIO_BACKEND_CREDENTIALS_JSON"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let p = candidate(temp.path());
+    let first = configure_native(&p).unwrap();
+    let core: Value =
+        serde_json::from_slice(&fs::read(p.options.state.join("credentials.json")).unwrap())
+            .unwrap();
+    let instance = &grants(&first)[INSTANCE_SIGNALS];
+    assert_eq!(instance["organizationId"], first["organizationId"]);
+    assert_eq!(instance["tenantId"], "local");
+    assert_eq!(instance["signalsToken"], core["signals"]);
+    assert!(instance.get("repo").is_none(), "never a delivery binding");
+    assert!(
+        !signals_environment(&read(&p).unwrap().studio_env).unwrap()
+            ["RELEASES_RESOLUTION_PROJECTS_JSON"]
+            .contains(INSTANCE_SIGNALS),
+        "Releases never resolves the instance's Signals connection"
+    );
+
+    // An install from before the entry existed gets it on its next refresh.
+    let mut runtime = read(&p).unwrap();
+    let mut older = grants(&first);
+    older.as_object_mut().unwrap().remove(INSTANCE_SIGNALS);
+    runtime
+        .studio_env
+        .insert("STUDIO_BACKEND_CREDENTIALS_JSON".into(), older.to_string());
+    write(&p, &runtime).unwrap();
+    assert_eq!(
+        grants(&configure_native(&p).unwrap())[INSTANCE_SIGNALS],
+        *instance
+    );
+
+    // An entry an operator wrote is kept as it is.
+    let mut runtime = read(&p).unwrap();
+    let mut operated = grants(&first);
+    operated[INSTANCE_SIGNALS]["signalsToken"] = json!("operator-written");
+    runtime.studio_env.insert(
+        "STUDIO_BACKEND_CREDENTIALS_JSON".into(),
+        operated.to_string(),
+    );
+    write(&p, &runtime).unwrap();
+    assert_eq!(
+        grants(&configure_native(&p).unwrap())[INSTANCE_SIGNALS]["signalsToken"],
+        "operator-written"
+    );
+}
+
+#[test]
 fn changed_authored_owner_retains_original_listener_state_and_selects_new_default() {
     let temp = tempfile::tempdir().unwrap();
     let (mut p, _socket) = owner_update_fixtures::candidate(temp.path());

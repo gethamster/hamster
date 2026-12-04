@@ -9,6 +9,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus, SettingsActions, SettingsRow } from './components/SettingsSection';
+import { SetupGuideLink } from './components/SetupGuideLink';
 import { LoadingPulse } from './components/LoadingPulse';
 import { PanelAddAction } from './components/PanelAddAction';
 import { CopyValue } from './components/CopyValue';
@@ -129,7 +130,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button>
       </div>
     </div>}
-    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !items.length ? <SettingsStatus label="No application credentials" /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {!configured ? <SettingsStatus label="Telemetry" description={<>This project has no Signals connection. Connect a repository under Project → Source, or ask the people who run this installation to connect Signals. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !items.length ? <SettingsStatus label="No application credentials" /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
