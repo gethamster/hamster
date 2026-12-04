@@ -97,7 +97,7 @@ export type IncidentWork = {
   merge_verification_unavailable?: boolean;
   status?: string;
   analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
-  /** Chief's summary sentence when it found insufficient evidence and opened no thread. */
+  /** Chief's summary sentence when the analysis completed with a suggested or insufficient-evidence outcome and the incident opened no thread. */
   analysis_summary?: string;
   /** Why Start work started nothing for this incident when its analysis recommended work. */
   no_start_reason?: "blocked" | "capacity" | "permission" | "timed_out" | "no_repository" | null;
