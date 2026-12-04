@@ -7618,8 +7618,40 @@ async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_o
     );
 }
 
+/// Sets every replaced sandbox's `replacedAt` of the workspace record to `days` ago.
+fn age_replaced(h: &mut Harness, key: &str, days: u64) {
+    let at = super::workspace::image::now() - days * 24 * 60 * 60;
+    h.owner
+        .store
+        .update(key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    if old["replacedAt"].is_u64() {
+                        old["replacedAt"] = json!(at);
+                    }
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
+}
+
+/// Paced sweeps for `env`, enough to reach every replaced sandbox more than once.
+async fn sweep(h: &mut Harness, env: &Value) {
+    for _ in 0..20 {
+        h.owner.reconcile_replaced_workspace_compute(env).await;
+        h.owner.retained_checks.clear();
+        h.owner.next_retained_cleanup = Instant::now();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// An archived project's workspace stays stopped: the sandbox Studio records for it is
-/// kept past the retention period, while another predecessor is deleted.
+/// kept past the retention period, with no retention time, while another predecessor
+/// is deleted.
 #[tokio::test]
 async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
@@ -7646,16 +7678,11 @@ async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
     let mut stopped = active_workspace();
     stopped["want"] = json!("stop");
     stopped["phase"] = json!("suspended");
-    // Enough paced passes to reach both predecessors more than once.
-    for _ in 0..20 {
-        h.owner.reconcile_replaced_workspace_compute(&stopped).await;
-        h.owner.retained_checks.clear();
-        h.owner.next_retained_cleanup = Instant::now();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    sweep(&mut h, &stopped).await;
     let replaced = h.owner.store.get(&key).unwrap().replaced.clone();
     assert_eq!(replaced.len(), 1);
     assert_eq!(replaced[0]["sandboxId"], json!(SANDBOX));
+    assert!(replaced[0]["replacedAt"].is_null(), "{replaced:?}");
     let calls = h.placement.calls();
     assert!(
         calls.contains(&"delete tw-project1-2".to_owned()),
@@ -7667,14 +7694,88 @@ async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
     );
 }
 
+/// An archived project unarchived and woken 8 days after its sandbox was replaced: the
+/// sandbox Studio recorded through the archive is kept while Studio still records it,
+/// whatever Studio wants, and for 7 days after Studio records the successor.
+#[tokio::test]
+async fn an_unarchived_workspace_keeps_its_recorded_sandbox_for_a_full_retention() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    // Stamped during the archive by an owner without this rule: 8 days already ran.
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            replaced: record
+                .replaced
+                .into_iter()
+                .map(|mut old| {
+                    old["replacedAt"] = json!(0);
+                    old
+                })
+                .collect(),
+            ..record
+        })
+        .unwrap();
+    age_replaced(&mut h, &key, 8);
+    let mut archived = active_workspace();
+    archived["want"] = json!("stop");
+    archived["phase"] = json!("suspended");
+    sweep(&mut h, &archived).await;
+    let kept = h.owner.store.get(&key).unwrap().replaced.clone();
+    assert_eq!(kept.len(), 1);
+    assert!(
+        kept[0]["replacedAt"].is_null(),
+        "the archive clock is cleared: {kept:?}"
+    );
+    assert_eq!(kept[0]["keptRecorded"], json!(true));
+
+    // Unarchived and woken: Studio still records it until the successor is activated.
+    let woken = active_workspace();
+    sweep(&mut h, &woken).await;
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert!(
+        !h.placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned()),
+        "kept while Studio records it, though it wants the workspace to run"
+    );
+
+    // Studio serves the successor: the 7 days start now.
+    let mut served = active_workspace();
+    served["sandboxId"] = json!("successor-sandbox");
+    sweep(&mut h, &served).await;
+    let started = h.owner.store.get(&key).unwrap().replaced.clone();
+    assert_eq!(started.len(), 1);
+    assert!(started[0]["replacedAt"].is_u64(), "{started:?}");
+    assert!(started[0]["keptRecorded"].is_null(), "{started:?}");
+    age_replaced(&mut h, &key, 6);
+    sweep(&mut h, &served).await;
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert!(
+        !h.placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned()),
+        "still within its 7 days"
+    );
+    age_replaced(&mut h, &key, 8);
+    sweep(&mut h, &served).await;
+    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert!(
+        h.placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned())
+    );
+}
+
 /// A replaced workspace's disk is kept, stopped, for the retention period, and then
 /// deleted by the paced cleanup on every install; the record forgets it.
 #[tokio::test]
 async fn a_replaced_workspace_is_deleted_after_its_retention() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let key = retained_workspace_predecessor(&mut h);
+    // Studio serves the successor, so it no longer records the replaced sandbox.
     let mut env = active_workspace();
-    env["phase"] = json!("lost");
+    env["sandboxId"] = json!("successor-sandbox");
     // The first pass starts its retention and stops it; nothing is deleted.
     assert!(h.owner.reconcile_replaced_workspace_compute(&env).await);
     tokio::time::sleep(Duration::from_millis(20)).await;
