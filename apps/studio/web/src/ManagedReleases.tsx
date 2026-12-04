@@ -28,6 +28,7 @@ import { changeAction, changeProject, loadChange, loadChanges, loadRecordedChang
 import { releasesRoute } from './managed-releases';
 import { ReleaseNotice } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { startVisibilityPoll } from './visibility-poll.mjs';
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
 
@@ -164,25 +165,24 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   }, [orgId, projectId, active]);
   useEffect(() => {
     if (!active) return;
-    const controller = new AbortController();
     let requestedRecorded = false;
-    const load = () => {
-      if (document.hidden) return;
-      if (!receivedChanges.current && !requestedRecorded) {
-        requestedRecorded = true;
-        void loadRecordedChanges(orgId, projectId, controller.signal).then(value => {
-          if (controller.signal.aborted || receivedChanges.current || !value.changes.length) return;
-          receivedChanges.current = true;
-          setChanges(value.changes);
-          setLoading(false);
-        }).catch(() => { /* The full list reports its own failure. */ });
-      }
-      void refresh(false, controller.signal);
-    };
-    if (Date.now() - refreshedAt.current >= 5000) load();
-    const timer = window.setInterval(load, 5000);
-    document.addEventListener('visibilitychange', load);
-    return () => { generation.current++; pending.current = false; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', load); };
+    const stop = startVisibilityPoll({
+      intervalMs: 5000,
+      immediate: Date.now() - refreshedAt.current >= 5000,
+      run: signal => {
+        if (!receivedChanges.current && !requestedRecorded) {
+          requestedRecorded = true;
+          void loadRecordedChanges(orgId, projectId, signal).then(value => {
+            if (signal.aborted || receivedChanges.current || !value.changes.length) return;
+            receivedChanges.current = true;
+            setChanges(value.changes);
+            setLoading(false);
+          }).catch(() => { /* The full list reports its own failure. */ });
+        }
+        return refresh(false, signal);
+      },
+    });
+    return () => { generation.current++; pending.current = false; stop(); };
   }, [orgId, projectId, active]);
   useEffect(() => {
     if (!active) return;

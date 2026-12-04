@@ -9,6 +9,9 @@ export type VirtualWindow = {
   bottomPad: number;
 };
 
+/** A virtualized chat row; its margins are set in lifecycle-panel.css next to the timestamp's. */
+export const VIRTUAL_ROW = "virtual-row";
+
 function findScrollParent(element: HTMLElement | null): HTMLElement | Window {
   let node: HTMLElement | null = element;
   while (node) {
@@ -38,6 +41,8 @@ export function useVirtualWindow({
   overscan = 12,
   containerRef,
   resetKey,
+  initialAnchor = "top",
+  preserveAnchor = false,
 }: {
   count: number;
   threshold: number;
@@ -45,27 +50,85 @@ export function useVirtualWindow({
   overscan?: number;
   containerRef: RefObject<HTMLElement | null>;
   resetKey?: string | number | null;
+  initialAnchor?: "top" | "bottom";
+  /**
+   * Keep the row at the top of the viewport in place when rows above it are measured (chat timelines).
+   * A function is asked at each scroll, so a timeline following its latest message can opt out meanwhile.
+   */
+  preserveAnchor?: boolean | (() => boolean);
 }): VirtualWindow {
   const active = count > threshold;
   const measuredRef = useRef<Map<number, number>>(new Map());
   const lastWidthRef = useRef<number>(0);
+  // The first row in view and its offset from the scroller's top, taken at the reader's last scroll.
+  const anchorRef = useRef<{ index: number; offset: number } | null>(null);
+  const preserveRef = useRef(preserveAnchor);
+  preserveRef.current = preserveAnchor;
+  const anchoring = preserveAnchor !== false;
+  const holdsAnchor = () => (typeof preserveRef.current === "function" ? preserveRef.current() : preserveRef.current);
 
-  const [windowState, setWindowState] = useState<{ start: number; end: number; topPad: number; bottomPad: number }>(() => {
+  const scrollerOf = (container: HTMLElement) => {
+    const parent = findScrollParent(container);
+    return parent instanceof HTMLElement ? parent : null;
+  };
+  const captureAnchor = (container: HTMLElement) => {
+    const scroller = scrollerOf(container);
+    if (!scroller || !scroller.clientHeight) return;
+    if (!holdsAnchor()) {
+      anchorRef.current = null;
+      return;
+    }
+    // Pinned at the bottom, the timeline's own follow-latest logic keeps the view; do not fight it.
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) {
+      anchorRef.current = null;
+      return;
+    }
+    const top = scroller.getBoundingClientRect().top;
+    const bottom = top + scroller.clientHeight;
+    for (const row of container.querySelectorAll<HTMLElement>("[data-virtual-index]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top + 1 && rect.top < bottom) {
+        anchorRef.current = { index: Number(row.dataset.virtualIndex), offset: rect.top - top };
+        return;
+      }
+    }
+    // A jump into an unrendered spacer region has no row to hold.
+    anchorRef.current = null;
+  };
+  const restoreAnchor = (container: HTMLElement) => {
+    const anchor = anchorRef.current;
+    const scroller = scrollerOf(container);
+    if (!anchor || !scroller || !scroller.clientHeight || !holdsAnchor()) return;
+    const row = container.querySelector<HTMLElement>(`[data-virtual-index="${anchor.index}"]`);
+    if (!row) return;
+    const delta = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset;
+    if (Math.abs(delta) >= 0.5) scroller.scrollTop += delta;
+  };
+
+  const initialWindow = () => {
+    const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800;
+    const scrollOffset = initialAnchor === "bottom" ? Math.max(0, count * estimateRowHeight - viewportHeight) : 0;
     const initial = computeVirtualWindow({
       count,
       threshold,
       estimateRowHeight,
       overscan,
-      scrollOffset: 0,
-      viewportHeight: typeof window !== "undefined" ? window.innerHeight : 800,
+      scrollOffset,
+      viewportHeight,
     });
     return { start: initial.start, end: initial.end, topPad: initial.topPad, bottomPad: initial.bottomPad };
-  });
+  };
 
-  // Reset cached row measurements when switching datasets (e.g. different diff file or trace).
-  useEffect(() => {
+  const [windowState, setWindowState] = useState<{ start: number; end: number; topPad: number; bottomPad: number }>(initialWindow);
+
+  // Reset cached row measurements when switching datasets (e.g. different diff file, trace, or conversation).
+  useLayoutEffect(() => {
     measuredRef.current.clear();
     lastWidthRef.current = 0;
+    anchorRef.current = null;
+    if (active && initialAnchor === "bottom") {
+      setWindowState(initialWindow());
+    }
   }, [resetKey]);
 
   const measureRows = (container: HTMLElement) => {
@@ -104,13 +167,16 @@ export function useVirtualWindow({
     if (scrollParent === window) {
       scrollOffset = -container.getBoundingClientRect().top;
     } else if (scrollParent === container) {
+      if (container.clientHeight === 0) return;
       scrollOffset = container.scrollTop;
-      viewportHeight = container.clientHeight || viewportHeight;
+      viewportHeight = container.clientHeight;
     } else {
+      const parentElement = scrollParent as HTMLElement;
+      if (parentElement.clientHeight === 0) return;
       const containerRect = container.getBoundingClientRect();
-      const parentRect = (scrollParent as HTMLElement).getBoundingClientRect();
+      const parentRect = parentElement.getBoundingClientRect();
       scrollOffset = parentRect.top - containerRect.top;
-      viewportHeight = (scrollParent as HTMLElement).clientHeight || viewportHeight;
+      viewportHeight = parentElement.clientHeight;
     }
     const next = computeVirtualWindow({
       count,
@@ -128,6 +194,13 @@ export function useVirtualWindow({
         : { start: next.start, end: next.end, topPad: next.topPad, bottomPad: next.bottomPad },
     );
   }, [active, count, threshold, estimateRowHeight, overscan, containerRef, windowState.start, windowState.end, resetKey]);
+
+  // Rows above the view swap estimates for measured heights as they render; with CSS scroll anchoring
+  // off, hold the reader's row in place ourselves.
+  useLayoutEffect(() => {
+    if (!active || !anchoring || !containerRef.current) return;
+    restoreAnchor(containerRef.current);
+  }, [active, anchoring, windowState.start, windowState.end, windowState.topPad, windowState.bottomPad]);
 
   useEffect(() => {
     if (!active) return;
@@ -153,13 +226,16 @@ export function useVirtualWindow({
         const rect = current.getBoundingClientRect();
         scrollOffset = -rect.top;
       } else if (scrollParent === current) {
+        if (current.clientHeight === 0) return;
         scrollOffset = current.scrollTop;
-        viewportHeight = current.clientHeight || viewportHeight;
+        viewportHeight = current.clientHeight;
       } else {
+        const parentElement = scrollParent as HTMLElement;
+        if (parentElement.clientHeight === 0) return;
         const containerRect = current.getBoundingClientRect();
-        const parentRect = (scrollParent as HTMLElement).getBoundingClientRect();
+        const parentRect = parentElement.getBoundingClientRect();
         scrollOffset = parentRect.top - containerRect.top;
-        viewportHeight = (scrollParent as HTMLElement).clientHeight || viewportHeight;
+        viewportHeight = parentElement.clientHeight;
       }
       const next = computeVirtualWindow({
         count,
@@ -176,14 +252,21 @@ export function useVirtualWindow({
           ? prev
           : { start: next.start, end: next.end, topPad: next.topPad, bottomPad: next.bottomPad },
       );
+      // A rendered row above the view may have grown (late markdown, media) without a new window;
+      // restoring is idempotent, and after a new window the layout effect restores again.
+      if (anchoring) restoreAnchor(current);
     };
 
     const schedule = () => {
       if (!frame) frame = window.requestAnimationFrame(measure);
     };
+    const onScroll = () => {
+      if (anchoring && containerRef.current) captureAnchor(containerRef.current);
+      schedule();
+    };
 
     measure();
-    scrollParent.addEventListener("scroll", schedule, { passive: true });
+    scrollParent.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", schedule, { passive: true });
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     if (observer) {
@@ -192,14 +275,14 @@ export function useVirtualWindow({
     }
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
-      scrollParent.removeEventListener("scroll", schedule);
+      scrollParent.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", schedule);
       observer?.disconnect();
       if (scrollElement) {
         scrollElement.style.overflowAnchor = previousOverflowAnchor ?? "";
       }
     };
-  }, [active, count, threshold, estimateRowHeight, overscan, containerRef, resetKey]);
+  }, [active, count, threshold, estimateRowHeight, overscan, containerRef, resetKey, anchoring]);
 
   if (!active) {
     return { virtualized: false, start: 0, end: count, topPad: 0, bottomPad: 0 };

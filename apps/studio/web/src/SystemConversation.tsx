@@ -13,7 +13,8 @@ import { Panel, ReorderablePanels } from "./components/ReorderablePanels";
 import { PageContent } from "./components/PageContent";
 import { MarkdownView } from "./MarkdownView";
 import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
-import { isNearBottom } from "./scroll-pin.mjs";
+import { followsAfterScroll } from "./scroll-pin.mjs";
+import { useVirtualWindow, VIRTUAL_ROW } from "./hooks/useVirtualWindow";
 import { singleFlight } from "./single-flight.mjs";
 import { PageHeader } from "./components/PageHeader";
 import { useLocalDraft } from "./components/useLocalDraft";
@@ -65,13 +66,24 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // conversation; `loadError` and `catalogError` show there only when the conversation shows nothing else.
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [stalled,setStalled]=useState("");
-  const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
+  const container=useRef<HTMLDivElement>(null);const messageListRef=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   useScrollbarSize(container);
   const delivery=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
   const streamCursor=useRef<AgentStreamCursor|null>(null);
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
+  const lastScrollTop=useRef(0);
+  const messageWindow=useVirtualWindow({
+    count:messages.length,
+    threshold:50,
+    estimateRowHeight:120,
+    overscan:10,
+    containerRef:messageListRef,
+    resetKey:conversationId||"new",
+    initialAnchor:"bottom",
+    preserveAnchor:()=>!followLatest.current,
+  });
   const generation=useRef(0);
   const viewingConversation=useRef(false);
   viewingConversation.current=active;
@@ -364,7 +376,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   },[active,conversationId,routeConversationId]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
-    const stick=()=>{if(followLatest.current)el.scrollTop=el.scrollHeight;};
+    const stick=()=>{if(followLatest.current){el.scrollTop=el.scrollHeight;lastScrollTop.current=el.scrollTop;}};
     stick();const observer=new ResizeObserver(stick);observer.observe(el);for(const child of el.children)observer.observe(child);
     return()=>observer.disconnect();
   },[active,messages,outbox,responding]);
@@ -452,12 +464,30 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
       <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={empty||undefined}>
-        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
+        <div className="messages data-start:flex data-start:flex-col data-start:justify-center" data-start={start||undefined} ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{const el=event.currentTarget;if(!el.clientHeight)return;followLatest.current=followsAfterScroll(followLatest.current,lastScrollTop.current,el);lastScrollTop.current=el.scrollTop;}}><PageContent width="conversation">
           {empty&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
           {start&&<ChiefStart waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
-          {messages.map((message,index)=><Fragment key={message.id||index}><ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/><MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===messages.find(first=>first.role==="user")?.id?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
+          {(()=>{
+            const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
+            const renderMessage=(message:(typeof messages)[number],index:number)=><>
+              <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
+              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>
+              {threadReferences(orphanThreadAnchors.get(message.id))}
+            </>;
+            if(!messageWindow.virtualized){
+              return messages.map((message,index)=><Fragment key={message.id||index}>{renderMessage(message,index)}</Fragment>);
+            }
+            return <div ref={messageListRef}>
+              {messageWindow.topPad>0&&<div aria-hidden="true" style={{height:messageWindow.topPad}}/>}
+              {messages.slice(messageWindow.start,messageWindow.end).map((message,offset)=>{
+                const index=messageWindow.start+offset;
+                return <div key={message.id||index} data-virtual-index={index} className={VIRTUAL_ROW}>{renderMessage(message,index)}</div>;
+              })}
+              {messageWindow.bottomPad>0&&<div aria-hidden="true" style={{height:messageWindow.bottomPad}}/>}
+            </div>;
+          })()}
           {(outbox||admissions.length>0)&&<ChatTimestamp at={new Date().toISOString()} previousAt={messages.length?messages.at(-1)!.at??null:undefined}/>}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.result?.code==="workspace_waiting"&&item.state==="pending"?<p role="status">Your message is saved. {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
