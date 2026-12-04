@@ -500,10 +500,8 @@ agent submits a change in an Our Git repository with no copy, the result carries
 an `exportOffer`; a change submitted before the copy is connected gets its pull
 request once the copy exists.
 
-The token is kept in the project secret store, never in PostgreSQL. An
-operator's installation sets `STUDIO_PROJECT_SECRETS_GCLOUD` and
-`STUDIO_PROJECT_SECRETS_PROJECT`. A hosted tenant gets
-`STUDIO_PROJECT_SECRETS_SECRET` instead, as
+The token is kept in the app secret store, encrypted in Studio's database with
+the install's key, as
 [Build variables and secrets](managed-releases.md#build-variables-and-secrets) describes. An installation
 without that store reports `exportAvailable: false` in the Source status and
 refuses the request. Studio accepts only a host whose every address is public,

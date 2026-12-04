@@ -111,18 +111,15 @@ are applied. Saving **Releases** captures build variables and secret IDs/revisio
 replacing a secret requires another settings save before a new build can use it.
 The settings screen shows pending changes. Build records contain no secret bytes.
 
-An installation can enable generic build secrets with
-`STUDIO_PROJECT_SECRETS_GCLOUD` (the absolute Google Cloud CLI path) and
-`STUDIO_PROJECT_SECRETS_PROJECT` (the dedicated credential-storage project).
-Studio sends secret bytes to Google Secret Manager through stdin and stores only
-opaque references in PostgreSQL. The operator's CLI identity requires permission
-to create, access, and disable secret versions in that project. A hosted tenant
-sets `STUDIO_PROJECT_SECRETS_SECRET` (`projects/<project>/secrets/<secret>`)
-instead: the tenant's own secret, which only that tenant's Studio can use. Studio
-calls Secret Manager with the pod's identity, needs no CLI, and keeps each
-credential as one version of that secret. Revoking a credential disables its
-version. Without one of these
-settings, secret creation controls remain unavailable. Build, publication, and deployment consumers receive independent bindings.
+Secret values are encrypted one at a time in Studio's database with the
+install's app secret key (`STUDIO_SECRETS_KEYS_FILE` or `STUDIO_SECRETS_KEYS`;
+see [the install guide](../../../docs/install.md#slack-teams-and-project-secrets)).
+PostgreSQL holds only the ciphertext, and other tables keep an opaque
+`studio-secret-<id>` reference. Revoking a credential deletes its row. References
+an earlier release wrote to Google Secret Manager (`STUDIO_PROJECT_SECRETS_GCLOUD`
+with `STUDIO_PROJECT_SECRETS_PROJECT`, or a hosted tenant's
+`STUDIO_PROJECT_SECRETS_SECRET`) keep reading until `studio secrets move` moves them.
+Without a key, and without that older storage, secret creation controls remain unavailable. Build, publication, and deployment consumers receive independent bindings.
 
 A live, currently authorized release build lease is required to resolve the
 captured secret versions. The controller streams those values to the isolated
@@ -165,8 +162,8 @@ An optional native macOS endpoint uses SSH over the same Network. Tailscale and
 other provider capabilities are not part of this first implementation.
 
 These connections share provider identity and lifecycle metadata. Network and
-SSH secrets use the installation's existing Secret Manager configuration
-(`STUDIO_PROJECT_SECRETS_GCLOUD` and `STUDIO_PROJECT_SECRETS_PROJECT`), never
+SSH secrets use the installation's app secret storage (encrypted in Studio's
+database), never
 OpenShell or browser readback. The native host key is pinned. Replacing a
 connection creates a new entry and explicit project selection; disconnecting
 leaves selections visible and unavailable rather than silently falling back.
