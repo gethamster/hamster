@@ -311,6 +311,15 @@ fn standard_runtime_pins_filesystem_and_rejects_caller_process_authority() {
         network::validate_runtime_policy(&decode(policy), None, Runtime::Standard, observed)
     };
     assert!(validate(&fixed, false).is_ok());
+    let mut legacy = fixed.clone();
+    legacy.filesystem = Some(standard_runtime::legacy_filesystem());
+    assert!(validate(&legacy, false).is_ok());
+    assert!(
+        standard_runtime::filesystem()
+            .read_write
+            .iter()
+            .any(|path| path == "/var/lib/system-agent")
+    );
     let admitted_standard = |method: &str, bytes: &[u8]| {
         Policy::for_caller(
             method,

@@ -36,8 +36,9 @@ pub(super) fn validate_runtime_policy(
         let filesystem = message(policy, "filesystem")?;
         closed(&filesystem, &["include_workdir", "read_only", "read_write"])?;
         ensure!(
-            FilesystemPolicy::decode(filesystem.encode_to_vec().as_slice())?
-                == standard_runtime::filesystem(),
+            standard_runtime::valid_filesystem(&FilesystemPolicy::decode(
+                filesystem.encode_to_vec().as_slice()
+            )?),
             "noncanonical normal filesystem policy"
         );
         let landlock = message(policy, "landlock")?;
