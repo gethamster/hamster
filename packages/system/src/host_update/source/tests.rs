@@ -359,3 +359,23 @@ fn platform_key_reads_only_its_tenant_prefix_with_vm_identity() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_download_that_cannot_connect_names_the_address_and_says_it_does_not_use_a_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let address = listener.local_addr().expect("address");
+    drop(listener);
+    let client = public_client().expect("client");
+    let uri = Url::parse(&format!("http://{address}/system.tar.gz")).expect("uri");
+    let mut sink: Vec<u8> = Vec::new();
+    let error = format!(
+        "{}",
+        download_public_at(&client, uri, 1024, &mut sink).unwrap_err()
+    );
+    assert!(
+        error.contains("public release download unavailable"),
+        "{error}"
+    );
+    assert!(error.contains("does not use a proxy"), "{error}");
+    assert!(error.contains(&address.to_string()), "{error}");
+}
