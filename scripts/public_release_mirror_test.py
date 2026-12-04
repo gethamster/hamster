@@ -774,6 +774,16 @@ esac
         self.assertIn("This track has builds for linux-amd64.", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
 
+    def test_a_terminal_under_rosetta_is_told_to_run_the_installer_natively(self):
+        self.command("sysctl", "#!/bin/sh\necho 1\n")
+        result = self.run_install(system="Darwin", machine="x86_64")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("this terminal runs under Rosetta on an Apple silicon Mac", result.stderr)
+        self.assertIn("curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh", result.stderr)
+        self.assertNotIn("supported platforms are darwin-arm64 and linux-amd64", result.stderr)
+        self.assertNotIn("linux-arm64", result.stderr)
+        self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
+
     def test_an_unsupported_platform_is_told_the_two_platforms_that_have_builds(self):
         result = self.run_install(system="Darwin", machine="x86_64")
         self.assertNotEqual(result.returncode, 0)
