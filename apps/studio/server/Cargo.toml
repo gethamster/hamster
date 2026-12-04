@@ -6,6 +6,7 @@ resolver = "3"
 system-identity = { path = "../../../packages/identity" }
 system-service-lifecycle = { path = "../../agent/extensions/service-lifecycle" }
 system-otlp-export = { path = "../../agent/extensions/otlp-export" }
+system-secret-redact = { path = "../../agent/extensions/secret-redact" }
 anyhow = "1"
 argon2 = "0.5"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
@@ -55,6 +56,7 @@ publish = false
 [dependencies]
 system-service-lifecycle.workspace = true
 system-otlp-export.workspace = true
+system-secret-redact.workspace = true
 tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
 system-github-authority = { path = "../../../packages/github-authority" }

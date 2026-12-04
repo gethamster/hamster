@@ -1,0 +1,19 @@
+[package]
+name = "system-secret-redact"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+publish = false
+description = "Shared secret-pattern redaction for agent tool outputs, conversation projections, Slack replies, and build logs"
+
+[workspace]
+
+[dependencies]
+regex = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"

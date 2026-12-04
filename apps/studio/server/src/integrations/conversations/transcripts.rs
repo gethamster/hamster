@@ -989,6 +989,19 @@ mod tests {
     }
 
     #[test]
+    fn redacts_secret_patterns_before_storage() {
+        let gh = format!("ghp_{}", "A".repeat(36));
+        let body = format!(
+            "{{\"type\":\"message.completed\",\"data\":{{\"message\":\"Token {gh} and AKIAIOSFODNN7EXAMPLE on thread de486aa3-64a9-4015-a79f-2d18839b1993\"}}}}\n"
+        );
+        let events = complete_events(body.as_bytes());
+        let msg = events[0]["data"]["message"].as_str().unwrap();
+        assert!(!msg.contains(&gh) && !msg.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(msg.contains("[redacted]"));
+        assert!(msg.contains("de486aa3-64a9-4015-a79f-2d18839b1993"));
+    }
+
+    #[test]
     fn replaces_nul_that_jsonb_cannot_store() {
         let body = b"{\"type\":\"tool.completed\",\"data\":{\"output\":{\"stdout\":\"ico\\u0000\\u0001\",\"a\\u0000\":[\"\\u0000\"]}}}\n";
         let events = complete_events(body);
