@@ -880,6 +880,8 @@ async fn postgres_browser_ask_without_a_model_is_refused_before_it_is_queued() -
     studio_db::test_util::isolated("chief_no_model_browser", |pool| async move {
         let _identity = crate::identity_fixture::Fixture::start().await?;
         let (state, user, _org, chief, _environment) = without_model(&pool).await?;
+        let page = crate::provider_models::settings_for(&state, user.user_id, false).await?;
+        assert_eq!(page["chiefHasModel"], false, "the Chief page reads the refusal's own answer");
         match enqueue(&state, user, chief, "no-model", "What can you do?").await {
             Err(AppError::Invalid(message)) => assert_eq!(message, admission::NO_MODEL),
             other => panic!("expected the no-model refusal, got {:?}", other.map(|r| r.status())),
@@ -893,6 +895,8 @@ async fn postgres_browser_ask_without_a_model_is_refused_before_it_is_queued() -
             .bind(connection).bind(user.user_id).bind(system_provider_library::connection_name(&connection.simple().to_string())).bind(system_provider_library::profile_name(&connection.simple().to_string())).execute(&pool).await?;
         sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('chief-no-model','instance','system',$1,'openai/test-model',$2)")
             .bind(connection).bind(user.user_id).execute(&pool).await?;
+        let page = crate::provider_models::settings_for(&state, user.user_id, false).await?;
+        assert_eq!(page["chiefHasModel"], true);
         let admitted = enqueue(&state, user, chief, "with-model", "What can you do?").await?;
         assert_eq!(admitted.status(), StatusCode::ACCEPTED);
         Ok(())

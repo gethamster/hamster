@@ -92,13 +92,13 @@ pub(crate) async fn settings_for(
             .fetch_one(&state.pool)
             .await?;
     Ok(
-        json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
+        json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":chief_has_model(&state.pool).await?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
     )
 }
 /// Whether Chief has a model to answer with: the installation's own (its Vertex default or
 /// hosted transport), or an instance Default or Discovery choice on an active, selected
-/// connection the agent can use. The server's form of the web app's `needsModelChoice`. A
-/// model configuration Studio cannot read, or no provider registry, is not a missing model.
+/// connection the agent can use. Settings carry it as `chiefHasModel`, so the Chief page hides
+/// its composer exactly when an ask would be refused. A model configuration Studio cannot read, or no provider registry, is not a missing model.
 pub(crate) async fn chief_has_model(pool: &sqlx::PgPool) -> AppResult<bool> {
     if selection::installation_default().map_or(true, |default| default.is_some())
         || selection::hosted_transport().unwrap_or(true)

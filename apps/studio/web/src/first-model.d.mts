@@ -1,6 +1,5 @@
 import type { ModelSettings, ModelSettingsConnection } from './model-settings';
 export function usableModelConnection(connection: ModelSettingsConnection): boolean;
-export function chiefHasNoModel(settings: ModelSettings | undefined | null): boolean;
 export function needsModelChoice(settings: ModelSettings | undefined | null): boolean;
 export function chiefModelChosen(settings: ModelSettings | undefined | null): boolean;
 export const LATER: string;

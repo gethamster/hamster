@@ -6,7 +6,7 @@ import { Button } from './components/ui/button';
 import { Providers, type ProvidersHeader } from './Providers';
 import { Models } from './Models';
 import { loadModelSettings, type ModelSettings } from './model-settings';
-import { LATER, chiefHasNoModel, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice, usableModelConnection } from './first-model.mjs';
+import { LATER, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice, usableModelConnection } from './first-model.mjs';
 
 /**
  * Whether to ask this administrator for Chief’s model: Chief has no model yet, even with a
@@ -44,7 +44,7 @@ export function useMissingChiefModel(active: boolean) {
     if (!active) return;
     const controller = new AbortController();
     const check = () => loadModelSettings(controller.signal)
-      .then(settings => setMissing(!chiefHasNoModel(settings) ? null : settings.canManageInstance ? 'admin' : 'member'), () => undefined);
+      .then(settings => setMissing(settings.chiefHasModel !== false ? null : settings.canManageInstance ? 'admin' : 'member'), () => undefined);
     if (!stillMissing) void check();
     const timer = stillMissing ? window.setInterval(() => { if (!document.hidden) void check(); }, 4000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
