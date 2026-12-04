@@ -9,6 +9,10 @@ description = "Studio sign-in, federation, authorization, agent access and appli
 [features]
 test-util = []
 
+[[example]]
+name = "authz_parity"
+required-features = ["test-util"]
+
 [dependencies]
 system-provider-library = { path = "../../../../../packages/provider-library" }
 system-identity.workspace = true

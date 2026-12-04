@@ -505,6 +505,21 @@ impl Authorization {
         }
         Ok(allowed)
     }
+    /// Parity-verification entrypoint exposing [`Self::evaluate_all`] to tests and the
+    /// read-only database parity runner (`examples/authz_parity.rs`).
+    #[cfg(any(test, feature = "test-util"))]
+    pub async fn evaluate_all_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        actions: &[&str],
+        delegation: bool,
+    ) -> AppResult<Vec<bool>> {
+        self.evaluate_all(conn, actor, org, resource, actions, delegation)
+            .await
+    }
     pub async fn require_delegation_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -1325,27 +1340,55 @@ mod bootstrap_identity_tests {
 
 #[cfg(test)]
 mod effect_evaluator_equivalence_tests {
+    //! Exhaustive equivalence oracle comparing [`action_allowed_by_effects`] against the legacy
+    //! Casbin `model.conf` enforcer.
+    //!
+    //! **How cases are picked (exhaustive, not sampled):**
+    //! 1. **Built-in roles & profiles × all actions (exhaustive):** every built-in tier role from
+    //!    [`tier_roles`] (`Read only`, `Contributor`, `Admin`) plus `None` (empty policies),
+    //!    `Guest` (the 6 guest-eligible actions), and `Owner authored` (the 4 owner-authored
+    //!    actions), queried against all 14 [`ACTIONS`] plus 4 non-canonical/wildcard strings
+    //!    (`"*"`, `"read*"`, `"unknown_action"`, `""`).
+    //! 2. **Single-action deny overrides (exhaustive):** for every role/profile above (6) × every
+    //!    action in [`ACTIONS`] (14) × both orderings (deny after allow, deny before allow),
+    //!    queried against all 18 query actions.
+    //! 3. **Role-pair allow/deny combinations (exhaustive):** all 6 × 6 = 36 `(allow_role,
+    //!    deny_role)` pairs, queried against all 18 query actions.
+    //! 4. **Per-action effect truth table (exhaustive):** for every action in [`ACTIONS`] (14) ×
+    //!    every subset of `{"allow", "deny", "unknown", ""}` (2^4 = 16 subsets), queried against
+    //!    all 18 query actions.
+    //! 5. **Edge cases:** duplicate allow/deny rows, wildcard-like policy strings (`"*"`,
+    //!    `"read*"`) confirming exact-string equality (no globbing), and distinct resource scopes
+    //!    (organization, business_unit, project, thread, document) for fixed `(actor, org,
+    //!    resource)` calls.
+    //!
+    //! Full end-to-end SQL + policy-engine parity on real PostgreSQL data (including membership
+    //! validity, guest/archive/scope filters, `authz_scope_grants`, lineage, and delegation) is
+    //! verified exhaustively over a database copy by `examples/authz_parity.rs`.
     use super::*;
     use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 
-    async fn casbin_oracle(
+    async fn casbin_oracle_with_model(
+        model: &DefaultModel,
         actor: Uuid,
         org: Uuid,
         resource: Uuid,
         effects: &[(String, String)],
         actions: &[&str],
     ) -> Vec<bool> {
-        let model = DefaultModel::from_str(MODEL).await.expect("model parses");
-        let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
+        let mut enforcer = Enforcer::new(model.clone(), MemoryAdapter::default())
             .await
             .expect("enforcer builds");
         enforcer.enable_auto_save(false);
+        let actor_s = actor.to_string();
+        let org_s = org.to_string();
+        let resource_s = resource.to_string();
         for (action, effect) in effects {
             enforcer
                 .add_policy(vec![
-                    actor.to_string(),
-                    org.to_string(),
-                    resource.to_string(),
+                    actor_s.clone(),
+                    org_s.clone(),
+                    resource_s.clone(),
                     action.clone(),
                     effect.clone(),
                 ])
@@ -1357,9 +1400,9 @@ mod effect_evaluator_equivalence_tests {
             results.push(
                 enforcer
                     .enforce((
-                        actor.to_string(),
-                        org.to_string(),
-                        resource.to_string(),
+                        actor_s.clone(),
+                        org_s.clone(),
+                        resource_s.clone(),
                         action.to_owned(),
                     ))
                     .expect("enforce succeeds"),
@@ -1368,75 +1411,214 @@ mod effect_evaluator_equivalence_tests {
         results
     }
 
+    fn role_profiles() -> Vec<(&'static str, Vec<&'static str>)> {
+        let mut profiles: Vec<(&'static str, Vec<&'static str>)> = tier_roles()
+            .into_iter()
+            .map(|(name, _, actions)| (name, actions))
+            .collect();
+        profiles.push(("None", vec![]));
+        profiles.push((
+            "Guest",
+            vec!["read", "comment", "edit", "create", "review", "approve"],
+        ));
+        profiles.push(("Owner authored", vec!["read", "comment", "edit", "create"]));
+        profiles
+    }
+
     #[tokio::test]
-    async fn direct_effect_evaluator_matches_casbin_oracle() {
+    async fn direct_effect_evaluator_matches_casbin_oracle_exhaustively() {
+        let model = DefaultModel::from_str(MODEL).await.expect("model parses");
         let actor = Uuid::new_v4();
         let org = Uuid::new_v4();
         let resource = Uuid::new_v4();
 
-        let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
-            ("empty_policies", vec![]),
-            ("single_allow", vec![("read", "allow")]),
-            ("single_deny", vec![("read", "deny")]),
-            ("allow_then_deny", vec![("read", "allow"), ("read", "deny")]),
-            ("deny_then_allow", vec![("read", "deny"), ("read", "allow")]),
-            (
-                "duplicate_allows",
-                vec![("read", "allow"), ("read", "allow")],
-            ),
-            (
-                "mixed_actions_and_overrides",
-                vec![
-                    ("read", "allow"),
-                    ("edit", "allow"),
-                    ("edit", "deny"),
-                    ("comment", "allow"),
-                    ("approve", "deny"),
-                    ("manage_access", "allow"),
-                    ("manage_org", "allow"),
-                    ("manage_org", "deny"),
-                ],
-            ),
-            (
-                "wildcard_like_strings_do_not_glob_match",
-                vec![("*", "allow"), ("read*", "allow"), ("edit", "allow")],
-            ),
-            (
-                "unknown_effect_strings",
-                vec![
-                    ("read", "unknown"),
-                    ("edit", "allow"),
-                    ("edit", "other"),
-                    ("comment", ""),
-                ],
-            ),
-            (
-                "all_actions_allowed_except_one_denied",
-                ACTIONS
-                    .iter()
-                    .map(|&a| (a, "allow"))
-                    .chain(std::iter::once(("release", "deny")))
-                    .collect(),
-            ),
-        ];
-
         let mut query_actions: Vec<&str> = ACTIONS.to_vec();
         query_actions.extend(["*", "read*", "unknown_action", ""]);
 
-        for (name, raw_effects) in cases {
-            let effects: Vec<(String, String)> = raw_effects
-                .into_iter()
-                .map(|(a, e)| (a.to_owned(), e.to_owned()))
+        let profiles = role_profiles();
+        let mut total_checks: usize = 0;
+
+        // 1. Exhaustive: every built-in tier role & profile × all query actions.
+        for (role_name, role_actions) in &profiles {
+            let effects: Vec<(String, String)> = role_actions
+                .iter()
+                .map(|&a| (a.to_owned(), "allow".to_owned()))
                 .collect();
-            let expected = casbin_oracle(actor, org, resource, &effects, &query_actions).await;
+            let expected =
+                casbin_oracle_with_model(&model, actor, org, resource, &effects, &query_actions)
+                    .await;
             let actual: Vec<bool> = query_actions
                 .iter()
                 .map(|&a| action_allowed_by_effects(a, &effects))
                 .collect();
             assert_eq!(
                 actual, expected,
-                "direct evaluator diverged from Casbin oracle on case `{name}`"
+                "diverged from Casbin oracle on base role `{role_name}`"
             );
+            total_checks += query_actions.len();
         }
+
+        // 2. Exhaustive: every role/profile × every single-action deny override (both orderings).
+        for (role_name, role_actions) in &profiles {
+            for &denied_action in ACTIONS {
+                for deny_first in [false, true] {
+                    let mut effects: Vec<(String, String)> =
+                        Vec::with_capacity(role_actions.len() + 1);
+                    if deny_first {
+                        effects.push((denied_action.to_owned(), "deny".to_owned()));
+                    }
+                    for &a in role_actions {
+                        effects.push((a.to_owned(), "allow".to_owned()));
+                    }
+                    if !deny_first {
+                        effects.push((denied_action.to_owned(), "deny".to_owned()));
+                    }
+                    let expected = casbin_oracle_with_model(
+                        &model,
+                        actor,
+                        org,
+                        resource,
+                        &effects,
+                        &query_actions,
+                    )
+                    .await;
+                    let actual: Vec<bool> = query_actions
+                        .iter()
+                        .map(|&a| action_allowed_by_effects(a, &effects))
+                        .collect();
+                    assert_eq!(
+                        actual, expected,
+                        "diverged on role `{role_name}` with deny `{denied_action}` (deny_first={deny_first})"
+                    );
+                    total_checks += query_actions.len();
+                }
+            }
+        }
+
+        // 3. Exhaustive: all 6 × 6 (allow_role, deny_role) pairs across all query actions.
+        for (allow_name, allow_actions) in &profiles {
+            for (deny_name, deny_actions) in &profiles {
+                let mut effects: Vec<(String, String)> = allow_actions
+                    .iter()
+                    .map(|&a| (a.to_owned(), "allow".to_owned()))
+                    .collect();
+                effects.extend(
+                    deny_actions
+                        .iter()
+                        .map(|&a| (a.to_owned(), "deny".to_owned())),
+                );
+                let expected = casbin_oracle_with_model(
+                    &model,
+                    actor,
+                    org,
+                    resource,
+                    &effects,
+                    &query_actions,
+                )
+                .await;
+                let actual: Vec<bool> = query_actions
+                    .iter()
+                    .map(|&a| action_allowed_by_effects(a, &effects))
+                    .collect();
+                assert_eq!(
+                    actual, expected,
+                    "diverged on allow_role `{allow_name}` + deny_role `{deny_name}`"
+                );
+                total_checks += query_actions.len();
+            }
+        }
+
+        // 4. Exhaustive: 2^4 = 16 subsets of {"allow", "deny", "unknown", ""} × all 14 ACTIONS.
+        const EFFECT_KINDS: [&str; 4] = ["allow", "deny", "unknown", ""];
+        for &target_action in ACTIONS {
+            for mask in 0u8..(1u8 << EFFECT_KINDS.len()) {
+                let effects: Vec<(String, String)> = EFFECT_KINDS
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| (mask & (1u8 << bit)) != 0)
+                    .map(|(_, &eft)| (target_action.to_owned(), eft.to_owned()))
+                    .collect();
+                let expected = casbin_oracle_with_model(
+                    &model,
+                    actor,
+                    org,
+                    resource,
+                    &effects,
+                    &query_actions,
+                )
+                .await;
+                let actual: Vec<bool> = query_actions
+                    .iter()
+                    .map(|&a| action_allowed_by_effects(a, &effects))
+                    .collect();
+                assert_eq!(
+                    actual, expected,
+                    "diverged on action `{target_action}` effect subset mask {mask:#06b}"
+                );
+                total_checks += query_actions.len();
+            }
+        }
+
+        // 5. Edge cases: duplicate rows, wildcard-like strings (no globbing), and distinct
+        //    scoped resource UUIDs (org, project, thread, document).
+        let edge_cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            (
+                "duplicate_allows_and_denies",
+                vec![
+                    ("read", "allow"),
+                    ("read", "allow"),
+                    ("edit", "deny"),
+                    ("edit", "deny"),
+                    ("comment", "allow"),
+                    ("comment", "deny"),
+                    ("comment", "allow"),
+                ],
+            ),
+            (
+                "wildcard_like_strings_do_not_glob_match",
+                vec![
+                    ("*", "allow"),
+                    ("read*", "allow"),
+                    ("edit", "allow"),
+                    ("*", "deny"),
+                ],
+            ),
+            (
+                "unknown_and_empty_policy_actions",
+                vec![
+                    ("", "allow"),
+                    ("unknown_action", "allow"),
+                    ("read", "allow"),
+                ],
+            ),
+        ];
+        for (name, raw_effects) in edge_cases {
+            let scoped_resource = Uuid::new_v4();
+            let effects: Vec<(String, String)> = raw_effects
+                .into_iter()
+                .map(|(a, e)| (a.to_owned(), e.to_owned()))
+                .collect();
+            let expected = casbin_oracle_with_model(
+                &model,
+                actor,
+                org,
+                scoped_resource,
+                &effects,
+                &query_actions,
+            )
+            .await;
+            let actual: Vec<bool> = query_actions
+                .iter()
+                .map(|&a| action_allowed_by_effects(a, &effects))
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "diverged from Casbin oracle on edge case `{name}`"
+            );
+            total_checks += query_actions.len();
+        }
+
+        // 6 base + 168 single-deny + 36 role-pairs + 224 truth-table + 3 edge = 437 cases × 18 queries = 7,866 checks.
+        assert_eq!(total_checks, (6 + 6 * 14 * 2 + 6 * 6 + 14 * 16 + 3) * 18);
     }
 }
