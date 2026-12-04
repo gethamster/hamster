@@ -225,14 +225,12 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs):
         helper = source / 'apps/studio/deploy/identity' / name
         regular(helper, 1024**2)
         shutil.copyfile(helper, root / 'bin' / name)
-        if name == 'run.py':
-            text, count = re.subn(r'^REVISION = "[a-f0-9]{40}"$',
-                                 'REVISION = "' + plan['components']['zitadel']['sourceCommit'] + '"',
-                                 helper.read_text(), flags=re.MULTILINE)
-            producer.require(count == 1, 'Identity launcher must pin exactly one source revision')
-            (root / 'bin' / name).write_text(text)
         inputs.append({'path': str(helper), 'sha256': producer.sha(helper), 'bytes': helper.stat().st_size,
                        'sourceCommit': plan['systemCommit'], 'sourceTree': tree})
+    # The launcher serves the build it ships with: run.py reads this pin beside it.
+    producer.put(root / 'bin/identity-pin.json', {'version': version,
+                                                  'revision': plan['components']['zitadel']['sourceCommit']})
+    producer.require((root / 'bin/identity-pin.json').is_file(), 'Identity runtime must carry the pin its launcher reads')
     producer.put(root / 'identity-build.json', {
         'version': version, 'upstreamCommit': plan['components']['zitadel']['sourceCommit'],
         'loopbackOnly': True, 'platform': plan['platform'],

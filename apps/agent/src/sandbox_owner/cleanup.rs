@@ -28,6 +28,10 @@ pub(super) struct RetainedStops {
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Where a replaced record notes when the owner first saw it replaced, in Unix seconds.
 const REPLACED_AT: &str = "replacedAt";
+/// Where a replaced record notes that the owner keeps it because Studio still records it as
+/// the workspace's sandbox (an archived project's last serving one, or one a successor has
+/// not yet replaced in Studio). Its retention starts only once Studio stops recording it.
+const KEPT_RECORDED: &str = "keptRecorded";
 
 /// Where a replaced record notes that its successor holds a committed copy of its
 /// files. Only such a record may be deleted as soon as its successor serves.
@@ -258,31 +262,32 @@ impl Owner {
         let Some(record) = self.store.records.get(owner_key) else {
             return;
         };
-        let keep: Vec<serde_json::Value> = record
-            .replaced
-            .iter()
-            .filter(|value| {
-                !RetainedTarget::from_record(record, value)
+        let (deleted, keep): (Vec<serde_json::Value>, Vec<serde_json::Value>) =
+            record.replaced.iter().cloned().partition(|value| {
+                RetainedTarget::from_record(record, value)
                     .ok()
                     .flatten()
                     .is_some_and(|target| target.check_key == check_key)
-            })
-            .cloned()
-            .collect();
+            });
         let saved = self.store.update(owner_key, |record| Record {
             replaced: keep,
             ..record
         });
+        let deleted = deleted.first().cloned().unwrap_or_default();
         self.store.record(match saved {
             Ok(_) => serde_json::json!({"event":"retained_workspace_deleted",
-                "subject":owner_key}),
+                "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
+                "replacedAt":deleted[REPLACED_AT]}),
             Err(error) => serde_json::json!({"event":"retained_cleanup_pending",
                 "error":format!("{error:#}")}),
         });
     }
 
-    /// Notes when the owner first saw each replaced record, which starts its retention.
-    fn stamp_replaced(&mut self, key: &str) {
+    /// Notes when the owner first saw each replaced record, which starts its retention. The
+    /// sandbox Studio records for the workspace (`recorded`) is kept instead: it gets no
+    /// time, and a time it already had is cleared, so its retention starts only once Studio
+    /// records another sandbox.
+    fn stamp_replaced(&mut self, key: &str, recorded: Option<&str>) {
         // A changed record ends an attempt in flight without its result.
         let Some(record) = self
             .store
@@ -292,31 +297,60 @@ impl Owner {
         else {
             return;
         };
-        if record
-            .replaced
-            .iter()
-            .all(|value| value[REPLACED_AT].is_u64())
-        {
+        let is_recorded = |value: &serde_json::Value| {
+            recorded.is_some() && value["sandboxId"].as_str() == recorded
+        };
+        if record.replaced.iter().all(|value| {
+            if is_recorded(value) {
+                value[KEPT_RECORDED] == true && value[REPLACED_AT].is_null()
+            } else {
+                value[REPLACED_AT].is_u64() && value[KEPT_RECORDED].is_null()
+            }
+        }) {
             return;
         }
         let now = super::workspace::image::now();
+        let mut kept = Vec::new();
         let stamped = record
             .replaced
             .iter()
             .cloned()
             .map(|mut value| {
-                if !value[REPLACED_AT].is_u64()
-                    && let Some(fields) = value.as_object_mut()
-                {
-                    fields.insert(REPLACED_AT.into(), now.into());
+                let recorded_here = is_recorded(&value);
+                if let Some(fields) = value.as_object_mut() {
+                    if recorded_here {
+                        if fields.get(KEPT_RECORDED) != Some(&true.into()) {
+                            kept.push(serde_json::json!({"event":"retained_workspace_kept",
+                                "subject":key, "name":fields.get("name"),
+                                "sandboxId":fields.get("sandboxId"),
+                                "clearedReplacedAt":fields.get(REPLACED_AT),
+                                "reason":"Studio records it as the workspace's sandbox"}));
+                        }
+                        fields.remove(REPLACED_AT);
+                        fields.insert(KEPT_RECORDED.into(), true.into());
+                    } else {
+                        fields.remove(KEPT_RECORDED);
+                        if !fields
+                            .get(REPLACED_AT)
+                            .is_some_and(serde_json::Value::is_u64)
+                        {
+                            fields.insert(REPLACED_AT.into(), now.into());
+                        }
+                    }
                 }
                 value
             })
             .collect();
-        if let Err(error) = self.store.update(key, |record| Record {
+        let saved = self.store.update(key, |record| Record {
             replaced: stamped,
             ..record
-        }) {
+        });
+        if saved.is_ok() {
+            for event in kept {
+                self.store.record(event);
+            }
+        }
+        if let Err(error) = saved {
             self.store
                 .record(serde_json::json!({"event":"retained_cleanup_pending",
                 "error":format!("{error:#}")}));
@@ -401,7 +435,8 @@ impl Owner {
             );
             return true;
         }
-        self.stamp_replaced(&key);
+        let recorded = env["sandboxId"].as_str();
+        self.stamp_replaced(&key, recorded);
         let Some(record) = self.store.records.get(&key) else {
             return true;
         };
@@ -414,6 +449,9 @@ impl Owner {
                     continue;
                 }
             };
+            // The sandbox Studio records for the workspace may be stopped but never expires,
+            // whatever Studio wants: `stamp_replaced` gives it no retention time until
+            // Studio records another sandbox.
             if (!target.current && self.retained_checked(&target.check_key))
                 || !self
                     .backoff

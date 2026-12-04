@@ -312,11 +312,27 @@ async fn send(
     payload: &Value,
 ) -> AppResult<Option<Delivery>> {
     if let Some(agent) = definition.agent_id {
-        let row=sqlx::query("SELECT url,secret,auth_header FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
+        let configured_secret = state.config.harness_service_secret.as_deref();
+        let row = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
         let Some(row) = row else { return Ok(None) };
+        let sub_id: String = row.get("id");
         let url: String = row.get("url");
-        let secret: String = row.get("secret");
-        let authorization: Option<String> = row.get("auth_header");
+        let secret = studio_core::column_seal::open_required_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            &sub_id,
+            &agent.to_string(),
+            row.get("secret"),
+            row.get("secret_sealed"),
+        )?;
+        let authorization = studio_core::column_seal::open_optional_sealed(
+            configured_secret,
+            studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+            &sub_id,
+            &agent.to_string(),
+            row.get("auth_header"),
+            row.get("auth_header_sealed"),
+        )?;
         let headers: Vec<(&str, &str)> = authorization
             .as_deref()
             .map(|value| vec![("authorization", value)])
@@ -326,8 +342,27 @@ async fn send(
         let body = serde_json::to_vec(payload).map_err(|_| AppError::Forbidden)?;
         Ok(sender.deliver_if(&url,&id.to_string(),&secret,&headers,&body,&||async{
             if !current(state,alert_id,revision,definition,actor).await? {return Ok(false)}
-            let saved:Option<(String,String,Option<String>)>=sqlx::query_as("SELECT url,secret,auth_header FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
-            Ok(saved.is_some_and(|(saved_url,secret,header)| saved_url==url && secret==saved_secret && header==authorization))
+            let saved = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
+            let Some(saved) = saved else { return Ok(false) };
+            let current_id: String = saved.get("id");
+            let saved_url: String = saved.get("url");
+            let current_secret = studio_core::column_seal::open_required_sealed(
+                configured_secret,
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+                &current_id,
+                &agent.to_string(),
+                saved.get("secret"),
+                saved.get("secret_sealed"),
+            )?;
+            let current_header = studio_core::column_seal::open_optional_sealed(
+                configured_secret,
+                studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                &current_id,
+                &agent.to_string(),
+                saved.get("auth_header"),
+                saved.get("auth_header_sealed"),
+            )?;
+            Ok(saved_url == url && current_secret == saved_secret && current_header == authorization)
         }).await)
     } else {
         send_destination(

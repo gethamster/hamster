@@ -171,8 +171,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/", socket.local_addr()?);
     let http = tokio::spawn(async move { axum::serve(socket, receiver).await.unwrap() });
+    if std::env::var_os("STUDIO_HARNESS_SERVICE_SECRET").is_none() {
+        unsafe {
+            std::env::set_var(
+                "STUDIO_HARNESS_SERVICE_SECRET",
+                "isolated-studio-test-secret-for-column-sealing",
+            );
+        }
+    }
     let destination = Uuid::new_v4();
     sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,signing_secret,request_hash) VALUES($1,$2,'Test bot',$3,'{}',$4,'fixture')").bind(destination).bind(actor).bind(url).bind(format!("whsec_{}",base64::Engine::encode(&base64::engine::general_purpose::STANDARD,[5u8;32]))).execute(&pool).await?;
+    studio_core::column_seal::backfill(&pool, None).await?;
     #[derive(Clone, Copy)]
     enum Evaluation {
         Unavailable,

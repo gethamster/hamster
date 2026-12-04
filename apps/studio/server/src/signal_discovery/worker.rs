@@ -2458,6 +2458,9 @@ mod tests {
                 .bind(project).execute(&state.pool).await?;
             let (job, next, notice) = incident("checkout", stale, true).await?;
             assert_ne!(next, first);
+            let follows: Option<Uuid> = sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
+                .bind(next).fetch_one(&state.pool).await?;
+            assert_eq!(follows, Some(first), "the thread past the hold follows the earlier one");
             assert!(notice.as_deref().is_some_and(|notice| notice.contains("24 hours")), "{notice:?}");
             assert_eq!(work(next).await?, 1);
 
@@ -2661,6 +2664,37 @@ mod tests {
                 tx.rollback().await?;
             }
             assert!(admitted.is_empty(), "takeover passed an unresolved older send in states: {admitted:?}");
+
+            // A closed thread's next recurrence opens the issue's next thread, which follows
+            // the closed one and is reused by the recurrence after that. Recorded here, after
+            // the steps above, so the thread stays open for them.
+            sqlx::query("UPDATE signals_discovery_settings SET grant_id=$2,updated_by=$3,start_work=true WHERE project_id=$1")
+                .bind(project).bind(grant.id).bind(owner).execute(&state.pool).await?;
+            let mut tx = state.pool.begin().await?;
+            crate::workspace::lifecycle::close_in_tx(
+                &state, &mut tx, org, owner, next, "close-incident-thread", &json!({"reason":"finished"}),
+            ).await?;
+            tx.commit().await?;
+            let job = analyse("checkout", open.clone(), true).await?;
+            let notice = record_incident(&state, &grant, &job).await?;
+            let row: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            ).bind(job.id).fetch_one(&state.pool).await?;
+            let Some(successor) = row.1 else {
+                panic!("a closed thread's recurrence opens no successor: {row:?}");
+            };
+            assert_ne!(successor, next, "a closed thread needs a successor");
+            assert_eq!(notice, None, "a closed thread is not a held start");
+            let follows: Option<Uuid> = sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
+                .bind(successor).fetch_one(&state.pool).await?;
+            assert_eq!(follows, Some(next), "the successor follows the closed thread");
+            let job = analyse("checkout", open.clone(), true).await?;
+            record_incident(&state, &grant, &job).await?;
+            let row: (String, Option<Uuid>) = sqlx::query_as(
+                "SELECT state,thread_id FROM signals_discovery_jobs WHERE id=$1",
+            ).bind(job.id).fetch_one(&state.pool).await?;
+            assert_eq!(row.1, Some(successor), "the next recurrence reuses the successor");
+            assert_eq!(row.0, "started", "the successor holds the recurrence's work");
             Ok(())
         })
         .await

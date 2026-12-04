@@ -7,6 +7,8 @@ pub use studio_identity::{
 pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
+#[cfg(test)]
+mod column_encryption_tests;
 pub mod cli;
 pub mod db_lock;
 pub mod db_watch;

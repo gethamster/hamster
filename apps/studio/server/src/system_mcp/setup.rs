@@ -322,8 +322,17 @@ async fn notify_in_organization(
 ) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
-    let rows: Vec<(String, bool, String, String, Option<String>)> = match sqlx::query_as(
-        "SELECT s.id, s.origin='studio', s.url, s.secret, s.auth_header \
+    let rows: Vec<(
+        String,
+        Uuid,
+        bool,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = match sqlx::query_as(
+        "SELECT s.id, s.grant_id, s.origin='studio', s.url, s.secret, s.secret_sealed, s.auth_header, s.auth_header_sealed \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
          AND ($2::uuid IS NULL OR c.org_id=$2) \
@@ -341,12 +350,44 @@ async fn notify_in_organization(
             return;
         }
     };
+    let configured_secret = state.config.harness_service_secret.as_deref();
     // One POST per receiver URL; a Studio webhook's rows (one per event) share it.
     let mut receivers: Vec<Receiver> = Vec::new();
-    for (id, studio, url, secret, authorization) in rows {
+    for (id, grant_id, studio, url, secret_legacy, secret_sealed, auth_legacy, auth_sealed) in rows {
         match receivers.last_mut() {
             Some(last) if last.0 == url => last.1.push(id),
-            _ => receivers.push((url, vec![id], studio, secret, authorization)),
+            _ => {
+                let owner = grant_id.to_string();
+                let secret = match studio_core::column_seal::open_required_sealed(
+                    configured_secret,
+                    studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+                    &id,
+                    &owner,
+                    secret_legacy,
+                    secret_sealed,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(%error, "setup webhook secret could not be opened");
+                        continue;
+                    }
+                };
+                let authorization = match studio_core::column_seal::open_optional_sealed(
+                    configured_secret,
+                    studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                    &id,
+                    &owner,
+                    auth_legacy,
+                    auth_sealed,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(%error, "setup webhook authorization could not be opened");
+                        continue;
+                    }
+                };
+                receivers.push((url, vec![id], studio, secret, authorization));
+            }
         }
     }
     #[cfg(not(test))]
