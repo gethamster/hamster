@@ -52,9 +52,6 @@
     "packages/sandbox-access/build.rs",
     "packages/sandbox-access/proto",
     "packages/sandbox-access/src/lib.rs",
-    "packages/sandbox-credential-relay/Cargo.toml",
-    "packages/sandbox-credential-relay/build.rs",
-    "packages/sandbox-credential-relay/proto",
-    "packages/sandbox-credential-relay/src"
+    "packages/sandbox-credential-relay"
   ]
 }
