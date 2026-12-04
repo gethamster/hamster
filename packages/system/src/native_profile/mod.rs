@@ -42,7 +42,7 @@ pub(crate) struct Service {
     pub(crate) executable: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runtime_executable: Option<String>,
-    interpreter: Option<String>,
+    pub(crate) interpreter: Option<String>,
     pub(crate) arguments: Vec<String>,
     pub(crate) ports: BTreeMap<String, u16>,
     state_directories: Vec<String>,
