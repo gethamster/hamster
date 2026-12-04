@@ -587,7 +587,7 @@ fn refreshed(mut status: Value, options: &InstallOptions) -> Value {
         Ok(None) => {}
         Err(error) => {
             eprintln!(
-                "System is running, but it did not update to the current release: {error:#}. Run `system update` to try again."
+                "The update to a newer release did not finish: {error:#}."
             );
             status["update"] = json!({"status":"failed","reason":format!("{error:#}")});
         }
