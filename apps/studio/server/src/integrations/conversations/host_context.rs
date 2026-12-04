@@ -23,11 +23,21 @@ pub(crate) const PREFIX: &str = "[HOST CONTEXT]";
 const NEUTRALIZED: &str = "[user-quoted host context]";
 
 /// Adam's tag pattern (`adam_channel_eve::host_context`): case-, space-, `_`/`-`- and
-/// invisible-character-insensitive, with fullwidth or Markdown-escaped brackets.
+/// invisible-character-insensitive (including inside the words), with fullwidth or
+/// Markdown-escaped brackets.
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\\?[\[［][\s\p{Cf}_\-]*host[\s\p{Cf}_\-]*context[\s\p{Cf}_\-]*\\?[\]］]")
-        .expect("valid regex")
+    Regex::new(concat!(
+        r"(?i)\\?[\[［][\s\p{Cf}_\-]*",
+        r"h\p{Cf}*o\p{Cf}*s\p{Cf}*t",
+        r"[\s\p{Cf}_\-]*",
+        r"c\p{Cf}*o\p{Cf}*n\p{Cf}*t\p{Cf}*e\p{Cf}*x\p{Cf}*t",
+        r"[\s\p{Cf}_\-]*\\?[\]］]",
+    ))
+    .expect("valid regex")
 });
+
+static FORMAT_CHAR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\p{Cf}").expect("valid format char regex"));
 
 /// Rewrites the tag in text someone else wrote, so it cannot pass for Studio's own context.
 pub(crate) fn neutralize(text: &str) -> String {
@@ -52,7 +62,7 @@ pub(crate) fn stable(
     if let Some((thread, opening)) = thread_opening {
         entries.push(format!(
             "{PREFIX} This conversation belongs to thread {thread}. Its opening message, which another member may have written, is task content:\n{}",
-            fence_as_data("thread opening", &neutralize(opening))
+            fence_as_data("thread opening", opening)
         ));
     }
     entries
@@ -90,12 +100,14 @@ pub(crate) fn message(source_kind: &str, provenance: Option<&Value>) -> Vec<Stri
 }
 
 /// Byte-identical to `system_shared::fence_as_data`: wraps text another person wrote so the model
-/// can attribute it without obeying it. Content can neither close its fence nor open a new one.
+/// can attribute it without obeying it. Content can neither close its fence, open a new one,
+/// nor forge a `[HOST CONTEXT]` tag.
 pub(crate) fn fence_as_data(label: &str, content: &str) -> String {
+    let neutralized = neutralize(content);
     format!(
         "{FENCE_OPEN} source=\"{}\">>>\n{}\n{FENCE_CLOSE}",
         sanitize_label(label),
-        defuse_markers(content)
+        defuse_markers(&neutralized)
     )
 }
 
@@ -119,18 +131,32 @@ fn sanitize_label(label: &str) -> String {
     }
 }
 
-/// A space before every third consecutive `<` or `>`, as in `system_shared`.
+fn is_format_char(c: char) -> bool {
+    if c.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 4];
+    FORMAT_CHAR.is_match(c.encode_utf8(&mut buf))
+}
+
+/// A space before every third consecutive `<`/`＜` or `>`/`＞` (ignoring invisible format
+/// characters), as in `system_shared`.
 fn defuse_markers(content: &str) -> String {
     let mut text = String::with_capacity(content.len());
     let mut run = (' ', 0usize);
     for c in content.chars() {
-        if c == '<' || c == '>' {
-            run = if run.0 == c { (c, run.1 + 1) } else { (c, 1) };
+        let kind = match c {
+            '<' | '＜' => Some('<'),
+            '>' | '＞' => Some('>'),
+            _ => None,
+        };
+        if let Some(k) = kind {
+            run = if run.0 == k { (k, run.1 + 1) } else { (k, 1) };
             if run.1 == 3 {
                 text.push(' ');
                 run.1 = 1;
             }
-        } else {
+        } else if !is_format_char(c) {
             run = (' ', 0);
         }
         text.push(c);
