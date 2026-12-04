@@ -222,9 +222,9 @@
         "commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
         "state": "held",
         "branch_published": false,
-        "tag_published": true,
+        "tag_published": false,
         "attempts": 1,
-        "reason": "GitHub ancestry or tag conflict"
+        "reason": "GitHub ancestry conflict"
       }
     ],
     "schema_version": 1,
