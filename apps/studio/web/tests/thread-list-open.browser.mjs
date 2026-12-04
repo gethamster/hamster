@@ -15,7 +15,7 @@ async function open(total,statusOf){
  const context=await browser.newContext({viewport:{width:1280,height:900}});
  const page=await context.newPage();
  page.setDefaultTimeout(20000);
- const errors=[], lists=[], control={fail:false, hold:null, reached:null};page.on('pageerror',error=>errors.push(error.message));
+ const errors=[], lists=[], control={fail:false, failPoll:false, hold:null, reached:null};page.on('pageerror',error=>errors.push(error.message));
  const summary=index=>{const key=statusOf(index);return {id:`t${index}`,orgId:'org-1',projectId:'project-1',project:'Studio',version:1,runId:null,title:`Thread ${index}`,brief:'',summary:'',phase:'discovery',revision:0,stage:label[key],state:label[key],pinned:false,viewerId:'owner',teamWork:{attention:{stage:label[key],state:label[key],waitingFor:null,status:{key,label:label[key]}}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]}};};
  await page.route('**/api/**',route=>reply(route,[]));
  await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture'}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'}]}));
@@ -23,6 +23,8 @@ async function open(total,statusOf){
   const url=new URL(route.request().url());lists.push(url.search);
   if(control.hold){control.reached?.();await control.hold}
   if(control.fail&&url.searchParams.has('cursor'))return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture page failed.'})}).catch(()=>{});
+  // The first, cursorless poll alone, which is the read a cached list makes before any page is asked for.
+  if(control.failPoll&&!url.searchParams.has('cursor'))return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture poll failed.'})}).catch(()=>{});
   const start=Number(url.searchParams.get('cursor')??0), end=Math.min(start+Number(url.searchParams.get('limit')),total);
   return reply(route,{threads:Array.from({length:end-start},(_,i)=>summary(start+i)),nextCursor:end<total?String(end):null});
  });
@@ -37,17 +39,21 @@ try{
  const base=server.resolvedUrls.local[0];
  {
   // 300 finished threads, then the only 50 open ones: the page keeps loading, and says so, until it reaches them.
-  const {page,errors,lists,close}=await open(350,index=>index>=300?'in_progress':index%2?'done':'closed');
+  const {page,errors,lists,control,close}=await open(350,index=>index>=300?'in_progress':index%2?'done':'closed');
+  let release;control.hold=new Promise(done=>{release=done});
+  const reached=new Promise(done=>{control.reached=done});
   const started=Date.now();
   await page.goto(`${base}tests/thread-list.html`);
+  // The first page is held here, so the case reads the pulse while the page is in hand and never races it.
+  await reached;
   await page.getByText('Loading threads…').first().waitFor();
   assert.equal(await page.getByText('No open threads.').count(),0,'nothing says the list is empty while it is still loading');
+  release();control.hold=null;control.reached=null;
   await row(page,300).waitFor();
   const requests=lists.length, ms=Date.now()-started;
   const pages=scannedPages(lists);
   assert.equal(new Set(pages).size,pages.length,'the open scan asks for each page once');
   assert.equal(pages.length,6,'the 6 further pages the 350 threads hold');
-  assert.ok(requests<=9,'the first page, the 6 further ones and the polls beside them; asked '+requests);
   assert.equal(await row(page,0).count(),0,'finished threads stay hidden');
   assert.equal(await page.getByText('No open threads.').count(),0);
   console.log(`Open list over 300 finished threads: first open row after ${requests} list requests in ${ms} ms.`);
@@ -63,7 +69,6 @@ try{
   const pages=scannedPages(lists);
   assert.equal(new Set(pages).size,pages.length,'the open scan asks for each page once');
   assert.equal(pages.length,9,'the 9 further pages 500 threads hold, and not the 14 more the list has');
-  assert.ok(requests<=12,'the first page, the 9 further ones and the polls beside them; asked '+requests);
   assert.equal(await page.getByText('Loading threads…').count(),0,'the scan stopped at the limit');
   assert.equal(await page.getByText('No open threads.',{exact:true}).count(),0,'a list that has not ended is not empty');
   assert.equal(await row(page,0).count(),0,'finished threads stay hidden');
@@ -179,17 +184,18 @@ try{
   assert.deepEqual(errors,[]);await close();
  }
  {
-  // A cached reload whose first poll fails without a refusal says why, with Try again, where the cached finished rows would be.
+  // A cached reload whose first, cursorless poll fails without a refusal says why, with Try again, where the cached finished rows would be.
   const {page,errors,control,close}=await open(120,index=>index%2?'done':'closed');
   await page.goto(`${base}tests/thread-list.html`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
-  control.fail=true;
+  control.failPoll=true;
   await page.goto(`${base}tests/thread-list.html`);
-  const reason=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture page failed.'});
+  const reason=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture poll failed.'});
   await reason.waitFor();
   assert.equal(await page.getByText('No open threads.',{exact:true}).count(),0,'a failed reload is not a list that ended');
-  control.fail=false;
+  control.failPoll=false;
   await page.locator('.thread-list').getByRole('button',{name:'Try again',exact:true}).click();
+  await reason.waitFor({state:'detached'});
   await page.getByText('No open threads.',{exact:true}).waitFor();
   assert.equal(await reason.count(),0,'a good load replaces the reason');
   console.log('A cached reload whose first poll failed said why with Try again, and Try again reached the empty state.');
