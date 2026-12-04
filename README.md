@@ -119,8 +119,17 @@ browser closed).
 Open a new terminal (or run `~/.local/bin/system` directly) if `system` is not
 on your `PATH` yet. Run `system status`, `system stop` and `system start` to
 manage the installation afterwards. Data and configuration live in
-`~/.local/share/hamster-system/local`; to uninstall, run `system stop`, then
-remove `~/.local/share/hamster-system/local` and `~/.local/bin/system`.
+`~/.local/share/hamster-system/local`. To uninstall, run `system stop`, remove
+`~/.local/share/hamster-system/local` and `~/.local/bin/system`, then run
+`rmdir ~/.local/share/hamster-system`. Delete the two lines starting
+`# Added by the System installer` from the profile the installer named
+(`~/.zprofile` for zsh, otherwise `~/.profile`). On a Mac, run
+`launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.hamster.system.updates.*.plist`,
+then delete that file. Hamster's images stay in Docker until you remove them:
+`docker images` lists `hamster-local/sandbox`,
+`ghcr.io/nvidia/openshell/sandbox` and
+`ghcr.io/nvidia/openshell/supervisor`; remove each with
+`docker image rm <IMAGE ID>`.
 
 ### Self-hosting for a team
 
