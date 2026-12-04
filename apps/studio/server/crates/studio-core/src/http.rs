@@ -91,6 +91,26 @@ fn counted(path: &str) -> bool {
     !path.starts_with("/internal/")
 }
 
+/// Baseline Content-Security-Policy for the Studio SPA shell: blocks framing, external images,
+/// plugins, and `<base>` injection while allowing same-origin scripts/API/WebSockets, inline
+/// styles, local `data:`/`blob:` previews, and isolated prototype preview frames.
+pub const SPA_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' https: http:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+
+/// Adds clickjacking and CSP headers to Studio SPA responses without overwriting stricter
+/// route-specific headers (such as `/agent-consent` or `/git-device`, which [`boundary`] sets).
+pub async fn spa_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| header::HeaderValue::from_static("DENY"));
+    response
+        .headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| header::HeaderValue::from_static(SPA_CONTENT_SECURITY_POLICY));
+    response
+}
+
 pub async fn boundary(request: Request, next: Next) -> Response {
     // The agent consent page and the Git device approval page grant access: no framing,
     // no referrer, no caching, scripts from this origin only.
