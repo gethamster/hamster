@@ -1,19 +1,15 @@
 import { CircleAlert } from 'lucide-react'
 import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
 import { failureMessage } from './identity-client'
-import { LoadingPulse } from '../components/LoadingPulse'
-import { PageContent } from '../components/PageContent'
-import '../components/page-shell.css'
-import '../components/workspace-navigation.css'
+import { StandaloneLoadingShell, WorkspaceLoadingShell } from '../components/LoadingShell'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 import { PRODUCT_NAME } from '../product-name.mjs'
-import { readSidebarCollapsed, sidebarWidth } from '../sidebar-state.mjs'
 import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap, usesWorkspaceLoadingShell } from './session-bootstrap.mjs'
 export type { Session } from '../api'
 
@@ -202,18 +198,9 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }
   if (loading) {
     const label = error || 'Loading…'
-    if (usesWorkspaceLoadingShell(window.location)) {
-      const width = sidebarWidth(readSidebarCollapsed(() => window.localStorage))
-      return (
-        <div className="app-shell has-navigation" style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
-          <aside className="workspace-nav" aria-hidden="true" />
-          <main className="page-shell">
-            <PageContent fill><LoadingPulse label={label} /></PageContent>
-          </main>
-        </div>
-      )
-    }
-    return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={label} /></main>
+    return usesWorkspaceLoadingShell(window.location)
+      ? <WorkspaceLoadingShell label={label} />
+      : <StandaloneLoadingShell label={label} />
   }
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)

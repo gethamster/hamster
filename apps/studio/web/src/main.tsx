@@ -5,7 +5,7 @@ import App from './App'
 import { initializeAppearance } from './appearance.mjs'
 import { AuthBoundary } from './auth/AuthBoundary'
 import { startSessionBootstrap } from './auth/session-bootstrap.mjs'
-import { LoadingPulse } from './components/LoadingPulse'
+import { StandaloneLoadingShell } from './components/LoadingShell'
 import { migrateBrowserStorage } from './storage-migration.mjs'
 import { finishAuthorizationPopup } from './authorization-window.mjs'
 import { installClientErrorBeacon } from './onboarding-beacon'
@@ -14,7 +14,7 @@ import './workflow.css'
 
 const AgentConsent = lazy(() => import('./AgentConsent').then(module => ({ default: module.AgentConsent })))
 const GitDevice = lazy(() => import('./GitDevice').then(module => ({ default: module.GitDevice })))
-const RouteFallback = <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>
+const RouteFallback = <StandaloneLoadingShell label="Loading…" />
 
 installClientErrorBeacon()
 let storageReady = true

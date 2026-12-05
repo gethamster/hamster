@@ -304,7 +304,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected}
+      <ChangeCollection changes={changes} loading={loading && !(selected && !detail && !detailMissing && !detailError && !loadError)} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;

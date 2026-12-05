@@ -12,6 +12,7 @@ const distDir = join(webRoot, 'dist');
 const orgId = '11111111-1111-4111-8111-111111111111';
 const projectId = '22222222-2222-4222-8222-222222222222';
 const threadId = 'b557ede5-c808-45e7-8295-1eaf54dfa895';
+const docId = '55555555-5555-4555-8555-555555555555';
 const at = '2026-12-05T06:00:00.000Z';
 
 const session = {
@@ -187,6 +188,134 @@ async function verifyInAppNavigation(browser, baseUrl) {
   await context.close();
 }
 
+async function verifyStandaloneDocument(browser, baseUrl) {
+  const authGate = gate();
+  const chunkGate = gate();
+  const docGate = gate();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
+  const page = await context.newPage();
+
+  await page.route('**/auth/session', async route => {
+    await authGate.promise;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(session) });
+  });
+  await page.route('**/assets/SharedDocument-*.js', async route => {
+    await chunkGate.promise;
+    await route.continue();
+  });
+  await page.route(`**/api/v1/artifacts/${docId}`, async route => {
+    await docGate.promise;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        title: 'Architecture decision',
+        documentId: docId,
+        content: '# Architecture decision\n\nOne steady loading indicator across standalone routes.',
+        path: 'decisions/loading.md',
+        knowledgeRevision: '1234567890abcdef',
+        permissions: { read: true },
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/#document=${docId}`, { waitUntil: 'domcontentloaded' });
+  const phase1 = await measureLoader(page);
+
+  authGate.release();
+  await page.waitForTimeout(80);
+  const phase2 = await measureLoader(page);
+
+  chunkGate.release();
+  await page.waitForSelector('.artifact-document', { timeout: 5000 });
+  const phase3 = await measureLoader(page);
+
+  docGate.release();
+  await page.waitForSelector('text=One steady loading indicator across standalone routes.', { timeout: 5000 });
+
+  for (const [label, phase] of [['chunk', phase2], ['fetch', phase3]]) {
+    assert.equal(phase.count, 1, `standalone #document (${label}): single loader`);
+    assert.equal(phase.cx, phase1.cx, `standalone #document (${label}): cx jumped (${phase1.cx} -> ${phase.cx})`);
+    assert.equal(phase.cy, phase1.cy, `standalone #document (${label}): cy jumped (${phase1.cy} -> ${phase.cy})`);
+    assert.equal(phase.bg, phase1.bg, `standalone #document (${label}): bg changed (${phase1.bg} -> ${phase.bg})`);
+  }
+  await context.close();
+}
+
+async function verifyKnowledgeDeepLink(browser, baseUrl) {
+  const authGate = gate();
+  const listGate = gate();
+  const docGate = gate();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
+  const page = await context.newPage();
+
+  await page.route('**/api/v1/**', route => {
+    const u = route.request().url();
+    if (u.includes('/api/v1/projects') && !u.includes('/knowledge/')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(session.projects) });
+    }
+    if (u.includes('/pins')) return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    if (u.includes('/agent-connections')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mcpUrl: null, connections: [], browserOnlyOrgIds: [] }) });
+    if (u.includes('/intelligence')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ inputs: [] }) });
+    if (u.includes('/model-settings') || u.includes('/models')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providers: [{ id: 'p1', configured: true }], effective: { modelId: 'm1' } }) });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  await page.route('**/auth/session', async route => {
+    await authGate.promise;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(session) });
+  });
+  await page.route('**/knowledge/documents*', async route => {
+    await listGate.promise;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        revision: 'rev1',
+        documents: [{ id: docId, path: 'decisions/loading.md', revision: 'rev1', title: 'Steady loading indicator', type: 'decision', standing: 'accepted', status: 'accepted', excerpt: 'One steady indicator.', updatedAt: at }],
+        nextOffset: null,
+        total: 1,
+      }),
+    });
+  });
+  await page.route(`**/knowledge/documents/${docId}*`, async route => {
+    await docGate.promise;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        revision: 'rev1',
+        head: 'rev1',
+        canDecide: true,
+        canEdit: true,
+        document: { id: docId, path: 'decisions/loading.md', revision: 'rev1', title: 'Steady loading indicator', type: 'decision', standing: 'accepted', status: 'accepted', content: '# Steady loading indicator\n\nNo split-pane double spinner.', updatedAt: at },
+        history: [],
+        receipts: [],
+        links: { outgoing: [], backlinks: [], unresolved: [] },
+        sharedWith: [],
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/projects/${projectId}/knowledge/${docId}`, { waitUntil: 'domcontentloaded' });
+  const phase1 = await measureLoader(page);
+
+  authGate.release();
+  await page.waitForSelector('.workspace-nav:not([aria-hidden="true"])', { timeout: 5000 });
+  await page.waitForTimeout(120);
+  const phase2 = await measureLoader(page);
+
+  listGate.release();
+  docGate.release();
+  await page.waitForSelector('text=No split-pane double spinner.', { timeout: 5000 });
+
+  assert.equal(phase1.count, 1, 'knowledge deep-link (auth): single loader');
+  assert.equal(phase2.count, 1, 'knowledge deep-link (fetch): single loader (no split-pane double spinner)');
+  assert.equal(phase2.cx, phase1.cx, `knowledge deep-link: cx jumped (${phase1.cx} -> ${phase2.cx})`);
+  assert.equal(phase2.cy, phase1.cy, `knowledge deep-link: cy jumped (${phase1.cy} -> ${phase2.cy})`);
+  assert.equal(phase2.bg, phase1.bg, `knowledge deep-link: bg changed (${phase1.bg} -> ${phase2.bg})`);
+  await context.close();
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = url.pathname;
@@ -239,6 +368,8 @@ try {
     viewport: { width: 390, height: 844 },
   });
   await verifyInAppNavigation(browser, baseUrl);
+  await verifyStandaloneDocument(browser, baseUrl);
+  await verifyKnowledgeDeepLink(browser, baseUrl);
   console.log('thread-loading-transition browser test passed');
 } finally {
   await browser.close();

@@ -27,6 +27,7 @@ import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { LoadingPulse } from "./components/LoadingPulse";
+import { StandaloneLoadingShell } from "./components/LoadingShell";
 import { THREAD_PAGE_SIZE, THREAD_POLL_LIMIT, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
@@ -76,7 +77,7 @@ const GlobalSearchDialog = lazy(() => import("./chief/GlobalSearchDialog").then(
 const loadDetail = () => import("./ThreadDetail");
 const Detail = lazy(() => loadDetail().then(module => ({ default: module.Detail })));
 
-const ScreenFallback = <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>;
+const ScreenFallback = <StandaloneLoadingShell label="Loading…" />;
 const SurfaceFallback = <PageContent fill><LoadingPulse label="Loading…" /></PageContent>;
 
 function RetainedPage({ active, children }: { active: boolean; children: ReactNode }) {

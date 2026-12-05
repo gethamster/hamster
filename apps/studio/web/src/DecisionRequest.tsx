@@ -79,6 +79,9 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
   })();
   const evidence=view ? approvalEvidence(view) : null;
   const title=view ? {review:'Review revision',accept:'Accept delivery',release:'Approve release'}[view.action] : 'Decision request';
+  if (!view && !error) {
+    return <div className="app-shell"><PageShell screenKey={`decision:${decisionId}`}><PageContent fill><LoadingPulse label="Opening decision request…" /></PageContent></PageShell></div>;
+  }
   return <div className="app-shell"><PageShell screenKey={`decision:${decisionId}`}><PageContent spacing="responsive">
     <PanelContentHeader title={title}/>
     {(error || recovery.error) && <p role="alert">{recovery.error || error}</p>}
