@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const TYPE: &str = "system-session+jwt";
 const LIFETIME: u64 = 60;
+const P384_KEY_PREFIX: &str = "p384:";
 /// Signer and verifier run on different clocks (Studio on the host, the agent in a
 /// sandbox guest). A guest that has just booted sets its clock from a whole-second RTC
 /// and can briefly trail the host; a proof issued "in the future" by that much is
@@ -128,6 +129,9 @@ impl SigningKey {
 
 /// Verify a session proof against pinned public material and a canonical signer.
 /// The resource owner must still enforce the context's current grant and generation.
+/// Raw base64url 32-byte keys select EdDSA. A `p384:` prefix followed by a
+/// base64url uncompressed SEC1 public point selects ES384; signature verification
+/// validates that the point lies on P-384. Neither format permits other algorithms.
 ///
 /// # Errors
 /// Rejects wrong keys, principals, audiences, token types, clocks or lifetimes.
@@ -142,15 +146,16 @@ pub fn verify<T: DeserializeOwned>(
         return Err(Error::InvalidToken);
     }
     let header = jsonwebtoken::decode_header(token).map_err(|_| Error::InvalidToken)?;
-    if header.alg != jsonwebtoken::Algorithm::EdDSA || header.typ.as_deref() != Some(TYPE) {
+    let algorithm = if public_key.starts_with(P384_KEY_PREFIX) {
+        jsonwebtoken::Algorithm::ES384
+    } else {
+        jsonwebtoken::Algorithm::EdDSA
+    };
+    if header.alg != algorithm || header.typ.as_deref() != Some(TYPE) {
         return Err(Error::InvalidToken);
     }
-    let public: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(public_key)
-        .map_err(|_| Error::InvalidTrust)?
-        .try_into()
-        .map_err(|_| Error::InvalidTrust)?;
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    let key = verification_key(public_key)?;
+    let mut validation = jsonwebtoken::Validation::new(algorithm);
     validation.set_issuer(&[principal.issuer()]);
     validation.set_audience(&[audience]);
     validation.sub = Some(principal.subject().into());
@@ -158,13 +163,9 @@ pub fn verify<T: DeserializeOwned>(
     validation.validate_exp = false;
     validation.validate_nbf = false;
     validation.leeway = 0;
-    let claims = jsonwebtoken::decode::<Claims<T>>(
-        token,
-        &jsonwebtoken::DecodingKey::from_ed_der(&public),
-        &validation,
-    )
-    .map_err(|_| Error::InvalidToken)?
-    .claims;
+    let claims = jsonwebtoken::decode::<Claims<T>>(token, &key, &validation)
+        .map_err(|_| Error::InvalidToken)?
+        .claims;
     if claims.iat > now.saturating_add(CLOCK_SKEW)
         || claims.exp <= now
         || claims.exp <= claims.iat
@@ -174,6 +175,29 @@ pub fn verify<T: DeserializeOwned>(
         return Err(Error::InvalidToken);
     }
     Ok(claims.context)
+}
+
+fn verification_key(encoded: &str) -> Result<jsonwebtoken::DecodingKey, Error> {
+    if let Some(point) = encoded.strip_prefix(P384_KEY_PREFIX) {
+        if point.len() != 130 {
+            return Err(Error::InvalidTrust);
+        }
+        let public: [u8; 97] = URL_SAFE_NO_PAD
+            .decode(point)
+            .map_err(|_| Error::InvalidTrust)?
+            .try_into()
+            .map_err(|_| Error::InvalidTrust)?;
+        if public[0] != 4 {
+            return Err(Error::InvalidTrust);
+        }
+        return Ok(jsonwebtoken::DecodingKey::from_ec_der(&public));
+    }
+    let public: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| Error::InvalidTrust)?
+        .try_into()
+        .map_err(|_| Error::InvalidTrust)?;
+    Ok(jsonwebtoken::DecodingKey::from_ed_der(&public))
 }
 
 #[cfg(test)]
@@ -214,5 +238,156 @@ mod tests {
         }
         let restored = SigningKey::from_encoded(&signer.encoded_seed()).unwrap();
         assert_eq!(restored.public_key(), signer.public_key());
+    }
+
+    fn p384_fixture() -> (String, jsonwebtoken::EncodingKey) {
+        use ring::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair};
+        let document =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &SystemRandom::new())
+                .unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P384_SHA384_FIXED_SIGNING,
+            document.as_ref(),
+            &SystemRandom::new(),
+        )
+        .unwrap();
+        (
+            format!(
+                "{P384_KEY_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
+            ),
+            jsonwebtoken::EncodingKey::from_ec_der(document.as_ref()),
+        )
+    }
+
+    fn p384_claims() -> serde_json::Value {
+        serde_json::json!({
+            "iss": "https://identity.example", "sub": "agent-1", "aud": "callback",
+            "iat": 100, "exp": 160, "jti": "abcdefghijklmnopqrstuv",
+            "context": {"capability": "test", "generation": 3}
+        })
+    }
+
+    fn p384_token(key: &jsonwebtoken::EncodingKey, claims: &serde_json::Value) -> String {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
+        header.typ = Some(TYPE.into());
+        jsonwebtoken::encode(&header, claims, key).unwrap()
+    }
+
+    #[test]
+    fn tagged_p384_proofs_preserve_claim_and_lifetime_checks() {
+        let principal = Principal::new("https://identity.example", "agent-1").unwrap();
+        let (public, key) = p384_fixture();
+        let claims = p384_claims();
+        let token = p384_token(&key, &claims);
+        assert_eq!(
+            verify::<serde_json::Value>(&token, &public, &principal, "callback", 101).unwrap(),
+            claims["context"]
+        );
+        assert!(verify::<serde_json::Value>(&token, &public, &principal, "callback", 99).is_ok());
+        for now in [94, 160] {
+            assert!(
+                verify::<serde_json::Value>(&token, &public, &principal, "callback", now).is_err()
+            );
+        }
+        for (field, value) in [
+            ("iss", serde_json::json!("https://other.example")),
+            ("sub", serde_json::json!("agent-2")),
+            ("aud", serde_json::json!("another-audience")),
+            ("iat", serde_json::json!(107)),
+            ("exp", serde_json::json!(161)),
+            ("exp", serde_json::json!(100)),
+            ("jti", serde_json::json!("short")),
+        ] {
+            let mut invalid = claims.clone();
+            invalid[field] = value;
+            assert!(
+                verify::<serde_json::Value>(
+                    &p384_token(&key, &invalid),
+                    &public,
+                    &principal,
+                    "callback",
+                    101
+                )
+                .is_err(),
+                "{field}"
+            );
+        }
+        for field in ["iss", "sub", "aud", "iat", "exp", "jti", "context"] {
+            let mut invalid = claims.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert!(
+                verify::<serde_json::Value>(
+                    &p384_token(&key, &invalid),
+                    &public,
+                    &principal,
+                    "callback",
+                    101
+                )
+                .is_err(),
+                "missing {field}"
+            );
+        }
+        let mut oversized = claims;
+        oversized["context"] = serde_json::json!("x".repeat(16 * 1024));
+        assert!(
+            verify::<serde_json::Value>(
+                &p384_token(&key, &oversized),
+                &public,
+                &principal,
+                "callback",
+                101
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn tagged_p384_rejects_key_and_algorithm_confusion() {
+        let principal = Principal::new("https://identity.example", "agent-1").unwrap();
+        let (public, key) = p384_fixture();
+        let claims = p384_claims();
+        let token = p384_token(&key, &claims);
+        let (other, _) = p384_fixture();
+        let legacy = SigningKey::derive(&"a".repeat(64), "agent-to-system").unwrap();
+        let mut off_curve = [0; 97];
+        off_curve[0] = 4;
+        let malformed = [
+            other,
+            public.trim_start_matches(P384_KEY_PREFIX).to_owned(),
+            format!("{P384_KEY_PREFIX}{}", legacy.public_key()),
+            format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode([2; 49])),
+            format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode([2; 97])),
+            format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(off_curve)),
+            "p384:not-base64".into(),
+            "unknown:key".into(),
+            legacy.public_key(),
+        ];
+        for key in malformed {
+            assert!(
+                verify::<serde_json::Value>(&token, &key, &principal, "callback", 101).is_err()
+            );
+        }
+        let old_token = legacy
+            .sign(&principal, "callback", claims["context"].clone(), 100)
+            .unwrap();
+        assert!(
+            verify::<serde_json::Value>(&old_token, &public, &principal, "callback", 101).is_err()
+        );
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS384);
+        header.typ = Some(TYPE.into());
+        let hmac = jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(public.as_bytes()),
+        )
+        .unwrap();
+        assert!(verify::<serde_json::Value>(&hmac, &public, &principal, "callback", 101).is_err());
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
+        header.typ = Some("JWT".into());
+        let wrong_type = jsonwebtoken::encode(&header, &claims, &key).unwrap();
+        assert!(
+            verify::<serde_json::Value>(&wrong_type, &public, &principal, "callback", 101).is_err()
+        );
     }
 }

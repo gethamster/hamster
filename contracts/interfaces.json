@@ -46,9 +46,9 @@
       "consumers": {}
     },
     "agent-harness": {
-      "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs. Level 3: turn.failed carries the failure envelope as data.failure (ADR 0014), and a failed model call never emits session.failed in a conversation.",
+      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; writers remain EdDSA.",
       "provider": "agent",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "studio": {"speaks": 1}
       }
@@ -122,9 +122,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16-22 knowledge/comment/submit/drafts; 23 codingAgent; 24 overlap pause; 25 submit merge; 26 telemetry batch; 27 team.media html pages and picture; 28 team.source.submit returns evidenceCheck (absent before: the agent asks for no evidence turn); 29 model.selection may name provider openai-compatible with its sandbox baseUrl (only when a member chose such a connection; an older agent ends that turn with a model error)",
+      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; writers remain EdDSA.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 29},
+      "serves": {"min": 1, "max": 30},
       "consumers": {
         "agent": {"speaks": 1}
       }
