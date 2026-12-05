@@ -193,7 +193,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
             {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
-            {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} />}
+            {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} onOpenInstance={() => openPage("instance-inference")} />}
             {open && page === "instance-inference" && <InferenceSettings scope="instance" />}
             {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
             {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" heading="Build" onOpenNetworks={() => setPage("networks")} />}

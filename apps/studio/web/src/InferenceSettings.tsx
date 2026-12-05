@@ -8,9 +8,10 @@ import type { ProviderScope } from './provider-connections';
 export type InferenceView = 'connections' | 'models';
 
 /** Provider credentials and model defaults share the scope chosen in Settings navigation. */
-export function InferenceSettings({ scope, initialView = 'connections' }: {
+export function InferenceSettings({ scope, initialView = 'connections', onOpenInstance }: {
   scope: ProviderScope;
   initialView?: InferenceView;
+  onOpenInstance?: () => void;
 }) {
   const [view, setView] = useState<InferenceView>(initialView);
   const [connectionHeader, setConnectionHeader] = useState<ProvidersHeader | null>(null);
@@ -22,7 +23,7 @@ export function InferenceSettings({ scope, initialView = 'connections' }: {
       tabs={tabs} actions={view === 'connections' ? connectionHeader?.actions : undefined} />}
   >
     {view === 'connections'
-      ? <Providers key={scope} scope={scope} embedded onHeaderChange={setConnectionHeader} />
+      ? <Providers key={scope} scope={scope} embedded onHeaderChange={setConnectionHeader} onOpenInstance={onOpenInstance} />
       : <Models key={scope} scope={scope} embedded onOpenProviders={() => setView('connections')} />}
   </PageTabs>;
 }
