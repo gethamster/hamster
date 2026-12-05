@@ -16,6 +16,7 @@ rcgen = { version = "0.14", optional = true }
 tempfile = { version = "3", optional = true }
 jsonwebtoken = "9"
 libc = "0.2"
+p384 = { version = "0.13", features = ["ecdsa"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
 # Only to recognise reqwest's TLS handshake failures (`tls_handshake_failed`).

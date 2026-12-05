@@ -46,15 +46,15 @@
       "consumers": {}
     },
     "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; writers remain EdDSA.",
+      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
       "provider": "agent",
       "serves": {"min": 1, "max": 4},
       "consumers": {
-        "studio": {"speaks": 1}
+        "studio": {"speaks": 4}
       }
     },
     "model-broker-api": {
-      "summary": "The agent and the thread owner's model relay send provider calls to the model broker (/openai/v1/responses, /anthropic/v1/messages, /openrouter/v1/chat/completions, /tuara/v1/chat/completions, /google/v1/models). Level 2: a provider rate limit (429, or 503 with Retry-After) is a 429 typed model_provider_rate_limited with error.retryAfterMs, where level 1 gave a plain 502; a level 1 client retries either.",
+      "summary": "The agent and thread owner relay provider calls through the model broker. Level 2 represents provider rate limits as HTTP 429 with retryAfterMs; level 1 preserves the established gateway error response.",
       "provider": "model-broker",
       "serves": {"min": 1, "max": 2},
       "consumers": {
@@ -122,11 +122,11 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; writers remain EdDSA.",
+      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
       "provider": "studio",
       "serves": {"min": 1, "max": 30},
       "consumers": {
-        "agent": {"speaks": 1}
+        "agent": {"speaks": 30}
       }
     },
     "studio-git": {
@@ -158,7 +158,7 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding, activation; 5 thread media; 6 lost stepUp; 7 sizes and Docker; 8 thread_knowledge for every owner, never the whole tree; 9 lost move=docker (moved_to_docker); 10 lost trigger (docker command); 11 retired; 12 workspace_transcripts_sync before an image replacement (an older Studio answers 400 and the owner holds the update); 13 lost on an environment already lost, with a \"restarts stopped after\" reason, records that the owner gave up on it (an older Studio answers 409 and the owner keeps its park)",
+      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting a lost environment (old 409 keeps park).",
       "provider": "studio",
       "serves": {"min": 1, "max": 13},
       "consumers": {
