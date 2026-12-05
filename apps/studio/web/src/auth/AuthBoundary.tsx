@@ -1,7 +1,9 @@
 import { CircleAlert } from 'lucide-react'
 import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type ReactNode } from 'react'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, setApiSession, type Session } from '../api'
+import { createWorkspaceQueryClient } from '../workspace-query-client'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
 import { failureMessage } from './identity-client'
@@ -42,6 +44,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function AuthBoundary({ children }: { children: ReactNode }) {
+  const [queryClient] = useState(createWorkspaceQueryClient)
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [checked, setChecked] = useState(false)
@@ -98,7 +101,9 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         if (response.status === 401) {
           if (signedIn.current) setExpiredNotice(notice => notice || SESSION_ENDED_MESSAGE)
           signedIn.current = false
+          queryClient.clear()
           setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
+          window.dispatchEvent(new Event('studio-session-ended'))
           return
         }
         if (!response.ok) throw new ApiError(await failureMessage(response, 'Could not load your account. Refresh the page.'), response.status)
@@ -173,8 +178,10 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       })
       if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
       signedIn.current = false
+      queryClient.clear()
       setApiSession(null)
       setSession(null)
+      window.dispatchEvent(new Event('studio-session-ended'))
       setChecked(true)
       setLoading(false)
       setError('')
@@ -196,6 +203,22 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     pending.current = null
     return refresh()
   }
+  const activeUserId = useRef<string | null>(null)
+  useEffect(() => {
+    const nextUserId = session?.user.id ?? null
+    if (activeUserId.current !== null && activeUserId.current !== nextUserId) {
+      queryClient.clear()
+    }
+    activeUserId.current = nextUserId
+  }, [session?.user.id, queryClient])
+  useEffect(() => {
+    const clear = () => queryClient.clear()
+    window.addEventListener('studio-session-expired', clear)
+    return () => {
+      window.removeEventListener('studio-session-expired', clear)
+      queryClient.clear()
+    }
+  }, [queryClient])
   if (loading) {
     const label = error || 'Loading…'
     return usesWorkspaceLoadingShell(window.location)
@@ -208,5 +231,5 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   if (!session || !authContextValue || loginRequested) {
     return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} />
   }
-  return <AuthContext.Provider value={authContextValue}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
+  return <QueryClientProvider client={queryClient}><AuthContext.Provider value={authContextValue}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider></QueryClientProvider>
 }

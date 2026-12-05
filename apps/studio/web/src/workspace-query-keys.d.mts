@@ -1,0 +1,46 @@
+export function queryScope(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+): readonly [string, string, string];
+
+export function releasesChangesKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+): readonly ["releases", "changes", string, string, string];
+
+export function releasesChangeDetailKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  changeId: string | null | undefined,
+): readonly ["releases", "change", string, string, string, string];
+
+export function releasesSourceProviderKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+): readonly ["releases", "source", string, string, string];
+
+export function signalsQueryKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  url: string | null | undefined,
+): readonly ["signals", string, string, string, string];
+
+export function settingsQueryKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  section: string,
+  ...rest: (string | undefined)[]
+): readonly ["settings", string, string, string, string, ...(string | undefined)[]];
+
+export function threadDetailKey(
+  orgId: string | null | undefined,
+  projectId: string | null | undefined,
+  userId: string | null | undefined,
+  threadId: string | null | undefined,
+): readonly ["threads", "detail", string, string, string, string];

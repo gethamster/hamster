@@ -8,7 +8,7 @@ import { lifecycleFor } from "./lifecycle.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
 import { EmptyList } from "./components/EmptyList";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRight, FileCode2, RotateCw, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageTabs } from "./components/PageTabs";
@@ -25,9 +25,11 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
   const [error,setError]=useState("");
   const [acceptError,setAcceptError]=useState("");
   const [pending,setPending]=useState(false);
+  const [optimisticAccepted,setOptimisticAccepted]=useState(false);
   const lifecycle=lifecycleFor(thread);
   const [selectedVersion,setSelectedVersion]=useVersionSelection(`${thread.id}:prototype`,"");
   const version:any=lifecycle.versions.find((v:any)=>v.id===selectedVersion)||lifecycle.versions.find((v:any)=>v.id===lifecycle.currentVersionId);
+  useEffect(()=>{setOptimisticAccepted(false);},[thread.id,version?.id]);
   const [revisionText,setRevisionText,clearRevision]=useLocalDraft([thread.id,"prototype",version?.id||"none","revision"]);
   const repository=jobsFor(thread).build.repository;
   const record=thread.records.prototypes.find((p:any)=>p.revision===version?.number);
@@ -64,7 +66,7 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
       {repository&&<p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
       {changes.length===0 ? <p className="prototype-summary">Changes are unavailable for this version.</p> : <div className="prototype-change-list">{changes.map((change:any,index:number)=><article className="prototype-change" key={change.id||index}><h3>{change.title||change.path}</h3>{change.summary&&<p>{change.summary}</p>}{change.diff&&<SourceFile filename={change.path||change.title} source={change.diff}/>} {(change.files||[]).map((file:any)=><SourceFile key={file.path} filename={file.path} source={file.diff||file.content||""}/>)}</article>)}</div>}
     </section>
-    {validUrl && command && thread.permissions?.approve && <Button disabled={pending||!activePreview||acceptedPreview} onClick={async()=>{setPending(true);setAcceptError("");await runAction(()=>command("accept",{commit:version.commit,validationId:version.id,previewId:version.previewId,artifactDigest:version.artifactDigest}),{toastId:"prototype:accept",onUncertain:setAcceptError});setPending(false);}}>{acceptedPreview?"Accepted":"Accept preview"}</Button>}
+    {validUrl && command && thread.permissions?.approve && <Button disabled={pending||!activePreview||acceptedPreview||optimisticAccepted} onClick={async()=>{setPending(true);setAcceptError("");setOptimisticAccepted(true);const outcome=await runAction(()=>command("accept",{commit:version.commit,validationId:version.id,previewId:version.previewId,artifactDigest:version.artifactDigest}),{toastId:"prototype:accept",onUncertain:setAcceptError});if(outcome!=="ok")setOptimisticAccepted(false);setPending(false);}}>{(acceptedPreview||optimisticAccepted)?"Accepted":"Accept preview"}</Button>}
     {acceptError&&<p role="alert">{acceptError}</p>}
     <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} versionId={version.id}/>
   </PageContent>;

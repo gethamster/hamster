@@ -1,49 +1,80 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { request } from "./api";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiSession, request } from "./api";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
+import { signalsQueryKey } from "./workspace-query-keys.mjs";
 
 export const SignalActivity = createContext(true);
+export const SignalScope = createContext<{ orgId: string; projectId: string; userId: string }>({
+  orgId: "",
+  projectId: "",
+  userId: "",
+});
 
 export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const active = useContext(SignalActivity);
-  const [result, setResult] = useState<{ url: string; data: T | null; error: string; refused: boolean } | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const scope = useContext(SignalScope);
+  const queryClient = useQueryClient();
+  const userId = scope.userId || apiSession()?.user.id || "";
+  const queryKey = useMemo(
+    () => signalsQueryKey(scope.orgId, scope.projectId, userId, url),
+    [scope.orgId, scope.projectId, userId, url],
+  );
   const asked = useRef<boolean | string>(false);
-  const data = result?.url === url ? result.data : null;
-  // A ref, because the load closure outlives this render.
-  const shown = useRef(data);
-  shown.current = data;
+  const [refusal, setRefusal] = useState<{ key: string; message: string } | null>(null);
+  const keyString = `${scope.orgId}:${scope.projectId}:${userId}:${url ?? ""}`;
 
-  useEffect(() => {
-    if (!url || !active) return;
-    const controller = new AbortController();
-    const person = asked.current;
-    asked.current = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function load(path: string, started: boolean | string) {
+  const query = useQuery<T>({
+    queryKey,
+    enabled: !!url && active,
+    staleTime: 0,
+    retry: false,
+    refetchInterval: pollMs && active
+      ? () => (typeof document !== "undefined" && document.hidden ? false : pollMs)
+      : false,
+    queryFn: async ({ signal }) => {
+      const started = asked.current;
+      asked.current = false;
       try {
-        const next = await request<T>(path, { signal: controller.signal });
-        if (!controller.signal.aborted) setResult({ url: path, data: next, error: "", refused: false });
+        const next = await request<T>(url!, { signal });
+        setRefusal(current => (current?.key === keyString ? null : current));
+        return next;
       } catch (cause) {
-        if (controller.signal.aborted) return;
-        const outcome = failedReadOutcome(cause, { shown: !!shown.current, started: !!started });
+        if (signal.aborted) throw cause;
+        const shown = queryClient.getQueryData<T>(queryKey) !== undefined;
+        const outcome = failedReadOutcome(cause, { shown, started: !!started });
         if (outcome === "toast") {
           if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
           else toast.error(userMessage(cause), { id: "signals:refresh" });
-        } else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
-      } finally {
-        if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path, false), pollMs);
+        } else if (outcome === "refused") {
+          setRefusal({ key: keyString, message: userMessage(cause) });
+          queryClient.removeQueries({ queryKey, exact: true });
+        }
+        throw cause;
       }
-    }
-    void load(url, person);
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [url, attempt, pollMs, active]);
+    },
+  });
 
-  const error = result?.url === url ? result.error : "";
-  const refused = result?.url === url && result.refused;
-  const refresh = () => { asked.current = true; setAttempt(value => value + 1); };
-  const refreshAfter = (sentence: string) => { asked.current = sentence; setAttempt(value => value + 1); };
+  const refused = refusal?.key === keyString;
+  const data = !url || refused ? null : (query.data ?? null);
+  const error = !url
+    ? ""
+    : refused
+      ? refusal.message
+      : !data && query.error
+        ? userMessage(query.error)
+        : "";
+  const refresh = () => {
+    asked.current = true;
+    setRefusal(current => (current?.key === keyString ? null : current));
+    void query.refetch();
+  };
+  const refreshAfter = (sentence: string) => {
+    asked.current = sentence;
+    setRefusal(current => (current?.key === keyString ? null : current));
+    void query.refetch();
+  };
   return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
