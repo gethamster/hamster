@@ -24,11 +24,16 @@ pub async fn decline(
     state: &AppState,
     grant: &studio_identity::agent_access::Grant,
 ) -> AppResult<Value> {
-    studio_identity::agent_access::decline_agent_kit(state, grant.id).await?;
+    let declined = studio_identity::agent_access::decline_agent_kit(state, grant.id).await?;
+    let summary = if declined {
+        "Saved: this connection will not offer the agent kit again. The person can still ask to set it up any time."
+    } else {
+        "This connection is no longer active (expired or revoked), so no opt-out was recorded."
+    };
     Ok(json!({
-        "declined": true,
+        "declined": declined,
         "connectionId": grant.id,
-        "summary": "Saved: this connection will not offer the agent kit again. The person can still ask to set it up any time.",
+        "summary": summary,
     }))
 }
 

@@ -1918,6 +1918,28 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIsNotNone(ctx)
         self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
 
+    def test_start_context_active_kit_marker_strips_trailing_slash(self):
+        trailing = self.url + "/"
+        hooks._write_json(
+            self.home / ".claude.json",
+            {"mcpServers": {"foundry": {"type": "http", "url": trailing}}},
+        )
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {},
+        )
+        hooks.save_repositories(
+            trailing,
+            {"provider": "github", "repositories": [{"fullName": "acme/app"}]},
+            self.home,
+            self.now,
+        )
+        ctx = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx)
+        self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
+        self.assertNotIn(f"active ({trailing})", ctx)
+
 
 def kit_module():
     import kit  # noqa: PLC0415

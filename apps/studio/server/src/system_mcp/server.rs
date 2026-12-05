@@ -2183,16 +2183,22 @@ impl ServerHandler for SystemMcp {
     }
 }
 
+fn is_web_only_host(host: Option<agent_access::Host>, client_id: &str) -> bool {
+    match host {
+        Some(host) => {
+            (host.kind == "claude" && host.pinned) || matches!(host.kind, "openai" | "grok")
+        }
+        None => matches!(client_id, "claude" | "openai" | "grok"),
+    }
+}
+
 /// Whether this connection belongs to a known web-only client without a local shell
 /// (`claude.ai`, `chatgpt`, `grok.com`). Claude Code registers via a loopback callback
 /// (`kind == "claude"`, `pinned == false`), Codex is `"codex"`, and Cursor / Antigravity /
 /// manual `"other"` connections are not web-only.
 async fn is_web_only_client(state: &AppState, grant: &Grant) -> bool {
     match agent_access::host(state, &grant.client_id).await {
-        Ok(Some(host)) => {
-            (host.kind == "claude" && host.pinned) || matches!(host.kind, "openai" | "grok")
-        }
-        Ok(None) => matches!(grant.client_id.as_str(), "claude" | "openai" | "grok"),
+        Ok(host) => is_web_only_host(host, &grant.client_id),
         Err(error) => {
             tracing::warn!(?error, "System MCP read / could not classify client host");
             false
@@ -2220,5 +2226,58 @@ mod tests {
         assert_eq!(hold(mcp_apps::Card::Capture.wait()), mcp_apps::CAPTURE_WAIT);
         assert_eq!(hold(None), external_agents::ASK_WAIT);
         assert!(hold(None) < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn is_web_only_host_distinguishes_pinned_claude_web_from_unpinned_claude_code() {
+        // Pinned claude.ai host is web-only; unpinned Claude Code (loopback callback) is not.
+        assert!(is_web_only_host(
+            Some(agent_access::Host {
+                kind: "claude",
+                pinned: true,
+            }),
+            "dcr_claude_web",
+        ));
+        assert!(!is_web_only_host(
+            Some(agent_access::Host {
+                kind: "claude",
+                pinned: false,
+            }),
+            "dcr_claude_code",
+        ));
+        // OpenAI and Grok are web-only; coding clients are not.
+        assert!(is_web_only_host(
+            Some(agent_access::Host {
+                kind: "openai",
+                pinned: true,
+            }),
+            "dcr_chatgpt",
+        ));
+        assert!(is_web_only_host(
+            Some(agent_access::Host {
+                kind: "grok",
+                pinned: false,
+            }),
+            "dcr_grok",
+        ));
+        assert!(!is_web_only_host(
+            Some(agent_access::Host {
+                kind: "codex",
+                pinned: false,
+            }),
+            "dcr_codex",
+        ));
+        assert!(!is_web_only_host(
+            Some(agent_access::Host {
+                kind: "cursor",
+                pinned: true,
+            }),
+            "dcr_cursor",
+        ));
+        // Fallback when no OAuth registration exists.
+        assert!(is_web_only_host(None, "claude"));
+        assert!(is_web_only_host(None, "openai"));
+        assert!(is_web_only_host(None, "grok"));
+        assert!(!is_web_only_host(None, "other"));
     }
 }

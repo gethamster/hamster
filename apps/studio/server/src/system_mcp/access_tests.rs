@@ -954,6 +954,158 @@ async fn postgres_read_root_agent_kit_and_per_connection_declination() -> anyhow
             }),
             "{r2}"
         );
+
+        // 5. Second member's connection is isolated from conn1's declination.
+        let other_member = member(&state, "sam").await?;
+        let r_other = root(&state, &other_member).await?;
+        assert_eq!(
+            r_other["structuredContent"]["agentKit"],
+            json!({
+                "version": expected_kit.version,
+                "mcpUrl": expected_kit.instance.mcp_url,
+            }),
+            "{r_other}"
+        );
+        let other_declined_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT agent_kit_declined_at FROM agent_connections WHERE id=$1",
+        )
+        .bind(other_member.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            other_declined_at.is_none(),
+            "declining conn1 must not touch another member's connection"
+        );
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_agent_kit_claude_host_classification_and_inactive_declination() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("mcp_agent_kit_hosts_inactive", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let conn1 = member(&state, "jay").await?;
+        let expected_kit = crate::agent_kit::kit(&state);
+
+        // 1. Pinned claude.ai registration omits agentKit; unpinned Claude Code registration receives it.
+        const CLAUDE_WEB_CLIENT_ID: &str = "dcr_claude_web_00000000000000000000000000000000";
+        const CLAUDE_CODE_CLIENT_ID: &str = "dcr_claude_code_0000000000000000000000000000000";
+        sqlx::query(
+            "INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at)
+             VALUES
+               ($1,'Claude',ARRAY['https://claude.ai/api/mcp/auth_callback'],now()+interval '1 hour'),
+               ($2,'Claude Code',ARRAY['http://127.0.0.1:41234/callback'],now()+interval '1 hour')",
+        )
+        .bind(CLAUDE_WEB_CLIENT_ID)
+        .bind(CLAUDE_CODE_CLIENT_ID)
+        .execute(&pool)
+        .await?;
+
+        let claude_web_id = Uuid::new_v4();
+        let claude_code_id = Uuid::new_v4();
+        for (id, client_id, label) in [
+            (claude_web_id, CLAUDE_WEB_CLIENT_ID, "Claude web"),
+            (claude_code_id, CLAUDE_CODE_CLIENT_ID, "Claude Code"),
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '1 hour')",
+            )
+            .bind(id)
+            .bind(conn1.actor_id)
+            .bind(conn1.org_id)
+            .bind(conn1.project_id)
+            .bind(client_id)
+            .bind(label)
+            .bind(format!("hash-{id}"))
+            .execute(&pool)
+            .await?;
+        }
+        let claude_web_conn = Grant {
+            id: claude_web_id,
+            client_id: CLAUDE_WEB_CLIENT_ID.into(),
+            ..conn1.clone()
+        };
+        let claude_code_conn = Grant {
+            id: claude_code_id,
+            client_id: CLAUDE_CODE_CLIENT_ID.into(),
+            ..conn1.clone()
+        };
+
+        let r_claude_web = root(&state, &claude_web_conn).await?;
+        assert!(
+            r_claude_web["structuredContent"].get("agentKit").is_none(),
+            "pinned claude.ai host must omit agentKit: {r_claude_web}"
+        );
+        let r_claude_code = root(&state, &claude_code_conn).await?;
+        assert_eq!(
+            r_claude_code["structuredContent"]["agentKit"],
+            json!({
+                "version": expected_kit.version,
+                "mcpUrl": expected_kit.instance.mcp_url,
+            }),
+            "unpinned Claude Code host must receive agentKit: {r_claude_code}"
+        );
+
+        // 2. Revoked and expired connections return declined: false and leave agent_kit_declined_at NULL.
+        let revoked_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at,revoked_at)
+             VALUES($1,$2,$3,$4,'other','Revoked agent',$5,now()+interval '1 hour',now())",
+        )
+        .bind(revoked_id)
+        .bind(conn1.actor_id)
+        .bind(conn1.org_id)
+        .bind(conn1.project_id)
+        .bind(format!("hash-{revoked_id}"))
+        .execute(&pool)
+        .await?;
+        let revoked_grant = Grant {
+            id: revoked_id,
+            client_id: "other".into(),
+            ..conn1.clone()
+        };
+        let revoked_res = crate::agent_kit::decline(&state, &revoked_grant).await?;
+        assert_eq!(revoked_res["declined"], false, "{revoked_res}");
+        let revoked_declined_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT agent_kit_declined_at FROM agent_connections WHERE id=$1",
+        )
+        .bind(revoked_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(revoked_declined_at.is_none());
+
+        let expired_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at)
+             VALUES($1,$2,$3,$4,'other','Expired agent',$5,now()-interval '1 hour')",
+        )
+        .bind(expired_id)
+        .bind(conn1.actor_id)
+        .bind(conn1.org_id)
+        .bind(conn1.project_id)
+        .bind(format!("hash-{expired_id}"))
+        .execute(&pool)
+        .await?;
+        let expired_grant = Grant {
+            id: expired_id,
+            client_id: "other".into(),
+            ..conn1.clone()
+        };
+        let expired_res = crate::agent_kit::decline(&state, &expired_grant).await?;
+        assert_eq!(expired_res["declined"], false, "{expired_res}");
+        let expired_declined_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT agent_kit_declined_at FROM agent_connections WHERE id=$1",
+        )
+        .bind(expired_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(expired_declined_at.is_none());
+
         Ok(())
     })
     .await
