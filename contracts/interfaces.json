@@ -46,7 +46,7 @@
       "consumers": {}
     },
     "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; new writers use ES384.",
+      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
       "provider": "agent",
       "serves": {"min": 1, "max": 4},
       "consumers": {
@@ -122,7 +122,7 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; new writers use ES384.",
+      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
       "provider": "studio",
       "serves": {"min": 1, "max": 30},
       "consumers": {

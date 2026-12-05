@@ -50,11 +50,33 @@ struct Claims<T> {
 
 impl SigningKey {
     /// Derive one direction's key from private installation or generation material.
+    /// A `p384:` root selects P-384; unversioned roots retain their existing Ed25519 keys
+    /// until the provisioner rotates that generation.
     ///
     /// # Errors
     /// Rejects short private material or an empty direction.
     pub fn derive(secret: &str, direction: &str) -> Result<Self, Error> {
         if secret.len() < 32 || direction.is_empty() || direction.len() > 128 {
+            return Err(Error::InvalidTrust);
+        }
+        let Some(secret) = secret.strip_prefix(P384_KEY_PREFIX) else {
+            let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"system-session-proof:v1");
+            let prk = salt.extract(secret.as_bytes());
+            let info = [direction.as_bytes()];
+            struct LegacySeedLength;
+            impl hkdf::KeyType for LegacySeedLength {
+                fn len(&self) -> usize {
+                    32
+                }
+            }
+            let mut seed = [0; 32];
+            prk.expand(&info, LegacySeedLength)
+                .map_err(|_| Error::InvalidTrust)?
+                .fill(&mut seed)
+                .map_err(|_| Error::InvalidTrust)?;
+            return Self::from_encoded(&URL_SAFE_NO_PAD.encode(seed));
+        };
+        if secret.len() < 32 {
             return Err(Error::InvalidTrust);
         }
         let salt = hkdf::Salt::new(hkdf::HKDF_SHA384, b"system-session-proof:p384:v2");
@@ -250,14 +272,26 @@ mod tests {
     #[test]
     fn directional_proofs_pin_principals_audiences_and_lifetime() {
         let principal = Principal::new("https://identity.example", "agent-1").unwrap();
-        let signer = SigningKey::derive(&"a".repeat(64), "agent-to-system").unwrap();
-        let other = SigningKey::derive(&"a".repeat(64), "system-to-agent").unwrap();
+        let signer =
+            SigningKey::derive(&format!("p384:{}", "a".repeat(64)), "agent-to-system").unwrap();
+        let other =
+            SigningKey::derive(&format!("p384:{}", "a".repeat(64)), "system-to-agent").unwrap();
         assert!(signer.encoded_seed().starts_with(P384_KEY_PREFIX));
         assert!(other.public_key().starts_with(P384_KEY_PREFIX));
+        assert_eq!(
+            other.public_key(),
+            "p384:BHoEP37Cbe87JIIpRm_p8ecxWIVho30HTK7RMHlr4bLbPk8bUcdGUJQEVMgOEKgmTJSINHDYIFur9-qEwYl0Zcb12qa5bfCTe4V-6ZxNYtmtxUiNKO0OuH88LG4clX6Gkw"
+        );
+        assert_eq!(
+            SigningKey::derive(&format!("p384:{}", "a".repeat(64)), "agent-to-system")
+                .unwrap()
+                .encoded_seed(),
+            "p384:NQ9mMs0w2psxf34Bd9Jr9yYApOGFzxBcnARUQzK9lIRHttiXkPIFX47-U3icPbly"
+        );
         assert_ne!(signer.public_key(), other.public_key());
         assert_eq!(
             signer.public_key(),
-            SigningKey::derive(&"a".repeat(64), "agent-to-system")
+            SigningKey::derive(&format!("p384:{}", "a".repeat(64)), "agent-to-system")
                 .unwrap()
                 .public_key()
         );
@@ -287,6 +321,16 @@ mod tests {
         }
         let restored = SigningKey::from_encoded(&signer.encoded_seed()).unwrap();
         assert_eq!(restored.public_key(), signer.public_key());
+    }
+
+    #[test]
+    fn unrotated_roots_preserve_existing_key_identity() {
+        let key = SigningKey::derive(&"a".repeat(64), "agent-to-system").unwrap();
+        assert_eq!(
+            key.encoded_seed(),
+            "HsdYH01bxIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs"
+        );
+        assert!(SigningKey::derive("p384:short", "agent-to-system").is_err());
     }
 
     #[test]
