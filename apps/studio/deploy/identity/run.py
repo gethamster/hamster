@@ -434,7 +434,7 @@ def main() -> None:
     project_id = project("Studio")
     import authorization
     authorized_request = lambda path, data, method: json_request(issuer, path, token, data, method)
-    authorization.ed25519(state, authorized_request, private_write, private_file)
+    authorization.signing_key(state, authorized_request, private_write, private_file)
     service_authorization = authorization.reconcile(
         state, issuer, org, project_id, authorized_request, private_write, private_file,
         args.issuer_ca_file.resolve() if args.issuer_ca_file else None,

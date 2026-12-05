@@ -4,7 +4,6 @@ Resource grants stay in System. This creates identities, one API audience, and
 the confidential exchange client; no customer resources become identity objects.
 """
 import json
-import time
 import uuid
 
 
@@ -121,21 +120,29 @@ def reconcile(state, issuer, org, project, request, write, check_private, ca_fil
     }
 
 
-def ed25519(state, request, write, check_private):
-    """Select an instance signing key without rotating it on ordinary restarts."""
+def signing_key(state, request, write, check_private):
+    """Use RSA-4096 for new installations; never rotate an installed issuer here."""
     prefix = "/zitadel.webkey.v2.WebKeyService/"
     keys = request(prefix + "ListWebKeys", {}, None).get("webKeys", [])
-    if any(key.get("state") == "STATE_ACTIVE" and "ed25519" in key for key in keys):
+    active = [key for key in keys if key.get("state") == "STATE_ACTIVE"]
+    if (state / "installation.json").exists():
+        if not active:
+            raise RuntimeError("The installed identity service has no active signing key. Restore its signing key before restarting.")
+        # Existing issuers need an explicit, staged rotation after every client
+        # can verify the new algorithm and has refreshed its cached public keys.
         return
-    path = state / "ed25519-key.json"
+    if any(key.get("rsa", {}).get("bits") in ("RSA_BITS_3072", "RSA_BITS_4096", 2, 3)
+           or key.get("ecdsa", {}).get("curve") in ("ECDSA_CURVE_P384", 2)
+           for key in active):
+        return
+    path = state / "signing-key.json"
     if path.exists():
         check_private(path)
         record = json.loads(path.read_text())
     else:
-        key = request(prefix + "CreateWebKey", {"ed25519": {}}, None)
-        record = {"id": key["id"], "createdAt": time.time()}
+        key = request(prefix + "CreateWebKey", {
+            "rsa": {"bits": "RSA_BITS_4096", "hasher": "RSA_HASHER_SHA256"}}, None)
+        record = {"id": key["id"]}
         write(path, json.dumps(record))
-    # Existing clients may have cached JWKS. First installations have no consumers yet.
-    if (state / "installation.json").exists() and time.time() - record["createdAt"] < 300:
-        raise RuntimeError("Ed25519 key published; retry after the five-minute JWKS cache window")
+    # This issuer has no completed installation and therefore no cached clients.
     request(prefix + "ActivateWebKey", {"id": record["id"]}, None)
