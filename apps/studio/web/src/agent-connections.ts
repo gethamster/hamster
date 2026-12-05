@@ -29,6 +29,8 @@ export type ConnectClient = {
 export type AgentConnectionsData = {
   connections: AgentConnection[];
   mcpUrl: string | null;
+  /** Public unauthenticated markdown connect guide URL (`<origin>/connect.md`). Absent from an older server. */
+  connectGuideUrl?: string | null;
   /** Server-generated connect entries (Cursor, Claude Code, Codex, Antigravity). Absent from an older server. */
   connectClients?: ConnectClient[];
   /** Organization IDs where this member chose "Browser only" to hide the sidebar connect prompt. */

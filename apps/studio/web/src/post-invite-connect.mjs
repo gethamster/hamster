@@ -40,3 +40,33 @@ export function slackLinkHint(appName) {
   const name = (appName || '').trim() || PRODUCT_NAME;
   return `In Slack, send /hamster updates to ${name} and open the link it sends`;
 }
+
+/** Derives `<origin>/connect.md` from the server-provided `connectGuideUrl` or `mcpUrl`. */
+export function resolveConnectGuideUrl({ connectGuideUrl, mcpUrl }) {
+  const explicit = (connectGuideUrl || '').trim();
+  if (explicit) return explicit;
+  const trimmed = (mcpUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const origin = trimmed.endsWith('/mcp') ? trimmed.slice(0, -'/mcp'.length) : trimmed;
+  return `${origin}/connect.md`;
+}
+
+/** Universal 1-prompt copy for connecting any coding agent or web chat client. */
+export function buildConnectPrompt({ connectGuideUrl, mcpUrl, orgName }) {
+  const guideUrl = resolveConnectGuideUrl({ connectGuideUrl, mcpUrl });
+  const org = (orgName || '').trim();
+  if (org) {
+    return `Read ${guideUrl} and connect me to ${org} on ${PRODUCT_NAME}.`;
+  }
+  return `Read ${guideUrl} and connect me to ${PRODUCT_NAME}.`;
+}
+
+/** Quiet 1-line Slack linking copy for the connect modal and Settings → Personal → Agents. */
+export function slackConnectLine({ appName, workspaceName }) {
+  const app = (appName || '').trim() || PRODUCT_NAME;
+  const workspace = (workspaceName || '').trim();
+  const target = workspace
+    ? (/\bslack$/i.test(workspace) ? workspace : `${workspace} Slack`)
+    : 'Slack';
+  return `Or use ${app} in ${target} — send /hamster updates and open the link it sends`;
+}

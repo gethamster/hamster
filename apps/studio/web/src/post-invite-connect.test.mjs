@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activeAgentConnections } from './agent-connection-list.mjs';
 import {
+  buildConnectPrompt,
   clearPendingInviteConnect,
   hasPendingInviteConnect,
   isAgentOrSlackConnected,
   markInviteAccepted,
+  resolveConnectGuideUrl,
   shouldShowPostInviteModal,
   shouldShowSidebarConnect,
+  slackConnectLine,
   slackLinkHint,
 } from './post-invite-connect.mjs';
 
@@ -90,5 +93,56 @@ test('slackLinkHint uses the server appName and falls back to Hamster', () => {
   assert.equal(
     slackLinkHint(null),
     'In Slack, send /hamster updates to Hamster and open the link it sends',
+  );
+});
+
+test('resolveConnectGuideUrl prefers server connectGuideUrl and falls back to mcpUrl origin', () => {
+  assert.equal(
+    resolveConnectGuideUrl({
+      connectGuideUrl: 'https://acme.tryhamster.dev/connect.md',
+      mcpUrl: 'https://other.tryhamster.dev/mcp',
+    }),
+    'https://acme.tryhamster.dev/connect.md',
+  );
+  assert.equal(
+    resolveConnectGuideUrl({
+      connectGuideUrl: null,
+      mcpUrl: 'https://acme.tryhamster.dev/mcp/',
+    }),
+    'https://acme.tryhamster.dev/connect.md',
+  );
+});
+
+test('buildConnectPrompt produces the universal 1-prompt copy with or without orgName', () => {
+  assert.equal(
+    buildConnectPrompt({
+      connectGuideUrl: 'https://acme.tryhamster.dev/connect.md',
+      mcpUrl: 'https://acme.tryhamster.dev/mcp',
+      orgName: 'Acme Engineering',
+    }),
+    'Read https://acme.tryhamster.dev/connect.md and connect me to Acme Engineering on Hamster.',
+  );
+  assert.equal(
+    buildConnectPrompt({
+      connectGuideUrl: null,
+      mcpUrl: 'http://localhost:17310/mcp',
+      orgName: '',
+    }),
+    'Read http://localhost:17310/connect.md and connect me to Hamster.',
+  );
+});
+
+test('slackConnectLine avoids duplicate Slack suffix and falls back cleanly', () => {
+  assert.equal(
+    slackConnectLine({ appName: 'Hamster Acme', workspaceName: 'Acme' }),
+    'Or use Hamster Acme in Acme Slack — send /hamster updates and open the link it sends',
+  );
+  assert.equal(
+    slackConnectLine({ appName: 'Hamster Acme', workspaceName: 'Acme Slack' }),
+    'Or use Hamster Acme in Acme Slack — send /hamster updates and open the link it sends',
+  );
+  assert.equal(
+    slackConnectLine({ appName: null, workspaceName: null }),
+    'Or use Hamster in Slack — send /hamster updates and open the link it sends',
   );
 });

@@ -355,3 +355,53 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
     assert!(!all.contains("minion"));
     assert!(!all.contains("supabuild"), "{all}");
 }
+
+#[tokio::test]
+async fn get_connect_md_serves_unauthenticated_markdown_guide() {
+    use axum::{body::to_bytes, http::Request};
+    use tower::ServiceExt;
+
+    let app = Router::new().route(
+        CONNECT_GUIDE_PATH,
+        get(|| async { connect_guide_response("https://acme.tryhamster.dev/mcp") }),
+    );
+    let response = app
+        .oneshot(
+            Request::get(CONNECT_GUIDE_PATH)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .unwrap(),
+        "*"
+    );
+    let bytes = to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body bytes");
+    let body = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(body.contains("--scope user"), "{body}");
+    assert!(body.contains("hamster-acme"), "{body}");
+    assert!(body.contains("https://acme.tryhamster.dev/mcp"), "{body}");
+    assert!(body.contains("Claude, ChatGPT, Grok"), "{body}");
+    assert!(
+        body.contains("Settings → Connectors → Add custom connector"),
+        "{body}"
+    );
+    assert!(
+        body.trim_end()
+            .ends_with("Once connected, call `read /` on `hamster-acme` to finish setup."),
+        "{body}"
+    );
+    assert!(!body.to_lowercase().contains("bearer "), "{body}");
+    assert!(!body.to_lowercase().contains("supabuild"), "{body}");
+}

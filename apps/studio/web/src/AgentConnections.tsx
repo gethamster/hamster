@@ -276,6 +276,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
   </fieldset>;
 
+  const orgName = session.organizations.find(org => org.id === orgId)?.name || '';
   const visible = shownAgentConnections(data?.connections, orgId);
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
@@ -288,7 +289,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} /></DividedList>
         {adding && <div className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4">
-          {!access && <ConnectAgentPanel mcpUrl={data.mcpUrl} connectClients={data.connectClients ?? []} slack={slack} orgId={orgId} showMcpUrlRow={false} />}
+          {!access && <ConnectAgentPanel mcpUrl={data.mcpUrl} connectGuideUrl={data.connectGuideUrl} orgName={orgName} slack={slack} orgId={orgId} variant="settings" />}
           {!access && (
             <div className="border-t border-border pt-3">
               <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setShowTokenForm(current => !current)}>

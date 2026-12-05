@@ -68,6 +68,71 @@ pub fn antigravity_config_entry(server: &str, mcp_url: &str) -> String {
     serde_json::json!({ server: { "url": mcp_url } }).to_string()
 }
 
+/// Public unauthenticated markdown connect guide URL (`<origin>/connect.md`) derived from
+/// `mcp_url` (`<origin>/mcp`).
+pub fn connect_guide_url(mcp_url: &str) -> String {
+    let trimmed = mcp_url.trim_end_matches('/');
+    let origin = trimmed.strip_suffix("/mcp").unwrap_or(trimmed);
+    format!("{origin}/connect.md")
+}
+
+/// Public unauthenticated markdown connect guide served at `GET /connect.md`.
+///
+/// Built from the instance's actual `mcp_url` and the same server-generated commands used by
+/// `agent_kit/steps.rs` (`hamster-<instance>` server name, Claude Code `--scope user`, Codex,
+/// Cursor, Antigravity), plus concise instructions for web chat clients (Claude, ChatGPT, Grok).
+/// Contains zero secrets.
+pub fn connect_guide_markdown(mcp_url: &str) -> String {
+    let mcp_url = mcp_url.trim_end_matches('/');
+    let server = server_name(&instance_name(mcp_url));
+    let claude_cmd = claude_code_command(&server, mcp_url);
+    let codex_cmd = codex_command(&server, mcp_url);
+    let config_entry = antigravity_config_entry(&server, mcp_url);
+    format!(
+        "# Connect to Hamster\n\
+         \n\
+         Connect your AI agent to this Hamster instance using MCP server `{server}` at `{mcp_url}`.\n\
+         \n\
+         If a server for `{mcp_url}` is already configured under another name, keep it as is.\n\
+         \n\
+         ## Coding agents\n\
+         \n\
+         ### Claude Code\n\
+         ```bash\n\
+         {claude_cmd}\n\
+         ```\n\
+         Then sign in from `/mcp` in Claude Code.\n\
+         \n\
+         ### Codex\n\
+         ```bash\n\
+         {codex_cmd}\n\
+         codex mcp login {server}\n\
+         ```\n\
+         \n\
+         ### Cursor\n\
+         Add this entry under `mcpServers` in `~/.cursor/mcp.json`, then sign in from Cursor's MCP settings:\n\
+         ```json\n\
+         {config_entry}\n\
+         ```\n\
+         \n\
+         ### Antigravity\n\
+         Add this entry under `mcpServers` in `~/.gemini/config/mcp_config.json`, then sign in from Antigravity's MCP settings:\n\
+         ```json\n\
+         {config_entry}\n\
+         ```\n\
+         \n\
+         ## Web chat clients (Claude, ChatGPT, Grok)\n\
+         \n\
+         Open **Settings → Connectors → Add custom connector** (or custom MCP server) and enter:\n\
+         - **URL:** `{mcp_url}`\n\
+         - **Name:** `{server}`\n\
+         \n\
+         Complete the sign-in prompt in your browser.\n\
+         \n\
+         Once connected, call `read /` on `{server}` to finish setup.\n"
+    )
+}
+
 /// The four supported coding clients in display order: Cursor, Claude Code, Codex, Antigravity.
 pub fn client_connects(mcp_url: &str) -> Vec<ClientConnect> {
     let mcp_url = mcp_url.trim_end_matches('/');
@@ -170,5 +235,41 @@ mod tests {
     fn server_name_does_not_double_prefix_hamster() {
         assert_eq!(server_name("hamster-dev"), "hamster-dev");
         assert_eq!(server_name("foundry"), "hamster-foundry");
+    }
+
+    #[test]
+    fn connect_guide_url_and_markdown_include_all_clients_and_no_secrets() {
+        assert_eq!(
+            connect_guide_url("https://acme.tryhamster.dev/mcp/"),
+            "https://acme.tryhamster.dev/connect.md"
+        );
+        let md = connect_guide_markdown("https://acme.tryhamster.dev/mcp/");
+        assert!(md.contains("https://acme.tryhamster.dev/mcp"), "{md}");
+        assert!(md.contains("hamster-acme"), "{md}");
+        assert!(
+            md.contains("claude mcp add --scope user --transport http hamster-acme https://acme.tryhamster.dev/mcp"),
+            "{md}"
+        );
+        assert!(
+            md.contains("codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp"),
+            "{md}"
+        );
+        assert!(md.contains("codex mcp login hamster-acme"), "{md}");
+        assert!(md.contains("~/.cursor/mcp.json"), "{md}");
+        assert!(md.contains("~/.gemini/config/mcp_config.json"), "{md}");
+        assert!(
+            md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
+            "{md}"
+        );
+        assert!(md.contains("Claude, ChatGPT, Grok"), "{md}");
+        assert!(md.contains("Settings → Connectors → Add custom connector"), "{md}");
+        assert!(
+            md.trim_end().ends_with("Once connected, call `read /` on `hamster-acme` to finish setup."),
+            "{md}"
+        );
+        let lower = md.to_lowercase();
+        assert!(!lower.contains("bearer "), "{md}");
+        assert!(!lower.contains("supabuild"), "{md}");
+        assert!(!lower.contains("studio"), "{md}");
     }
 }

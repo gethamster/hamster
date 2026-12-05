@@ -59,6 +59,11 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     let mcp_url = state.config.agent_mcp_url();
+    let connect_guide_url = if mcp_url.is_empty() {
+        None
+    } else {
+        Some(studio_core::agent_connect::connect_guide_url(&mcp_url))
+    };
     let connect_clients = if mcp_url.is_empty() {
         Vec::new()
     } else {
@@ -73,6 +78,7 @@ pub(super) async fn list(
     Ok(Json(json!({
         "connections": rows,
         "mcpUrl": mcp_url,
+        "connectGuideUrl": connect_guide_url,
         "connectClients": connect_clients,
         "browserOnlyOrgIds": browser_only_org_ids,
         "oauthClients": clients,
