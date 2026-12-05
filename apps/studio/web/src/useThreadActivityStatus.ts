@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ApiError, request } from "./api";
+import { ApiError, requestConditional } from "./api";
 import { pollActivity } from "./activity-poll.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { readThreadActivity, THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
@@ -82,12 +82,36 @@ export function useThreadActivityStatus(thread: ThreadDetail | undefined, listSc
   }
 
   function observe(next: ThreadDetail) {
+    const previous = observations.current.get(next.id);
     const receivedAt = Date.now();
     const response = { receivedAt };
-    read(next.id, { activity: next.teamWork?.activity, work: next.teamWork, response, now: receivedAt }, states.current);
+    const prevResult = previous ? readThreadActivity({
+      activity: previous.thread.teamWork?.activity,
+      work: previous.thread.teamWork,
+      response: previous.response,
+      now: receivedAt,
+    }, states.current.get(next.id)) : null;
+    const nextResult = read(next.id, { activity: next.teamWork?.activity, work: next.teamWork, response, now: receivedAt }, states.current);
     observations.current.set(next.id, { thread: next, response });
     scheduleExpiry();
-    render(value => value + 1);
+    const unchanged = prevResult !== null
+      && !previous?.response.failed
+      && prevResult.animate === nextResult.animate
+      && prevResult.label === nextResult.label;
+    if (!unchanged) render(value => value + 1);
+  }
+  function touch(id: string) {
+    const previous = observations.current.get(id);
+    if (!previous) return;
+    const now = Date.now();
+    const wasStale = Boolean(previous.response.failed)
+      || previous.response.receivedAt === null
+      || now - previous.response.receivedAt >= THREAD_ACTIVITY_FRESHNESS_MS;
+    const response = { receivedAt: now };
+    read(id, { activity: previous.thread.teamWork?.activity, work: previous.thread.teamWork, response, now }, states.current);
+    observations.current.set(id, { ...previous, response });
+    scheduleExpiry();
+    if (wasStale) render(value => value + 1);
   }
   function fail(id: string, error: unknown) {
     const previous = observations.current.get(id);
@@ -109,6 +133,20 @@ export function useThreadActivityStatus(thread: ThreadDetail | undefined, listSc
     }
     scheduleExpiry();
     render(value => value + 1);
+  }
+  function touchList(scope: string = listScope) {
+    if (scope !== listScope) return;
+    const now = Date.now();
+    let changed = false;
+    for (const [id, previous] of listObservations.current) {
+      if (previous.scope !== scope) continue;
+      if (previous.response.failed || previous.response.receivedAt === null || now - previous.response.receivedAt >= THREAD_ACTIVITY_FRESHNESS_MS) {
+        changed = true;
+      }
+      listObservations.current.set(id, { ...previous, response: { receivedAt: now } });
+    }
+    scheduleExpiry();
+    if (changed) render(value => value + 1);
   }
   function failList(error: unknown, scope: string = listScope) {
     if (scope !== listScope) return;
@@ -139,32 +177,45 @@ export function useThreadActivityStatus(thread: ThreadDetail | undefined, listSc
     now: Date.now(),
   };
   const status = thread ? read(thread.id, input, states.current) : readThreadActivity(input);
-  return { status: { animate: status.animate, label: status.label }, observe, fail, listStatus, missingListStatus, observeList, failList };
+  return { status: { animate: status.animate, label: status.label }, observe, touch, fail, listStatus, missingListStatus, observeList, touchList, failList };
 }
 
 /** Key by the route: the open thread's read starts at once and repeats while the tab is visible.
+ * Uses conditional `If-None-Match` (`304 Not Modified`) so unchanged polls keep existing state
+ * without parsing JSON or triggering unnecessary re-renders.
  * `onRead` gets the read's ticket (`thread-requests.mjs`), so a caller can tell a read issued after a moment.
  * `onFailure`'s `started` is true for the read made on opening the thread (the first to settle),
  * which the person started; the polls that follow are not theirs. */
-export function ThreadActivityRead({ id, onRead, onFailure }: {
+export function ThreadActivityRead({ id, onRead, onNotModified, onFailure }: {
   id: string;
   onRead: (thread: ThreadDetail, ticket: number) => void;
+  onNotModified?: (id: string, ticket: number) => void;
   onFailure: (id: string, error: unknown, started: boolean) => void;
 }) {
-  const callbacks = useRef({ onRead, onFailure });
-  callbacks.current = { onRead, onFailure };
+  const callbacks = useRef({ onRead, onNotModified, onFailure });
+  callbacks.current = { onRead, onNotModified, onFailure };
   useMountEffect(() => {
     let opening = true;
+    let etag: string | null = null;
     return pollActivity({
       live: true,
       generation: signal => async () => {
         try {
-          const read = trackThreadRequest(id, request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal }));
+          const read = trackThreadRequest(id, requestConditional<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, etag, { signal }));
           const ticket = lastIssued();
-          const next = await read;
-          if (!signal.aborted) { opening = false; callbacks.current.onRead(next, ticket); }
+          const result = await read;
+          if (signal.aborted) return;
+          opening = false;
+          if (result.status === 304) {
+            if (result.etag) etag = result.etag;
+            callbacks.current.onNotModified?.(id, ticket);
+            return;
+          }
+          etag = result.etag;
+          callbacks.current.onRead(result.data, ticket);
         } catch (error) {
           if (signal.aborted) return;
+          etag = null;
           const started = opening;
           opening = false;
           callbacks.current.onFailure(id, error, started);

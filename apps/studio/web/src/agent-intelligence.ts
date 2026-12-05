@@ -45,13 +45,17 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
           const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal});
           if(signal.aborted)return;
           const next={...empty(),...result};
-          setState(current=>({value:JSON.stringify(current.value)===JSON.stringify(next)?current.value:next,loaded:true,error:""}));
+          setState(current=>{
+            const unchanged=JSON.stringify(current.value)===JSON.stringify(next);
+            if(unchanged&&current.loaded&&current.error==="")return current;
+            return {value:unchanged?current.value:next,loaded:true,error:""};
+          });
           recoveryAttempts=0;
         }
         catch(cause){
           if(signal.aborted)return;
           if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
-            setState(current=>({...current,error:""}));
+            setState(current=>current.error===""?current:{...current,error:""});
             recoveryAttempts++;
             if(!document.hidden){
               recoveryTimer=window.setTimeout(()=>{recoveryTimer=undefined;poller.trigger();},Math.min(recoveryAttempts,5)*1000);
