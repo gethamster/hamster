@@ -139,7 +139,7 @@ pub struct CommandCall {
 }
 
 /// A file shared on a message. The bytes stay with the provider until a later read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SharedFile {
     /// The provider's file id.
     pub id: String,
