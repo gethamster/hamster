@@ -6,6 +6,9 @@ use ring::{
 };
 use serde_json::json;
 
+#[path = "fixtures/rsa_tokens.rs"]
+mod rsa_tokens;
+
 pub(super) fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
     let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("test key");
     let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).expect("test key pair");
@@ -98,8 +101,7 @@ fn refuses_ambiguous_or_nonverification_keys() {
 #[test]
 fn verifies_stronger_rsa_tokens_and_rejects_small_moduli() {
     // Only public keys and synthetic, permanently expired tokens are stored.
-    let fixtures: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/rsa-tokens.json")).unwrap();
+    let fixtures: Vec<Value> = serde_json::from_str(rsa_tokens::RSA_TOKENS).unwrap();
     for fixture in fixtures {
         let keys: JwkSet = serde_json::from_value(json!({"keys": [fixture["key"]]})).unwrap();
         let token = fixture["token"].as_str().unwrap();
