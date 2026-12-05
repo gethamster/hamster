@@ -7694,6 +7694,77 @@ async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
     );
 }
 
+/// An archived project's image update paused when it was archived (a move recorded with no
+/// attempt in flight): the sandboxes the workspace already replaced still start their
+/// retention, the one Studio records is kept, and the paused move is left for a wake.
+/// While Studio wants the workspace running, a recorded move still holds the stamps.
+#[tokio::test]
+async fn a_paused_move_on_a_stopped_workspace_still_starts_retention() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let paused: super::state::Promotion = serde_json::from_value(json!({
+        "targetName": "tw-project1-5", "targetId": "move-target", "generation": 4,
+        "requests": [], "workspaceImageRevision": "sha256:next"}))
+    .unwrap();
+    h.owner
+        .store
+        .update(&key, |record| {
+            let mut older = record.replaced[0].clone();
+            older["name"] = json!("tw-project1-2");
+            older["sandboxId"] = json!("older-sandbox");
+            Record {
+                replaced: vec![older, record.replaced[0].clone()],
+                promotion: Some(paused.clone()),
+                ..record
+            }
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tw-project1-2".into(),
+        ("older-sandbox".into(), Phase::Stopped),
+    );
+    // Running: the recorded move may proceed, so nothing is stamped.
+    let running = active_workspace();
+    sweep(&mut h, &running).await;
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert!(
+        record
+            .replaced
+            .iter()
+            .all(|old| old["replacedAt"].is_null()),
+        "{record:?}"
+    );
+    // Archived and stopped: the move is paused and retention starts.
+    let mut stopped = active_workspace();
+    stopped["want"] = json!("stop");
+    stopped["phase"] = json!("suspended");
+    sweep(&mut h, &stopped).await;
+    let record = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(
+        record.promotion,
+        Some(paused),
+        "the paused move is left as it was"
+    );
+    let older = record
+        .replaced
+        .iter()
+        .find(|old| old["name"] == "tw-project1-2")
+        .unwrap();
+    assert!(older["replacedAt"].is_u64(), "{record:?}");
+    let kept = record
+        .replaced
+        .iter()
+        .find(|old| old["sandboxId"] == SANDBOX)
+        .unwrap();
+    assert!(kept["replacedAt"].is_null(), "{record:?}");
+    assert_eq!(kept["keptRecorded"], json!(true));
+    let calls = h.placement.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("delete")),
+        "{calls:?}"
+    );
+}
+
 /// An archived project unarchived and woken 8 days after its sandbox was replaced: the
 /// sandbox Studio recorded through the archive is kept while Studio still records it,
 /// whatever Studio wants, and for 7 days after Studio records the successor.

@@ -287,14 +287,14 @@ impl Owner {
     /// sandbox Studio records for the workspace (`recorded`) is kept instead: it gets no
     /// time, and a time it already had is cleared, so its retention starts only once Studio
     /// records another sandbox.
-    fn stamp_replaced(&mut self, key: &str, recorded: Option<&str>) {
-        // A changed record ends an attempt in flight without its result.
-        let Some(record) = self
-            .store
-            .records
-            .get(key)
-            .filter(|record| record.promotion.is_none() && !self.promotions.contains_key(key))
-        else {
+    fn stamp_replaced(&mut self, key: &str, recorded: Option<&str>, stopped: bool) {
+        // A changed record ends an attempt in flight without its result. A move recorded
+        // on a workspace Studio keeps stopped is paused (only a wake resumes it) and
+        // does not touch the sandboxes it already replaced, so those still start their
+        // retention: an archived project's paused image update must not keep them forever.
+        let Some(record) = self.store.records.get(key).filter(|record| {
+            !self.promotions.contains_key(key) && (record.promotion.is_none() || stopped)
+        }) else {
             return;
         };
         let is_recorded = |value: &serde_json::Value| {
@@ -436,7 +436,7 @@ impl Owner {
             return true;
         }
         let recorded = env["sandboxId"].as_str();
-        self.stamp_replaced(&key, recorded);
+        self.stamp_replaced(&key, recorded, env["want"] == "stop");
         let Some(record) = self.store.records.get(&key) else {
             return true;
         };
