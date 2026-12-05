@@ -41,6 +41,9 @@ export function EmailConfirmations() {
       if (await runAction(() => post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision }), { toastId: `email-confirmations:${decision}` }) === 'ok' && current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
     } finally { if (current === generation.current) setBusy(null); }
   }
+  if (loading && !emails.length && !error) {
+    return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent fill><LoadingPulse label="Loading email requests…" /></PageContent></PageShell></div>;
+  }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">
     <PanelContentHeader title="Email requests" actions={<><Button variant="outline" disabled={!!busy || loading} onClick={() => setRefresh(value => value + 1)}>Refresh</Button><Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button></>} />
     <p>Email text is sent to your agent only after you confirm it here.</p>

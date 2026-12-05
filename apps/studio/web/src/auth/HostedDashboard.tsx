@@ -4,6 +4,7 @@ import { useAuth } from './AuthBoundary';
 import { request } from '../api';
 import { Button } from '../components/ui/button';
 import { PageShell } from '../components/PageShell';
+import { PageContent } from '../components/PageContent';
 import { ListPanel } from '../components/ListPanel';
 import { ListRow } from '../components/ListRow';
 import { LoadingPulse } from '../components/LoadingPulse';
@@ -25,12 +26,15 @@ export function HostedDashboard() {
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, []);
-  return <PageShell screenKey="hosted-dashboard">
+  if (loading && !tenants.length && !error) {
+    return <div className="app-shell"><PageShell screenKey="hosted-dashboard"><PageContent fill><LoadingPulse label="Loading…" /></PageContent></PageShell></div>;
+  }
+  return <div className="app-shell"><PageShell screenKey="hosted-dashboard">
     <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void signOut(logout)}>Sign out</Button>}>
       {loading && <LoadingPulse label="Loading…" />}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && tenants.length === 0 && <p>You have not been added to a team.</p>}
       {tenants.map(tenant => <ListRow key={tenant.id} icon={<Building2 size={18} />} title={tenant.name} onClick={() => window.location.assign(tenant.url)} />)}
     </ListPanel>
-  </PageShell>;
+  </PageShell></div>;
 }

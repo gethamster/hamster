@@ -5,12 +5,12 @@ import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
 import { failureMessage } from './identity-client'
-import { LoadingPulse } from '../components/LoadingPulse'
+import { StandaloneLoadingShell, WorkspaceLoadingShell } from '../components/LoadingShell'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 import { PRODUCT_NAME } from '../product-name.mjs'
-import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap } from './session-bootstrap.mjs'
+import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap, usesWorkspaceLoadingShell } from './session-bootstrap.mjs'
 export type { Session } from '../api'
 
 // Kick off GET /auth/session at module evaluation so it runs in parallel with React mount.
@@ -196,7 +196,12 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     pending.current = null
     return refresh()
   }
-  if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
+  if (loading) {
+    const label = error || 'Loading…'
+    return usesWorkspaceLoadingShell(window.location)
+      ? <WorkspaceLoadingShell label={label} />
+      : <StandaloneLoadingShell label={label} />
+  }
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)
   const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))

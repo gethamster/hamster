@@ -40,6 +40,9 @@ export function ChatLink({ token }: { token: string }) {
   }
 
   const back = <Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button>;
+  if (!offer && !error && !linked) {
+    return <div className="app-shell"><PageShell screenKey="chat-link"><PageContent fill><LoadingPulse label="Loading the link…" /></PageContent></PageShell></div>;
+  }
   return <div className="app-shell"><PageShell screenKey="chat-link"><PageContent spacing="responsive">
     <PanelContentHeader title={offer ? `Link your ${offer.provider} account` : 'Link a chat account'} actions={back} />
     {linked ? <div className="mx-auto grid w-full max-w-xl gap-4">

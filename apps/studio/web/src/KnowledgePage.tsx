@@ -13,6 +13,7 @@ import { knowledgeRoute, isKnowledgeHash, knowledgeFilters, knowledgeListPath, k
 import { effectiveHash, knowledgeUrl, navigate, subscribeNavigation } from "./navigation.mjs";
 import { ArrowLeft, X } from "lucide-react";
 import { PageAddAction } from "./components/PageAddAction";
+import { PageContent } from "./components/PageContent";
 import { ListDisplay } from "./components/ListDisplay";
 import { KnowledgeList } from "./KnowledgeList";
 import { displayTitle } from "./display-title.mjs";
@@ -227,6 +228,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
         : route.doc ? <div className="flex h-full min-h-0 flex-1 flex-col"><div className="mb-4 flex justify-end"><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
           {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</div> : null}
   </>;
+  if (active && allowed && list.isPending && !results.length && !view && !creating && !listError && !docError && !projectError) {
+    return <PageContent fill><LoadingPulse label="Loading knowledge…" /></PageContent>;
+  }
   if (stacked && (creating || route.doc)) return <div className="knowledge-fullscreen flex h-full min-h-(--page-content-height) flex-col" hidden={!active}>
     <div className="px-2 pt-2"><Button variant="ghost" size="sm" onClick={close}><ArrowLeft size={16} aria-hidden="true" />Back to knowledge</Button></div>
     <div className="flex min-h-0 flex-1 flex-col px-2">{documentPanel}</div>

@@ -90,7 +90,10 @@ export function GitDevice() {
     if (code.trim()) void load(code.trim());
   }
 
-  return <PageShell screenKey="git-device"><PageContent spacing="responsive">
+  if (loading && !view && !outcome && !error) {
+    return <div className="app-shell"><PageShell screenKey="git-device"><PageContent fill><LoadingPulse label="Loading Git sign-in…" /></PageContent></PageShell></div>;
+  }
+  return <div className="app-shell"><PageShell screenKey="git-device"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
       {outcome ? <GitDeviceDone outcome={outcome} />
         : view ? <GitDeviceForm view={view} busy={busy} error={error} onDecide={approve => void decide(approve)} />
@@ -109,7 +112,7 @@ export function GitDevice() {
           </form>}
         </>}
     </div>
-  </PageContent></PageShell>;
+  </PageContent></PageShell></div>;
 }
 
 function ago(seconds: number): string {

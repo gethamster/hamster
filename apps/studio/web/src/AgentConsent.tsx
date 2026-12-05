@@ -199,7 +199,10 @@ export function AgentConsent() {
     } finally { setBusy(false); }
   }
 
-  return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
+  if (loading && !view && !error) {
+    return <div className="app-shell"><PageShell screenKey="agent-consent"><PageContent fill><LoadingPulse label="Loading connection request…" /></PageContent></PageShell></div>;
+  }
+  return <div className="app-shell"><PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
       {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} onSwitchAccount={() => void switchAccount()} /> : <>
         {!loading && <PageHeader title="Connect your agent" />}
@@ -207,7 +210,7 @@ export function AgentConsent() {
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </>}
     </div>
-  </PageContent></PageShell>;
+  </PageContent></PageShell></div>;
 }
 
 /** A loaded connection request: who is connecting, what it may do, the project it works in, and any further projects

@@ -46,7 +46,7 @@ export function SharedDocument({ documentId }: { documentId: string }) {
 
   return <div className="app-shell">
     <PageShell screenKey={`document:${documentId}`}>
-      <PageContent className="artifact-document" spacing="responsive">
+      <PageContent className="artifact-document" spacing="responsive" fill={!document && !error}>
         {error ? <><p role="alert">{error}</p><Button variant="outline" onClick={() => setAttempt(value => value + 1)}>Try again</Button></> : document ? <div className="artifact-document-scroll">
           <PanelContentHeader title={displayTitle(document)} />
           <p className="artifact-source">{document.path} · revision {document.knowledgeRevision.slice(0, 8)}</p>
