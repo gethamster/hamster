@@ -4070,6 +4070,24 @@ fn agent_kit_declination_route_and_root_helper() {
     );
     let text = root["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("## Agent kit"), "{text}");
-    assert!(text.contains("hamster-oss agent-kit 0.1.0+deadbeef active (https://acme.tryhamster.dev/mcp)"), "{text}");
-    assert!(text.contains("update agent-kit/declination?key=<key>"), "{text}");
+    assert!(
+        text.contains("hamster-oss agent-kit 0.1.0+deadbeef active (https://acme.tryhamster.dev/mcp)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- Otherwise run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py check --client <client> --url https://acme.tryhamster.dev/mcp --version 0.1.0+deadbeef`.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- If missing or outdated, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`hooks.py repos --url https://acme.tryhamster.dev/mcp`) and Git helper.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- If the person says no, call `update agent-kit/declination?key=<key>`.\n"),
+        "{text}"
+    );
 }

@@ -426,15 +426,16 @@ pub async fn agent_kit_declined(state: &AppState, id: Uuid) -> AppResult<bool> {
 }
 
 /// Record that this connection opted out of the automatic agent-kit check on `read /`.
-/// Preserves the original timestamp if already declined.
-pub async fn decline_agent_kit(state: &AppState, id: Uuid) -> AppResult<()> {
-    sqlx::query(
-        "UPDATE agent_connections SET agent_kit_declined_at = COALESCE(agent_kit_declined_at, now()) WHERE id=$1 AND revoked_at IS NULL",
+/// Preserves the original timestamp if already declined. Returns `true` when an active
+/// connection row was updated, or `false` if the connection was revoked, expired, or missing.
+pub async fn decline_agent_kit(state: &AppState, id: Uuid) -> AppResult<bool> {
+    let result = sqlx::query(
+        "UPDATE agent_connections SET agent_kit_declined_at = COALESCE(agent_kit_declined_at, now()) WHERE id=$1 AND revoked_at IS NULL AND expires_at>now()",
     )
     .bind(id)
     .execute(&state.pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 /// Re-read the grant and live Studio policy for its home project: the project a path without

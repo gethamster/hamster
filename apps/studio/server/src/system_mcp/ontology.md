@@ -829,7 +829,7 @@ per turn and wait for the person's answer before introducing the next step:
    otherwise, when GitHub is this instance's configured source and `ourGitCreationAvailable`
    is false, start GitHub authorization right away with `update github/installations` and present
    the link/code directly while letting them say skip — do not ask to confirm first; then wait).
-3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
+3. Offer local coding agents (`read agent-kit`, shell clients only; offer install once with passive opt-out while letting them say no or skip — if they decline, call `update agent-kit/declination?key=<key>`).
 4. Ask for their first task.
 Never combine updates, code/GitHub, and local coding agents in one message. Keep connection
 confirmation brief; save the broader team/knowledge intro, inviting teammates, and optional
