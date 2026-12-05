@@ -59,6 +59,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [slack, setSlack] = useState<SlackDirectMessagesState | null>(null);
   const [provider, setProvider] = useState<AgentProvider>('other');
   const [adding, setAdding] = useState(false);
+  const [showManualUrl, setShowManualUrl] = useState(false);
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   // The further projects chosen for a new token, and for the row whose projects are open.
@@ -163,7 +164,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   function closeSetup() {
-    setAdding(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
+    setAdding(false); setShowManualUrl(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
   }
   function saveRename(connection: AgentConnection) {
     if (!renaming || mutating.current) return;
@@ -268,7 +269,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     <div className="grid gap-2">
       <p>In your agent, add a remote MCP server. Use these values:</p>
       <ul className="list-disc pl-5 text-muted-foreground">
-        <li>Address: {data?.mcpUrl ? 'the MCP server above' : <code className="font-mono">{access.mcpUrl}</code>}</li>
+        <li>Address: <code className="font-mono">{access.mcpUrl || data?.mcpUrl}</code></li>
         <li>Header: <code className="font-mono">Authorization: Bearer &lt;token&gt;</code></li>
       </ul>
       {isLocalAddress(access.mcpUrl) && <p className="text-muted-foreground">An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>}
@@ -286,15 +287,22 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(reload)}>Try again</Button>}
     {!data && tokenBlock}
     {data && <>
-      {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
-        <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} /></DividedList>
-        {adding && <div className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4">
+      {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : adding && <div className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4 text-sm">
           {!access && <ConnectAgentPanel connectGuideUrl={data.connectGuideUrl} orgName={orgName} slack={slack} orgId={orgId} variant="settings" />}
           {!access && (
-            <div className="border-t border-border pt-3">
-              <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setShowTokenForm(current => !current)}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3">
+              <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" aria-expanded={showManualUrl} onClick={() => setShowManualUrl(current => !current)}>
+                {showManualUrl ? 'Hide manual MCP URL' : 'Manual MCP URL'}
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" aria-expanded={showTokenForm} onClick={() => setShowTokenForm(current => !current)}>
                 {showTokenForm ? 'Hide bearer token form' : 'Need a bearer token instead?'}
               </Button>
+            </div>
+          )}
+          {!access && showManualUrl && (
+            <div className="grid gap-2 rounded-lg border border-border bg-muted/30 p-3">
+              <SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} />
+              <p className="text-xs text-muted-foreground">For web connectors (Claude, ChatGPT, Grok) or manual MCP client configuration.</p>
             </div>
           )}
           {(showTokenForm || access) && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
@@ -311,7 +319,6 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             {tokenBlock}
           </form>}
         </div>}
-      </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
       {!adding && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}

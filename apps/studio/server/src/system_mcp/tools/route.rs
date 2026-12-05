@@ -367,7 +367,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 145] = [
+pub(super) static ROUTES: [Route; 146] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1349,6 +1349,14 @@ pub(super) static ROUTES: [Route; 145] = [
     Route {
         query: &[Query::Text("client", "client")],
         ..base(&[Seg::Lit("agent-kit")], crate::agent_kit::READ)
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[Seg::Lit("agent-kit"), Seg::Lit("declination")],
+            crate::agent_kit::DECLINE,
+        )
     },
     // This connection's own event webhook: the one Settings > Agents also sets.
     base(&[Seg::Lit("webhook")], "webhook.get"),

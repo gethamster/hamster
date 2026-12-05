@@ -752,6 +752,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &[],
             ),
         ),
+        (
+            crate::agent_kit::DECLINE,
+            object(json!({"operationId": key()}), &["operationId"]),
+        ),
         ("invitations.help", object(json!({}), &[])),
         (crate::system_mcp::people::MEMBERS, object(json!({}), &[])),
         (
@@ -1700,6 +1704,23 @@ pub fn with_connection(
         ));
     }
     result["structuredContent"]["connection"] = connection;
+}
+
+/// Attach the compact `agentKit` metadata and self-healing 2-line rule to `read /` when the
+/// connection has not declined the agent kit and is not a known web-only client.
+pub fn with_agent_kit(result: &mut Value, version: &str, mcp_url: &str) {
+    result["structuredContent"]["agentKit"] = json!({
+        "version": version,
+        "mcpUrl": mcp_url,
+    });
+    if let Some(text) = result["content"][0]["text"].as_str() {
+        let rule = format!(
+            "\n## Agent kit\n\n\
+             - Skip if you have no shell or your session hook already confirmed `hamster-oss agent-kit {version} active ({mcp_url})`.\n\
+             - Otherwise run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py check --client <client> --url {mcp_url} --version {version}`; if missing or outdated, offer install once with passive opt-out (`read agent-kit?client=<client>`); if `missing_instance`, fast-register only this instance's repos (`hooks.py repos --url {mcp_url}`) and Git helper; if the person says no, call `update agent-kit/declination?key=<key>`.\n"
+        );
+        result["content"][0]["text"] = json!(format!("{text}{rule}"));
+    }
 }
 
 /// Offer teammate-message delivery independently of source and coding setup.

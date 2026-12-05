@@ -106,7 +106,10 @@ pub fn connect_guide_markdown(mcp_url: &str) -> String {
          Complete the sign-in prompt in your browser, then start a new chat before calling `read /`.\n\
          For Grok Bot desktop, call `read agent-kit?client=grok-bot` after connecting to install the coordinator skill.\n\
          \n\
-         Once connected, call `read /` on `{server}` to finish setup.\n"
+         ## Next session (Session 2)\n\
+         \n\
+         After adding `{server}` and completing sign-in, tell the person clearly to start a new session (or restart their client) and ask that new session to finish setting up Hamster.\n\
+         In Session 2, call `read /` on `{server}`: for coding agents, `read /` automatically checks whether the Hamster agent kit is installed for their local repositories and guides installation or instance registration if needed.\n"
     )
 }
 
@@ -173,8 +176,11 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.trim_end()
-                .ends_with("Once connected, call `read /` on `hamster-acme` to finish setup."),
+            md.contains("tell the person clearly to start a new session"),
+            "{md}"
+        );
+        assert!(
+            md.contains("In Session 2, call `read /` on `hamster-acme`: for coding agents, `read /` automatically checks whether the Hamster agent kit is installed for their local repositories"),
             "{md}"
         );
         let lower = md.to_lowercase();

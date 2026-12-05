@@ -319,6 +319,65 @@ def _client_check(client, home):
             "hooks": sum(MARK in c for c in commands)}
 
 
+def check(client, home, now=None, cwd=None, url=None, expected_version=None):
+    """Fast, offline-only check reading local installed.json and instances.json only.
+
+    Never runs subprocesses, git ls-remote, or network probes.
+    """
+    base = hooks.kit_home(home)
+    current = base / "current"
+    manifest = hooks._load_json(current / "manifest.json") if current.exists() else {}
+    current_version = manifest.get("version") or None
+    installed = hooks.installed_clients(home)
+    installed_version = installed.get(client) or None
+    target_version = expected_version or current_version
+    if not current.exists() or (not installed and not current_version):
+        return {
+            "ok": False,
+            "version": target_version,
+            "installedVersion": None,
+            "reason": "missing_kit",
+        }
+    if not installed_version:
+        return {
+            "ok": False,
+            "version": target_version,
+            "installedVersion": None,
+            "reason": "missing_client",
+        }
+    if (expected_version and installed_version != expected_version) or (
+        current_version and installed_version != current_version
+    ):
+        return {
+            "ok": False,
+            "version": target_version,
+            "installedVersion": installed_version,
+            "reason": "outdated",
+        }
+    instances = hooks.load_instances(home)
+    if url:
+        if hooks.normal_url(url) not in instances:
+            return {
+                "ok": False,
+                "version": target_version,
+                "installedVersion": installed_version,
+                "reason": "missing_instance",
+            }
+    elif not instances:
+        return {
+            "ok": False,
+            "version": target_version,
+            "installedVersion": installed_version,
+            "reason": "missing_instance",
+        }
+    return {
+        "ok": True,
+        "version": target_version,
+        "installedVersion": installed_version,
+        "reason": "ok",
+    }
+
+
 def doctor(client, home, now, cwd=None):
     base = hooks.kit_home(home)
     current = base / "current"

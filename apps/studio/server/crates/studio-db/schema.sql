@@ -586,7 +586,8 @@ CREATE TABLE public.agent_connections (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     last_used_at timestamp with time zone,
-    revoked_at timestamp with time zone
+    revoked_at timestamp with time zone,
+    agent_kit_declined_at timestamp with time zone
 );
 ALTER TABLE ONLY public.agent_connections ALTER COLUMN id SET (pg_attver=31418888);
 ALTER TABLE ONLY public.agent_connections ALTER COLUMN actor_id SET (pg_attver=31418888);
