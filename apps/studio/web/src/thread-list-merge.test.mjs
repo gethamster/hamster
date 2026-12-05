@@ -35,7 +35,30 @@ test('an older thread response does not replace the newer thread the page holds'
   const held = { id: 't1', version: 4, messages: [{ text: 'Latest' }] };
   assert.equal(newerThread(held, { id: 't1', version: 3, messages: [] }), held);
   const incoming = { id: 't1', version: 4, messages: [{ text: 'Latest' }, { text: 'Reply' }] };
-  assert.equal(newerThread(held, incoming), incoming, 'a response at the same version is taken');
+  assert.equal(newerThread(held, incoming), incoming, 'a response at the same version with changed fields is taken');
+});
+
+test('an identical same-version response keeps the previous object reference', () => {
+  const held = {
+    id: 't1',
+    version: 4,
+    phase: 'building',
+    messages: [{ id: 'm1', text: 'Latest' }],
+    teamWork: { state: 'running', attention: { stage: 'Working', state: 'Working', waitingFor: null } },
+  };
+  const identical = {
+    id: 't1',
+    version: 4,
+    phase: 'building',
+    messages: [{ id: 'm1', text: 'Latest' }],
+    teamWork: { state: 'running', attention: { stage: 'Working', state: 'Working', waitingFor: null } },
+  };
+  assert.equal(newerThread(held, identical), held, 'identical payload at same version returns previous reference');
+  const changedAttention = {
+    ...identical,
+    teamWork: { state: 'completed', attention: { stage: 'Done', state: 'Done', waitingFor: null } },
+  };
+  assert.equal(newerThread(held, changedAttention), changedAttention, 'same-version teamWork change is not dropped');
 });
 
 // A command's response: the thread's detail, refreshed live, so its statuses can differ from the list's.

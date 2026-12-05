@@ -7,13 +7,44 @@
 /** @param {ThreadSummary} item */
 const summaryKey = item => JSON.stringify(item);
 
-/** The thread to keep when a response arrives: the one the page holds unless the response is at
- * least as new, so a slow, older response never replaces a newer thread.
+/** Structural equality for JSON-serializable thread payloads so unchanged polls keep the
+ * previous object reference and avoid re-rendering Thread Detail or list rows.
+ * @param {unknown} a
+ * @param {unknown} b
+ * @returns {boolean} */
+function threadsEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!threadsEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const left = /** @type {Record<string, unknown>} */ (a);
+  const right = /** @type {Record<string, unknown>} */ (b);
+  const keysA = Object.keys(left);
+  const keysB = Object.keys(right);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+    if (!threadsEqual(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/** The thread to keep when a response arrives: the one the page holds unless the response is
+ * newer, or at the same version with changed fields (e.g. `teamWork` or `phase` moving without
+ * bumping `version`). When `version` and all fields match, return `previous` so React bails out.
  * @template {{ version: number }} T
  * @param {T} previous
  * @param {T} incoming */
 export function newerThread(previous, incoming) {
-  return previous.version > incoming.version ? previous : incoming;
+  if (previous === incoming) return previous;
+  if (previous.version > incoming.version) return previous;
+  if (previous.version === incoming.version && threadsEqual(previous, incoming)) return previous;
+  return incoming;
 }
 
 /** Only accepted response payloads count as fresh observations, never retained rows.

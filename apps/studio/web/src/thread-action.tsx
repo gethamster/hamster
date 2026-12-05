@@ -42,7 +42,13 @@ const otherThan = (scope: UncertainScope, action: string) => (line: UncertainLin
 export function useUncertainLines(): UncertainLinesStore {
   const [lines, setLines] = useState<UncertainLine[]>([]);
   const listPolls = useRef(0);
-  const dismiss = (scope: UncertainScope, action: string) => setLines(current => current.filter(otherThan(scope, action)));
+  const retain = (predicate: (line: UncertainLine) => boolean) =>
+    setLines(current => {
+      if (!current.length) return current;
+      const next = current.filter(predicate);
+      return next.length === current.length ? current : next;
+    });
+  const dismiss = (scope: UncertainScope, action: string) => retain(otherThan(scope, action));
   return {
     lines,
     dismiss,
@@ -55,16 +61,16 @@ export function useUncertainLines(): UncertainLinesStore {
       } });
     },
     threadRead(threadId, ticket) {
-      setLines(current => current.filter(line => !(line.scope.kind === "thread" && line.scope.threadId === threadId && line.after !== null && ticket > line.after)));
+      retain(line => !(line.scope.kind === "thread" && line.scope.threadId === threadId && line.after !== null && ticket > line.after));
     },
     listPollIssued: () => ++listPolls.current,
     listPolled(poll) {
-      setLines(current => current.filter(line => !(line.scope.kind === "pins" && line.after !== null && poll > line.after)));
+      retain(line => !(line.scope.kind === "pins" && line.after !== null && poll > line.after));
     },
     onThread(threadId) {
-      setLines(current => current.filter(line => line.scope.kind === "pins" || line.scope.threadId === threadId));
+      retain(line => line.scope.kind === "pins" || line.scope.threadId === threadId);
     },
-    clear: () => setLines([]),
+    clear: () => setLines(current => current.length ? [] : current),
   };
 }
 export const UncertainLinesContext = createContext<UncertainLinesStore | null>(null);

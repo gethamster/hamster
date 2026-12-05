@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
 import { SettingsNote, SettingsSection } from './components/SettingsSection';
@@ -6,51 +6,8 @@ import { Button } from './components/ui/button';
 import { Providers, type ProvidersHeader } from './Providers';
 import { Models } from './Models';
 import { loadModelSettings, type ModelSettings } from './model-settings';
-import { LATER, chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice, usableModelConnection } from './first-model.mjs';
-
-/**
- * Whether to ask this administrator for Chief’s model: Chief has no model yet, even with a
- * connected provider, and they have not skipped the step. Answers `undefined` until model settings load, and
- * `false` when they cannot load, so a failed read never blocks Studio.
- */
-export function useFirstModelChoice(userId: string, canManageInstance: boolean) {
-  const [needed, setNeeded] = useState<boolean>();
-  const checkModel = useMemo(() => canManageInstance && !skippedModelChoice(userId), [userId, canManageInstance]);
-  useEffect(() => {
-    if (!checkModel) { setNeeded(undefined); return; }
-    const controller = new AbortController();
-    const deadline = setTimeout(() => {
-      controller.abort();
-      setNeeded(false);
-    }, 15_000);
-    loadModelSettings(controller.signal)
-      .then(settings => { if (!controller.signal.aborted) setNeeded(needsModelChoice(settings)); })
-      .catch(() => { if (!controller.signal.aborted) setNeeded(false); })
-      .finally(() => clearTimeout(deadline));
-    return () => { clearTimeout(deadline); controller.abort(); };
-  }, [userId, checkModel]);
-  return { needed: checkModel ? needed : false, finish: () => setNeeded(false) };
-}
-
-/**
- * Whether Chief has no model, for the Chief page: `admin` when this person can choose one, else `member`. Null while
- * settings load or when they cannot load, so a failed read never hides the composer. While it is missing, checked
- * again every few seconds, so the composer returns once someone chooses a model.
- */
-export function useMissingChiefModel(active: boolean) {
-  const [missing, setMissing] = useState<'admin' | 'member' | null>(null);
-  const stillMissing = !!missing;
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const check = () => loadModelSettings(controller.signal)
-      .then(settings => setMissing(settings.chiefHasModel !== false ? null : settings.canManageInstance ? 'admin' : 'member'), () => undefined);
-    if (!stillMissing) void check();
-    const timer = stillMissing ? window.setInterval(() => { if (!document.hidden) void check(); }, 4000) : undefined;
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [active, stillMissing]);
-  return missing;
-}
+import { LATER, chiefModelChosen, skipModelChoice, usableModelConnection } from './first-model.mjs';
+export { useFirstModelChoice, useMissingChiefModel } from './useFirstModelChoice';
 
 // The first-run page names the jobs by what they do, not by their Settings names.
 const stepRoleNames = { discovery: 'Chief', delivery: 'Delivery (coding work)' } as const;

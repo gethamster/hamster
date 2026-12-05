@@ -5,7 +5,7 @@ import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
 import { EmptyList } from "./components/EmptyList";
-import { useMissingChiefModel } from "./FirstModel";
+import { useMissingChiefModel } from "./useFirstModelChoice";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";

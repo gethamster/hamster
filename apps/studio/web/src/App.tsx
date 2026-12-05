@@ -10,14 +10,13 @@ import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } f
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { THREAD_SLOT } from "./thread-shapes";
-import { RowActionDialog, type Compose } from "./RowActionDialog";
+import type { Compose } from "./RowActionDialog";
 import { runAction } from "./run-action";
 import { ThreadTable, type ThreadSort, type ThreadTableRow } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
 import { DEFAULT_THREAD_FILTER, ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
-import { FirstProject } from "./FirstProject";
-import { FirstModel, useFirstModelChoice } from "./FirstModel";
+import { useFirstModelChoice } from "./useFirstModelChoice";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -51,7 +50,6 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { loadAgentConnections, saveBrowserOnlyChoice, type AgentConnectionsData } from "./agent-connections";
 import { loadSlackDirectMessages, type SlackDirectMessages } from "./chat";
-import { PostInviteConnectModal } from "./PostInviteConnectModal";
 import {
   clearPendingInviteConnect,
   hasPendingInviteConnect,
@@ -74,6 +72,10 @@ const DecisionRequest = lazy(() => import("./DecisionRequest").then(module => ({
 const EmailConfirmations = lazy(() => import("./EmailConfirmations").then(module => ({ default: module.EmailConfirmations })));
 const ChatLink = lazy(() => import("./ChatLink").then(module => ({ default: module.ChatLink })));
 const GlobalSearchDialog = lazy(() => import("./chief/GlobalSearchDialog").then(module => ({ default: module.GlobalSearchDialog })));
+const FirstProject = lazy(() => import("./FirstProject").then(module => ({ default: module.FirstProject })));
+const FirstModel = lazy(() => import("./FirstModel").then(module => ({ default: module.FirstModel })));
+const PostInviteConnectModal = lazy(() => import("./PostInviteConnectModal").then(module => ({ default: module.PostInviteConnectModal })));
+const RowActionDialog = lazy(() => import("./RowActionDialog").then(module => ({ default: module.RowActionDialog })));
 const loadDetail = () => import("./ThreadDetail");
 const Detail = lazy(() => loadDetail().then(module => ({ default: module.Detail })));
 
@@ -192,6 +194,8 @@ function WorkspaceApp() {
   const setGroup=(value:string)=>{setGroupState(value);saveThreadGroup(window.localStorage,value);};
   // The message a list row's Nudge or Send for review is about to send, and the rows nudged since the list loaded.
   const [compose,setCompose] = useState<Compose|null>(null);
+  const [composeMounted,setComposeMounted] = useState(false);
+  useEffect(()=>{if(compose)setComposeMounted(true);},[compose]);
   const [nudged,setNudged] = useState<ReadonlySet<string>>(new Set());
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
@@ -207,6 +211,8 @@ function WorkspaceApp() {
   const [connectData, setConnectData] = useState<AgentConnectionsData | null>(null);
   const [connectSlack, setConnectSlack] = useState<SlackDirectMessages | null>(null);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [connectModalMounted, setConnectModalMounted] = useState(false);
+  useEffect(() => { if (connectModalOpen) setConnectModalMounted(true); }, [connectModalOpen]);
   const [browserOnlyBusy, setBrowserOnlyBusy] = useState(false);
   const refreshConnectStatus = useMemo(() => async (signal?: AbortSignal) => {
     if (!orgId) return;
@@ -296,7 +302,8 @@ function WorkspaceApp() {
     if (open && (open.change || open.file || open.imported || open.build)) navigateReleases(releaseProject, { change: null, file: null, imported: false, build: null });
     else navigate(pageRoutes.current.Releases);
   };
-  const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
+  const threadListActive=threadsActive&&!selected;
+  const summariesActive=threadListActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") });
   if (pageRoutes.current.context !== pageContext) {
     pageRoutes.current = { context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") };
@@ -381,6 +388,7 @@ function WorkspaceApp() {
             if(signal.aborted)return;
             if(result.status===304){
               if(result.etag)listEtagRef.current={url,etag:result.etag};
+              threadActivity.touchList(scope);
               uncertain.listPolled(poll);
               return;
             }
@@ -405,7 +413,7 @@ function WorkspaceApp() {
       // Inactive summaries still populate the list once, even from a hidden tab.
       begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-  },[orgId,projectId,threadsActive,chiefActive,summariesActive,listAttempt]);
+  },[orgId,projectId,summariesActive,listAttempt]);
   /** A failed read of the list, by the house rule: a refusal replaces the rows (and the tab's cached copy) with its reason; with
    * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
    * as out of date) and one they started toasts. Resolves whether it toasted. */
@@ -750,7 +758,8 @@ function WorkspaceApp() {
           busy: browserOnlyBusy,
         } : undefined}
       />
-      {connectData?.connectGuideUrl && (
+      {connectModalMounted && connectData?.connectGuideUrl && (
+        <Suspense fallback={null}>
         <PostInviteConnectModal
           open={connectModalOpen}
           onOpenChange={setConnectModalOpen}
@@ -761,12 +770,13 @@ function WorkspaceApp() {
           connected={agentOrSlackConnected}
           onPoll={async () => { await refreshConnectStatus(); }}
         />
+        </Suspense>
       )}
       <PageShell
         screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >
         {firstModel.needed === undefined && !session.projects.length ? <PageContent fill><LoadingPulse label="Loading setup…" /></PageContent>
-        : firstModel.needed ? <FirstModel userId={session.user.id} onDone={firstModel.finish} /> : !availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
+        : firstModel.needed ? <Suspense fallback={SurfaceFallback}><FirstModel userId={session.user.id} onDone={firstModel.finish} /></Suspense> : !availableProjects.length ? <Suspense fallback={SurfaceFallback}><FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /></Suspense> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><Suspense fallback={SurfaceFallback}><SignalsPage orgId={orgId} active={section === "Signals"} /></Suspense></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><Suspense fallback={SurfaceFallback}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></Suspense></RetainedPage>
 
@@ -803,7 +813,7 @@ function WorkspaceApp() {
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: () => openChief() }} />)}
           </ThreadInbox>
         )}
-        <RowActionDialog compose={compose} onClose={()=>setCompose(null)} />
+        {composeMounted && <Suspense fallback={null}><RowActionDialog compose={compose} onClose={()=>setCompose(null)} /></Suspense>}
         {/* The open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
           onRead={(next, ticket) => {
@@ -813,6 +823,12 @@ function WorkspaceApp() {
             setReadFailure(null);
             toast.dismiss("threads:open-read");
             uncertain.threadRead(next.id, ticket);
+          }}
+          onNotModified={(id, ticket) => {
+            threadActivity.touch(id);
+            setReadFailure(null);
+            toast.dismiss("threads:open-read");
+            uncertain.threadRead(id, ticket);
           }}
           onFailure={(id, error, started) => {
             threadActivity.fail(id, error);

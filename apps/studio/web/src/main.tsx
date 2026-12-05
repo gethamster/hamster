@@ -9,6 +9,7 @@ import { StandaloneLoadingShell } from './components/LoadingShell'
 import { migrateBrowserStorage } from './storage-migration.mjs'
 import { finishAuthorizationPopup } from './authorization-window.mjs'
 import { installClientErrorBeacon } from './onboarding-beacon'
+import { preloadInitialRouteChunk } from './preload-route'
 import './index.css'
 import './workflow.css'
 
@@ -26,7 +27,10 @@ try { if (!consent && !gitDevice) migrateBrowserStorage(window) } catch {
   document.getElementById('root')!.textContent = 'Saved browser state needs recovery before continuing. Restore browser storage and reload to keep pending actions and drafts.'
 }
 if (storageReady && !closingAuthorizationPopup) {
-  if (!consent && !gitDevice) startSessionBootstrap()
+  if (!consent && !gitDevice) {
+    startSessionBootstrap()
+    preloadInitialRouteChunk(window.location)
+  }
   initializeAppearance(window, document)
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
