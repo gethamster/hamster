@@ -68,8 +68,8 @@ export function ConnectAgentPanel({
   const org = (orgName || '').trim();
   const subtitle =
     variant === 'modal'
-      ? `${PRODUCT_NAME} works inside your AI agent — connect it so your agent can read ${org ? `${org}’s` : 'your team’s'} decisions, join threads, and raise changes. Paste this into any agent:`
-      : 'Paste this into any agent:';
+      ? `${PRODUCT_NAME} works inside your AI agent — connect it so your agent can read ${org ? `${org}’s` : 'your team’s'} decisions, join threads, and raise changes. Paste this into any AI agent to add this instance’s MCP server:`
+      : 'Paste this into any AI agent to add this instance’s MCP server:';
 
   const showSlack = Boolean(slack?.installed && !slack.linked);
   const slackParts = showSlack
