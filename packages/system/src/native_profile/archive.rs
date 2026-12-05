@@ -485,7 +485,7 @@ pub(super) fn verify(root: &Path, artifact: &Artifact) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("invalid native preparation receipt"))?;
     let actual = files(root)?;
     ensure!(
-        receipt.artifact == *artifact && receipt.files == expected && actual == expected,
+        receipt.artifact.same_content(artifact) && receipt.files == expected && actual == expected,
         "prepared native archive identity or file contents changed: {}",
         drift(artifact, &receipt, &expected, &actual)
     );
@@ -499,7 +499,7 @@ fn drift(
     actual: &BTreeMap<String, String>,
 ) -> String {
     let mut found = Vec::new();
-    if receipt.artifact != *artifact {
+    if !receipt.artifact.same_content(artifact) {
         found.push("its receipt names another artifact".to_owned());
     }
     if receipt.files != *expected {

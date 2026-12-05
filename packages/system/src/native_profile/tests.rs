@@ -459,3 +459,41 @@ fn immutable_host_cache_is_verified_and_kept_separate_from_tenant_state() {
         .is_err()
     );
 }
+
+#[test]
+fn an_update_reuses_an_archive_rebuilt_byte_identical_at_a_new_commit() {
+    let _host = crate::native_host::mock::Guard::new();
+    let mut fixture = Fixture::new(b"print('helper')", None);
+    // The release being updated from prepares the archive under its digest.
+    prepare(&fixture.manifest, &fixture.state).unwrap();
+    // The next release pins the same bytes, rebuilt reproducibly from a later commit.
+    fixture.profile["artifacts"]["agent"]["sourceCommit"] = json!("b".repeat(40));
+    fixture.write();
+    assert_eq!(
+        prepare(&fixture.manifest, &fixture.state).unwrap()["prepared"]["agent"],
+        json!(fixture.prepared())
+    );
+    let profile = read_profile(&fixture.manifest).unwrap();
+    launch::command(&profile, "agent", &fixture.state).unwrap();
+    let tenant = fixture.root.path().canonicalize().unwrap().join("tenant");
+    fs::create_dir(&tenant).unwrap();
+    prepare_cached_host(
+        &fixture.manifest,
+        &tenant,
+        std::slice::from_ref(&fixture.state),
+    )
+    .unwrap();
+    // A receipt for other bytes under the same digest is still refused.
+    let path = fixture.prepared().join("receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["artifact"]["bytes"] = json!(1);
+    fs::write(path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let refusal = format!(
+        "{:#}",
+        prepare(&fixture.manifest, &fixture.state).expect_err("another artifact is refused")
+    );
+    assert!(
+        refusal.contains("its receipt names another artifact"),
+        "{refusal}"
+    );
+}
