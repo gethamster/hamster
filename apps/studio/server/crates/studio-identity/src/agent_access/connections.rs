@@ -58,9 +58,72 @@ pub(super) async fn list(
         .iter()
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
-    Ok(Json(
-        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients,"levels":studio_core::notification_levels::connection_levels()}),
-    ))
+    let mcp_url = state.config.agent_mcp_url();
+    let connect_clients = if mcp_url.is_empty() {
+        Vec::new()
+    } else {
+        studio_core::agent_connect::client_connects(&mcp_url)
+    };
+    let browser_only_org_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM member_connect_choices WHERE member_id=$1 AND choice='browser_only'",
+    )
+    .bind(user.user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "connections": rows,
+        "mcpUrl": mcp_url,
+        "connectClients": connect_clients,
+        "browserOnlyOrgIds": browser_only_org_ids,
+        "oauthClients": clients,
+        "levels": studio_core::notification_levels::connection_levels(),
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct BrowserOnlyChoice {
+    org_id: Uuid,
+    browser_only: bool,
+}
+
+/// Persists or clears the signed-in member's "Browser only" choice for an organization so the
+/// sidebar "Connect your agent" affordance stays hidden across reloads and future sessions.
+pub(super) async fn set_browser_only(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<BrowserOnlyChoice>,
+) -> AppResult<Json<Value>> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
+    )
+    .bind(input.org_id)
+    .bind(user.user_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !active {
+        return Err(AppError::NotFound);
+    }
+    if input.browser_only {
+        sqlx::query(
+            "INSERT INTO member_connect_choices(org_id,member_id,choice) VALUES($1,$2,'browser_only') \
+             ON CONFLICT (org_id,member_id) DO UPDATE SET choice='browser_only',updated_at=now()",
+        )
+        .bind(input.org_id)
+        .bind(user.user_id)
+        .execute(&state.pool)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM member_connect_choices WHERE org_id=$1 AND member_id=$2")
+            .bind(input.org_id)
+            .bind(user.user_id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(Json(json!({
+        "orgId": input.org_id,
+        "browserOnly": input.browser_only,
+    })))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -660,6 +723,93 @@ mod tests {
             .fetch_one(&pool)
             .await?;
             assert!(ended);
+            Ok(())
+        })
+        .await
+    }
+
+    /// `list` returns the server-generated connect clients and `set_browser_only` persists the
+    /// member's own choice per organization while refusing other organizations.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_browser_only_choice_persists_per_member_and_refuses_other_org()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("connection_browser_only", |pool| async move {
+            let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let owner = Uuid::new_v4();
+            let other_owner = Uuid::new_v4();
+            for (id, name) in [(owner, "Owner"), (other_owner, "Other")] {
+                sqlx::query("INSERT INTO users(id,name,email) VALUES($1,$2,$3)")
+                    .bind(id)
+                    .bind(name)
+                    .bind(format!("{id}@example.test"))
+                    .execute(&pool)
+                    .await?;
+            }
+            let org = state.authz.bootstrap_org(owner).await?;
+            let other_org = Uuid::new_v4();
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Other Org','other-org')")
+                .bind(other_org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)")
+                .bind(other_org)
+                .bind(other_owner)
+                .execute(&pool)
+                .await?;
+            let user = crate::auth::CurrentUser {
+                user_id: owner,
+                session_id: Uuid::new_v4(),
+            };
+
+            let listed = list(State(state.clone()), user.clone()).await?;
+            assert_eq!(listed.0["browserOnlyOrgIds"], json!([]));
+            if listed.0["mcpUrl"].is_string() {
+                let ids: Vec<&str> = listed.0["connectClients"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(ids, ["cursor", "claude-code", "codex", "antigravity"]);
+            }
+
+            let saved = set_browser_only(
+                State(state.clone()),
+                user.clone(),
+                Json(BrowserOnlyChoice {
+                    org_id: org,
+                    browser_only: true,
+                }),
+            )
+            .await?;
+            assert_eq!(saved.0, json!({"orgId": org, "browserOnly": true}));
+            let listed = list(State(state.clone()), user.clone()).await?;
+            assert_eq!(listed.0["browserOnlyOrgIds"], json!([org]));
+
+            let refused = set_browser_only(
+                State(state.clone()),
+                user.clone(),
+                Json(BrowserOnlyChoice {
+                    org_id: other_org,
+                    browser_only: true,
+                }),
+            )
+            .await;
+            assert!(matches!(refused, Err(AppError::NotFound)));
+
+            let cleared = set_browser_only(
+                State(state.clone()),
+                user.clone(),
+                Json(BrowserOnlyChoice {
+                    org_id: org,
+                    browser_only: false,
+                }),
+            )
+            .await?;
+            assert_eq!(cleared.0, json!({"orgId": org, "browserOnly": false}));
+            let listed = list(State(state), user).await?;
+            assert_eq!(listed.0["browserOnlyOrgIds"], json!([]));
             Ok(())
         })
         .await

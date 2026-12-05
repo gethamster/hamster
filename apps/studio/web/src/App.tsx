@@ -47,6 +47,16 @@ import { projectOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { loadAgentConnections, saveBrowserOnlyChoice, type AgentConnectionsData } from "./agent-connections";
+import { loadSlackDirectMessages, type SlackDirectMessages } from "./chat";
+import { PostInviteConnectModal } from "./PostInviteConnectModal";
+import {
+  clearPendingInviteConnect,
+  hasPendingInviteConnect,
+  isAgentOrSlackConnected,
+  shouldShowPostInviteModal,
+  shouldShowSidebarConnect,
+} from "./post-invite-connect.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const threadScope = (threadId: string): UncertainScope => ({ kind: "thread", threadId });
@@ -182,6 +192,74 @@ function WorkspaceApp() {
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const firstModel = useFirstModelChoice(session.user.id, !!session.canManageInstance);
+  const [connectData, setConnectData] = useState<AgentConnectionsData | null>(null);
+  const [connectSlack, setConnectSlack] = useState<SlackDirectMessages | null>(null);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [browserOnlyBusy, setBrowserOnlyBusy] = useState(false);
+  const refreshConnectStatus = useMemo(() => async (signal?: AbortSignal) => {
+    if (!orgId) return;
+    const [connectionsResult, slackResult] = await Promise.all([
+      loadAgentConnections(signal).catch(() => null),
+      loadSlackDirectMessages(orgId, signal).catch(() => null),
+    ]);
+    if (signal?.aborted) return;
+    if (connectionsResult) setConnectData(connectionsResult);
+    setConnectSlack(slackResult);
+    return { connectionsResult, slackResult };
+  }, [orgId]);
+  useEffect(() => {
+    if (!orgId) { setConnectData(null); setConnectSlack(null); return; }
+    const controller = new AbortController();
+    void refreshConnectStatus(controller.signal).then(loaded => {
+      if (controller.signal.aborted || !loaded?.connectionsResult) return;
+      const pendingInvite = hasPendingInviteConnect(window.sessionStorage);
+      if (!pendingInvite) return;
+      clearPendingInviteConnect(window.sessionStorage);
+      if (shouldShowPostInviteModal({
+        pendingInvite,
+        mcpUrl: loaded.connectionsResult.mcpUrl,
+        connections: loaded.connectionsResult.connections,
+        orgId,
+        slack: loaded.slackResult,
+        browserOnlyOrgIds: loaded.connectionsResult.browserOnlyOrgIds,
+      })) {
+        setConnectModalOpen(true);
+      }
+    });
+    return () => controller.abort();
+  }, [orgId, refreshConnectStatus]);
+  const showSidebarConnect = shouldShowSidebarConnect({
+    mcpUrl: connectData?.mcpUrl,
+    connections: connectData?.connections,
+    orgId,
+    slack: connectSlack,
+    browserOnlyOrgIds: connectData?.browserOnlyOrgIds,
+  });
+  const agentOrSlackConnected = isAgentOrSlackConnected({
+    connections: connectData?.connections,
+    orgId,
+    slack: connectSlack,
+  });
+  const currentOrgName = session.organizations.find(org => org.id === orgId)?.name || "";
+  async function chooseBrowserOnly() {
+    if (!orgId || browserOnlyBusy) return;
+    setBrowserOnlyBusy(true);
+    try {
+      await runAction(async () => {
+        await saveBrowserOnlyChoice(orgId, true);
+        setConnectData(current => current ? {
+          ...current,
+          browserOnlyOrgIds: [...new Set([...(current.browserOnlyOrgIds ?? []), orgId])],
+        } : current);
+        setConnectModalOpen(false);
+      }, {
+        toastId: "connect:browser-only",
+        describe: failure => userMessage(failure, "Could not save your preference. Try again."),
+      });
+    } finally {
+      setBrowserOnlyBusy(false);
+    }
+  }
   const [createdProjectId, setCreatedProjectId] = useState("");
   useEffect(() => {
     if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
@@ -651,7 +729,25 @@ function WorkspaceApp() {
         }}
         onOpenPin={openPin}
         onUnpin={target => void pin(target, { kind: "pins" })}
+        connectPrompt={showSidebarConnect ? {
+          onConnect: () => setConnectModalOpen(true),
+          onBrowserOnly: () => void chooseBrowserOnly(),
+          busy: browserOnlyBusy,
+        } : undefined}
       />
+      {connectData?.mcpUrl && (
+        <PostInviteConnectModal
+          open={connectModalOpen}
+          onOpenChange={setConnectModalOpen}
+          orgId={orgId}
+          orgName={currentOrgName}
+          mcpUrl={connectData.mcpUrl}
+          connectClients={connectData.connectClients ?? []}
+          slack={connectSlack}
+          connected={agentOrSlackConnected}
+          onPoll={async () => { await refreshConnectStatus(); }}
+        />
+      )}
       <PageShell
         screenKey={`${section}:${selected || "list"}:${recordTarget?.id || ""}`}
       >

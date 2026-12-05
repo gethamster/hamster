@@ -8,6 +8,7 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 import { sendOnboardingEvent } from '../onboarding-beacon';
+import { markInviteAccepted } from '../post-invite-connect.mjs';
 import { PRODUCT_NAME } from '../product-name.mjs';
 
 /** The server's sentences for a join link it will not take, for the redirected sign-ins. */
@@ -213,6 +214,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       return;
     }
     if (result.redirectUrl) {
+      if (invitation || joinCode.current) markInviteAccepted(window.sessionStorage);
       navigating.current = true;
       // A return to this same page at a `#` link only moves within the document, so load it again.
       const to = new URL(result.redirectUrl, window.location.href);
@@ -222,6 +224,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
       if (sameDocument) window.location.reload();
       return;
     }
+    if (invitation || joinCode.current) markInviteAccepted(window.sessionStorage);
     setLink(noLink); restart(); forgetJoin();
     await onAuthenticated();
   }
@@ -354,7 +357,11 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
   const authority = normalLogin && config?.mode === 'tenant' && !config.providers.some(p => p.kind === 'federation');
   const hamster = normalLogin ? config?.providers.find(provider => provider.name === 'Hamster') : undefined;
   const continueWithProvider = (provider: { id: string; kind?: string }, useAnotherAccount = false) => {
-    if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`); return; }
+    if (provider.kind === 'federation') {
+      if (joinCode.current) markInviteAccepted(window.sessionStorage);
+      window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`);
+      return;
+    }
     void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath(), ...(useAnotherAccount ? { useAnotherAccount: true } : {}) }), binding); });
   };
   const showForm = config?.configured && !accessDenied && (!normalLogin || passwordEnabled);
