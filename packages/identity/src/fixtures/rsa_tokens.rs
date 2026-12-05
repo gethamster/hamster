@@ -1,4 +1,5 @@
-[
+// Public keys and synthetic expired tokens; no private signing material.
+pub(super) const RSA_TOKENS: &str = r#"[
   {
     "bits": 2048,
     "algorithm": "RS256",
@@ -65,3 +66,4 @@
     "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS00MDk2In0.eyJpc3MiOiJodHRwczovL2lkZW50aXR5LmV4YW1wbGUiLCJzdWIiOiJhZ2VudC0xMjMiLCJhdWQiOiJzeXN0ZW0iLCJpYXQiOjEwMDAsImV4cCI6MTA2MCwianRpIjoib3BlcmF0aW9uLTEiLCJncmFudF9pZCI6ImdyYW50LTEifQ.IqjUD2JfvRlu3LSEs6ugwq_ffoN6pejg8SbgDyB3Hc17Atv3VYpxm3eIdMF9BZPtA2pU70Xhg0N6ZvWcs7nkD1GGtYs9dh2OXCzCIHeCWnSWebEsDOjS8MOC2zwV8DZow-yrZdVUaHCp_iKgPSjfM-i61s3ty_h_dprsMRaIM2XRNE5qeThfN6G9IxanwF18TrgVr37UmMnGoQJsnYQOlOrMn7Yk9XNRS2_88XXI8nOD8WmmCdL-IBUy2k9cHzVsxy_XxowNhyNvD28py7n3SkGgqD2EL5TVn8_QSZo9Z2mCHr_gjIiu0k2drOtGdkMiIZ-ZN4tOdzJN3UWE7EwaGbXuM7lunf8mn0unR1uXHECaJhbW4-wtA1uCPQgosXRLXg4xzZBnMyjUQxIEy3I3g7RuZDKN-pWdHkyIoufag74FRJWzJC_MFeg7a9dwLT9PzJ3avn6X5xJpAi3G7X4RvRYrhy_O-GWsFQ1Tqzy6rzQTSQ2YRFDHPryRUhCWIe_Kh4-YbZf6STDKyDA29YcqpIw44sERhbrH8Wma3JpNcakK-n0MXqzH5JegEligbYDatWgmU-roiAoET9pgtQuzwzgfL-pfgN3_Tt5v8f7WLcvF2ptp8pQnfp9c-uH7fqGZRjeXPpPG8YmjCgA9bipluFwleJcw2Qn7ANHqbLj1dmQ"
   }
 ]
+"#;
