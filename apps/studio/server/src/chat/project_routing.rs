@@ -2,10 +2,13 @@
 //! decision-model routing through the shared model broker.
 //!
 //! Routing order for a new ask (a Slack thread already bound in `chat_asks` stays pinned to its
-//! conversation's `project_id` and never enters this module):
+//! conversation's `project_id`, unless the speaker explicitly names another project they can
+//! read there ([`named_project`]), which starts a new ask in that project):
 //! 1. **Channel-first (0 latency, 0 Jev calls):** For a channel message (`!direct`), find every
 //!    non-archived org project whose effective thread-list channel (`slack_thread_list_project_channels`
 //!    override or inherited `chat_installs.thread_list_channel`) is this channel.
+//!    - If the speaker explicitly names a project they can read, route there: the channel's link
+//!      is a default, not a fence.
 //!    - If the channel maps to 1+ projects and the speaker can read NONE of them, refuse access
 //!      (never route into an unreadable project or leak into another project).
 //!    - If exactly 1 mapped project is readable by the speaker, route directly to it (0 Jev calls).
@@ -15,7 +18,7 @@
 //! 3. **Explicit override (0 latency, 0 Jev calls):** If the speaker explicitly names one of the
 //!    candidate projects (e.g. `"in Platform, ..."`), honor it unconditionally.
 //! 4. **Jev through the shared model broker:** Send ONLY the speaker's readable candidate projects
-//!    (name, short description, connected repo names) plus short-window recent DM turns for flat
+//!    (name, short description, connected repo names, recent shared thread titles) plus short-window recent DM turns for flat
 //!    top-level DMs. For low-confidence/tied write asks, return a 1-line clarification instead of
 //!    silently creating work in the wrong project. On Jev failure/timeout or ambiguous read asks,
 //!    fall back to `chat_installs.project_id` (if non-archived and readable) else the first
@@ -58,6 +61,10 @@ const FLAT_DM_MAX_TURNS: i64 = 2;
 const CLARIFICATION_TTL_MINUTES: i32 = 15;
 /// Maximum length of a project description snippet sent to Jev.
 const DESCRIPTION_MAX_CHARS: usize = 240;
+/// Most recent thread titles per candidate project sent to Jev.
+const RECENT_THREADS_MAX: i64 = 12;
+/// Maximum length of one recent thread title sent to Jev.
+const THREAD_TITLE_MAX_CHARS: usize = 100;
 /// Maximum length of a recent DM turn snippet sent to Jev.
 const TURN_MAX_CHARS: usize = 400;
 /// Maximum length of the user message sent to Jev.
@@ -71,6 +78,9 @@ pub(crate) struct ProjectCandidate {
     pub slug: String,
     pub description: Option<String>,
     pub repositories: Vec<String>,
+    /// Titles of the project's most recently active shared threads: what the project works on,
+    /// for the routing model. Loaded only for projects the speaker can read.
+    pub recent_threads: Vec<String>,
 }
 
 /// One recent top-level DM turn within the short recency window.
@@ -189,6 +199,19 @@ pub(crate) async fn readable_candidates(
     org_id: Uuid,
     filter_ids: Option<&[Uuid]>,
 ) -> AppResult<Vec<ProjectCandidate>> {
+    let mut readable = readable_rows(state, actor_id, org_id, filter_ids).await?;
+    attach_repositories(&state.pool, &mut readable).await?;
+    attach_recent_threads(&state.pool, org_id, &mut readable).await?;
+    Ok(readable)
+}
+
+/// The non-archived projects `actor_id` can read, without repositories or threads.
+async fn readable_rows(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    filter_ids: Option<&[Uuid]>,
+) -> AppResult<Vec<ProjectCandidate>> {
     let rows = load_project_rows(&state.pool, org_id, filter_ids).await?;
     let mut readable = Vec::with_capacity(rows.len());
     for row in rows {
@@ -201,8 +224,23 @@ pub(crate) async fn readable_candidates(
             readable.push(row);
         }
     }
-    attach_repositories(&state.pool, &mut readable).await?;
     Ok(readable)
+}
+
+/// The project the speaker explicitly names in `text` ("this lives in the System project",
+/// "in Platform, ..."), matched only against projects they can read, so a name they cannot read
+/// is never recognised. `None` in a single-project organization or when no project is named.
+pub(crate) async fn named_project(
+    state: &AppState,
+    actor_id: Uuid,
+    org_id: Uuid,
+    text: &str,
+) -> AppResult<Option<Uuid>> {
+    if !multi_project_org(&state.pool, org_id).await? {
+        return Ok(None);
+    }
+    let readable = readable_rows(state, actor_id, org_id, None).await?;
+    Ok(explicit_project_override(text, &readable).map(|idx| readable[idx].id))
 }
 
 /// Loads all non-archived projects in `org_id` (optionally restricted to `filter_ids`) with
@@ -266,6 +304,7 @@ async fn load_project_rows(
                 .get::<Option<String>, _>("description")
                 .map(|d| truncate_chars(&d, DESCRIPTION_MAX_CHARS)),
             repositories: Vec::new(),
+            recent_threads: Vec::new(),
         })
         .collect())
 }
@@ -296,6 +335,50 @@ async fn attach_repositories(
     for candidate in candidates {
         if let Some(repos) = by_project.remove(&candidate.id) {
             candidate.repositories = repos;
+        }
+    }
+    Ok(())
+}
+
+/// Attaches up to [`RECENT_THREADS_MAX`] titles of each candidate's most recently updated shared
+/// (not private) threads. Repository lists overlap across projects, so these titles are what tells
+/// the routing model which project already works on the ask's area. Callers pass only projects
+/// the speaker can read.
+async fn attach_recent_threads(
+    pool: &PgPool,
+    org_id: Uuid,
+    candidates: &mut [ProjectCandidate],
+) -> AppResult<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = candidates.iter().map(|c| c.id).collect();
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT project_id, title FROM ( \
+             SELECT r.project_id, t.title, \
+                    row_number() OVER (PARTITION BY r.project_id ORDER BY r.updated_at DESC, r.id) AS n \
+             FROM resources r JOIN workspace_threads t ON t.id = r.id \
+             WHERE r.org_id = $1 AND r.kind = 'thread' AND NOT r.private \
+               AND r.project_id = ANY($2) AND trim(t.title) <> '' \
+         ) recent \
+         WHERE n <= $3 \
+         ORDER BY project_id, n",
+    )
+    .bind(org_id)
+    .bind(&ids)
+    .bind(RECENT_THREADS_MAX)
+    .fetch_all(pool)
+    .await?;
+    let mut by_project: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for (project_id, title) in rows {
+        by_project
+            .entry(project_id)
+            .or_default()
+            .push(truncate_chars(title.trim(), THREAD_TITLE_MAX_CHARS));
+    }
+    for candidate in candidates {
+        if let Some(titles) = by_project.remove(&candidate.id) {
+            candidate.recent_threads = titles;
         }
     }
     Ok(())
@@ -539,6 +622,12 @@ fn format_candidate_line(idx: usize, candidate: &ProjectCandidate) -> String {
     if !candidate.repositories.is_empty() {
         parts.push(format!("Repositories: {}", candidate.repositories.join(", ")));
     }
+    if !candidate.recent_threads.is_empty() {
+        parts.push(format!(
+            "Recent threads: {}",
+            candidate.recent_threads.join("; ")
+        ));
+    }
     parts.join(" — ")
 }
 
@@ -553,7 +642,7 @@ pub(crate) fn routing_questions(candidates: &[ProjectCandidate]) -> Vec<Question
     vec![
         Question::Choice {
             key: PROJECT_QUESTION.into(),
-            instructions: "Which candidate project does the new message belong to? If the user explicitly names a project, always choose that project. If the message is a short follow-up to a recent DM turn on the same topic, stay with that turn's project; if it starts a new topic, route to the project for the new topic.".into(),
+            instructions: "Which candidate project does the new message belong to? If the user explicitly names a project, always choose that project. Repositories are shared between projects, so judge mainly by which project's recent threads already work on the same product area or screen. If the message is a short follow-up to a recent DM turn on the same topic, stay with that turn's project; if it starts a new topic, route to the project for the new topic.".into(),
             options,
         },
         Question::YesNo {
@@ -921,14 +1010,25 @@ where
     F: FnOnce(String, Vec<Question>, Value) -> Fut,
     Fut: Future<Output = Result<JevCallResult, JevCallError>>,
 {
-    // 1. Channel-first routing (deterministic, 0 latency) for non-DM channels.
+    let all_readable = readable_candidates(state, actor_id, org_id, None).await?;
+    // 1. Channel-first routing (deterministic, 0 latency) for non-DM channels. A project the
+    //    speaker names explicitly wins over the channel's link: the channel is a default, not a
+    //    fence, and the name is matched only against projects the speaker can read.
     let (candidates, from_channel_mapping) = if !message.direct {
         let mapped =
             mapped_projects_for_channel(&state.pool, install.id, org_id, &message.conversation)
                 .await?;
         if !mapped.is_empty() {
-            let readable =
-                readable_candidates(state, actor_id, org_id, Some(&mapped)).await?;
+            if let Some(idx) = explicit_project_override(&message.text, &all_readable) {
+                return Ok(RouteOutcome::Routed {
+                    project_id: all_readable[idx].id,
+                    reason: RouteReason::ExplicitOverride,
+                });
+            }
+            let readable: Vec<ProjectCandidate> = all_readable
+                .into_iter()
+                .filter(|candidate| mapped.contains(&candidate.id))
+                .collect();
             if readable.is_empty() {
                 return Ok(RouteOutcome::ChannelAccessDenied);
             }
@@ -940,10 +1040,10 @@ where
             }
             (readable, true)
         } else {
-            (readable_candidates(state, actor_id, org_id, None).await?, false)
+            (all_readable, false)
         }
     } else {
-        (readable_candidates(state, actor_id, org_id, None).await?, false)
+        (all_readable, false)
     };
 
     if candidates.is_empty() {
@@ -1225,6 +1325,7 @@ mod tests {
             slug: slug.into(),
             description: desc.map(str::to_owned),
             repositories: repos.iter().map(|r| (*r).to_owned()).collect(),
+            recent_threads: Vec::new(),
         }
     }
 
@@ -1234,6 +1335,37 @@ mod tests {
         map.insert(PROJECT_QUESTION.into(), Answer::Choice(choice));
         map.insert(WRITE_QUESTION.into(), Answer::YesNo(is_write));
         map
+    }
+
+    #[test]
+    fn named_moves_from_slack_replies_match_the_readable_project() {
+        let candidates = vec![
+            candidate("Platform", "platform", None, &[]),
+            candidate("System", "system", None, &[]),
+        ];
+        for text in [
+            "this lives in the system project",
+            "can you just start a new deliveyr thread in system?",
+        ] {
+            assert_eq!(explicit_project_override(text, &candidates), Some(1), "{text}");
+        }
+        assert_eq!(
+            explicit_project_override("the personal provider screen is empty", &candidates),
+            None
+        );
+    }
+
+    #[test]
+    fn candidate_line_lists_recent_threads() {
+        let mut system = candidate("System", "system", None, &["gethamster/oss-system"]);
+        system.recent_threads = vec![
+            "Personal providers empty state".into(),
+            "Chief history icon".into(),
+        ];
+        assert_eq!(
+            format_candidate_line(1, &system),
+            "[p1] System — Repositories: gethamster/oss-system — Recent threads: Personal providers empty state; Chief history icon"
+        );
     }
 
     #[test]
@@ -1621,6 +1753,51 @@ mod tests {
             );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
 
+            // 1b. A project the speaker names wins over the channel's link, 0 Jev calls. A name
+            //     the speaker cannot read is not recognised: the channel's project stays.
+            let outcome = resolve_for_message_with(
+                &state,
+                &install,
+                member,
+                org,
+                &msg("C_PLAT", "1.11", false, false, "fix the invoice email, this lives in the billing project"),
+                "ev-chan-named",
+                |_, _, _| async { unreachable!("Jev must not be called for a named project") },
+            )
+            .await?;
+            assert_eq!(
+                outcome,
+                RouteOutcome::Routed {
+                    project_id: billing,
+                    reason: RouteReason::ExplicitOverride,
+                }
+            );
+            let outcome = resolve_for_message_with(
+                &state,
+                &install,
+                member,
+                org,
+                &msg("C_PLAT", "1.12", false, false, "open the incident in secret security"),
+                "ev-chan-named-unreadable",
+                |_, _, _| async { unreachable!("Jev must not be called for 1-project channel") },
+            )
+            .await?;
+            assert_eq!(
+                outcome,
+                RouteOutcome::Routed {
+                    project_id: platform,
+                    reason: RouteReason::ChannelDirect,
+                }
+            );
+            assert_eq!(
+                named_project(&state, member, org, "this lives in the billing project").await?,
+                Some(billing)
+            );
+            assert_eq!(
+                named_project(&state, member, org, "this lives in the secret security project").await?,
+                None
+            );
+
             // 2. Permission boundary on channel: C_SECRET maps ONLY to Secret Security -> denied, 0 Jev calls!
             let c2 = calls.clone();
             let outcome = resolve_for_message_with(
@@ -1638,6 +1815,28 @@ mod tests {
             .await?;
             assert_eq!(outcome, RouteOutcome::ChannelAccessDenied);
             assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            // Billing works on invoice emails in a shared thread and on a private one; only the
+            // shared thread's title reaches the routing model.
+            for (title, private) in [("Invoice email layout", false), ("Private pricing talks", true)] {
+                let thread = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,data,creator_id) \
+                     VALUES($1,$2,$3,$3,'thread',$4,'{}',$5)",
+                )
+                .bind(thread)
+                .bind(org)
+                .bind(billing)
+                .bind(private)
+                .bind(admin)
+                .execute(&pool)
+                .await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'')")
+                    .bind(thread)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+            }
 
             // 3. Shared channel (C_SHARED has Billing + System, NOT Platform or Secret Security):
             //    Jev is called narrowed to ONLY [Billing, System]!
@@ -1683,6 +1882,8 @@ mod tests {
                 assert!(prompt.contains("System") && prompt.contains("gethamster/oss-system"));
                 assert!(!prompt.contains("Platform"), "shared channel narrows out other channels");
                 assert!(!prompt.contains("Secret Security"), "restricted project never leaks");
+                assert!(prompt.contains("Recent threads: Invoice email layout"));
+                assert!(!prompt.contains("Private pricing talks"), "private threads stay out");
             }
 
             // 4. 1-project fast path: single_reader only reads Platform -> 0 Jev calls in DM!
