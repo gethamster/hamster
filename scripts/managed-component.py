@@ -205,7 +205,7 @@ def agent_payload(plan, root, source, inputs):
                    'sourceCommit': commit, 'sourceTree': git('rev-parse', 'HEAD^{tree}')})
 
 
-def identity_runtime(plan, root, metadata, archive, source, version, inputs):
+def identity_runtime(plan, root, metadata, archive, source, version, inputs, *, source_identity=None):
     producer.require(metadata.get('schema_version') == 1 and metadata.get('component') == 'zitadel'
                      and metadata.get('loopbackOnly') is True
                      and metadata.get('platform') == PLATFORMS[(plan['platform']['os'], plan['platform']['architecture'])]
@@ -213,6 +213,16 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs):
                      and metadata.get('sha256') == producer.sha(archive)
                      and metadata.get('bytes') == archive.stat().st_size,
                      'Identity archive does not match its owning build metadata')
+    build_version = metadata.get('version')
+    if build_version is not None:
+        producer.require(version in (None, build_version) and source_identity is not None
+                         and metadata.get('sourceCommit') == plan['components']['zitadel']['sourceCommit']
+                         and metadata.get('sourceTree') == source_identity['tree_sha']
+                         and metadata.get('sharedPort') is True
+                         and all(re.fullmatch('[a-f0-9]{64}', metadata.get(key, ''))
+                                 for key in ('listenerPatchSha256', 'sharedPortPatchSha256')),
+                         'Identity native metadata differs from the verified build source')
+        version = build_version
     producer.require(source is not None and source.resolve() == source and source.is_dir()
                      and isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', version),
                      'Identity assembly requires the accepted System source and explicit version')
@@ -236,8 +246,11 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs):
     producer.require((root / 'bin/identity-pin.json').is_file(), 'Identity runtime must carry the pin its launcher reads')
     producer.put(root / 'identity-build.json', {
         'version': version, 'upstreamCommit': plan['components']['zitadel']['sourceCommit'],
-        'loopbackOnly': True, 'platform': plan['platform'],
-        'binarySha256': producer.sha(root / 'bin/zitadel')})
+        'loopbackOnly': True, 'platform': {'os': plan['platform']['os'],
+            'architecture': 'amd64' if plan['platform']['architecture'] == 'x86_64' else plan['platform']['architecture']},
+        'binarySha256': producer.sha(root / 'bin/zitadel'),
+        **({key: metadata[key] for key in ('sourceTree', 'sharedPort', 'listenerPatchSha256', 'sharedPortPatchSha256')}
+           if build_version is not None else {})})
 
 
 def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output,
@@ -317,7 +330,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
         if name == 'zitadel':
             metadata = json.loads(measured('component.json').read_bytes())
-            identity_runtime(plan, root, metadata, artifact, system_source, identity_version, inputs)
+            identity_runtime(plan, root, metadata, artifact, system_source, identity_version, inputs, source_identity=source)
         provenance = Path(temporary) / 'provenance.json'
         clear_inherited_setgid(root)
         record_payload(plan, name, root, provenance, inputs)

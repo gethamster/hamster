@@ -145,7 +145,7 @@ async fn drain_confirmed(
         let binding = json!({"id":admission.event_id,"leaseId":admission.lease_id,"connectionId":config.connection_id,"threadKey":thread,"conversationId":admission.conversation_id});
         let subject = format!("Re: {}", envelope["subject"].as_str().unwrap_or(""));
         let target=args.to(&*channel(),json!({"operationId":admission.event_id,"binding":binding,"context":admission.context,"conversationId":admission.conversation_id,"connectionId":config.connection_id,"recipient":input["externalMemberId"],"subject":subject,"replyTo":envelope["replyTo"],"threadKey":thread}));
-        let session = target
+        let delivery = target
             .send(
                 adam_protocol::UserContent::Text(super::member_text(
                     input["text"]
@@ -164,7 +164,7 @@ async fn drain_confirmed(
                     "Email session outcome unknown; preserve ingress lease for reconciliation"
                 )
             })?;
-        crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":session.session_id,"uidValidity":input["authenticationEvidence"]["uidValidity"],"uid":input["authenticationEvidence"]["uid"],"connectionId":config.connection_id,"threadKey":thread}})).await?;
+        crate::client::StudioClient::broker_execute("event.complete",json!({"id":admission.event_id,"leaseId":admission.lease_id,"state":"complete","receipt":{"sessionId":delivery.receipt().session_id,"uidValidity":input["authenticationEvidence"]["uidValidity"],"uid":input["authenticationEvidence"]["uid"],"connectionId":config.connection_id,"threadKey":thread}})).await?;
     }
     Ok(())
 }

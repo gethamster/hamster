@@ -41,9 +41,11 @@ teammate message: `teammates?grantors=<action>` names who can grant it, and the
 grantor's assistant offers only the role System resolves for that project, saving
 the grant after the grantor confirms. Settings > Access remains the other route.
 
-Internal access tokens use Ed25519 signatures, explicit issuer and audience,
-`iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify
-signature and claims before using the principal. System also checks active token
+Internal access tokens support RSA signatures with keys of at least 3072 bits
+and P-384 signatures; Ed25519 verification remains available during signing-key
+rotation. Tokens carry an explicit issuer and audience, `iat`, `exp` and `jti`,
+and a maximum lifetime of five minutes. Receivers verify signature and claims
+before using the principal. System also checks active token
 status with Zitadel and current database grants. A live-binding token is recorded
 against its exact agent, binding and generation; the same stable principal cannot
 use a token from an old generation against a new one.

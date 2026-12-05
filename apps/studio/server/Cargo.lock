@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "adam-catalog"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "serde",
  "toml",
@@ -14,13 +14,14 @@ dependencies = [
 [[package]]
 name = "adam-channel"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-compiler",
  "adam-context",
  "adam-definitions",
  "adam-protocol",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",
@@ -41,7 +42,7 @@ dependencies = [
 [[package]]
 name = "adam-channel-auth"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-channel",
  "adam-protocol",
@@ -66,7 +67,7 @@ dependencies = [
 [[package]]
 name = "adam-channel-slack"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-catalog",
  "adam-channel",
@@ -101,7 +102,7 @@ dependencies = [
 [[package]]
 name = "adam-compiler"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-definitions",
  "adam-discover",
@@ -119,7 +120,7 @@ dependencies = [
 [[package]]
 name = "adam-context"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-compiler",
  "adam-definitions",
@@ -142,7 +143,7 @@ dependencies = [
 [[package]]
 name = "adam-definitions"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-protocol",
  "base64 0.22.1",
@@ -158,13 +159,14 @@ dependencies = [
 [[package]]
 name = "adam-discover"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-definitions",
  "adam-protocol",
  "icu_collator",
  "indexmap",
  "regex",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -175,11 +177,12 @@ dependencies = [
 [[package]]
 name = "adam-protocol"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "futures-core",
  "hmac 0.12.1",
  "if-addrs",
@@ -196,7 +199,7 @@ dependencies = [
 [[package]]
 name = "adam-tasks"
 version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=2bd39dd71f738416b9bc8f1ae140841a14aca8ff#2bd39dd71f738416b9bc8f1ae140841a14aca8ff"
+source = "git+https://github.com/gethamster/adam.git?rev=6fe325610100855517ecabf6ed3e60d28986e398#6fe325610100855517ecabf6ed3e60d28986e398"
 dependencies = [
  "adam-protocol",
  "hex",
@@ -3681,6 +3684,12 @@ dependencies = [
  "core-foundation-sys",
  "libc",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"

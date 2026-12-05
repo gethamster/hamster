@@ -1,4 +1,30 @@
 use super::*;
+
+#[test]
+fn dispatch_receipts_stay_bound_to_the_accepted_session_and_operation() {
+    let receipt = json!({
+        "sessionId":"session-1",
+        "delivery":{"sessionId":"session-1","deliveryId":"event-1"}
+    });
+    assert_eq!(
+        receipt_delivery(&receipt, "session-1", "event-1").unwrap(),
+        adam_protocol::DeliveryReceipt {
+            session_id: "session-1".into(),
+            delivery_id: "event-1".into(),
+        }
+    );
+    assert!(receipt_delivery(&receipt, "other-session", "event-1").is_err());
+    assert!(receipt_delivery(&receipt, "session-1", "other-event").is_err());
+    assert!(receipt_delivery(&json!({"sessionId":"session-1"}), "session-1", "event-1").is_err());
+    assert!(
+        receipt_delivery(
+            &json!({"sessionId":"other-session","delivery":receipt["delivery"]}),
+            "session-1",
+            "event-1"
+        )
+        .is_err()
+    );
+}
 #[test]
 fn stateful_wrapper_uses_a_unique_non_framework_adapter_kind() {
     let base = Arc::new(CompiledChannel::new(

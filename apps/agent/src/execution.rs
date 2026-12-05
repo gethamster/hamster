@@ -2,7 +2,9 @@
 //! This module selects models; credential ownership remains with the runtime.
 use std::sync::Arc;
 
-use adam::{AgentDefinition, Export, Limit, Limits, ModelOptions, PromptCacheTtl};
+use adam::{
+    AgentDefinition, Export, Limit, Limits, ModelOptions, PromptCacheTtl, SessionUsageLimit,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionProfile {
@@ -189,9 +191,7 @@ impl ExecutionConfig {
                 // Conversations remain available between visits; delegated work
                 // keeps an absolute deadline in addition to its token budget.
                 session_timeout_ms: Some(Limit::Off(adam_protocol::False)),
-                max_input_tokens_per_session: Some(Limit::Value(1_000_000)),
-                max_output_tokens_per_session: Some(Limit::Value(100_000)),
-                ..Default::default()
+                session_usage: Some(session_usage_limit(1_000_000, 100_000)),
             }),
             ..AgentDefinition::new(model)
         }
@@ -271,9 +271,20 @@ fn with_idle_session_timeout(mut definition: AgentDefinition) -> AgentDefinition
 
 fn with_loop_limits(mut definition: AgentDefinition) -> AgentDefinition {
     let limits = definition.limits.get_or_insert_default();
-    limits.max_input_tokens_per_session = Some(Limit::Value(LOOP_MAX_INPUT_TOKENS_PER_SESSION));
-    limits.max_output_tokens_per_session = Some(Limit::Value(LOOP_MAX_OUTPUT_TOKENS_PER_SESSION));
+    limits.session_usage = Some(session_usage_limit(
+        LOOP_MAX_INPUT_TOKENS_PER_SESSION,
+        LOOP_MAX_OUTPUT_TOKENS_PER_SESSION,
+    ));
     definition
+}
+
+fn session_usage_limit(input_tokens: u64, output_tokens: u64) -> SessionUsageLimit {
+    SessionUsageLimit::new(move |usage| {
+        Ok(
+            usage.window.input_tokens >= input_tokens
+                || usage.window.output_tokens >= output_tokens,
+        )
+    })
 }
 
 /// Chief's turns are a person's messages, usually minutes apart: past the provider's default
@@ -477,14 +488,7 @@ mod tests {
                 serde_json::to_value(limits.session_timeout_ms).unwrap(),
                 serde_json::json!(false)
             );
-            assert_eq!(
-                limits.max_input_tokens_per_session,
-                Some(Limit::Value(1_000_000))
-            );
-            assert_eq!(
-                limits.max_output_tokens_per_session,
-                Some(Limit::Value(100_000))
-            );
+            assert_usage_budget(&limits, 1_000_000, 100_000);
         }
     }
 
@@ -499,27 +503,44 @@ mod tests {
         let delivery =
             with_loop_limits(crate::model_selection::definition(config, "delivery", None));
         assert!(delivery.validate().is_ok() && chief.validate().is_ok());
-        assert_eq!(
-            chief.limits.as_ref().unwrap().max_input_tokens_per_session,
-            delivery
-                .limits
-                .as_ref()
-                .unwrap()
-                .max_input_tokens_per_session
-        );
+        assert_usage_budget(chief.limits.as_ref().unwrap(), 10_000_000, 1_000_000);
         let limits = delivery.limits.unwrap();
-        assert_eq!(
-            limits.max_input_tokens_per_session,
-            Some(Limit::Value(10_000_000))
-        );
-        assert_eq!(
-            limits.max_output_tokens_per_session,
-            Some(Limit::Value(1_000_000))
-        );
+        assert_usage_budget(&limits, 10_000_000, 1_000_000);
         assert_eq!(
             serde_json::to_value(limits.session_timeout_ms).unwrap(),
             serde_json::json!(false)
         );
+    }
+
+    fn assert_usage_budget(limits: &Limits, input_tokens: u64, output_tokens: u64) {
+        let Some(SessionUsageLimit::Predicate(policy)) = &limits.session_usage else {
+            panic!("the agent must retain its token budget");
+        };
+        for (input, output, reached) in [
+            (input_tokens - 1, output_tokens - 1, false),
+            (input_tokens, 0, true),
+            (0, output_tokens, true),
+            (0, 0, false),
+        ] {
+            assert_eq!(
+                policy(adam::SessionUsage {
+                    total: adam_protocol::TokenUsage {
+                        input_tokens: input_tokens * 2,
+                        output_tokens: output_tokens * 2,
+                        ..Default::default()
+                    },
+                    window: adam_protocol::TokenUsage {
+                        input_tokens: input,
+                        output_tokens: output,
+                        cache_read_tokens: input,
+                        ..Default::default()
+                    },
+                })
+                .unwrap(),
+                reached,
+                "budget must count all window input and reset after approved continuation"
+            );
+        }
     }
 
     #[test]
