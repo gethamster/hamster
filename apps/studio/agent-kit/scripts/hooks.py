@@ -916,7 +916,13 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
             "on it."
         )
     name, url = found
-    lines = [
+    norm = normal_url(url)
+    entry = load_instances(home).get(norm)
+    installed_version = installed_clients(home).get(client)
+    lines = []
+    if installed_version and entry is not None:
+        lines.append(f"hamster-oss agent-kit {installed_version} active ({norm}).")
+    lines += [
         f"Hamster instance '{instance_name(url)}' is configured for this session "
         f"(MCP server '{name}'). Follow the {SKILL} skill, and speak to the "
         "developer in plain words, never naming tools, files, paths or ids.",
@@ -932,14 +938,13 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "If a call is refused as unauthorized, the sign-in has expired: help the "
         "developer reconnect, then continue."
     )
-    entry = load_instances(home).get(normal_url(url))
     if why != "project" and repositories_stale(entry, now):
         lines.append(
             "The instance's repository list on this machine is missing or older than a "
             "day: read source and save it by passing that result as JSON on stdin to "
-            f"`python3 {Path(__file__).resolve()} repos --url {normal_url(url)}`."
+            f"`python3 {Path(__file__).resolve()} repos --url {norm}`."
         )
-    update = update_line(normal_url(url), home, now, fetch, client)
+    update = update_line(norm, home, now, fetch, client)
     if update:
         lines.append(update)
     lines.append(work_context(root, home))
@@ -1748,14 +1753,17 @@ def stop_output(reasons):
 def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("event", choices=["start", "post", "pre", "stop", "signed-in", "repos",
-                                          "install", "uninstall", "doctor"])
-    parser.add_argument("--client", choices=["claude", "codex", "cursor", "antigravity"],
+                                          "install", "uninstall", "doctor", "check"])
+    parser.add_argument("--client", choices=["claude", "claude-code", "codex", "cursor", "antigravity"],
                         default="claude")
-    parser.add_argument("--url", help="MCP address, for signed-in and repos")
+    parser.add_argument("--url", help="MCP address, for signed-in, repos and check")
+    parser.add_argument("--version", help="Expected kit version, for check")
     parser.add_argument("--add", action="store_true", help="repos: keep other projects' repositories")
     parser.add_argument("--project-hook", action="store_true",
                         help="the repository ships these hooks: it is switched on")
     args = parser.parse_args(argv)
+    if args.client == "claude-code":
+        args.client = "claude"
     home = Path(home or Path.home())
     now = now or dt.datetime.now(dt.timezone.utc)
     if args.event == "signed-in":
@@ -1766,6 +1774,11 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
         except ValueError:
             raise SystemExit("Pass the read source result as JSON on stdin.")
         return save_repositories(args.url or "", source, home, now, args.add)
+    if args.event == "check":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import kit  # noqa: PLC0415 - only these commands need it
+
+        return kit.check(args.client, home, url=args.url, expected_version=args.version)
     if args.event in ("install", "uninstall", "doctor"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import kit  # noqa: PLC0415 - only these commands need it
@@ -1852,7 +1865,7 @@ if __name__ == "__main__":
         if result is not None:
             print(json.dumps(result, indent=2))
         sys.exit(0)
-    if sys.argv[1:2] and sys.argv[1] in ("signed-in", "repos", "install", "uninstall", "doctor"):
+    if sys.argv[1:2] and sys.argv[1] in ("signed-in", "repos", "install", "uninstall", "doctor", "check"):
         print(json.dumps(main(), indent=2))
         sys.exit(0)
     try:

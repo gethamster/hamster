@@ -31,7 +31,7 @@ use std::{collections::BTreeMap, io::Write, sync::OnceLock};
 
 use crate::AppState;
 
-pub use steps::{READ, read};
+pub use steps::{DECLINE, READ, decline, read};
 
 pub const MANIFEST_PATH: &str = "/agent-kit/manifest.json";
 pub const CONNECT_GUIDE_PATH: &str = "/connect.md";

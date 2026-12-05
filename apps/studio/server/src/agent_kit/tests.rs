@@ -418,8 +418,11 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         "{body}"
     );
     assert!(
-        body.trim_end()
-            .ends_with("Once connected, call `read /` on `hamster-acme` to finish setup."),
+        body.contains("tell the person clearly to start a new session"),
+        "{body}"
+    );
+    assert!(
+        body.contains("In Session 2, call `read /` on `hamster-acme`: for coding agents, `read /` automatically checks whether the Hamster agent kit is installed for their local repositories"),
         "{body}"
     );
     // Must use configured public_origin, never forged Host / X-Forwarded-Host headers,

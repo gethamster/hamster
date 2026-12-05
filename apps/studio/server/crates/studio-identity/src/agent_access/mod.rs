@@ -414,6 +414,29 @@ pub async fn expires_at(
     .await?)
 }
 
+/// Whether this connection has opted out of the automatic agent-kit check on `read /`.
+pub async fn agent_kit_declined(state: &AppState, id: Uuid) -> AppResult<bool> {
+    let declined: Option<bool> = sqlx::query_scalar(
+        "SELECT agent_kit_declined_at IS NOT NULL FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now()",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(declined.unwrap_or(false))
+}
+
+/// Record that this connection opted out of the automatic agent-kit check on `read /`.
+/// Preserves the original timestamp if already declined.
+pub async fn decline_agent_kit(state: &AppState, id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE agent_connections SET agent_kit_declined_at = COALESCE(agent_kit_declined_at, now()) WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
 /// Re-read the grant and live Studio policy for its home project: the project a path without
 /// a `projects/<project>` prefix means. A cached token is never authority.
 ///

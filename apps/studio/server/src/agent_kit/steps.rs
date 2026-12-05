@@ -16,8 +16,21 @@ use crate::{
 };
 
 pub const READ: &str = "agent_kit.get";
+pub const DECLINE: &str = "agent_kit.decline";
 pub(super) const HOME: &str = "~/.hamster-oss/agent-kit";
 const GROK_BOT: &str = "grok-bot";
+
+pub async fn decline(
+    state: &AppState,
+    grant: &studio_identity::agent_access::Grant,
+) -> AppResult<Value> {
+    studio_identity::agent_access::decline_agent_kit(state, grant.id).await?;
+    Ok(json!({
+        "declined": true,
+        "connectionId": grant.id,
+        "summary": "Saved: this connection will not offer the agent kit again. The person can still ask to set it up any time.",
+    }))
+}
 
 pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
     let kit = super::kit(state);

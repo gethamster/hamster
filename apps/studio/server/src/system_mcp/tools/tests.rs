@@ -426,6 +426,7 @@ fn effect(operation: &str) -> Effect {
         | "updates.choose"
         | "updates.decline"
         | "updates.test"
+        | crate::agent_kit::DECLINE
         | "source.select"
         // Create a repository in Our Git; check an export address; remove an export.
         | "source.our_git.create"
@@ -614,6 +615,7 @@ fn search_and_read_split_queries_from_lookups() {
             "providers.subscription.code",
             "models.save",
             "models.clear",
+            "agent_kit.decline",
             "webhook.save",
             "webhook.remove",
             "notifications.save",
@@ -1709,6 +1711,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "agent_kit.get",
             json!({"client":"codex"}),
+        ),
+        (
+            Verb::Update,
+            "agent-kit/declination?key=decline-1".into(),
+            None,
+            "agent_kit.decline",
+            json!({"operationId":"decline-1"}),
         ),
         (Verb::Read, "source".into(), None, "source.get", json!({})),
         (
@@ -4032,4 +4041,35 @@ fn sample_path(path: &str) -> String {
         out.push('x');
     }
     out.replace("q=&", "q=x&")
+}
+
+#[test]
+fn agent_kit_declination_route_and_root_helper() {
+    let resolved = route(
+        Verb::Update,
+        &args("agent-kit/declination?key=opt-out-1", None),
+    )
+    .expect("update agent-kit/declination?key=opt-out-1 routes");
+    match resolved {
+        Resolved::Call(call) => {
+            assert_eq!(call.operation(), crate::agent_kit::DECLINE);
+            assert_eq!(call.arguments["operationId"], "opt-out-1");
+        }
+        _ => panic!("expected Resolved::Call"),
+    }
+    // Missing key is refused.
+    assert!(route(Verb::Update, &args("agent-kit/declination", None)).is_err());
+    // Unexpected body is refused.
+    assert!(route(Verb::Update, &args("agent-kit/declination?key=k1", Some("no"))).is_err());
+
+    let mut root = ontology(None, false);
+    with_agent_kit(&mut root, "0.1.0+deadbeef", "https://acme.tryhamster.dev/mcp");
+    assert_eq!(
+        root["structuredContent"]["agentKit"],
+        json!({"version": "0.1.0+deadbeef", "mcpUrl": "https://acme.tryhamster.dev/mcp"})
+    );
+    let text = root["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("## Agent kit"), "{text}");
+    assert!(text.contains("hamster-oss agent-kit 0.1.0+deadbeef active (https://acme.tryhamster.dev/mcp)"), "{text}");
+    assert!(text.contains("update agent-kit/declination?key=<key>"), "{text}");
 }

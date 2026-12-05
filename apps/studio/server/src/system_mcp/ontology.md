@@ -56,10 +56,10 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   knowledge, threads, earlier asks) is answered with `search` and `read`, which change
   nothing. To move existing work along, read the thread, then `message` it or answer its
   question.
-- **One setup step at a time during onboarding.** Right after connecting, ask one setup question per
-  turn and wait for the answer: (1) confirm connection briefly + `read updates`, (2) `read source`
-  (code), (3) local coding agents (`agent-kit`, shell clients only), (4) first task. Never combine
-  steps; save the team intro, invites, and optional coding-subscription note until setup finishes.
+- **One setup step at a time during onboarding.** Ask one setup question per turn and wait:
+  (1) brief confirmation + `read updates`, (2) `read source` (skip repo/GitHub prompts if repos are
+  already connected — go straight to `agent-kit` -> `updates`), (3) `agent-kit` (shell clients),
+  (4) first task. Never combine steps; save team intro, invites, and subscription notes for after.
 - **Introduce working together, then act.** In your first update after setup, explain how knowledge
   keeps shared context, decisions capture agreed direction, and threads carry work forward. Relate
   this to the request. Encourage involving teammates who can contribute context or decisions; ask
@@ -824,7 +824,9 @@ During initial onboarding right after connecting a new instance, ask one setup q
 per turn and wait for the person's answer before introducing the next step:
 1. Confirm the connection briefly and call `read updates` (start setting up updates directly
    without asking for pre-confirmation, while letting them say no or skip, then wait).
-2. Call `read source` (when GitHub is this instance's configured source and `ourGitCreationAvailable`
+2. Call `read source` (when the project already has connected repositories, skip repo-creation and
+   GitHub-setup prompts so invited teammates go straight to local coding agents and updates;
+   otherwise, when GitHub is this instance's configured source and `ourGitCreationAvailable`
    is false, start GitHub authorization right away with `update github/installations` and present
    the link/code directly while letting them say skip — do not ask to confirm first; then wait).
 3. Offer local coding agents (`read agent-kit`, shell clients only; ask only yes/no, then wait).
@@ -1099,6 +1101,7 @@ hooks that connect a person's own coding agent to this instance, served by this 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `agent-kit[?client=claude-code\|codex\|cursor\|antigravity\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+| update | `agent-kit/declination?key=<key>` | none | Records that this connection opted out of the automatic agent-kit check on `read /`. Other connections of the same member are unaffected. |
 
 When the person asks to set up the Hamster agent kit, or for their coding agent to work with
 this instance, read it with their client and follow its `steps` one at a time, from a client

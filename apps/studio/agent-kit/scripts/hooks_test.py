@@ -1812,6 +1812,113 @@ class AntigravityTest(Base):
         self.assertEqual(other["decision"], "continue")
 
 
+class OfflineCheckAndMarkerTest(unittest.TestCase):
+    """Offline `hooks.py check` states and session-start active kit marker."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "home"
+        self.home.mkdir()
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "git", "init", "-q", "-b", "feature/test")
+        sh(self.repo, "git", "remote", "add", "origin", "https://github.com/acme/app.git")
+        self.url = "https://foundry.tryhamster.dev/mcp"
+        self.other_url = "https://beta.tryhamster.dev/mcp"
+        self.now = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_kit(self, version, installed, instances):
+        base = hooks.kit_home(self.home)
+        ver_dir = base / version
+        ver_dir.mkdir(parents=True, exist_ok=True)
+        hooks._write_json(ver_dir / "manifest.json", {"version": version})
+        current = base / "current"
+        if current.is_symlink() or current.exists():
+            current.unlink()
+        current.symlink_to(ver_dir.name)
+        hooks._write_json(base / "installed.json", installed)
+        hooks._write_json(hooks.instances_path(self.home), instances)
+
+    def test_check_covers_all_offline_states_without_subprocesses(self):
+        # 1. missing_kit on empty HOME
+        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+aaaa",
+            "installedVersion": None,
+            "reason": "missing_kit",
+        })
+
+        # 2. missing_client when kit is installed for codex only
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"codex": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
+        )
+        res = hooks.main(["check", "--client", "claude-code", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+aaaa",
+            "installedVersion": None,
+            "reason": "missing_client",
+        })
+
+        # 3. outdated when expected version is newer
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "repositories": ["acme/app"]}},
+        )
+        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+bbbb"], home=self.home)
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+bbbb",
+            "installedVersion": "1.0.0+aaaa",
+            "reason": "outdated",
+        })
+
+        # 4. missing_instance when checking a 2nd instance not in instances.json
+        res = hooks.main(["check", "--client", "claude", "--url", self.other_url, "--version", "1.0.0+aaaa"], home=self.home)
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+aaaa",
+            "installedVersion": "1.0.0+aaaa",
+            "reason": "missing_instance",
+        })
+
+        # 5. ok when installed, up to date, and instance registered
+        res = hooks.main(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"], home=self.home)
+        self.assertEqual(res, {
+            "ok": True,
+            "version": "1.0.0+aaaa",
+            "installedVersion": "1.0.0+aaaa",
+            "reason": "ok",
+        })
+
+    def test_start_context_emits_active_kit_marker_when_installed_and_registered(self):
+        hooks._write_json(
+            self.home / ".claude.json",
+            {"mcpServers": {"foundry": {"type": "http", "url": self.url}}},
+        )
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {},
+        )
+        hooks.save_repositories(
+            self.url,
+            {"provider": "github", "repositories": [{"fullName": "acme/app"}]},
+            self.home,
+            self.now,
+        )
+        ctx = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx)
+        self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
+
+
 def kit_module():
     import kit  # noqa: PLC0415
 

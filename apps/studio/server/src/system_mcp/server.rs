@@ -656,6 +656,21 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not read sign-in expiry")
                     }
                 }
+                if !is_web_only_client(&self.state, &access.grant).await {
+                    match agent_access::agent_kit_declined(&self.state, access.grant.id).await {
+                        Ok(false) => {
+                            let kit = crate::agent_kit::kit(&self.state);
+                            tools::with_agent_kit(&mut result, &kit.version, &kit.instance.mcp_url);
+                        }
+                        Ok(true) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                "System MCP read / could not read agent-kit declination"
+                            )
+                        }
+                    }
+                }
                 tools::with_suggestion(&mut result, &help["suggestion"]);
                 // Setup is written after the message-delivery offer: an agent that follows
                 // setup to its end never came back to an offer written below it. Access is
@@ -673,6 +688,12 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::READ => {
                 tools::outcome(&call, crate::agent_kit::read(&self.state, &call.arguments))
+            }
+            Ok(tools::Resolved::Call(call)) if call.operation() == crate::agent_kit::DECLINE => {
+                tools::outcome(
+                    &call,
+                    crate::agent_kit::decline(&self.state, &access.grant).await,
+                )
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
                 tools::outcome(&call, self.invitations(&access.grant).await)
@@ -2159,6 +2180,23 @@ impl ServerHandler for SystemMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         super::events::handle(&self.state, request, context).await
+    }
+}
+
+/// Whether this connection belongs to a known web-only client without a local shell
+/// (`claude.ai`, `chatgpt`, `grok.com`). Claude Code registers via a loopback callback
+/// (`kind == "claude"`, `pinned == false`), Codex is `"codex"`, and Cursor / Antigravity /
+/// manual `"other"` connections are not web-only.
+async fn is_web_only_client(state: &AppState, grant: &Grant) -> bool {
+    match agent_access::host(state, &grant.client_id).await {
+        Ok(Some(host)) => {
+            (host.kind == "claude" && host.pinned) || matches!(host.kind, "openai" | "grok")
+        }
+        Ok(None) => matches!(grant.client_id.as_str(), "claude" | "openai" | "grok"),
+        Err(error) => {
+            tracing::warn!(?error, "System MCP read / could not classify client host");
+            false
+        }
     }
 }
 
