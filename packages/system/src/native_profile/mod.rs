@@ -120,6 +120,13 @@ impl Artifact {
         );
         Ok(())
     }
+    /// Whether two records name the same archive bytes for the same platform. A prepared
+    /// artifact is kept under its digest and reused by every later release that pins it;
+    /// a reproducible build can publish those same bytes from a new source commit, so the
+    /// commit is provenance and never part of what a receipt must match.
+    fn same_content(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256 && self.bytes == other.bytes && self.platform == other.platform
+    }
 }
 
 impl Profile {

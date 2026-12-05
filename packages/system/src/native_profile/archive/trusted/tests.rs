@@ -113,10 +113,14 @@ fn malformed_receipt_platform_digest_source_length_and_inventory_are_held() -> R
         match mutation {
             "receipt" => fs::write(fixture.root.join("receipt.json"), b"{")?,
             "digest" => {
+                // The same bytes rebuilt from a later commit keep their protected preparation.
                 let mut artifact = fixture.artifact.clone();
                 artifact.source_commit = "b".repeat(40);
-                assert!(verify_with(&fixture.root, &artifact, &fixture.policy).is_err());
-                continue;
+                verify_with(&fixture.root, &artifact, &fixture.policy)?;
+                let path = fixture.root.join("receipt.json");
+                let mut receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
+                receipt.artifact.sha256 = "c".repeat(64);
+                fs::write(path, serde_json::to_vec(&receipt)?)?;
             }
             "platform" => {
                 let mut artifact = fixture.artifact.clone();

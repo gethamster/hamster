@@ -156,7 +156,7 @@ fn verify_with(root: &Path, artifact: &Artifact, policy: &Policy) -> Result<()> 
     );
     let receipt = read_receipt(root, policy)?;
     ensure!(
-        receipt.artifact == *artifact,
+        receipt.artifact.same_content(artifact),
         "protected host receipt differs from selected signed artifact"
     );
     let source = paths::under(root, ".source.tar.gz")?;
