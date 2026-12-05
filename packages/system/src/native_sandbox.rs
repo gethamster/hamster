@@ -441,7 +441,7 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
     openssl(&[
         "ecparam",
         "-name",
-        "prime256v1",
+        "secp384r1",
         "-genkey",
         "-noout",
         "-out",
@@ -451,6 +451,7 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
     openssl(&[
         "req",
         "-new",
+        "-sha384",
         "-key",
         &path(&key),
         "-subj",
@@ -470,7 +471,7 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
         "-CAcreateserial",
         "-days",
         "3650",
-        "-sha256",
+        "-sha384",
         "-extfile",
         &path(&extensions),
         "-out",
@@ -694,7 +695,90 @@ fn enroll(options: &Options) -> Result<Value> {
 
 #[cfg(test)]
 mod gateway_tests {
-    use super::gateway_version;
+    use super::{gateway_version, openssl, pki};
+
+    #[test]
+    fn new_operator_certificate_uses_p384_and_preserves_installed_material() {
+        use std::{fs, path::Path, process::Command};
+
+        let directory = tempfile::tempdir().unwrap();
+        let tls = directory.path();
+        let ca_key = tls.join("ca.key");
+        let ca_cert = tls.join("ca.crt");
+        openssl(&[
+            "ecparam",
+            "-name",
+            "prime256v1",
+            "-genkey",
+            "-noout",
+            "-out",
+            ca_key.to_str().unwrap(),
+        ])
+        .unwrap();
+        openssl(&[
+            "req",
+            "-new",
+            "-x509",
+            "-key",
+            ca_key.to_str().unwrap(),
+            "-subj",
+            "/CN=Retained installation CA",
+            "-days",
+            "1",
+            "-out",
+            ca_cert.to_str().unwrap(),
+        ])
+        .unwrap();
+        let retained_ca = fs::read(&ca_cert).unwrap();
+        let retained_ca_key = fs::read(&ca_key).unwrap();
+        let unused_gateway = Path::new("/unused-existing-ca-gateway");
+        pki(unused_gateway, tls).unwrap();
+
+        let operator = tls.join("operator");
+        let certificate = operator.join("tls.crt");
+        let key = operator.join("tls.key");
+        let inspect = |args: &[&str]| {
+            let output = Command::new("/usr/bin/openssl")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert!(
+            inspect(&["pkey", "-in", key.to_str().unwrap(), "-text_pub", "-noout"])
+                .contains("secp384r1")
+        );
+        let details = inspect(&[
+            "x509",
+            "-in",
+            certificate.to_str().unwrap(),
+            "-text",
+            "-noout",
+        ]);
+        assert!(details.contains("ecdsa-with-SHA384"));
+        assert!(details.contains("TLS Web Client Authentication"));
+        inspect(&[
+            "verify",
+            "-purpose",
+            "sslclient",
+            "-CAfile",
+            ca_cert.to_str().unwrap(),
+            certificate.to_str().unwrap(),
+        ]);
+
+        let retained_certificate = fs::read(&certificate).unwrap();
+        let retained_key = fs::read(&key).unwrap();
+        pki(unused_gateway, tls).unwrap();
+        assert_eq!(fs::read(ca_cert).unwrap(), retained_ca);
+        assert_eq!(fs::read(ca_key).unwrap(), retained_ca_key);
+        assert_eq!(fs::read(certificate).unwrap(), retained_certificate);
+        assert_eq!(fs::read(key).unwrap(), retained_key);
+    }
 
     #[test]
     fn reads_the_gateway_version_that_decides_on_a_separate_driver() {
