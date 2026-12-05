@@ -13,7 +13,7 @@
 //! thread's sign-in link. Each entry posts once per origin (`slack_thread_list_events`, keyed
 //! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread gets
 //! nothing. A conversation shared with other organizations (Slack Connect) is treated as any
-//! other: the inline-media check never counts it as closed, so it gets the one-line form.
+//! other: its people from the other organization are checked like everyone else.
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;

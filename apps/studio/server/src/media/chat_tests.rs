@@ -143,6 +143,7 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             "GREVOKED": private, "GERROR": private, "GMANY": private,
             "CPUBLIC": {"ok": true, "channel": {"is_private": false}},
             "GCONNECT": {"ok": true, "channel": {"is_private": true, "is_ext_shared": true}},
+            "GCONNECTX": {"ok": true, "channel": {"is_private": true, "is_ext_shared": true}},
         },
         "conversations.members": {
             "GALL": ok(&["UAPP", "UREADER"]),
@@ -154,11 +155,13 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
             "GMANY": {"ok": true, "members": many, "response_metadata": {"next_cursor": ""}},
             "CPUBLIC": ok(&["UAPP", "UREADER"]),
             "GCONNECT": ok(&["UAPP", "UREADER"]),
+            "GCONNECTX": ok(&["UAPP", "UREADER", "UEXTERNAL"]),
         },
         "users.info": {
             "UOTHERBOT": {"ok": true, "user": {"id": "UOTHERBOT", "is_bot": true}},
             "USTRANGER": {"ok": true, "user": {"id": "USTRANGER", "is_bot": false}},
             "UREVOKED": {"ok": true, "user": {"id": "UREVOKED", "is_bot": false}},
+            "UEXTERNAL": {"ok": true, "user": {"id": "UEXTERNAL", "is_bot": false, "team_id": "T2"}},
         },
     }))
     .await?;
@@ -222,7 +225,9 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
         assert!(!inline("GUNKNOWN").await, "Slack does not know the conversation");
         assert!(!inline("GMANY").await, "more members than the check reads");
         assert!(!inline("CPUBLIC").await, "anyone in the workspace can read a public channel");
-        assert!(!inline("GCONNECT").await, "shared with another organization");
+        // A private channel shared with another organization follows the same rule as our own.
+        assert!(inline("GCONNECT").await, "shared, and everyone reads the thread");
+        assert!(!inline("GCONNECTX").await, "shared, with an unlinked person from the other organization");
         Ok(())
     })
     .await

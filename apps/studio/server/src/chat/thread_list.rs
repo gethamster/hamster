@@ -11339,45 +11339,52 @@ pub(super) mod tests {
                 assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
 
                 // 1b. A thread started in a channel shared with another organization (Slack
-                //     Connect) posts back there too, in the one-line form with no content.
-                let t_connect = insert_thread(pool.clone(), "Shared channel thread").await?;
-                sqlx::query(
-                    "INSERT INTO intelligence_channel_threads \
-                     (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
-                     VALUES($1,$2,'TDEDUP','CCONNECT:1800.0001',$3,$4,ARRAY[$4],'CCONNECT','1800.0001')",
-                )
-                .bind(org)
-                .bind(install_id)
-                .bind(t_connect)
-                .bind(owner)
-                .execute(&pool)
-                .await?;
-                let connect_change = json!({
-                    "name": "thread.activity",
-                    "data": {
-                        "threadId": t_connect.to_string(),
-                        "entryId": Uuid::new_v4().to_string(),
-                        "change": "change",
-                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
-                        "line": "Edwin Chow raised a change",
-                        "about": { "id": Uuid::new_v4().to_string(), "title": "Secret change title" }
-                    }
-                })
-                .to_string();
-                project(&state, &connect_change).await?;
-                {
+                //     Connect) gets exactly what a thread started in one of our own private
+                //     channels gets for the same activity.
+                let mut posted = Vec::new();
+                for (channel, ts) in [("CPRIVATE", "1800.0001"), ("CCONNECT", "1800.0002")] {
+                    let thread = insert_thread(pool.clone(), "Shared channel thread").await?;
+                    sqlx::query(
+                        "INSERT INTO intelligence_channel_threads \
+                         (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                         VALUES($1,$2,'TDEDUP',$5,$3,$4,ARRAY[$4],$6,$7)",
+                    )
+                    .bind(org)
+                    .bind(install_id)
+                    .bind(thread)
+                    .bind(owner)
+                    .bind(format!("{channel}:{ts}"))
+                    .bind(channel)
+                    .bind(ts)
+                    .execute(&pool)
+                    .await?;
+                    let change = json!({
+                        "name": "thread.activity",
+                        "data": {
+                            "threadId": thread.to_string(),
+                            "entryId": Uuid::new_v4().to_string(),
+                            "change": "change",
+                            "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                            "line": "Edwin Chow raised a change",
+                            "about": { "id": Uuid::new_v4().to_string(), "title": "Update the empty state" }
+                        }
+                    })
+                    .to_string();
+                    project(&state, &change).await?;
                     let log = calls.lock().unwrap();
-                    let shared: Vec<_> = log
+                    let in_origin: Vec<_> = log
                         .iter()
-                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some("CCONNECT"))
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some(channel))
                         .collect();
-                    assert_eq!(shared.len(), 1, "expected 1 reply in the shared origin thread: {log:?}");
-                    let post = &shared[0].1;
-                    assert_eq!(post.get("thread_ts").map(String::as_str), Some("1800.0001"));
-                    let sent = format!("{post:?}");
-                    assert!(sent.contains("raised a change on the thread"), "{sent}");
-                    assert!(!sent.contains("Secret change title"), "shared channel gets no content: {sent}");
+                    assert_eq!(in_origin.len(), 1, "expected 1 reply in {channel}: {log:?}");
+                    let post = &in_origin[0].1;
+                    assert_eq!(post.get("thread_ts").map(String::as_str), Some(ts));
+                    posted.push((
+                        post.get("text").map(|t| t.replace(&thread.to_string(), "<thread>")),
+                        post.get("blocks").map(|b| b.replace(&thread.to_string(), "<thread>")),
+                    ));
                 }
+                assert_eq!(posted[0], posted[1], "a shared channel gets what our own channel gets");
                 calls.lock().unwrap().clear();
 
                 // 2. In-flight delegation from CSYNC before remember_deliveries commits.
