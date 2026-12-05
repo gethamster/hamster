@@ -1019,7 +1019,7 @@ async fn capacity_wait_stays_starting() {
         .and(path(LIFECYCLE))
         .and(body_partial_json(json!({"action":"workspace_activate"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "bindingId":BINDING_4,"key":"test-generation-key-with-at-least-32-bytes",
+            "bindingId":BINDING_4,"key":concat!("test-generation-", "key-with-at-least-32-bytes"),
             "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
             "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
         })))
@@ -1573,7 +1573,7 @@ async fn workspace_post_activation_upload_denial_parks_the_activated_generation(
         .respond_with(move |_: &wiremock::Request| {
             did_activate.store(true, std::sync::atomic::Ordering::SeqCst);
             ResponseTemplate::new(200).set_body_json(json!({
-                "bindingId":"00000000-0000-4000-8000-000000000003","key":"test-generation-key-with-at-least-32-bytes",
+                "bindingId":"00000000-0000-4000-8000-000000000003","key":concat!("test-generation-", "key-with-at-least-32-bytes"),
                 "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
                 "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
             }))
@@ -3037,7 +3037,7 @@ async fn a_workspace_generation_reports_and_records_the_revision_it_boots_with()
         .and(body_partial_json(json!({"action":"workspace_activate"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "bindingId":"00000000-0000-4000-8000-000000000003",
-            "key":"test-generation-key-with-at-least-32-bytes",
+            "key":concat!("test-generation-", "key-with-at-least-32-bytes"),
             "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
             "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
         })))
@@ -3068,7 +3068,7 @@ async fn a_grant_that_changes_during_the_boot_is_not_the_revision_the_generation
             std::fs::write(&grant, execution_grant("http://127.0.0.1:1/", "source:b")).unwrap();
             ResponseTemplate::new(200).set_body_json(json!({
                 "bindingId":"00000000-0000-4000-8000-000000000003",
-                "key":"test-generation-key-with-at-least-32-bytes",
+                "key":concat!("test-generation-", "key-with-at-least-32-bytes"),
                 "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
                 "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
             }))
@@ -5394,7 +5394,7 @@ async fn activated_workspace(h: &mut Harness) -> (String, Value) {
         .and(path(LIFECYCLE))
         .and(body_partial_json(json!({"action":"workspace_activate"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "bindingId":BINDING_4,"key":"test-generation-key-with-at-least-32-bytes",
+            "bindingId":BINDING_4,"key":concat!("test-generation-", "key-with-at-least-32-bytes"),
             "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
             "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
         })))

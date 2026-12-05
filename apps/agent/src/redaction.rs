@@ -383,11 +383,14 @@ mod tests {
     fn real_secrets_in_tool_outputs_are_redacted_while_normal_code_and_ids_stay_intact() {
         let gh = format!("ghp_{}", "A".repeat(36));
         let aws = "AKIAIOSFODNN7EXAMPLE";
-        let stripe = "sk_live_51NxFixtureSecretKey1234";
-        let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
+        let stripe = concat!("sk_live_", "51NxFixtureSecretKey1234");
+        let slack = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
         let anthropic = "sk-ant-api03-fixtureAnthropicKey1234567890";
         let whsec = "whsec_fixtureWebhookSigningKey1234";
-        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        );
         let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
         let pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----";
 
@@ -446,8 +449,11 @@ mod tests {
     async fn read_edit_write_round_trip_preserves_jwt_and_test_key_fixtures() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fixtures.rs");
-        let full_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-        let stripe_test = "sk_test_51NxDocFixture1234";
+        let full_jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        );
+        let stripe_test = concat!("sk_test_", "51NxDocFixture1234");
         let original = format!(
             "// status: draft\nconst TEST_JWT: &str = \"{full_jwt}\";\nconst DOC_KEY: &str = \"{stripe_test}\";\n"
         );

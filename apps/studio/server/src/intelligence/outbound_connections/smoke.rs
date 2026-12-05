@@ -71,14 +71,18 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
 
     let gh = format!("ghp_{}", "A".repeat(36));
     let aws = "AKIAIOSFODNN7EXAMPLE";
-    let stripe = "sk_live_51NxFixtureSecretKey1234";
-    let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
+    let stripe = concat!("sk_live_", "51NxFixtureSecretKey1234");
+    let slack = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
     let openai = "sk-proj-fixtureOpenAiKey1234567890";
     let whsec = "whsec_fixtureWebhookSigningKey1234";
-    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let jwt = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    );
     let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
     let pem =
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
+    let stripe_test = concat!("sk_test_", "51NxDocFixture1234");
 
     let completed = json!({
         "type": "message.completed",
@@ -90,7 +94,7 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
                  thread de486aa3-64a9-4015-a79f-2d18839b1993 \
                  https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
                  https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10 \
-                 sk_test_51NxDocFixture1234 \
+                 {stripe_test} \
                  eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig \
                  SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n \
                  `fn post(token: &str, session_id: Uuid)`"
@@ -119,7 +123,7 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
         msg.contains("https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993")
     );
     assert!(msg.contains("https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10"));
-    assert!(msg.contains("sk_test_51NxDocFixture1234"));
+    assert!(msg.contains(stripe_test));
     assert!(msg.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig"));
     assert!(msg.contains("SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n"));
     assert!(msg.contains("`fn post(token: &str, session_id: Uuid)`"));

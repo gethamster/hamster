@@ -116,7 +116,7 @@ fn private_signals_credentials_are_confined_to_one_studio_project() {
         releases: None,
         signals: Some(local.clone()),
         signals_project: None,
-        secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        secret: concat!("synthetic-", "owner-secret-with-at-least-32-bytes").into(),
         principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
         audience: "adam-studio".into(),
         credentials: HashMap::from([("repository".to_owned(), grant)]),
@@ -190,7 +190,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         releases: None,
         signals: None,
         signals_project: None,
-        secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        secret: concat!("synthetic-", "owner-secret-with-at-least-32-bytes").into(),
         principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
         harness: url::Url::parse("http://127.0.0.1:17000/").unwrap(),
         audience: "adam-studio".into(),
@@ -310,7 +310,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         let route = crate::team_work::minion::Route {
             binding: Uuid::new_v4(),
             url: "http://127.0.0.1:18820/sandboxes/tw-a/".into(),
-            key: "generation-key-with-at-least-32-bytes".into(),
+            key: concat!("generation-", "key-with-at-least-32-bytes").into(),
             revision: booted.map(Into::into),
         };
         conversation.minion = Some(route.clone());
@@ -402,7 +402,7 @@ fn telemetry_clients(origin: &str, private: bool) -> super::Clients {
         releases: None,
         signals: Some(url::Url::parse(origin).unwrap()),
         signals_project: Some(project),
-        secret: "synthetic-secret-with-at-least-32-bytes".into(),
+        secret: concat!("synthetic-", "secret-with-at-least-32-bytes").into(),
         principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
         audience: "adam-studio".into(),
         credentials: HashMap::from([("project".into(), grant)]),

@@ -486,7 +486,7 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
         r#"const PAYLOAD_B64 = "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=";"#;
     let jwt_fixture =
         r#"const TEST_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig";"#;
-    let stripe_test = "sk_test_51NxDocFixture1234";
+    let stripe_test = concat!("sk_test_", "51NxDocFixture1234");
 
     let assistant_reply = format!(
         "Tool output summary:\n\

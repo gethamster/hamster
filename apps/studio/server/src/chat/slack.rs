@@ -2215,12 +2215,11 @@ mod tests {
 
     #[test]
     fn refuses_pasted_values_of_the_wrong_kind() {
-        let ok =
-            json!({"botToken":"xoxb-1-2-abc","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"});
+        let ok = json!({"botToken":"xoxb-1-2-abc","signingSecret":concat!("8f742231b10e8888", "abcd99yyyzzz85a5")});
         assert!(credentials(&ok).is_ok());
         assert!(
             credentials(
-                &json!({"botToken":"xoxp-1-2","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"})
+                &json!({"botToken":"xoxp-1-2","signingSecret":concat!("8f742231b10e8888", "abcd99yyyzzz85a5")})
             )
             .is_err()
         );

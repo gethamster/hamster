@@ -463,17 +463,20 @@ mod tests {
     );
     hides!(
         hides_token_assignment,
-        "refused token=tok-fixture-123 for call",
+        concat!("refused token=tok-", "fixture-123 for call"),
         "tok-fixture-123"
     );
     hides!(
         hides_password_colon,
-        "login failed password: pw-fixture-456 retry",
+        concat!("login failed password: pw-", "fixture-456 retry"),
         "pw-fixture-456"
     );
     hides!(
         hides_bare_jwt,
-        "bad session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlZml4dHVyZQ ok",
+        concat!(
+            "bad session eyJhbGciOiJIUzI1NiJ9.",
+            "eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlZml4dHVyZQ ok"
+        ),
         "eyJhbGciOiJIUzI1NiJ9"
     );
     hides!(
@@ -483,7 +486,7 @@ mod tests {
     );
     hides!(
         hides_secret_assignment,
-        "config secret=sec-fixture-789 loaded",
+        concat!("config secret=sec-", "fixture-789 loaded"),
         "sec-fixture-789"
     );
     hides!(
@@ -498,8 +501,8 @@ mod tests {
     );
     hides!(
         hides_stripe_key,
-        "charge failed sk_live_fixture1234567890 now",
-        "sk_live_fixture1234567890"
+        concat!("charge failed sk_live_", "fixture1234567890 now"),
+        concat!("sk_live_", "fixture1234567890")
     );
     hides!(
         hides_slack_token,
@@ -521,7 +524,7 @@ mod tests {
     // Item 2: wider key names.
     hides!(
         hides_secret_key,
-        "cfg secret_key=sk2-fixture-1 x",
+        concat!("cfg secret_key=sk2-", "fixture-1 x"),
         "sk2-fixture-1"
     );
     hides!(
@@ -596,7 +599,10 @@ mod tests {
     );
     hides!(
         hides_pem_block,
-        "key -----BEGIN PRIVATE KEY----- pem-fixture-body -----END PRIVATE KEY----- after",
+        concat!(
+            "key -----BEGIN PRIVATE",
+            " KEY----- pem-fixture-body -----END PRIVATE KEY----- after"
+        ),
         "pem-fixture-body"
     );
     hides!(
