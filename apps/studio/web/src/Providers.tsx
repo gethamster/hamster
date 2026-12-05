@@ -27,10 +27,11 @@ import { loadModelSettings } from './model-settings';
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
 export type ProvidersHeader = { title: ReactNode; actions?: ReactNode };
 
-export function Providers({ scope: fixedScope, embedded = false, onHeaderChange }: {
+export function Providers({ scope: fixedScope, embedded = false, onHeaderChange, onOpenInstance }: {
   scope?: ProviderScope;
   embedded?: boolean;
   onHeaderChange?: (header: ProvidersHeader | null) => void;
+  onOpenInstance?: () => void;
 } = {}) {
   const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
   const [transportNotices,setTransportNotices] = useState<string[]>([]);
@@ -132,6 +133,7 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange 
   const matches=library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()));
   const listed = data?.connections.filter(connection => (!connection.capability || connection.capability === 'inference') && (!fixedScope || connection.scope === fixedScope)) ?? [];
   const legacy = fixedScope === 'instance' ? data?.connections.filter(connection => connection.scope === 'organization') ?? [] : [];
+  const hasInstanceProviders = data?.connections.some(connection => connection.scope === 'instance' && (!connection.capability || connection.capability === 'inference'));
   const signingIn=!!signIn;
   async function beginSignIn(){
     // A blocked popup keeps this page, which takes the code back; "Open sign-in" opens the link.
@@ -203,7 +205,9 @@ export function Providers({ scope: fixedScope, embedded = false, onHeaderChange 
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
       <SettingsActions><Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button>{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}</SettingsActions>
     </form>}
-    {!adding && !provider && data && !listed.length && !legacy.length && <SettingsStatus label="No providers connected" />}
+    {!adding && !provider && data && !listed.length && !legacy.length && <SettingsStatus label="No providers connected" description={fixedScope === 'personal' && hasInstanceProviders && data.canManageInstance && onOpenInstance ? <>
+      Personal connections override instance providers for your chats and threads.{' '}<a href="#settings/instance-inference" className="underline underline-offset-4" onClick={event => { event.preventDefault(); onOpenInstance(); }}>View instance providers</a>
+    </> : undefined} />}
     {!adding && !provider && <>
       {listed.length > 0 && <SettingsSection><DividedList card>{listed.map(connectionRow)}</DividedList></SettingsSection>}
       {legacy.length > 0 && <SettingsSection label="Organization connections"><DividedList card>{legacy.map(connectionRow)}</DividedList></SettingsSection>}
