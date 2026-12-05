@@ -170,7 +170,7 @@ pub async fn native_receive(
     input: adam::channel::compiled_channel::ReceiveInput,
     ctx: adam::channel::channel_operations::ChannelReceiveContext,
     bind_capability: &str,
-) -> Result<adam::channel::session::Session, adam::channel::BoxError> {
+) -> Result<adam::Delivery, adam::channel::BoxError> {
     let auth = input.auth.context("Verified conversation scope required")?;
     let address = input
         .target
@@ -216,7 +216,7 @@ pub async fn native_receive(
         .get("context")
         .map(|value| vec![value.to_string()])
         .unwrap_or_default();
-    super::prewarm::dispatch_session(
+    let receipt = super::prewarm::dispatch_session(
         channel,
         address,
         &id,
@@ -235,5 +235,5 @@ pub async fn native_receive(
     if session.id != id {
         return Err("Native conversation owner changed; reconcile original dispatch".into());
     }
-    Ok(session)
+    session.follow_delivery(receipt)
 }

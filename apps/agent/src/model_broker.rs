@@ -2923,6 +2923,7 @@ pub(crate) mod stream_fixture {
             attempt += 1;
             let settings = ModelCallSettings {
                 inline_completion_journal: None,
+                usage_observation: None,
                 approval_resume_tools: Default::default(),
                 approval_resume_contexts: Default::default(),
                 model: hosted(url),

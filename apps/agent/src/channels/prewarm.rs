@@ -320,7 +320,7 @@ async fn handle(
     .await?;
     if action == "dispatch" {
         let result = session
-            .send(
+            .send_delivery(
                 input.message.context("Dispatch input is required")?,
                 SessionSendOptions {
                     delivery: SessionDeliveryOptions {
@@ -335,14 +335,7 @@ async fn handle(
             )
             .await
             .map_err(anyhow::Error::from_boxed)?;
-        ensure!(
-            matches!(
-                result,
-                adam_protocol::SessionSendCommandResult::Accepted { .. }
-            ),
-            "Native dispatch was not accepted"
-        );
-        return Ok(json!({"sessionId":session.id}));
+        return Ok(json!({"sessionId":session.id,"delivery":result.receipt()}));
     }
     // Fixed-ID dispatch cannot accidentally create a replacement if the address retires.
     let result = session
@@ -460,7 +453,7 @@ pub async fn dispatch_session(
     context: Vec<String>,
     bind_capability: &str,
     binding: Value,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<adam_protocol::DeliveryReceipt> {
     let returned = request_native(PrewarmRequest {
         action: "dispatch".into(),
         channel: channel.into(),
@@ -478,11 +471,7 @@ pub async fn dispatch_session(
         context,
     })
     .await?;
-    ensure!(
-        receipt_session(&returned)? == session_id,
-        "Native dispatch session mismatch"
-    );
-    Ok(())
+    receipt_delivery(&returned, session_id, operation_id)
 }
 
 async fn request_native(input: PrewarmRequest) -> anyhow::Result<Value> {
@@ -534,6 +523,22 @@ fn receipt_session(result: &Value) -> anyhow::Result<String> {
         .filter(|id| !id.is_empty() && id.len() <= 256)
         .context("Invalid native prewarm receipt")?
         .into())
+}
+
+fn receipt_delivery(
+    result: &Value,
+    session_id: &str,
+    operation_id: &str,
+) -> anyhow::Result<adam_protocol::DeliveryReceipt> {
+    let receipt: adam_protocol::DeliveryReceipt =
+        serde_json::from_value(result["delivery"].clone())?;
+    ensure!(
+        receipt_session(result)? == session_id
+            && receipt.belongs_to(session_id)
+            && receipt.delivery_id == operation_id,
+        "Native dispatch receipt mismatch"
+    );
+    Ok(receipt)
 }
 
 /// A state-only initialization command must never become a model turn.
