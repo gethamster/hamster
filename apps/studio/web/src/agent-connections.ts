@@ -18,9 +18,21 @@ export type AgentConnection = {
   /** `all`, `balanced`, or `none`. A missing row is all, the reach before profiles. */
   profile?: 'all' | 'balanced' | 'none';
 };
+export type ConnectClient = {
+  id: string;
+  name: string;
+  kind: 'deeplink' | 'command' | 'config' | string;
+  actionLabel: string;
+  value: string;
+  detail: string;
+};
 export type AgentConnectionsData = {
   connections: AgentConnection[];
   mcpUrl: string | null;
+  /** Server-generated connect entries (Cursor, Claude Code, Codex, Antigravity). Absent from an older server. */
+  connectClients?: ConnectClient[];
+  /** Organization IDs where this member chose "Browser only" to hide the sidebar connect prompt. */
+  browserOnlyOrgIds?: string[];
   oauthClients: { clientId: string; name: string; provider: AgentProvider }[];
   /** All, Balanced and None with what each sends: the server's one definition. Absent from an older server. */
   levels?: NotificationLevelInfo[];
@@ -29,6 +41,11 @@ export type AgentAccess = { connection: AgentConnection; token: string };
 const base = '/api/v1/agent-connections';
 
 export const loadAgentConnections = (signal?: AbortSignal) => request<AgentConnectionsData>(base, { signal });
+export const saveBrowserOnlyChoice = (orgId: string, browserOnly: boolean) =>
+  request<{ orgId: string; browserOnly: boolean }>(`${base}/browser-only`, {
+    method: 'PUT',
+    body: JSON.stringify({ orgId, browserOnly }),
+  });
 export const createAgentAccess = (projectId: string, alsoProjectIds: string[], clientId: AgentProvider, label: string) => post<AgentAccess>(base, { projectId, alsoProjectIds, clientId, label });
 export const setAgentConnectionProjects = (id: string, alsoProjectIds: string[]) =>
   request<{ connection: AgentConnection }>(`${base}/${encodeURIComponent(id)}/projects`, { method: 'PUT', body: JSON.stringify({ alsoProjectIds }) });

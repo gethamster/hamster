@@ -17,7 +17,9 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { AgentUpdates } from './AgentUpdates';
+import { ConnectAgentPanel } from './ConnectAgentPanel';
 import { SlackDirectMessages } from './SlackDirectMessages';
+import { loadSlackDirectMessages, type SlackDirectMessages as SlackDirectMessagesState } from './chat';
 import { shownAgentConnections } from './agent-connection-list.mjs';
 import { levelMeaning, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { ProjectChecks } from './components/ProjectChecks';
@@ -54,8 +56,10 @@ function isLocalAddress(address: string) {
 export function AgentConnections({ orgId }: { orgId: string }) {
   const { session } = useAuth();
   const [data, setData] = useState<AgentConnectionsData | null>(null);
+  const [slack, setSlack] = useState<SlackDirectMessagesState | null>(null);
   const [provider, setProvider] = useState<AgentProvider>('other');
   const [adding, setAdding] = useState(false);
+  const [showTokenForm, setShowTokenForm] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
   // The further projects chosen for a new token, and for the row whose projects are open.
   const [alsoNew, setAlsoNew] = useState<string[]>([]);
@@ -124,8 +128,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   async function refresh(signal?: AbortSignal) {
     const generation = ++loadGeneration.current;
     try {
-      const next = await loadAgentConnections(signal);
-      if (mounted.current && !signal?.aborted && generation === loadGeneration.current) { listLoaded.current = true; setData(next); setLoadError(''); setRefusal(''); }
+      const [next, nextSlack] = await Promise.all([
+        loadAgentConnections(signal),
+        loadSlackDirectMessages(orgId, signal).catch(() => null),
+      ]);
+      if (mounted.current && !signal?.aborted && generation === loadGeneration.current) { listLoaded.current = true; setData(next); setSlack(nextSlack); setLoadError(''); setRefusal(''); }
     } catch (failure) {
       if (generation === loadGeneration.current) throw failure;
     }
@@ -156,7 +163,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   function closeSetup() {
-    setAdding(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
+    setAdding(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
   }
   function saveRename(connection: AgentConnection) {
     if (!renaming || mutating.current) return;
@@ -280,19 +287,29 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     {data && <>
       {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={<CopyValue value={data.mcpUrl} label="MCP server" toastId="agents:copy-address" onCopy={() => sendOnboardingEvent('agent_kit_command_copied', { orgId })} />} /></DividedList>
-        {adding && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
-          {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
-          {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
-            <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
-            <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
-            <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
-            {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
-            <p className="text-muted-foreground">{PROJECT_SCOPE} It works in the project above unless it names another.</p>
-            {formFeedback}
-            <SettingsActions busy={busy} disabled={!project || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
-          </>)}
-          {tokenBlock}
-        </form>}
+        {adding && <div className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4">
+          {!access && <ConnectAgentPanel mcpUrl={data.mcpUrl} connectClients={data.connectClients ?? []} slack={slack} orgId={orgId} showMcpUrlRow={false} />}
+          {!access && (
+            <div className="border-t border-border pt-3">
+              <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setShowTokenForm(current => !current)}>
+                {showTokenForm ? 'Hide bearer token form' : 'Need a bearer token instead?'}
+              </Button>
+            </div>
+          )}
+          {(showTokenForm || access) && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
+            {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
+            {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
+              <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
+              <Field label="Name"><Input required value={label} maxLength={LABEL_MAX} placeholder="Grok Bot" disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
+              <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
+              {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
+              <p className="text-muted-foreground">{PROJECT_SCOPE} It works in the project above unless it names another.</p>
+              {formFeedback}
+              <SettingsActions busy={busy} disabled={!project || !label.trim()} submitLabel="Create token" busyLabel="Creating…" />
+            </>)}
+            {tokenBlock}
+          </form>}
+        </div>}
       </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}

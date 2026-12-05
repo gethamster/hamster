@@ -968,7 +968,7 @@ impl AppAddress {
 }
 
 /// The app's name from the instance's own address, as the GitHub App's is.
-fn app_name(origin: &str) -> String {
+pub(crate) fn app_name(origin: &str) -> String {
     let label = app_label(origin);
     let mut chars = label.chars();
     // Capitalized for display only; the label itself (the host's word) is not changed.

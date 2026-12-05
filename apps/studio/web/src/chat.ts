@@ -95,8 +95,18 @@ export const loadChatLink = (token: string, signal?: AbortSignal) =>
 export const confirmChatLink = (token: string) =>
   request<{ linked: boolean; resumed?: boolean }>('/api/v1/chat/links/confirm', { method: 'POST', body: JSON.stringify({ token }) });
 
-/** The signed-in member's own Slack direct-message switch (Settings > Agents). */
-export type SlackDirectMessages = { installed: boolean; linked: boolean; enabled: boolean; adminEnabled?: boolean; profile: 'all' | 'balanced' | 'none'; projectName?: string | null };
+/** The signed-in member's own Slack direct-message switch (Settings > Agents) and install metadata. */
+export type SlackDirectMessages = {
+  installed: boolean;
+  linked: boolean;
+  enabled: boolean;
+  adminEnabled?: boolean;
+  profile: 'all' | 'balanced' | 'none';
+  projectName?: string | null;
+  workspaceName?: string | null;
+  appName?: string | null;
+  openInSlackUrl?: string | null;
+};
 const mineSlackPath = (org: string) => `/api/v1/organizations/${encodeURIComponent(org)}/chat/slack/direct-messages`;
 export const loadSlackDirectMessages = (org: string, signal?: AbortSignal) => request<SlackDirectMessages>(mineSlackPath(org), { signal });
 export const chooseSlackDirectMessages = (org: string, profile: 'all' | 'balanced' | 'none') =>

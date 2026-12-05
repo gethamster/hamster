@@ -12,3 +12,11 @@ export function isStudioHeldConnection(clientId) {
 export function shownAgentConnections(connections, orgId) {
   return (connections ?? []).filter(connection => connection.orgId === orgId && connection.status !== 'revoked' && !isStudioHeldConnection(connection.clientId));
 }
+
+/** Unrevoked, unexpired AI agent connections for this organization (excluding Studio-held clients).
+ * @param {import('./agent-connections').AgentConnection[] | null | undefined} connections
+ * @param {string} orgId
+ * @returns {import('./agent-connections').AgentConnection[]} */
+export function activeAgentConnections(connections, orgId) {
+  return shownAgentConnections(connections, orgId).filter(connection => connection.status !== 'expired');
+}
