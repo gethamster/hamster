@@ -29,9 +29,9 @@ pub(in crate::source) async fn reject(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<RejectInput>,
 ) -> AppResult<Json<Change>> {
-    reject_as(&state, user.user_id, org, project, &id, input)
-        .await
-        .map(Json)
+    let result = reject_as(&state, user.user_id, org, project, &id, input).await;
+    super::cache::invalidate_project(project);
+    result.map(Json)
 }
 
 /// Reject the thread's change at its exact head as `actor`, who needs Write Git on its

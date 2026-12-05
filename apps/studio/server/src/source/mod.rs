@@ -60,8 +60,8 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list))
-        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list_http))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail_http))
         .route("/api/v1/admin/organizations/{org}/releases/changes/{id}/project", get(changes::project_of))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))

@@ -9,6 +9,8 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::HeaderMap,
+    response::Response,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +18,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 mod accepted;
+pub(crate) mod cache;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
@@ -324,26 +327,106 @@ pub(super) struct ChangeListQuery {
     pub(super) recorded: bool,
 }
 
+pub(super) async fn list_http(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ChangeListQuery>,
+) -> AppResult<Response> {
+    let (bytes, etag) = list_serialized(&state, user.user_id, org, project, query.recorded).await?;
+    Ok(crate::http_etag::conditional_bytes_response(
+        &headers, bytes, etag,
+    ))
+}
+
+#[cfg(test)]
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<ChangeListQuery>,
 ) -> AppResult<Json<Value>> {
-    let (changes, errors) = list_as(&state, user.user_id, org, project, query.recorded).await?;
-    Ok(Json(json!({"changes":changes,"errors":errors})))
+    let (bytes, _) = list_serialized(&state, user.user_id, org, project, query.recorded).await?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?;
+    Ok(Json(value))
 }
 
-/// The project's changes `actor` may see, each with what they may do to it, and the
-/// notices of sources that could not be read.
-async fn list_as(
+/// Authorizes `actor`, checks the DB-validated short TTL cache when safe, and returns the
+/// serialized JSON bytes plus viewer-scoped weak ETag.
+async fn list_serialized(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     recorded: bool,
-) -> AppResult<(Vec<Change>, Vec<String>)> {
+) -> AppResult<(Vec<u8>, String)> {
+    // Always run authz.check before consulting any cache or ETag.
     let permissions = authorize(state, actor, org, project).await?;
+    let perm_key = cache::PermissionsKey::from(permissions);
+    let epoch = cache::project_epoch(project);
+    let cache_key = (actor, org, project, recorded);
+
+    let watermark = cache::list_watermark(&state.pool, org, project).await?;
+    let cacheable = recorded || (watermark.thread_bindings == 0 && !permissions.github);
+
+    if cacheable
+        && let Some(hit) = cache::get_list(&cache_key)
+        && hit.epoch == epoch
+        && hit.permissions == perm_key
+        && hit.watermark == watermark
+    {
+        // Re-verify per-repository permissions on every cache hit so repository-level
+        // access removal or role changes take effect immediately.
+        let mut repos_match = true;
+        for (repo_id, cached_repo_perm) in &hit.repo_permissions {
+            match repository_permissions(state, actor, org, project, *repo_id, permissions).await {
+                Ok(current_repo_perm)
+                    if cache::PermissionsKey::from(current_repo_perm) == *cached_repo_perm => {}
+                Ok(_) | Err(AppError::Forbidden | AppError::NotFound) => {
+                    repos_match = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if repos_match {
+            return Ok((hit.json_bytes, hit.etag));
+        }
+    }
+
+    let (changes, errors, repo_permissions) =
+        list_as_with_permissions(state, actor, org, project, recorded, permissions).await?;
+    let payload = json!({"changes": changes, "errors": errors});
+    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &payload)?;
+
+    if cacheable && errors.is_empty() && cache::project_epoch(project) == epoch {
+        cache::put_list(
+            cache_key,
+            cache::CachedListEntry {
+                expires_at: cache::next_expiry(),
+                epoch,
+                permissions: perm_key,
+                watermark,
+                repo_permissions,
+                json_bytes: bytes.clone(),
+                etag: etag.clone(),
+            },
+        );
+    }
+    Ok((bytes, etag))
+}
+
+/// The project's changes `actor` may see, each with what they may do to it, and the
+/// notices of sources that could not be read.
+async fn list_as_with_permissions(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    recorded: bool,
+    permissions: Permissions,
+) -> AppResult<(Vec<Change>, Vec<String>, Vec<(Uuid, cache::PermissionsKey)>)> {
     let (our, github, accepted) = tokio::join!(
         async {
             if !permissions.read {
@@ -423,7 +506,30 @@ async fn list_as(
             visible.push(access.apply(change));
         }
     }
-    Ok((visible, errors))
+    let repo_permissions: Vec<(Uuid, cache::PermissionsKey)> = by_repository
+        .into_iter()
+        .filter_map(|((provider, repo_id), access)| {
+            if provider != "our_git" {
+                return None;
+            }
+            let repo_uuid = repo_id.parse::<Uuid>().ok()?;
+            Some((repo_uuid, cache::PermissionsKey::from(access?)))
+        })
+        .collect();
+    Ok((visible, errors, repo_permissions))
+}
+
+async fn list_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    recorded: bool,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
+    let permissions = authorize(state, actor, org, project).await?;
+    let (changes, errors, _) =
+        list_as_with_permissions(state, actor, org, project, recorded, permissions).await?;
+    Ok((changes, errors))
 }
 
 fn public_error(error: &AppError) -> String {
@@ -436,14 +542,71 @@ fn public_error(error: &AppError) -> String {
     }
 }
 
+pub(super) async fn detail_http(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Path((org, project, id)): Path<(Uuid, Uuid, String)>,
+) -> AppResult<Response> {
+    let (bytes, etag) = detail_serialized(&state, user.user_id, org, project, &id).await?;
+    Ok(crate::http_etag::conditional_bytes_response(
+        &headers, bytes, etag,
+    ))
+}
+
+#[cfg(test)]
 pub(super) async fn detail(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
 ) -> AppResult<Json<Change>> {
-    detail_as(&state, user.user_id, org, project, &id)
-        .await
-        .map(Json)
+    let (bytes, _) = detail_serialized(&state, user.user_id, org, project, &id).await?;
+    let change: Change = serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?;
+    Ok(Json(change))
+}
+
+/// Authorizes `actor` (project + repository `authz.check`), checks the DB-validated short
+/// TTL cache when safe, and returns the serialized JSON bytes plus viewer-scoped weak ETag.
+async fn detail_serialized(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    raw_id: &str,
+) -> AppResult<(Vec<u8>, String)> {
+    let parsed = ChangeId::parse(raw_id)?;
+    // Always run full project + repository authz.check before consulting any cache or ETag.
+    let access = require_change(state, actor, org, project, &parsed).await?;
+    let perm_key = cache::PermissionsKey::from(access);
+    let epoch = cache::project_epoch(project);
+    let cache_key = (actor, org, project, raw_id.to_owned());
+
+    let watermark = cache::detail_watermark(&state.pool, org, project, &parsed, raw_id).await?;
+    if watermark.cacheable
+        && let Some(hit) = cache::get_detail(&cache_key)
+        && hit.epoch == epoch
+        && hit.permissions == perm_key
+        && hit.watermark == watermark.token
+    {
+        return Ok((hit.json_bytes, hit.etag));
+    }
+
+    let change = detail_as(state, actor, org, project, raw_id).await?;
+    let (bytes, etag) = crate::http_etag::serialize_and_etag(actor, &change)?;
+    if watermark.cacheable && cache::project_epoch(project) == epoch {
+        cache::put_detail(
+            cache_key,
+            cache::CachedDetailEntry {
+                expires_at: cache::next_expiry(),
+                epoch,
+                permissions: perm_key,
+                watermark: watermark.token,
+                json_bytes: bytes.clone(),
+                etag: etag.clone(),
+            },
+        );
+    }
+    Ok((bytes, etag))
 }
 
 /// One change with its files and patch, as `actor` may see and act on it.
@@ -780,9 +943,9 @@ pub(super) async fn review(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<ReviewInput>,
 ) -> AppResult<Json<Change>> {
-    review_as(&state, user.user_id, org, project, &id, input)
-        .await
-        .map(Json)
+    let result = review_as(&state, user.user_id, org, project, &id, input).await;
+    cache::invalidate_project(project);
+    result.map(Json)
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
@@ -861,9 +1024,9 @@ pub(super) async fn approve(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<ApprovalInput>,
 ) -> AppResult<Json<Change>> {
-    approve_as(&state, user.user_id, org, project, &id, input)
-        .await
-        .map(Json)
+    let result = approve_as(&state, user.user_id, org, project, &id, input).await;
+    cache::invalidate_project(project);
+    result.map(Json)
 }
 
 /// Approve one change at its exact revision as `actor`: a submission that is still current,

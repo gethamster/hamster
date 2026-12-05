@@ -6,10 +6,13 @@ use crate::auth::CurrentUser;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    http::HeaderMap,
+    response::Response,
     routing::{get, post},
 };
 use futures::{StreamExt, TryStreamExt};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) mod browse;
 
@@ -325,18 +328,35 @@ async fn run(
 async fn document(
     State(state): State<AppState>,
     user: CurrentUser,
+    headers: HeaderMap,
     Path((project, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<HashMap<String, String>>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
+    let org = authority(&state, &user, project).await?;
+    let viewer = Authority {
+        actor_id: user.user_id,
+        org_id: org,
+        project_id: project,
+        grant: None,
+        native: None,
+    };
+    let storage = Storage::configured()?;
     let revision = query.get("revision").and_then(|r| r.parse::<Uuid>().ok());
-    let found = run(
+    let found = match retrieval::execute(
         &state,
-        &user,
-        project,
+        &viewer,
         "knowledge.get",
-        json!({"id":id,"revision":revision}),
+        &json!({"id":id,"revision":revision}),
+        &storage,
     )
-    .await?;
+    .await
+    {
+        // An empty project has no head yet; show an empty corpus, not an error.
+        Err(AppError::NotFound) if head(&state, project).await?.is_none() => {
+            json!({"revision":null,"results":[],"documents":[]})
+        }
+        other => other?,
+    };
     // A lesson shows how it did on the threads it reached (`lesson_uses`).
     let mut found = super::lesson_uses::with_measure(&state, project, found).await;
     // A pending version of this document (`supabuild.revises`): it shows here, with its diff,
@@ -349,43 +369,69 @@ async fn document(
     let pending = pending
         .and_then(|link| link["document"]["id"].as_str())
         .map(str::to_owned);
-    if let Some(id) = pending.as_deref() {
+    let mut history_ids = vec![id];
+    let mut pending_uuid = None;
+    if let Some(pending_id) = pending.as_deref() {
         // One the viewer may not read is left out, not an error for the whole page.
-        if let Ok(read) = run(&state, &user, project, "knowledge.get", json!({"id":id})).await {
+        if let Ok(read) = retrieval::execute(
+            &state,
+            &viewer,
+            "knowledge.get",
+            &json!({"id":pending_id}),
+            &storage,
+        )
+        .await
+        {
             let current = found["document"]["content"].as_str().unwrap_or_default();
             let content = read["document"]["content"].as_str().unwrap_or_default();
             found["pending"] = json!({
-                "id":id,"revision":read["revision"],"content":content,
+                "id":pending_id,"revision":read["revision"],"content":content,
                 "rationale":read["document"]["rationale"],
                 "changes":crate::thread_conversation::what_changed(current, content),
                 "reason":pending_reason(current, content),
             });
-            if let Ok(pending) = id.parse::<Uuid>() {
-                let written = history(&state, project, pending, &Storage::configured()?).await?;
-                // The newest entry: who published the pending version's current text.
-                if let Some(first) = written.as_array().and_then(|h| h.first()) {
-                    found["pending"]["proposedBy"] =
-                        json!({"actor":first["actor"],"actorId":first["actorId"],"at":first["at"]});
+            if let Ok(parsed) = pending_id.parse::<Uuid>() {
+                pending_uuid = Some(parsed);
+                if parsed != id {
+                    history_ids.push(parsed);
                 }
             }
         }
     }
-    let org = authority(&state, &user, project).await?;
-    // Who proposed it, and who it waits on and was shared with, as `read knowledge/<id>` says.
-    let found_with =
-        retrieval::with_provenance(&state, project, found, &Storage::configured()?).await?;
-    let found_with = origin_threads::with_threads(
-        &state,
-        &Authority {
-            actor_id: user.user_id,
-            org_id: org,
-            project_id: project,
-            grant: None,
-            native: None,
-        },
-        found_with,
-    )
-    .await?;
+    let (mut history_map, history_complete) =
+        histories_with_completeness(&state, project, &history_ids, &storage).await?;
+    if let Some(parsed) = pending_uuid {
+        let written = if parsed == id {
+            history_map.get(&id)
+        } else {
+            history_map.get(&parsed)
+        };
+        if let Some(first) = written.and_then(|h| h.first()) {
+            found["pending"]["proposedBy"] =
+                json!({"actor":first["actor"],"actorId":first["actorId"],"at":first["at"]});
+        }
+    }
+    let raw_history = history_map.remove(&id).unwrap_or_default();
+    let receipts = acceptance::receipts(&state, project, id).await?;
+    // Who proposed it, from the history already read above (zero extra manifest reads).
+    found["proposedBy"] = if found["document"]["standing"] == "proposed" {
+        let sha = digest(
+            found["document"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        raw_history
+            .iter()
+            .find(|entry| entry["contentSha256"] == sha.as_str())
+            .map_or(
+                Value::Null,
+                |entry| json!({"actor":entry["actor"],"actorId":entry["actorId"],"at":entry["at"]}),
+            )
+    } else {
+        Value::Null
+    };
+    let found_with = origin_threads::with_threads(&state, &viewer, found).await?;
     let mut found = with_discussion(&state, org, found_with).await?;
     found["sharedWith"] = json!(
         crate::thread_conversation::operations::shared_with(
@@ -395,16 +441,11 @@ async fn document(
         )
         .await?
     );
-    found["history"] = versions(&state, project, id, &Storage::configured()?).await?;
+    found["history"] = versions_lazy(raw_history, &found, &receipts);
     // The history holds every version only while the project has no more publications than
     // its window; the page numbers versions only then, so a number never changes meaning.
-    let publications: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM knowledge_file_publications WHERE project_id=$1")
-            .bind(project)
-            .fetch_one(&state.pool)
-            .await?;
-    found["historyComplete"] = json!(publications <= HISTORY_WINDOW as i64);
-    found["receipts"] = acceptance::receipts(&state, project, id).await?;
+    found["historyComplete"] = json!(history_complete);
+    found["receipts"] = receipts;
     found["head"] = json!(head(&state, project).await?);
     found["canDecide"] = json!(
         state
@@ -418,18 +459,11 @@ async fn document(
         found["document"]["standing"].as_str(),
         Some("reference" | "proposed")
     );
-    let authority = Authority {
-        actor_id: user.user_id,
-        org_id: org,
-        project_id: project,
-        grant: None,
-        native: None,
-    };
     found["canEdit"] = json!(
         current
             && editable_standing
-            && authorize(&state, &authority, "edit").await.is_ok()
-            && authorize_file(&state, &authority, id, "edit").await.is_ok()
+            && authorize(&state, &viewer, "edit").await.is_ok()
+            && authorize_file(&state, &viewer, id, "edit").await.is_ok()
     );
     let mut contributors = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -446,7 +480,10 @@ async fn document(
     {
         found["thread"] = json!({"id": thread_id, "title": thread_title});
     }
-    Ok(Json(found))
+    let (bytes, etag) = crate::http_etag::serialize_and_etag(user.user_id, &found)?;
+    Ok(crate::http_etag::conditional_bytes_response(
+        &headers, bytes, etag,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -519,50 +556,76 @@ pub(super) async fn history(
     Ok(json!(found.remove(&id).unwrap_or_default()))
 }
 
-/// `history` with each version's `status` as its own text gave it then (`null` for reference
-/// text), for the document page's version history. Reads one object per version.
-async fn versions(
-    state: &AppState,
-    project: Uuid,
-    id: Uuid,
-    storage: &Storage,
-) -> AppResult<Value> {
-    let mut found = entries(state, project, &[id], storage).await?;
-    let mut history = found.remove(&id).unwrap_or_default();
-    let objects = history
-        .iter_mut()
-        .map(|entry| serde_json::from_value::<ObjectRef>(entry["object"].take()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(anyhow::Error::from)?;
-    let texts: Vec<Vec<u8>> = futures::stream::iter(objects)
-        .map(|object| {
-            let storage = storage.clone();
-            async move { storage.read(&object).await }
+/// Lightweight version metadata for the document page's version history. Never reads
+/// historical version bodies from storage: populates `status` and `reason` for the already-
+/// loaded revision from `found`, and infers historical `status` from `receipts` when present.
+/// Full historical bodies are fetched on demand via `GET /knowledge/documents/{id}?revision=...`.
+fn versions_lazy(mut history: Vec<Value>, found: &Value, receipts: &Value) -> Value {
+    let loaded_revision = found["revision"].as_str();
+    let loaded_status = found["document"]["status"].clone();
+    let loaded_note = found["document"]["content"]
+        .as_str()
+        .and_then(okf::change_note);
+    let receipt_status: HashMap<&str, &str> = receipts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|receipt| {
+            let rev = receipt["revision"].as_str()?;
+            let status = match receipt["action"].as_str()? {
+                "accept" => "accepted",
+                "reject" => "rejected",
+                "retire" => "retired",
+                _ => return None,
+            };
+            Some((rev, status))
         })
-        .buffered(MANIFEST_READS)
-        .try_collect()
-        .await?;
-    let notes: Vec<Option<String>> = texts
-        .iter()
-        .map(|text| std::str::from_utf8(text).ok().and_then(okf::change_note))
         .collect();
-    for (index, (entry, text)) in history.iter_mut().zip(&texts).enumerate() {
-        let status = std::str::from_utf8(text)
-            .ok()
-            .and_then(|text| okf::parse(text).ok())
-            .and_then(|concept| concept.status)
-            .map(|status| status.as_str());
-        let object = entry.as_object_mut().expect("history entries are objects");
+    for entry in &mut history {
+        let Some(object) = entry.as_object_mut() else {
+            continue;
+        };
         object.remove("object");
-        object.insert("status".into(), json!(status));
-        // A version's change note says why it changed; a later decision that only rewrote the
-        // frontmatter carries the same note, so only the version that wrote it shows it.
-        let note = &notes[index];
-        if note.is_some() && notes.get(index + 1) != Some(note) {
-            object.insert("reason".into(), json!(note));
+        let entry_rev = object.get("revision").and_then(Value::as_str);
+        if entry_rev.is_some() && entry_rev == loaded_revision {
+            object.insert("status".into(), loaded_status.clone());
+            if let Some(note) = loaded_note.as_deref() {
+                object.insert("reason".into(), json!(note));
+            }
+        } else {
+            let status = entry_rev.and_then(|rev| receipt_status.get(rev).copied());
+            object.insert("status".into(), json!(status));
         }
     }
-    Ok(json!(history))
+    json!(history)
+}
+
+type ManifestCacheKey = (String, String, String, String);
+type ManifestCache = Mutex<(HashMap<ManifestCacheKey, Arc<Manifest>>, VecDeque<ManifestCacheKey>)>;
+static PARSED_MANIFESTS: OnceLock<ManifestCache> = OnceLock::new();
+const MAX_PARSED_MANIFESTS: usize = 512;
+
+fn cached_manifest(key: &ManifestCacheKey) -> Option<Arc<Manifest>> {
+    let cache = PARSED_MANIFESTS.get_or_init(Default::default);
+    cache.lock().ok()?.0.get(key).cloned()
+}
+
+fn retain_manifest(key: ManifestCacheKey, manifest: Arc<Manifest>) {
+    let cache = PARSED_MANIFESTS.get_or_init(Default::default);
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.0.contains_key(&key) {
+        return;
+    }
+    while guard.0.len() >= MAX_PARSED_MANIFESTS {
+        let Some(oldest) = guard.1.pop_front() else {
+            break;
+        };
+        guard.0.remove(&oldest);
+    }
+    guard.1.push_back(key.clone());
+    guard.0.insert(key, manifest);
 }
 
 /// `history` for several files from one read of the publications' manifests.
@@ -572,23 +635,34 @@ pub(super) async fn histories(
     ids: &[Uuid],
     storage: &Storage,
 ) -> AppResult<HashMap<Uuid, Vec<Value>>> {
-    let mut found = entries(state, project, ids, storage).await?;
+    let (found, _) = histories_with_completeness(state, project, ids, storage).await?;
+    Ok(found)
+}
+
+async fn histories_with_completeness(
+    state: &AppState,
+    project: Uuid,
+    ids: &[Uuid],
+    storage: &Storage,
+) -> AppResult<(HashMap<Uuid, Vec<Value>>, bool)> {
+    let (mut found, complete) = entries(state, project, ids, storage).await?;
     for entry in found.values_mut().flatten() {
         entry
             .as_object_mut()
             .expect("history entries are objects")
             .remove("object");
     }
-    Ok(found)
+    Ok((found, complete))
 }
 
-/// `histories`, each entry also naming its content's stored `object`.
+/// `histories`, each entry also naming its content's stored `object`, plus whether the
+/// history window covers every publication of the project.
 async fn entries(
     state: &AppState,
     project: Uuid,
     ids: &[Uuid],
     storage: &Storage,
-) -> AppResult<HashMap<Uuid, Vec<Value>>> {
+) -> AppResult<(HashMap<Uuid, Vec<Value>>, bool)> {
     // One row past the window says whether anything older exists, without reading it.
     let mut rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT $2")
         .bind(project)
@@ -602,12 +676,23 @@ async fn entries(
         .map(|row| serde_json::from_value::<ObjectRef>(row.get("manifest_ref")))
         .collect::<Result<Vec<_>, _>>()
         .map_err(anyhow::Error::from)?;
-    // Manifests are immutable, so reading them at once and keeping their order changes
-    // nothing but the wait: one storage round trip per batch, not per publication.
-    let manifests: Vec<Vec<u8>> = futures::stream::iter(references)
+    // Manifests are immutable, so parsed manifests are reused from memory and uncached ones
+    // are read in bounded parallel batches.
+    let manifests: Vec<Arc<Manifest>> = futures::stream::iter(references)
         .map(|reference| {
             let storage = storage.clone();
-            async move { storage.read(&reference).await }
+            async move {
+                let key = reference.cache_key();
+                if let Some(parsed) = cached_manifest(&key) {
+                    return Ok::<_, AppError>(parsed);
+                }
+                let bytes = storage.read(&reference).await?;
+                let parsed = Arc::new(
+                    serde_json::from_slice::<Manifest>(&bytes).map_err(anyhow::Error::from)?,
+                );
+                retain_manifest(key, parsed.clone());
+                Ok(parsed)
+            }
         })
         .buffered(MANIFEST_READS)
         .try_collect()
@@ -618,7 +703,6 @@ async fn entries(
     let mut publications: Vec<Vec<Option<Value>>> =
         ids.iter().map(|_| Vec::with_capacity(rows.len())).collect();
     for (row, manifest) in rows.iter().zip(manifests) {
-        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(anyhow::Error::from)?;
         for file_publications in &mut publications {
             file_publications.push(None);
         }
@@ -630,12 +714,14 @@ async fn entries(
             }
         }
     }
-    Ok(ids
-        .iter()
-        .copied()
-        .zip(publications)
-        .map(|(id, file_publications)| (id, changes(file_publications, full)))
-        .collect())
+    Ok((
+        ids.iter()
+            .copied()
+            .zip(publications)
+            .map(|(id, file_publications)| (id, changes(file_publications, full)))
+            .collect(),
+        !full,
+    ))
 }
 
 /// Folds a file's entries in publications, newest first (`None` where a publication doesn't
@@ -800,5 +886,36 @@ mod tests {
         ended.push(None);
         assert_eq!(actors(changes(ended, true)), ["Priya", "Marcus"]);
         assert!(changes(vec![at("a", "Sarah"), at("a", "Marcus")], true).is_empty());
+    }
+
+    #[test]
+    fn versions_lazy_populates_loaded_and_receipt_status_without_storage_reads() {
+        let rev_current = Uuid::new_v4().to_string();
+        let rev_accepted = Uuid::new_v4().to_string();
+        let rev_older = Uuid::new_v4().to_string();
+        let raw_history = vec![
+            json!({"revision": rev_current, "path": "doc.md", "actor": "Alice", "at": "2026-12-05T03:00:00Z"}),
+            json!({"revision": rev_accepted, "path": "doc.md", "actor": "Bob", "at": "2026-12-05T02:00:00Z"}),
+            json!({"revision": rev_older, "path": "doc.md", "actor": "Carol", "at": "2026-12-05T01:00:00Z"}),
+        ];
+        let found = json!({
+            "revision": rev_current,
+            "document": {
+                "status": "proposed",
+                "content": "---\ntype: decision\ntitle: T\nsupabuild:\n  status: proposed\n  change_note: Clarify cache TTL.\n---\nBody\n"
+            }
+        });
+        let receipts = json!([
+            {"revision": rev_accepted, "action": "accept"}
+        ]);
+        let lazy = versions_lazy(raw_history, &found, &receipts);
+        let list = lazy.as_array().expect("history array");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["status"], "proposed");
+        assert_eq!(list[0]["reason"], "Clarify cache TTL.");
+        assert_eq!(list[1]["status"], "accepted");
+        assert!(list[1].get("reason").is_none());
+        assert!(list[2]["status"].is_null());
+        assert!(list[2].get("reason").is_none());
     }
 }

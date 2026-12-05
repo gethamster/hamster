@@ -76,6 +76,15 @@ impl ObjectRef {
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
+
+    pub(super) fn cache_key(&self) -> (String, String, String, String) {
+        (
+            self.store.clone(),
+            self.key.clone(),
+            self.version.clone(),
+            self.sha256.clone(),
+        )
+    }
 }
 
 impl Storage {
