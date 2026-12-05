@@ -1,4 +1,4 @@
-//! Bounded streaming GCS access using the attached VM identity.
+//! Bounded object access using the installation's cloud identity.
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client, redirect::Policy};
 use serde::Deserialize;
@@ -40,6 +40,7 @@ pub trait Storage {
 }
 pub struct MetadataStorage {
     client: Client,
+    s3: Option<super::source_s3::S3Storage>,
     credential: Mutex<Option<(String, Instant)>>,
     #[cfg(test)]
     endpoint: Option<Url>,
@@ -54,10 +55,20 @@ impl MetadataStorage {
                 .timeout(REQUEST_TIMEOUT)
                 .build()?,
             credential: Mutex::new(None),
+            s3: None,
             #[cfg(test)]
             endpoint: None,
         })
     }
+    pub fn for_uri(uri: &str) -> Result<Self> {
+        let mut source = Self::new()?;
+        if uri.starts_with("s3://") {
+            super::model::object_uri(uri)?;
+            source.s3 = Some(super::source_s3::S3Storage::new()?);
+        }
+        Ok(source)
+    }
+
     fn endpoint(&self, url: Url) -> Result<Url> {
         #[cfg(test)]
         if let Some(base) = &self.endpoint {
@@ -69,6 +80,9 @@ impl MetadataStorage {
         Ok(url)
     }
     pub fn instance(&self) -> Result<(String, String)> {
+        if let Some(source) = &self.s3 {
+            return source.instance();
+        }
         let read = |field: &str| -> Result<String> {
             let url =
                 format!("http://metadata.google.internal/computeMetadata/v1/instance/{field}");
@@ -188,6 +202,12 @@ impl MetadataStorage {
         limit: u64,
         timeout: Duration,
     ) -> Result<Option<Vec<u8>>> {
+        if let Some(source) = &self.s3 {
+            let mut bytes = Vec::new();
+            return source
+                .fetch_with_timeout(bucket, key, limit, timeout, &mut bytes)
+                .map(|found| found.then_some(bytes));
+        }
         let Some(response) = self.download(bucket, key, limit, timeout)? else {
             return Ok(None);
         };
@@ -202,7 +222,7 @@ impl MetadataStorage {
         Ok(Some(bytes))
     }
 }
-fn valid_object(bucket: &str, key: &str) -> Result<()> {
+pub(super) fn valid_object(bucket: &str, key: &str) -> Result<()> {
     ensure!(
         super::model::bucket_name(bucket),
         "storage bucket outside host scope"
@@ -256,10 +276,17 @@ impl Storage for MetadataStorage {
             super::model::github_asset(uri)?;
             return super::portable_source::authenticated_asset(uri, limit, output);
         }
+        ensure!(
+            uri.starts_with("s3://") == self.s3.is_some(),
+            "artifact cloud differs from configured release storage"
+        );
         let (bucket, key) = super::model::object_uri(uri)?;
         self.fetch(bucket, key, limit, output)
     }
     fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if let Some(source) = &self.s3 {
+            return source.fetch_with_timeout(bucket, key, limit, REQUEST_TIMEOUT, output);
+        }
         let Some(response) = self.download(bucket, key, limit, REQUEST_TIMEOUT)? else {
             return Ok(false);
         };
@@ -271,6 +298,9 @@ impl Storage for MetadataStorage {
         Ok(true)
     }
     fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
+        if let Some(source) = &self.s3 {
+            return source.report(bucket, key, bytes);
+        }
         ensure!(
             super::model::bucket_name(bucket)
                 && key.starts_with("runtime-status/")

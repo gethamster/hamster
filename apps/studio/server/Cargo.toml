@@ -70,7 +70,7 @@ walkdir = "2"
 opentelemetry-proto = { version = "0.31", features = ["gen-tonic", "logs", "metrics", "trace"] }
 system-identity.workspace = true
 libc.workspace = true
-object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
+object_store = { version = "0.12.5", default-features = false, features = ["aws"] }
 serde_yaml = "0.9"
 cap-std = "4"
 anyhow.workspace = true

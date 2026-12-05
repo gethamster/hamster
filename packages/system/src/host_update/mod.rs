@@ -15,6 +15,7 @@ mod portable_poller;
 mod portable_source;
 mod settings;
 mod source;
+mod source_s3;
 mod stage;
 mod state;
 mod verify;

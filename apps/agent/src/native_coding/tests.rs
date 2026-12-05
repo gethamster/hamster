@@ -759,7 +759,7 @@ async fn the_relay_reserves_in_the_coding_class_and_reads_studios_refusals() {
     let config: &'static crate::model_broker::Config = Box::leak(Box::new(
         crate::model_broker::Config::plain(broker.uri(), String::new()),
     ));
-    let relay = Relay::new(config, client, "gemini-test");
+    let relay = Relay::new(config, client, "gemini-test", "vertex");
     let request = || ModelRequest::new(vec![ModelMessage::user_text("Task.")]);
     assert_eq!(relay.generate(request()).await.err(), Some(Failure::Budget));
     assert_eq!(
@@ -1088,4 +1088,58 @@ async fn only_a_resent_call_reuses_its_request_hash() {
             "request {later}"
         );
     }
+}
+
+/// Bedrock uses the same permit and coding-budget path, without any AWS key in the guest.
+#[tokio::test]
+#[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+async fn bedrock_relay_reserves_coding_and_streams_anthropic_messages() {
+    use super::hosted::Relay;
+    use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path_regex};
+    let studio = MockServer::start().await;
+    let broker = MockServer::start().await;
+    let _environment = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
+    struct Admission;
+    impl Respond for Admission {
+        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["capability"], "budget.reserve");
+            assert_eq!(body["arguments"]["class"], "coding");
+            assert_eq!(body["arguments"]["provider"], "anthropic.messages");
+            assert_eq!(
+                body["arguments"]["modelId"],
+                "us.anthropic.claude-sonnet-5-5"
+            );
+            ResponseTemplate::new(200).set_body_json(json!({
+                "callId":body["arguments"]["callId"],"callPermit":"p".repeat(64),
+                "connectionId":uuid::Uuid::new_v4(),"connectionRevision":1,
+                "outputTokens":512,"outputBytes":4096,
+                "policy":{"kind":"bounded_calls","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":1_048_576,"maxOutputBytes":524_288}
+            }))
+        }
+    }
+    Mock::given(path_regex("/internal/agent/conversations/.*/operations"))
+        .respond_with(Admission)
+        .expect(1)
+        .mount(&studio)
+        .await;
+    Mock::given(path_regex("/anthropic/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"bedrock-fixture\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", "text/event-stream"
+        )).expect(1).mount(&broker).await;
+    let scope = json!({"organizationId":uuid::Uuid::new_v4(),"conversationId":uuid::Uuid::new_v4(),"actorId":uuid::Uuid::new_v4(),"sessionId":"session-1"});
+    let client = crate::client::StudioClient::for_coding_session(&scope).unwrap();
+    let config = Box::leak(Box::new(crate::model_broker::Config::plain(
+        broker.uri(),
+        String::new(),
+    )));
+    let relay = Relay::new(config, client, "us.anthropic.claude-sonnet-5-5", "bedrock");
+    let result = relay
+        .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
+        .await
+        .unwrap();
+    assert_eq!(result.text(), "done");
+    let sent = broker.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(!String::from_utf8_lossy(&sent[0].body).contains("AWS_"));
 }

@@ -296,7 +296,11 @@ fn write_units(config: &Config, catalog: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn bootstrap(path: &Path) -> Result<Value> {
-    bootstrap_with_source(path, &crate::host_update::MetadataStorage::new()?)
+    let config = Config::read(path)?;
+    bootstrap_with_source(
+        path,
+        &crate::host_update::MetadataStorage::for_uri(&config.update_manifest_uri)?,
+    )
 }
 pub(super) fn bootstrap_with_source(
     path: &Path,

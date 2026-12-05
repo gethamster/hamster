@@ -57,7 +57,7 @@ pub(super) async fn ensure_platform(
     };
     let id = platform_connection_id(tenant, org, provider);
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
-        .bind(id).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
+        .bind(id).bind(org).bind(tenant).bind(provider).bind(if binding["kind"] == "bedrock" { "Amazon Bedrock" } else { platform_label(provider) }).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
     if !added {
         // A concurrent first call may have added the same row; that is the normal case.

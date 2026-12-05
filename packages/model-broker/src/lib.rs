@@ -1,5 +1,6 @@
 //! Trusted inference transport. Studio owns authorization and durable call admission.
 mod authority;
+mod bedrock;
 mod billing;
 mod completions;
 mod config;

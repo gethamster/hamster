@@ -27,6 +27,7 @@ to its Kata guest. The Kata guest keeps the real CLI: a wrapper there would requ
 move again.
 """
 import asyncio
+from .registry import username as registry_username
 import json
 import re
 import dagger
@@ -383,7 +384,7 @@ async def publish(platform, artifacts, execution, registry_token, secret_version
     values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
     base = values.get('REGISTRY_BASE', '')
     require(platform == 'linux/amd64' and set(values) == {'REGISTRY_BASE'} and set(versions) == {'REGISTRY_TOKEN'}
-            and re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+', base),
+            and registry_username(base) in {'AWS', 'oauth2accesstoken'},
             'Environment publication requires its configured registry base')
     commit, build_id = identity['source']['commit_sha'], identity.get('build_id', '')
     require(re.fullmatch(r'[a-f0-9]{40}', commit) and re.fullmatch(r'[a-f0-9]{64}', build_id),
@@ -413,7 +414,7 @@ async def publish(platform, artifacts, execution, registry_token, secret_version
 
     async def push(component, image):
         destination = base + '/' + component
-        reference = await image.with_registry_auth(registry, 'oauth2accesstoken', registry_token).publish(destination + ':' + tag)
+        reference = await image.with_registry_auth(registry, registry_username(base), registry_token).publish(destination + ':' + tag)
         require(re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference),
                 'Registry did not return an immutable image digest')
         return component, {'component': component, 'platform': platform, 'source_commit': commit,

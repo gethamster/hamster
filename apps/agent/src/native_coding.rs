@@ -58,7 +58,7 @@ struct Arguments {
 /// Where the session's model calls go, as the delivery agent's own calls go in this sandbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// The hosted Vertex model through the sandbox relay, reserved in Studio's coding class.
+    /// The hosted model through the sandbox relay, reserved in Studio's coding class.
     Relay,
     /// The hosted Vertex model through OpenShell's Vertex provider (hosted instances).
     Gateway,

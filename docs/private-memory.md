@@ -28,6 +28,22 @@ Browser calls use `POST /api/v1/intelligence/operations` with
 `{"orgId","capability","arguments"}`. Every write takes a stable `operationId`;
 retry an uncertain result with the same ID and arguments.
 
+## AWS object storage
+
+An AWS installation configures `SYSTEM_KNOWLEDGE_S3_BUCKET` and
+`SYSTEM_KNOWLEDGE_S3_REGION` (or `AWS_REGION`). The endpoint defaults to the
+regional S3 endpoint; `SYSTEM_KNOWLEDGE_S3_ENDPOINT` remains available for a
+compatible store. Enable bucket versioning: published references pin exact
+versions, and a bucket returning no version ID is refused.
+
+Leave `SYSTEM_KNOWLEDGE_S3_ACCESS_KEY` and `SYSTEM_KNOWLEDGE_S3_SECRET_KEY`
+unset for EKS Pod Identity, web identity, or the instance role. The storage client
+refreshes these credentials and uses the same provider for permanent version
+deletion. Explicit temporary credentials additionally require
+`SYSTEM_KNOWLEDGE_S3_SESSION_TOKEN`. Give only Studio's role access to its own
+bucket, including version reads and deletion; sandbox workloads receive no
+storage credentials.
+
 ## Operator commands
 
 - `studio memory reindex` rebuilds the recall projection from each owner's head

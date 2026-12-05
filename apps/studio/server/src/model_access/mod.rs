@@ -1,6 +1,7 @@
 //! Studio owns hosted connection selection, finite admission and current authorization.
 pub use studio_core::model_access_config as config;
 pub mod admission_pool;
+pub mod bedrock;
 pub(crate) mod coding;
 mod connections;
 mod permits;
@@ -84,6 +85,9 @@ pub(crate) async fn reserve_scoped(
     pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
 ) -> AppResult<Value> {
     let state = &admission_pool::state(state);
+    if let Some(config) = bedrock::from_env()? {
+        return bedrock::execute_scoped(state, &config, "budget.reserve", args, pre_scoped).await;
+    }
     if let Some(config) = vertex::from_env()?.filter(|config| config.brokered) {
         return vertex::execute_scoped(state, &config, "budget.reserve", args, pre_scoped).await;
     }

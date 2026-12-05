@@ -234,7 +234,7 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
     );
     let config = checked_config(&options.config)?;
     check_policy(&config, &options)?;
-    let source = MetadataStorage::new()?;
+    let source = MetadataStorage::for_uri(&config.update_manifest_uri)?;
     let host = NativeHost {
         config_path: options.config,
     };

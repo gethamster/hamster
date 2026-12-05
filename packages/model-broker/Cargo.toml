@@ -9,6 +9,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "credentials-process"] }
+aws-credential-types = "1"
+aws-sigv4 = "1"
 async-stream = "0.3"
 axum = "0.8"
 bytes = "1"

@@ -912,6 +912,18 @@ mod tests {
         ] {
             assert!(!environment.contains(forbidden), "{forbidden}");
         }
+        let bedrock =
+            ExecutionConfig::parse("studio", "bedrock", Some("us.anthropic.claude-sonnet-5-5"))
+                .unwrap();
+        let bedrock_environment = model_relay_environment(&bedrock);
+        assert!(bedrock_environment.contains("SYSTEM_AGENT_MODEL_PROVIDER='bedrock'\n"));
+        assert!(
+            bedrock_environment
+                .contains("SYSTEM_AGENT_MODEL_ID='us.anthropic.claude-sonnet-5-5'\n")
+        );
+        assert_eq!(bedrock_environment.lines().count(), 6);
+        assert!(!bedrock_environment.contains("AWS_"));
+        assert!(!bedrock_environment.contains("GOOGLE_"));
         let explicit = ExecutionConfig::parse("studio", "openai", Some("gpt-exact-model")).unwrap();
         let environment = model_relay_environment(&explicit);
         assert!(environment.contains("SYSTEM_AGENT_MODEL_PROVIDER='openai'\n"));

@@ -922,3 +922,19 @@ fn interrupted_download_collection_refuses_symlink_cache_root() -> Result<()> {
     assert_eq!(fs::read(interrupted)?, b"outside-owner");
     Ok(())
 }
+
+#[test]
+fn aws_host_observation_requires_an_ec2_identity() {
+    let mut fixture = Fixture::new();
+    fixture.config.update_manifest_uri = fixture
+        .config
+        .update_manifest_uri
+        .replacen("gs://", "s3://", 1);
+    let engine = fixture.engine();
+    let report = engine
+        .observed("ready", "i-0123456789abcdef0", "ami-0123456789abcdef0")
+        .expect("AWS observation");
+    assert_eq!(report["instance_id"], "i-0123456789abcdef0");
+    assert!(engine.observed("ready", "1234", "image").is_err());
+    assert!(engine.observed("ready", "i-arbitrary", "image").is_err());
+}

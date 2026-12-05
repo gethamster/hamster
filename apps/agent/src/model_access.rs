@@ -34,6 +34,9 @@ pub fn install_from_env() -> ModelAuthResult<()> {
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?
         .provider;
     crate::model_broker::configure().map_err(ModelAuthError::message)?;
+    if provider == crate::execution::ModelProvider::Bedrock {
+        return crate::model_broker::install_bedrock().map_err(ModelAuthError::message);
+    }
     if provider == crate::execution::ModelProvider::Vertex {
         return crate::vertex::install().map_err(|_| ModelAuthError::message(
             "Native Vertex requires its attached service account and bounded model configuration."

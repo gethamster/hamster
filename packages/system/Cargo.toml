@@ -33,6 +33,7 @@ url = "2"
 base64 = "0.22"
 tar = "0.4"
 hmac = "0.12"
+object_store = { version = "0.12.5", default-features = false, features = ["aws"] }
 p256 = { version = "0.14", features = ["ecdsa", "pem"] }
 p384 = { version = "0.13", features = ["ecdsa", "pem"] }
 regex = "1"

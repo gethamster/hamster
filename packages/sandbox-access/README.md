@@ -7,6 +7,25 @@ System owns its current resource authorization.
 
 ## Deployment
 
+Hosted installations may use a dedicated private provisioner token instead of
+Google service-account tokens. Set `provisioner_token_file` in the Access
+configuration, or `PLATFORM_ACCESS_TOKEN_FILE` in its environment, and leave
+`google_audience` and `provisioner_emails` empty. The two file settings must
+agree when both are supplied. `--capabilities` reports
+`hosted-provisioner-token` when this configuration is supported.
+
+The token file must be an absolute, regular, owner-only file containing 32 to
+4096 printable ASCII bytes. Copy a projected Kubernetes Secret into a private
+in-memory file before starting Access. Use a separate secret from model,
+tenant, and service-identity credentials. The tenant manager reads the same
+dedicated token through `TENANT_ACCESS_TOKEN_FILE` and still verifies Access's
+TLS certificate. Keep Access behind its private TLS boundary.
+
+This credential authenticates only the existing platform provisioning
+operations. It does not authenticate a tenant, bypass Studio authorization,
+or replace OpenShell's mTLS and workload identities. A configured token disables
+the Google provisioner path; a wrong or missing token is refused.
+
 Run one replica on a dedicated, encrypted persistent volume mounted at `/data`;
 use `/data/state` as the owned state subdirectory. The process must run as an
 unprivileged user.
@@ -654,9 +673,14 @@ dependencies before startup.
 uses these installation-controlled inputs when requesting automatic preparation.
 
 `GET /v1/owner/thread-image?runtime=<runtime>` exports only that runtime's pinned
-thread image as a verified OCI archive. Set `image_read` to `google_metadata` for
-the service's own read-only registry identity, or `none` for a local development
-registry. The exporter checks every document and blob against its digest and
+thread image as a verified OCI archive. Set `image_read` to `aws_ecr` for a private
+ECR image, `google_metadata` for the service's Google registry identity, or `none`
+for a local development registry. ECR access uses the service's AWS workload role
+and a fresh `GetAuthorizationToken` exchange for each export; the account and
+region come from the pinned private registry address. Give the role
+`ecr:GetAuthorizationToken` plus repository-scoped `ecr:BatchGetImage` and
+`ecr:GetDownloadUrlForLayer`. No AWS command-line executable or saved registry
+password is needed. The exporter checks every document and blob against its digest and
 keeps registry credentials outside builders and threads. Dependency preparation
 workers can import this archive without registry access.
 

@@ -91,7 +91,7 @@ const REFUSED: &str = "The model refused the built-in coding session's request, 
     session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
     Settings";
 
-/// The production model: Vertex Gemini through the relay, as the supervisor's own calls go.
+/// The configured hosted model through the relay, as the supervisor's own calls go.
 pub(crate) struct Relay {
     config: &'static model_broker::Config,
     client: StudioClient,
@@ -105,27 +105,36 @@ impl Relay {
         model_broker::configure().map_err(anyhow::Error::msg)?;
         let config = model_broker::relay_config()
             .context("This sandbox does not send hosted model calls through its relay")?;
+        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").unwrap_or_default();
         ensure!(
-            std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Ok("vertex"),
-            "The built-in coding session runs on the hosted Vertex model only"
+            matches!(provider.as_str(), "vertex" | "bedrock"),
+            "The built-in coding session requires the configured hosted model"
         );
         let model_id =
             std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         let client =
             StudioClient::for_coding_session(scope.context("The coding session has no scope")?)?;
-        Ok(Self::new(config, client, &model_id))
+        Ok(Self::new(config, client, &model_id, &provider))
     }
 
     pub(crate) fn new(
         config: &'static model_broker::Config,
         client: StudioClient,
         model: &str,
+        provider: &str,
     ) -> Self {
         // A descriptor only: each call builds its remote with the call's permit.
-        let model: SharedModel = Arc::new(
-            adam::model::providers::GoogleModel::new(model, model_broker::descriptor_auth())
-                .with_vertex_base_url(format!("{}/google/v1", config.url)),
-        );
+        let model: SharedModel = if provider == "bedrock" {
+            Arc::new(adam::model::providers::AnthropicModel::new(
+                model,
+                model_broker::descriptor_auth(),
+            ))
+        } else {
+            Arc::new(
+                adam::model::providers::GoogleModel::new(model, model_broker::descriptor_auth())
+                    .with_vertex_base_url(format!("{}/google/v1", config.url)),
+            )
+        };
         Self {
             config,
             client,

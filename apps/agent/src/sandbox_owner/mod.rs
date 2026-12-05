@@ -1617,6 +1617,7 @@ impl Owner {
             .ok()
             .map(|config| match config.provider {
                 ModelProvider::Vertex => "gcp",
+                ModelProvider::Bedrock => "bedrock",
                 ModelProvider::OpenRouter => "openrouter",
                 ModelProvider::Tuara => "tuara",
                 ModelProvider::OpenAi => "openai",
