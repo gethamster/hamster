@@ -914,9 +914,28 @@ async fn route(
             .await?;
         return Ok(true);
     }
+    // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
+    // replies stay pinned to that project without re-running Jev, unless the speaker names
+    // another project they can read: then the work moves there as a new ask.
+    let pinned_project: Option<Uuid> = ask
+        .as_ref()
+        .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"));
+    let renamed_project = match pinned_project {
+        Some(pinned) => super::project_routing::named_project(
+            state,
+            active.actor_id,
+            active.org_id,
+            &message.text,
+        )
+        .await?
+        .filter(|named| *named != pinned),
+        None => None,
+    };
     // A reply while a delivery question is open answers that question, rather than starting
-    // another ask. The delivery decides whether the answer can be taken.
-    if let Some(row) = sqlx::query(
+    // another ask. The delivery decides whether the answer can be taken. A reply that moves the
+    // work to another project is not an answer the delivery can act on.
+    if renamed_project.is_none()
+        && let Some(row) = sqlx::query(
         "SELECT t.resource_id AS delivery_id, t.open_question, r.project_id AS delivery_project \
          FROM intelligence_channel_threads t \
          LEFT JOIN resources r ON r.id = t.resource_id \
@@ -1022,11 +1041,6 @@ async fn route(
             return Ok(false);
         }
     }
-    // Thread continuity: once a Slack thread is bound to a project's Discovery ask, follow-up
-    // replies stay pinned to that project without re-running Jev.
-    let pinned_project: Option<Uuid> = ask
-        .as_ref()
-        .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"));
     let clarified_project = if pinned_project.is_none()
         && let Some(pending) = pending_clarification
     {
@@ -1064,7 +1078,7 @@ async fn route(
     } else {
         None
     };
-    let project = if let Some(pinned) = pinned_project.or(clarified_project) {
+    let project = if let Some(pinned) = renamed_project.or(pinned_project).or(clarified_project) {
         pinned
     } else {
         match super::project_routing::resolve_for_message(
@@ -1188,13 +1202,18 @@ async fn route(
             say(install, &message, "I am still working on the earlier message in this thread. Send this again after I answer.").await?;
         }
         // The agent waits for answers in Studio and takes no new message until it has them.
-        Some(row) if row.get::<String, _>("state") == "waiting" => {
+        Some(row) if row.get::<String, _>("state") == "waiting" && renamed_project.is_none() => {
             say(install, &message, &answer_in_studio(state)).await?;
         }
         // Another participant spoke last. A Discovery ask belongs to the member who started
         // it, so this turn is a new ask as the speaker, with the shared history compacted to
         // the thread's posted messages; the chat ask moves to it.
-        Some(row) if !row.get::<bool, _>("last_speaker") || widened_or_narrowed => {
+        // A reply that names another project starts the ask there instead.
+        Some(row)
+            if !row.get::<bool, _>("last_speaker")
+                || widened_or_narrowed
+                || renamed_project.is_some() =>
+        {
             let PreparedChief::Send { text, media_ids } =
                 prepare_chief_message(state, install, &message, &grant, event_id, false).await?
             else {
