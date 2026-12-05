@@ -37,7 +37,7 @@ fn studio_principal() -> system_identity::Principal {
 
 /// Directional proof keys, derived as the installation derives them.
 fn proof_key(direction: &str) -> system_identity::proof::SigningKey {
-    system_identity::proof::SigningKey::derive(SECRET, direction).unwrap()
+    system_identity::proof::SigningKey::derive_p384(SECRET, direction).unwrap()
 }
 
 struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);

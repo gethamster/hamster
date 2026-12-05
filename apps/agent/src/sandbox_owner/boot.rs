@@ -242,7 +242,7 @@ fn model_relay_environment(config: &ExecutionConfig) -> String {
 /// Public material the private ingress uses to verify Studio for one generation.
 pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principal)> {
     let key = activation["key"].as_str().context("activation key")?;
-    let session = system_identity::proof::SigningKey::derive(key, "system-to-agent")?;
+    let session = system_identity::proof::SigningKey::derive_p384(key, "system-to-agent")?;
     Ok((
         session.public_key(),
         serde_json::from_value(activation["systemPrincipal"].clone())?,
@@ -354,8 +354,8 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         serde_json::from_value(activation["systemPrincipal"].clone())?;
     let agent: system_identity::Principal =
         serde_json::from_value(activation["agentPrincipal"].clone())?;
-    let session = system_identity::proof::SigningKey::derive(key, "system-to-agent")?;
-    let callback = system_identity::proof::SigningKey::derive(key, "agent-to-system")?;
+    let session = system_identity::proof::SigningKey::derive_p384(key, "system-to-agent")?;
+    let callback = system_identity::proof::SigningKey::derive_p384(key, "agent-to-system")?;
     let directory = config
         .root
         .join(format!(".boot-{}", uuid::Uuid::new_v4().simple()));

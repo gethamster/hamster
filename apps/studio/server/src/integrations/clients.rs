@@ -277,7 +277,7 @@ impl Clients {
             .minion
             .as_ref()
             .map_or(self.secret.as_str(), |route| route.key.as_str());
-        let assertion = system_identity::proof::SigningKey::derive(key, "system-to-agent")
+        let assertion = system_identity::proof::SigningKey::derive_p384(key, "system-to-agent")
             .and_then(|key| key.sign(&self.principal, &self.audience, &claim, now))
             .map_err(|_| AppError::Unavailable("Agent authentication is unavailable.".into()))?;
         if let Some(route) = &conversation.minion {

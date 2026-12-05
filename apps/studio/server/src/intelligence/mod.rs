@@ -346,7 +346,7 @@ fn native_assertion(
         .filter(|s| s.len() <= 4096)
         .ok_or(AppError::Unauthorized)?;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let key = system_identity::proof::SigningKey::derive(secret, "agent-to-system")
+    let key = system_identity::proof::SigningKey::derive_p384(secret, "agent-to-system")
         .map_err(|_| AppError::Unauthorized)?;
     let claims: Claims =
         system_identity::proof::verify(token, &key.public_key(), principal, "studio-tools", now)

@@ -156,7 +156,8 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     // One current-thread test owns this binary's process environment.
     let identity = system_identity::test_util::IdentityFixture::start().await;
-    let key = |direction| system_identity::proof::SigningKey::derive(SECRET, direction).unwrap();
+    let key =
+        |direction| system_identity::proof::SigningKey::derive_p384(SECRET, direction).unwrap();
     let agent = system_identity::Principal::new(ISSUER, "stable-tool-list-agent").unwrap();
     for (name, value) in [
         (

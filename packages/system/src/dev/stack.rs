@@ -158,13 +158,19 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ("ADAM_COMPATIBLE_DEPLOYMENTS_JSON", "[]".into()),
         (
             "SYSTEM_SESSION_VERIFY_KEY",
-            system_identity::proof::SigningKey::derive(&secrets.service_secret, "system-to-agent")?
-                .public_key(),
+            system_identity::proof::SigningKey::derive_p384(
+                &secrets.service_secret,
+                "system-to-agent",
+            )?
+            .public_key(),
         ),
         (
             "SYSTEM_CALLBACK_SIGNING_KEY",
-            system_identity::proof::SigningKey::derive(&secrets.service_secret, "agent-to-system")?
-                .encoded_seed(),
+            system_identity::proof::SigningKey::derive_p384(
+                &secrets.service_secret,
+                "agent-to-system",
+            )?
+            .encoded_seed(),
         ),
         (
             "ADAM_STUDIO_TOOLS_URL",

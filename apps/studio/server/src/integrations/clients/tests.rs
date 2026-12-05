@@ -233,7 +233,8 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         assert_eq!(request.headers()["x-adam-tenant"], "saved-tenant");
         assert_eq!(request.headers()["x-adam-project"], "saved-project");
         let key =
-            system_identity::proof::SigningKey::derive(&clients.secret, "system-to-agent").unwrap();
+            system_identity::proof::SigningKey::derive_p384(&clients.secret, "system-to-agent")
+                .unwrap();
         let claims: Value = system_identity::proof::verify(
             request.headers()["x-studio-assertion"].to_str().unwrap(),
             &key.public_key(),
@@ -262,8 +263,8 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         .unwrap()
         .build()
         .unwrap();
-    let key =
-        system_identity::proof::SigningKey::derive(&clients.secret, "system-to-agent").unwrap();
+    let key = system_identity::proof::SigningKey::derive_p384(&clients.secret, "system-to-agent")
+        .unwrap();
     let claims: Value = system_identity::proof::verify(
         request.headers()["x-studio-assertion"].to_str().unwrap(),
         &key.public_key(),
@@ -326,7 +327,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
             .build()
             .unwrap();
         let key =
-            system_identity::proof::SigningKey::derive(&route.key, "system-to-agent").unwrap();
+            system_identity::proof::SigningKey::derive_p384(&route.key, "system-to-agent").unwrap();
         let claims: Value = system_identity::proof::verify(
             request.headers()["x-studio-assertion"].to_str().unwrap(),
             &key.public_key(),
