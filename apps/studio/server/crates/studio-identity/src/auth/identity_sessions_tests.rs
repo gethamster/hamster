@@ -369,3 +369,84 @@ async fn live_browser_round_trip(
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL with pg_stat_statements"]
+async fn postgres_auth_session_consolidates_browser_sessions_to_one_query() -> anyhow::Result<()> {
+    use tower::ServiceExt;
+    studio_db::test_util::isolated("auth_session_query_count", |pool| async move {
+        let user_id = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let token = "1234567890123456789012345678901234567890123"; // 43 chars
+
+        sqlx::query("INSERT INTO users(id,name,email,active) VALUES($1,'Session Query Test','sqt@example.test',true)")
+            .bind(user_id)
+            .execute(&pool)
+            .await?;
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let _org_id = authz.bootstrap_org(user_id).await?;
+        sqlx::query(
+            "INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) \
+             VALUES($1,$2,$3,'sqt-csrf','smoke',now() + interval '1 hour')",
+        )
+        .bind(session_id)
+        .bind(user_id)
+        .bind(super::super::hash(token))
+        .execute(&pool)
+        .await?;
+
+        let mut state = crate::auth::identity_tests::state(pool.clone()).await?;
+        let mut config = (*state.config).clone();
+        config.smoke_token = Some("isolated-smoke-token-000000000000000000000".into());
+        state.config = std::sync::Arc::new(config);
+        let cookie = format!("{}={token}", cookie_name(&state, "session"));
+        let app = super::super::router().with_state(state);
+
+        // Warm up prepared statements once before measuring.
+        let warm = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/auth/session")
+                    .header("cookie", &cookie)
+                    .body(axum::body::Body::empty())?,
+            )
+            .await?;
+        assert_eq!(warm.status(), StatusCode::OK);
+
+        sqlx::query("SELECT public.pg_stat_statements_reset()")
+            .execute(&pool)
+            .await?;
+
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/auth/session")
+                    .header("cookie", &cookie)
+                    .body(axum::body::Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 65536).await?)?;
+        assert_eq!(body["user"]["id"], json!(user_id));
+        assert_eq!(body["csrfToken"], "sqt-csrf");
+        assert_eq!(body["organizations"].as_array().map(Vec::len), Some(1));
+
+        let browser_session_queries: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(calls), 0)::bigint \
+             FROM public.pg_stat_statements \
+             WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND query ILIKE '%browser_sessions%' \
+               AND query NOT ILIKE '%pg_stat_statements%'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            browser_session_queries, 1,
+            "GET /auth/session must execute exactly 1 browser_sessions query"
+        );
+        Ok(())
+    })
+    .await
+}

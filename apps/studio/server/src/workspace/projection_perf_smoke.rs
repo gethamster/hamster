@@ -987,3 +987,220 @@ async fn postgres_private_discussion_and_restricted_doc_no_leak() -> anyhow::Res
     })
     .await
 }
+
+/// Verifies fast-path `304 Not Modified` on `GET /api/v1/threads/:id`, zero stale 304 across
+/// every mutation class (comment, change, decision/proposal, media, active execution, viewer
+/// permission change & revocation), and deduplicated delivery projection queries.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL with pg_stat_statements"]
+async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("thread_304_fast_path", |pool| async move {
+        let (state, auth_app, cookie_a, session) =
+            crate::model_access::smoke::seed(pool.clone()).await?;
+        let app = super::router().with_state(state.clone());
+        let actor_a: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Fast304','fast304')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let created = super::create_thread_as(
+            &state,
+            actor_a,
+            CreateThread {
+                org_id: org,
+                project_id: Some(project),
+                idea: "Fast 304 invalidation check".into(),
+                operation_id: "fast304-seed".into(),
+                attachment_ids: vec![],
+            },
+        )
+        .await?;
+        let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+        let (actor_b, cookie_b) = seed_second_viewer(&auth_app, &pool, org, "fast304-reader").await?;
+
+        // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s1:..."`).
+        let (st1, etag1, _) = get_thread_http(&app, thread, &cookie_a, None).await?;
+        assert_eq!(st1, StatusCode::OK);
+        let etag1 = etag1.expect("ETag present");
+        assert!(
+            etag1.starts_with("W/\"s1:"),
+            "eligible thread should emit fast-path stamp ETag, got {etag1}"
+        );
+
+        // 2. Warm conditional poll returns 304 Not Modified in 3 top-level SQL queries
+        //    (browser_sessions + thread_fast_stamp + authz.check; nested PL/pgSQL statements bring
+        //    `track=all` total to <= 8).
+        reset_pg_stats(&pool).await?;
+        let (st2, etag2, body2) = get_thread_http(&app, thread, &cookie_a, Some(&etag1)).await?;
+        assert_eq!(st2, StatusCode::NOT_MODIFIED);
+        assert_eq!(etag2.as_deref(), Some(etag1.as_str()));
+        assert!(body2.is_empty());
+        let toplevel_poll_queries: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(calls), 0)::bigint FROM public.pg_stat_statements \
+             WHERE toplevel AND query NOT LIKE '%pg_stat_statements%'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let (total_poll_queries, _) = count_pg_stats(&pool).await?;
+        println!("Fast-path 304 SQL queries: toplevel={toplevel_poll_queries}, total(track=all)={total_poll_queries}");
+        assert!(
+            toplevel_poll_queries <= 3,
+            "fast-path 304 should execute <= 3 top-level SQL queries, executed {toplevel_poll_queries}"
+        );
+        assert!(
+            total_poll_queries <= 8,
+            "fast-path 304 total statements should be <= 8, executed {total_poll_queries}"
+        );
+
+        // 3. Invalidation on comment (`workspace_messages`).
+        sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'new comment','fast304-msg-1')")
+            .bind(Uuid::new_v4())
+            .bind(thread)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let (st_msg, etag_msg, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag1)).await?;
+        assert_eq!(st_msg, StatusCode::OK, "comment must invalidate 304");
+        let etag_msg = etag_msg.expect("etag_msg");
+        assert_ne!(etag1, etag_msg);
+
+        // 4. Invalidation on thread_activity entry.
+        sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,body,operation_id) VALUES($1,$2,$3,$4,'comment','activity note','fast304-act-1')")
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let (st_act, etag_act, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag_msg)).await?;
+        assert_eq!(st_act, StatusCode::OK, "thread_activity must invalidate 304");
+        let etag_act = etag_act.expect("etag_act");
+        assert_ne!(etag_msg, etag_act);
+
+        // 5. Invalidation on Source change (`source_submissions`).
+        let repo_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name) VALUES($1,'t','our-git','token','git','organization',$2,'test-repo','our-git','default')")
+            .bind(repo_id)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'test/repo','main')")
+            .bind(repo_id)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by) VALUES($1,$2,$3,$4,'0000000000000000000000000000000000000001','0000000000000000000000000000000000000002','0000000000000000000000000000000000000003','pending',$5)")
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(thread)
+            .bind(repo_id)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let (st_chg, etag_chg, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag_act)).await?;
+        assert_eq!(st_chg, StatusCode::OK, "source_submissions must invalidate 304");
+        let etag_chg = etag_chg.expect("etag_chg");
+        assert_ne!(etag_act, etag_chg);
+
+        // 6. Invalidation on decision/acceptance (`knowledge_file_acceptances`).
+        let prop_rev = Uuid::new_v4();
+        sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,'fast304-pub','0000000000000000000000000000000000000000000000000000000000000001','{}'::jsonb)")
+            .bind(project)
+            .bind(prop_rev)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,applicability,actor_id,operation_id,action,rationale,channel) VALUES($1,$2,$3,$4,$5,'project',$6,'fast304-acc','accept','accepted','studio')")
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(thread)
+            .bind(Uuid::new_v4())
+            .bind(prop_rev)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let (st_prop, etag_prop, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag_chg)).await?;
+        assert_eq!(st_prop, StatusCode::OK, "knowledge_file_acceptances must invalidate 304");
+        let etag_prop = etag_prop.expect("etag_prop");
+        assert_ne!(etag_chg, etag_prop);
+
+        // 7. Invalidation on media attachment (`media` + `media_attachments`).
+        let media_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) VALUES($1,$2,$3,$4,'image','image/png',128,'0000000000000000000000000000000000000000000000000000000000000001','chart','{\"key\":\"k\"}'::jsonb,'ready',now())")
+            .bind(media_id)
+            .bind(org)
+            .bind(project)
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) VALUES($1,$2,'thread',$3,'upload',$4)")
+            .bind(Uuid::new_v4())
+            .bind(media_id)
+            .bind(thread.to_string())
+            .bind(actor_a)
+            .execute(&pool)
+            .await?;
+        let (st_media, etag_media, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag_prop)).await?;
+        assert_eq!(st_media, StatusCode::OK, "media attachment must invalidate 304");
+        let etag_media = etag_media.expect("etag_media");
+        assert_ne!(etag_prop, etag_media);
+
+        // 8. Invalidation on viewer permission change & revocation for Viewer B.
+        let (st_b1, etag_b1, _) = get_thread_http(&app, thread, &cookie_b, None).await?;
+        assert_eq!(st_b1, StatusCode::OK);
+        let etag_b1 = etag_b1.expect("etag_b1");
+        assert_ne!(etag_b1, etag_media, "viewer ETags must be per-viewer");
+        let (st_b_hit, _, _) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        assert_eq!(st_b_hit, StatusCode::NOT_MODIFIED);
+
+        // Upgrade Viewer B from Read only -> Contributor: must invalidate 304!
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(actor_b)
+            .execute(&pool)
+            .await?;
+        let (st_b2, etag_b2, bytes_b2) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b1)).await?;
+        assert_eq!(st_b2, StatusCode::OK, "permission change must invalidate 304");
+        let etag_b2 = etag_b2.expect("etag_b2");
+        assert_ne!(etag_b1, etag_b2);
+        let json_b2: serde_json::Value = serde_json::from_slice(&bytes_b2)?;
+        assert_eq!(json_b2["permissions"]["comment"], json!(true));
+
+        // Revoke Viewer B's access completely: must return 403 Forbidden, NEVER 304!
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+            .bind(org)
+            .bind(actor_b)
+            .execute(&pool)
+            .await?;
+        let (st_b3, _, _) = get_thread_http(&app, thread, &cookie_b, Some(&etag_b2)).await?;
+        assert_eq!(st_b3, StatusCode::FORBIDDEN, "revoked viewer must get 403, never 304");
+
+        // 9. Active execution (`backend_runs`) bails out of fast path to full body-hash ETag.
+        sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation) VALUES($1,$2,$3,'run-fast304','op-fast304')")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        let (st_tw, etag_tw, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag_media)).await?;
+        assert_eq!(st_tw, StatusCode::OK, "active execution must invalidate fast-path 304");
+        let etag_tw = etag_tw.expect("etag_tw");
+        assert!(
+            !etag_tw.starts_with("W/\"s1:"),
+            "active execution must bypass fast-path stamp ETag, got {etag_tw}"
+        );
+
+        Ok(())
+    })
+    .await
+}

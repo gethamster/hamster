@@ -1,14 +1,20 @@
 //! Renew the browser and identity-provider session together while Studio is in use.
-use super::{CurrentUser, cookie, cookie_name, identity::ZitadelClient, set_cookie};
+use super::{
+    AuthenticatedSession, cookie, cookie_name, identity::ZitadelClient, set_cookie,
+};
+#[cfg(test)]
+use super::CurrentUser;
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use axum::{extract::State, http::HeaderMap, response::Response};
+use axum::{extract::State, http::{HeaderMap, Method as AxumMethod}, response::Response};
 use chrono::{DateTime, Utc};
 use reqwest::Method;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
+#[cfg(test)]
+use sqlx::Row;
 
 pub(super) const LIFETIME_SECONDS: i64 = 18 * 60 * 60;
 pub(super) const LIFETIME: &str = "64800s";
@@ -17,19 +23,13 @@ const RENEW_AFTER_SECONDS: i64 = 60 * 60;
 pub(super) async fn session(
     State(state): State<AppState>,
     headers: HeaderMap,
-    user: CurrentUser,
 ) -> AppResult<Response> {
-    let mut response = super::session(State(state.clone()), user, &headers).await?;
-    let kind: String = sqlx::query_scalar(
-        "SELECT login_kind FROM browser_sessions WHERE id=$1 AND user_id=$2 AND expires_at>now()",
-    )
-    .bind(user.session_id)
-    .bind(user.user_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::Unauthorized)?;
-    if matches!(kind.as_str(), "oidc" | "recovery") {
-        let expires = renew(&state.pool, &ZitadelClient::for_state(&state)?, user).await?;
+    let auth = super::authenticated_session(&state, &headers, &AxumMethod::GET).await?;
+    studio_core::onboarding::record_actor(Some(auth.user.user_id), None);
+    let mut response = super::session_with_auth(&state, &auth, &headers).await?;
+    if matches!(auth.login_kind.as_str(), "oidc" | "recovery") {
+        let expires =
+            renew_with_session(&state.pool, &ZitadelClient::for_state(&state)?, &auth).await?;
         let token = cookie(&headers, &cookie_name(&state, "session"))?;
         set_cookie(
             &state,
@@ -42,6 +42,32 @@ pub(super) async fn session(
     Ok(response)
 }
 
+async fn renew_with_session(
+    pool: &PgPool,
+    identity: &ZitadelClient,
+    auth: &AuthenticatedSession,
+) -> AppResult<DateTime<Utc>> {
+    if !auth.has_active_membership
+        || auth.identity_issuer.as_deref() != Some(identity.config.issuer.as_str())
+    {
+        return Err(AppError::Unauthorized);
+    }
+    let Some(subject) = auth.identity_subject.as_deref() else {
+        return Err(AppError::Unauthorized);
+    };
+    renew_loaded(
+        pool,
+        identity,
+        auth.user.session_id,
+        auth.user.user_id,
+        auth.expires_at,
+        auth.provider_session_id.as_deref(),
+        subject,
+    )
+    .await
+}
+
+#[cfg(test)]
 async fn renew(
     pool: &PgPool,
     identity: &ZitadelClient,
@@ -51,30 +77,51 @@ async fn renew(
         .bind(user.session_id).bind(user.user_id).bind(&identity.config.issuer)
         .fetch_optional(pool).await?.ok_or(AppError::Unauthorized)?;
     let expires: DateTime<Utc> = row.get("expires_at");
+    let provider_session: Option<String> = row.get("provider_session_id");
+    let subject: String = row.get("subject");
+    renew_loaded(
+        pool,
+        identity,
+        user.session_id,
+        user.user_id,
+        expires,
+        provider_session.as_deref(),
+        &subject,
+    )
+    .await
+}
+
+async fn renew_loaded(
+    pool: &PgPool,
+    identity: &ZitadelClient,
+    session_id: uuid::Uuid,
+    user_id: uuid::Uuid,
+    expires: DateTime<Utc>,
+    provider_session: Option<&str>,
+    subject: &str,
+) -> AppResult<DateTime<Utc>> {
     if expires.timestamp() - Utc::now().timestamp() > LIFETIME_SECONDS - RENEW_AFTER_SECONDS {
         return Ok(expires);
     }
-    let provider_session: Option<String> = row.get("provider_session_id");
     let provider_session = provider_session.ok_or(AppError::Unauthorized)?;
-    let subject: String = row.get("subject");
-    provider_expiration(identity, &provider_session, &subject).await?;
+    provider_expiration(identity, provider_session, subject).await?;
     identity
         .request(
             Method::PATCH,
             &format!(
                 "/v2/sessions/{}",
-                super::identity::segment(&provider_session)?
+                super::identity::segment(provider_session)?
             ),
             Some(json!({"lifetime": LIFETIME})),
         )
         .await
         .map_err(provider_error)?;
     // Read the provider's committed expiration, including after an uncertain prior refresh.
-    let expires = provider_expiration(identity, &provider_session, &subject)
+    let expires = provider_expiration(identity, provider_session, subject)
         .await?
         .min(Utc::now() + chrono::Duration::seconds(LIFETIME_SECONDS));
     sqlx::query_scalar("UPDATE browser_sessions SET expires_at=greatest(expires_at,$3) WHERE id=$1 AND user_id=$2 AND expires_at>now() RETURNING expires_at")
-        .bind(user.session_id).bind(user.user_id).bind(expires)
+        .bind(session_id).bind(user_id).bind(expires)
         .fetch_optional(pool).await?.ok_or(AppError::Unauthorized)
 }
 

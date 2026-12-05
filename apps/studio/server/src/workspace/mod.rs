@@ -153,21 +153,25 @@ async fn thread(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
+    if let Some((org, stamp_etag)) = projection::thread_fast_stamp(&state, user.user_id, id).await?
+    {
+        let fresh = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| etag_matches(value, &stamp_etag));
+        if fresh {
+            state.authz.check(user.user_id, org, id, "read").await?;
+            return Ok(not_modified_response(stamp_etag));
+        }
+        let body = project_thread(&state, user.user_id, id).await?;
+        return Ok(ok_json_with_etag(body, stamp_etag));
+    }
     let body = project_thread(&state, user.user_id, id).await?;
     let etag = thread_etag(&body)?;
     Ok(conditional_json_response(&headers, body, etag))
 }
 
-fn conditional_json_response(headers: &HeaderMap, body: Value, etag: String) -> Response {
-    let fresh = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| etag_matches(value, &etag));
-    let mut response = if fresh {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        Json(body).into_response()
-    };
+fn attach_conditional_headers(response: &mut Response, etag: &str) {
     let response_headers = response.headers_mut();
     response_headers.insert(
         header::CACHE_CONTROL,
@@ -177,10 +181,33 @@ fn conditional_json_response(headers: &HeaderMap, body: Value, etag: String) -> 
         header::VARY,
         HeaderValue::from_static("Cookie, Authorization"),
     );
-    if let Ok(value) = HeaderValue::from_str(&etag) {
+    if let Ok(value) = HeaderValue::from_str(etag) {
         response_headers.insert(header::ETAG, value);
     }
+}
+
+fn not_modified_response(etag: String) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    attach_conditional_headers(&mut response, &etag);
     response
+}
+
+fn ok_json_with_etag(body: Value, etag: String) -> Response {
+    let mut response = Json(body).into_response();
+    attach_conditional_headers(&mut response, &etag);
+    response
+}
+
+fn conditional_json_response(headers: &HeaderMap, body: Value, etag: String) -> Response {
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| etag_matches(value, &etag));
+    if fresh {
+        not_modified_response(etag)
+    } else {
+        ok_json_with_etag(body, etag)
+    }
 }
 
 fn strip_idle_observed_at(thread: &mut Value) {

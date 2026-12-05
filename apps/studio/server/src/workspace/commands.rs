@@ -276,7 +276,9 @@ async fn execute_tracked(
             .await?;
             tx.commit().await?;
             message_committed = is_message(&input.action);
-            let thread = project_thread(state, actor, id).await?;
+            // `dispatch_human` and `delivery::dispatch` only read `thread["id"]`; avoid running
+            // a full 15+-query `project_thread` here when we project the updated thread below.
+            let thread = json!({"id": id});
             let dispatched_action = if input.action == "forward_message" {
                 "message"
             } else {

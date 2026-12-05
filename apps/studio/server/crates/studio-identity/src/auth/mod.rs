@@ -171,6 +171,117 @@ fn reject_legacy_login() -> AppResult<()> {
     }
     Ok(())
 }
+pub(super) struct AuthenticatedSession {
+    pub user: CurrentUser,
+    pub name: String,
+    pub email: Option<String>,
+    pub csrf_token: String,
+    pub login_kind: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub provider_session_id: Option<String>,
+    pub identity_subject: Option<String>,
+    pub identity_issuer: Option<String>,
+    pub has_active_membership: bool,
+    pub is_installation_admin: bool,
+}
+
+pub(super) async fn authenticated_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+) -> AppResult<AuthenticatedSession> {
+    let token = cookie(headers, &cookie_name(state, "session"))?;
+    let configured_issuer = identity::IdentityConfig::from_env()?.map(|c| c.issuer);
+    let row = sqlx::query(
+        "SELECT s.id, s.user_id, u.name, u.email, s.csrf_token, s.login_kind, s.expires_at, \
+                u.google_subject, s.provider_session_id, s.provider_verified_at, \
+                e.subject AS identity_subject, e.issuer AS identity_issuer, \
+                CASE WHEN s.login_kind IN ('oidc','recovery') \
+                     THEN EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active) \
+                     ELSE false END AS has_active_membership, \
+                CASE WHEN $2::text IS NOT NULL AND s.login_kind IN ('oidc','recovery') AND e.issuer = $2 \
+                     THEN EXISTS(SELECT 1 FROM identity_administrators a WHERE a.identity_id = e.id) \
+                     ELSE false END AS is_installation_admin \
+         FROM browser_sessions s \
+         JOIN users u ON u.id = s.user_id \
+         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
+         WHERE s.session_hash = $1 AND s.expires_at > now() AND u.active",
+    )
+    .bind(hash(&token))
+    .bind(configured_issuer.as_deref())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+    let kind: String = row.get("login_kind");
+    if !session_kind_allowed(&kind)? {
+        return Err(AppError::Unauthorized);
+    }
+    let session_id: Uuid = row.get("id");
+    let user_id: Uuid = row.get("user_id");
+    let provider_session_id: Option<String> = row.get("provider_session_id");
+    let identity_subject: Option<String> = row.get("identity_subject");
+    let identity_issuer: Option<String> = row.get("identity_issuer");
+    let has_active_membership: bool = row.get("has_active_membership");
+    if matches!(kind.as_str(), "oidc" | "recovery")
+        && !identity::active_with_session(
+            state,
+            identity::ActiveSessionRow {
+                id: session_id,
+                user_id,
+                provider_session_id: provider_session_id.clone(),
+                provider_verified_at: row.get("provider_verified_at"),
+                subject: identity_subject.clone(),
+                issuer: identity_issuer.clone(),
+                has_active_membership,
+            },
+        )
+        .await?
+    {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "smoke" && state.config.smoke_token.is_none() {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "federation" && !federation::identity_session_active(state, session_id, user_id).await?
+    {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "tenant" && !federation::tenant_session_active(state, session_id, user_id).await? {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "local" && !local::session_active(state, user_id).await? {
+        return Err(AppError::Unauthorized);
+    }
+    if kind == "google" {
+        let subject: String = row.get("google_subject");
+        if state.config.bootstrap_subject.as_deref() != Some(subject.as_str()) {
+            let invited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_invitations i JOIN memberships m ON m.org_id=i.org_id WHERE i.google_subject=$1 AND m.user_id=$2 AND m.active AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()))")
+                .bind(&subject).bind(user_id).fetch_one(&state.pool).await?;
+            if !invited {
+                return Err(AppError::Unauthorized);
+            }
+        }
+    }
+    let csrf_token: String = row.get("csrf_token");
+    origin_check(state, headers, method, &csrf_token)?;
+    Ok(AuthenticatedSession {
+        user: CurrentUser {
+            user_id,
+            session_id,
+        },
+        name: row.get("name"),
+        email: row.get("email"),
+        csrf_token,
+        login_kind: kind,
+        expires_at: row.get("expires_at"),
+        provider_session_id,
+        identity_subject,
+        identity_issuer,
+        has_active_membership,
+        is_installation_admin: row.get("is_installation_admin"),
+    })
+}
+
 async fn authenticated(
     state: &AppState,
     headers: &HeaderMap,
@@ -643,15 +754,54 @@ async fn issue_session_in_tx(
     )?;
     Ok(result)
 }
+#[cfg(test)]
 async fn session(
     State(state): State<AppState>,
     user: CurrentUser,
     headers: &HeaderMap,
 ) -> AppResult<Response> {
-    let row=sqlx::query("SELECT u.id,u.name,u.email,s.csrf_token FROM users u JOIN browser_sessions s ON s.user_id=u.id WHERE s.id=$1 AND u.id=$2")
-        .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
-    let organizations = state.authz.accessible_organizations(user.user_id).await?;
-    let mut projects = state.authz.accessible_projects(user.user_id).await?;
+    let configured_issuer = identity::IdentityConfig::from_env()?.map(|c| c.issuer);
+    let row = sqlx::query(
+        "SELECT u.name, u.email, s.csrf_token, s.login_kind, s.expires_at, \
+                s.provider_session_id, e.subject AS identity_subject, e.issuer AS identity_issuer, \
+                CASE WHEN $3::text IS NOT NULL AND s.login_kind IN ('oidc','recovery') AND e.issuer = $3 \
+                     THEN EXISTS(SELECT 1 FROM identity_administrators a WHERE a.identity_id = e.id) \
+                     ELSE false END AS is_installation_admin \
+         FROM users u \
+         JOIN browser_sessions s ON s.user_id = u.id \
+         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
+         WHERE s.id = $1 AND u.id = $2",
+    )
+    .bind(user.session_id)
+    .bind(user.user_id)
+    .bind(configured_issuer.as_deref())
+    .fetch_one(&state.pool)
+    .await?;
+    let auth = AuthenticatedSession {
+        user,
+        name: row.get("name"),
+        email: row.get("email"),
+        csrf_token: row.get("csrf_token"),
+        login_kind: row.get("login_kind"),
+        expires_at: row.get("expires_at"),
+        provider_session_id: row.get("provider_session_id"),
+        identity_subject: row.get("identity_subject"),
+        identity_issuer: row.get("identity_issuer"),
+        has_active_membership: true,
+        is_installation_admin: row.get("is_installation_admin"),
+    };
+    session_with_auth(&state, &auth, headers).await
+}
+
+pub(super) async fn session_with_auth(
+    state: &AppState,
+    auth: &AuthenticatedSession,
+    headers: &HeaderMap,
+) -> AppResult<Response> {
+    let (organizations, mut projects) = tokio::try_join!(
+        state.authz.accessible_organizations(auth.user.user_id),
+        state.authz.accessible_projects(auth.user.user_id),
+    )?;
     if let Some(maintenance) = crate::config::feedback_maintenance_project() {
         let id = maintenance.to_string();
         if let Some(project) = projects.iter_mut().find(|project| {
@@ -660,12 +810,8 @@ async fn session(
             project["maintenanceFeedback"] = json!(true);
         }
     }
-    let manages_instance = match identity::IdentityConfig::from_env()? {
-        Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
-        None => false,
-    };
-    let mut value = json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode});
-    if let Some(binding) = desktop::pending(&state, headers).await? {
+    let mut value = json!({"user":{"id":auth.user.user_id,"name":auth.name,"email":auth.email},"csrfToken":auth.csrf_token,"organizations":organizations,"projects":projects,"canManageInstance":auth.is_installation_admin,"federationMode":state.config.federation.mode});
+    if let Some(binding) = desktop::pending(state, headers).await? {
         value["desktopAuthorization"] = json!(binding);
     }
     Ok(response(StatusCode::OK, value))
