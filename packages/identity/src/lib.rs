@@ -287,6 +287,14 @@ pub fn verification_key(
     kid: &str,
     algorithm: Algorithm,
 ) -> Result<DecodingKey, Error> {
+    DecodingKey::from_jwk(signing_key(keys, kid, algorithm)?).map_err(|_| Error::InvalidToken)
+}
+
+fn signing_key<'a>(
+    keys: &'a JwkSet,
+    kid: &str,
+    algorithm: Algorithm,
+) -> Result<&'a jsonwebtoken::jwk::Jwk, Error> {
     use jsonwebtoken::jwk::{KeyAlgorithm, KeyOperations, PublicKeyUse};
     if !identifier(kid) || kid.len() > 256 {
         return Err(Error::InvalidToken);
@@ -330,10 +338,42 @@ pub fn verification_key(
     if algorithm == Algorithm::EdDSA && (encoded["kty"] != "OKP" || encoded["crv"] != "Ed25519") {
         return Err(Error::InvalidToken);
     }
+    Ok(key)
+}
+
+fn access_token_key(keys: &JwkSet, kid: &str, algorithm: Algorithm) -> Result<DecodingKey, Error> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve};
+
+    let key = signing_key(keys, kid, algorithm)?;
+    let supported = match (&key.algorithm, algorithm) {
+        (AlgorithmParameters::RSA(rsa), Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512) => {
+            let modulus = URL_SAFE_NO_PAD
+                .decode(&rsa.n)
+                .map_err(|_| Error::InvalidToken)?;
+            let first = modulus.iter().position(|byte| *byte != 0);
+            first.is_some_and(|first| {
+                (modulus.len() - first) * 8 - modulus[first].leading_zeros() as usize >= 3072
+            })
+        }
+        (AlgorithmParameters::EllipticCurve(ec), Algorithm::ES384) => {
+            ec.curve == EllipticCurve::P384
+        }
+        (AlgorithmParameters::OctetKeyPair(okp), Algorithm::EdDSA) => {
+            okp.curve == EllipticCurve::Ed25519
+        }
+        _ => false,
+    };
+    if !supported {
+        return Err(Error::InvalidToken);
+    }
     DecodingKey::from_jwk(key).map_err(|_| Error::InvalidToken)
 }
 
-/// Verify an Ed25519 token against an explicitly trusted public key set.
+/// Verify a token against an explicitly trusted public key set.
+///
+/// Accepts RSA keys of at least 3072 bits and P-384, with Ed25519 retained for
+/// tokens issued before a signing-key rotation.
 ///
 /// # Errors
 /// Rejects invalid signatures, ambiguous keys, wrong issuers/audiences, expired
@@ -352,15 +392,12 @@ pub fn verify(
     }
     let invalid = |_| Error::InvalidToken;
     let header = decode_header(token).map_err(invalid)?;
-    if header.alg != Algorithm::EdDSA {
-        return Err(Error::InvalidToken);
-    }
     let kid = header
         .kid
         .filter(|v| identifier(v))
         .ok_or(Error::InvalidToken)?;
-    let key = verification_key(keys, &kid, Algorithm::EdDSA)?;
-    let mut validation = Validation::new(Algorithm::EdDSA);
+    let key = access_token_key(keys, &kid, header.alg)?;
+    let mut validation = Validation::new(header.alg);
     validation.set_issuer(&[trust.issuer]);
     validation.set_audience(&[trust.audience]);
     validation.set_required_spec_claims(&["iss", "sub", "aud", "exp", "iat", "jti"]);
