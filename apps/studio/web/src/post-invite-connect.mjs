@@ -35,8 +35,24 @@ export function shouldShowPostInviteModal({ pendingInvite, mcpUrl, connections, 
   return shouldShowSidebarConnect({ mcpUrl, connections, orgId, slack, browserOnlyOrgIds });
 }
 
-/** Single-line Slack linking instruction matching Settings and the accepted one-time-link flow. */
-export function slackLinkHint(appName) {
-  const name = (appName || '').trim() || PRODUCT_NAME;
-  return `In Slack, send /hamster updates to ${name} and open the link it sends`;
+/** Universal 1-prompt copy for connecting any coding agent or web chat client.
+ * Deliberately omits the organization name so untrusted org names cannot inject into the clipboard prompt. */
+export function buildConnectPrompt({ connectGuideUrl }) {
+  const guideUrl = (connectGuideUrl || '').trim();
+  if (!guideUrl) return '';
+  return `Follow the instructions at ${guideUrl} to connect to ${PRODUCT_NAME}.`;
+}
+
+/** Structured parts of the quiet 1-line Slack linking copy so `/hamster updates` renders as an inline copy pill. */
+export function slackConnectParts({ appName, workspaceName }) {
+  const app = (appName || '').trim() || PRODUCT_NAME;
+  const workspace = (workspaceName || '').trim();
+  const target = workspace
+    ? (/\bslack$/i.test(workspace) ? workspace : `${workspace} Slack`)
+    : 'Slack';
+  return {
+    prefix: `Or use ${app} in ${target} — send `,
+    command: '/hamster updates',
+    suffix: ' and open the link it sends',
+  };
 }

@@ -59,10 +59,10 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     let mcp_url = state.config.agent_mcp_url();
-    let connect_clients = if mcp_url.is_empty() {
-        Vec::new()
+    let connect_guide_url = if mcp_url.is_empty() {
+        None
     } else {
-        studio_core::agent_connect::client_connects(&mcp_url)
+        Some(studio_core::agent_connect::connect_guide_url(&mcp_url))
     };
     let browser_only_org_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT org_id FROM member_connect_choices WHERE member_id=$1 AND choice='browser_only'",
@@ -73,7 +73,7 @@ pub(super) async fn list(
     Ok(Json(json!({
         "connections": rows,
         "mcpUrl": mcp_url,
-        "connectClients": connect_clients,
+        "connectGuideUrl": connect_guide_url,
         "browserOnlyOrgIds": browser_only_org_ids,
         "oauthClients": clients,
         "levels": studio_core::notification_levels::connection_levels(),
@@ -728,7 +728,7 @@ mod tests {
         .await
     }
 
-    /// `list` returns the server-generated connect clients and `set_browser_only` persists the
+    /// `list` returns `connectGuideUrl` from `public_origin` and `set_browser_only` persists the
     /// member's own choice per organization while refusing other organizations.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
@@ -736,6 +736,7 @@ mod tests {
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("connection_browser_only", |pool| async move {
             let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let expected_guide_url = format!("{}/connect.md", state.config.origin());
             let owner = Uuid::new_v4();
             let other_owner = Uuid::new_v4();
             for (id, name) in [(owner, "Owner"), (other_owner, "Other")] {
@@ -761,18 +762,19 @@ mod tests {
                 user_id: owner,
                 session_id: Uuid::new_v4(),
             };
+            let other_user = crate::auth::CurrentUser {
+                user_id: other_owner,
+                session_id: Uuid::new_v4(),
+            };
 
             let listed = list(State(state.clone()), user.clone()).await?;
             assert_eq!(listed.0["browserOnlyOrgIds"], json!([]));
-            if listed.0["mcpUrl"].is_string() {
-                let ids: Vec<&str> = listed.0["connectClients"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|c| c["id"].as_str().unwrap())
-                    .collect();
-                assert_eq!(ids, ["cursor", "claude-code", "codex", "antigravity"]);
-            }
+            assert_eq!(listed.0["connectGuideUrl"], json!(expected_guide_url));
+            assert!(listed.0.get("connectClients").is_none());
+
+            let other_listed = list(State(state.clone()), other_user).await?;
+            assert_eq!(other_listed.0["connectGuideUrl"], json!(expected_guide_url));
+            assert!(other_listed.0.get("connectClients").is_none());
 
             let saved = set_browser_only(
                 State(state.clone()),

@@ -750,14 +750,13 @@ function WorkspaceApp() {
           busy: browserOnlyBusy,
         } : undefined}
       />
-      {connectData?.mcpUrl && (
+      {connectData?.connectGuideUrl && (
         <PostInviteConnectModal
           open={connectModalOpen}
           onOpenChange={setConnectModalOpen}
           orgId={orgId}
           orgName={currentOrgName}
-          mcpUrl={connectData.mcpUrl}
-          connectClients={connectData.connectClients ?? []}
+          connectGuideUrl={connectData.connectGuideUrl}
           slack={connectSlack}
           connected={agentOrSlackConnected}
           onPoll={async () => { await refreshConnectStatus(); }}

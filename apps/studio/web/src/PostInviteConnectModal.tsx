@@ -3,7 +3,6 @@ import { CheckCircle2, Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { ConnectAgentPanel } from './ConnectAgentPanel';
 import { PRODUCT_NAME } from './product-name.mjs';
-import type { ConnectClient } from './agent-connections';
 import type { SlackDirectMessages } from './chat';
 
 const POLL_INTERVAL_MS = 3000;
@@ -17,8 +16,7 @@ export function PostInviteConnectModal({
   onOpenChange,
   orgId,
   orgName,
-  mcpUrl,
-  connectClients,
+  connectGuideUrl,
   slack,
   connected,
   onPoll,
@@ -27,8 +25,7 @@ export function PostInviteConnectModal({
   onOpenChange: (open: boolean) => void;
   orgId: string;
   orgName: string;
-  mcpUrl: string;
-  connectClients: ConnectClient[];
+  connectGuideUrl?: string | null;
   slack: SlackDirectMessages | null;
   connected: boolean;
   onPoll: () => Promise<void>;
@@ -72,10 +69,11 @@ export function PostInviteConnectModal({
           <DialogTitle className="pr-8 text-base font-semibold tracking-tight">{title}</DialogTitle>
         </DialogHeader>
         <ConnectAgentPanel
-          mcpUrl={mcpUrl}
-          connectClients={connectClients}
+          connectGuideUrl={connectGuideUrl}
+          orgName={orgName}
           slack={slack}
           orgId={orgId}
+          variant="modal"
         />
         <div
           role="status"

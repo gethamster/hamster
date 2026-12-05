@@ -34,6 +34,7 @@ use crate::AppState;
 pub use steps::{READ, read};
 
 pub const MANIFEST_PATH: &str = "/agent-kit/manifest.json";
+pub const CONNECT_GUIDE_PATH: &str = "/connect.md";
 const BUNDLE_NAME: &str = "agent-kit.tar.gz";
 
 /// The kit's source files that ship, as `build_kit.py`'s `source_files` selects them: every file
@@ -277,8 +278,27 @@ pub fn kit(state: &AppState) -> &'static Kit {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(CONNECT_GUIDE_PATH, get(connect_guide))
         .route(MANIFEST_PATH, get(manifest))
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
+}
+
+fn connect_guide_response(mcp_url: &str) -> Response {
+    let body = studio_core::agent_connect::connect_guide_markdown(mcp_url);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn connect_guide(State(state): State<AppState>) -> Response {
+    connect_guide_response(&state.config.agent_mcp_url())
 }
 
 fn sanitize_client(raw: Option<&str>) -> String {
