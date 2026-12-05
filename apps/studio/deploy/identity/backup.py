@@ -44,7 +44,7 @@ def main():
             result=subprocess.run(command,stdout=destination,stderr=subprocess.PIPE,env=environment)
             if result.returncode: raise RuntimeError("identity pg_dump failed; no credentials are printed")
         with os.fdopen(descriptor,"wb") as destination, tarfile.open(fileobj=destination,mode="w") as archive:
-            for name in ("runtime.json","identity.env","service-key.json","setup-token","installation.json","backend.env","backend.json","service-principals.json","studio-client-secret","runtime-client-secret","sandbox-owner-client-secret","network-policy-client-secret","studio-identity.json","runtime-identity.json","sandbox-owner-identity.json","network-policy-identity.json","api-client.json","api-client-secret","exchange-client.json","exchange-client-secret","ed25519-key.json"):
+            for name in ("runtime.json","identity.env","service-key.json","setup-token","installation.json","backend.env","backend.json","service-principals.json","studio-client-secret","runtime-client-secret","sandbox-owner-client-secret","network-policy-client-secret","studio-identity.json","runtime-identity.json","sandbox-owner-identity.json","network-policy-identity.json","api-client.json","api-client-secret","exchange-client.json","exchange-client-secret","ed25519-key.json","signing-key.json"):
                 file=state/name
                 if file.exists():
                     boot.private_file(file)

@@ -29,6 +29,60 @@ assembler=module("identity_assemble","assemble-native.py")
 authorization=module("identity_authorization","authorization.py")
 
 
+class IdentitySigningKeys(unittest.TestCase):
+    def test_new_installation_creates_rsa4096_and_reuses_pending_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            calls = []
+
+            def request(path, data, method):
+                calls.append((path.rsplit("/", 1)[1], data))
+                if path.endswith("ListWebKeys"):
+                    return {"webKeys": [{"state": "STATE_ACTIVE", "rsa": {"bits": "RSA_BITS_2048"}}]}
+                if path.endswith("CreateWebKey"):
+                    return {"id": "new-signing-key"}
+                raise RuntimeError("temporary activation failure")
+
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, "temporary activation failure"):
+                    authorization.signing_key(state, request, lambda path, text: path.write_text(text), lambda path: None)
+            creates = [data for operation, data in calls if operation == "CreateWebKey"]
+            self.assertEqual(creates, [{"rsa": {"bits": "RSA_BITS_4096", "hasher": "RSA_HASHER_SHA256"}}])
+            activations = [data for operation, data in calls if operation == "ActivateWebKey"]
+            self.assertEqual(activations, [{"id": "new-signing-key"}] * 2)
+
+    def test_existing_installation_never_changes_its_active_key(self):
+        for key in ({"ed25519": {}}, {"rsa": {"bits": "RSA_BITS_4096"}},
+                    {"ecdsa": {"curve": "ECDSA_CURVE_P384"}}):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
+                state = Path(temp)
+                (state / "installation.json").write_text("{}")
+
+                def request(path, data, method):
+                    self.assertTrue(path.endswith("ListWebKeys"))
+                    return {"webKeys": [{"state": "STATE_ACTIVE", **key}]}
+
+                authorization.signing_key(state, request, lambda *_: self.fail("changed key state"), lambda _: None)
+
+    def test_existing_installation_without_active_key_needs_explicit_repair(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            (state / "installation.json").write_text("{}")
+            with self.assertRaisesRegex(RuntimeError, "no active signing key"):
+                authorization.signing_key(state, lambda *_: {"webKeys": []},
+                                          lambda *_: self.fail("changed key state"), lambda _: None)
+
+    def test_new_installation_preserves_a_strong_active_key(self):
+        for key in ({"rsa": {"bits": "RSA_BITS_3072"}}, {"rsa": {"bits": 3}},
+                    {"ecdsa": {"curve": "ECDSA_CURVE_P384"}}):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temp:
+                def request(path, data, method):
+                    self.assertTrue(path.endswith("ListWebKeys"))
+                    return {"webKeys": [{"state": "STATE_ACTIVE", **key}]}
+
+                authorization.signing_key(Path(temp), request, lambda *_: self.fail("changed key state"), lambda _: None)
+
+
 class IdentityInstaller(unittest.TestCase):
     def test_native_postgres_uses_its_own_bundled_client_library(self):
         args = argparse.Namespace(native_binary=True,
