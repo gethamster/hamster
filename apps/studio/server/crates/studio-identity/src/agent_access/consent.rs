@@ -14,12 +14,48 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-/// Studio's stone palette from the web app, kept to what a sign-in page needs.
-const STYLE: &str = ":root{color-scheme:light dark;--bg:#fafaf9;--fg:#0c0a09;--muted:#44403c;--card:#fff;--line:#e7e5e4;--primary:#292524;--on-primary:#fafaf9;--ring:#78716c;--danger:#b91c1c}@media(prefers-color-scheme:dark){:root{--bg:#0c0a09;--fg:#fafaf9;--muted:#d6d3d1;--card:#1c1917;--line:#292524;--primary:#fafaf9;--on-primary:#1c1917;--ring:#a8a29e;--danger:#f87171}}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.25rem;box-sizing:border-box;font:1rem/1.6 system-ui,sans-serif;background:var(--bg);color:var(--fg)}main{width:100%;max-width:26rem;padding:1.75rem;background:var(--card);border:1px solid var(--line);border-radius:.85rem;box-sizing:border-box}h1{margin:0 0 .5rem;font-size:1.25rem;line-height:1.3}p{margin:.5rem 0;color:var(--muted)}.button,button{display:inline-block;box-sizing:border-box;font:inherit;font-weight:500;padding:.55rem 1rem;margin:.5rem 0;border:1px solid var(--primary);border-radius:.55rem;background:var(--primary);color:var(--on-primary);text-decoration:none;cursor:pointer}.button:hover,button:hover{opacity:.9}.button:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}a{color:inherit}#error{color:var(--danger)}";
+/// Hamster's auth/consent tokens from the web app, kept self-contained with zero external fetches.
+const STYLE: &str = concat!(
+    ":root{color-scheme:light dark;--bg:oklch(0.985 0.001 106.423);--fg:oklch(0.147 0.004 49.25);--muted:oklch(0.374 0.01 67.558);--card:oklch(1 0 0);--line:oklch(0.923 0.003 48.717);--line-hover:oklch(0.89 0.003 48.717);--primary:oklch(0.268 0.007 34.298);--primary-hover:oklch(0.216 0.006 56.043);--on-primary:oklch(0.985 0.001 106.423);--control:oklch(1 0 0);--control-hover:oklch(0.9583 0.0013 77.57);--ring:oklch(0.374 0.01 67.558);--danger:oklch(0.577 0.245 27.325)}",
+    "@media(prefers-color-scheme:dark){:root{--bg:oklch(0.191 0 0);--fg:oklch(0.985 0 0);--muted:oklch(0.705 0 0);--card:oklch(0.205 0 0);--line:oklch(0.248 0 0);--line-hover:oklch(0.29 0 0);--primary:oklch(0.9 0 0);--primary-hover:oklch(0.985 0 0);--on-primary:oklch(0.2 0 0);--control:oklch(0.205 0 0);--control-hover:oklch(0.27 0 0);--ring:oklch(0.705 0 0);--danger:oklch(0.704 0.191 22.216)}}",
+    "body{margin:0;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2.5rem 1.25rem;box-sizing:border-box;font:400 .875rem/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;-webkit-font-smoothing:antialiased;background:var(--bg);color:var(--fg)}",
+    "main{width:100%;max-width:25rem;padding:1.75rem;background:var(--card);border:1px solid var(--line);border-radius:1.25rem;box-sizing:border-box}",
+    "@media(min-width:600px){main{padding:2rem}}",
+    ".brand{display:inline-flex;align-items:center;gap:.45rem;margin:0 0 1.25rem;font-size:.8125rem;font-weight:500;line-height:1;color:var(--muted)}",
+    ".brand svg{color:var(--fg);flex-shrink:0}",
+    "h1{margin:0 0 .5rem;font-size:1.375rem;font-weight:600;line-height:1.3;letter-spacing:-.02em;text-wrap:balance}",
+    "p{margin:0;color:var(--muted);text-wrap:pretty}",
+    ".actions{display:flex;flex-wrap:wrap;align-items:center;gap:.625rem;margin-top:1.5rem}",
+    ".button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:2.25rem;padding:0 1.125rem;border:1px solid transparent;border-radius:9999px;font:500 .875rem/1 inherit;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color 150ms cubic-bezier(.4,0,.2,1),border-color 150ms cubic-bezier(.4,0,.2,1),color 150ms cubic-bezier(.4,0,.2,1)}",
+    ".button.primary{background:var(--primary);color:var(--on-primary)}",
+    ".button.primary:hover{background:var(--primary-hover)}",
+    ".button.secondary{background:var(--control);color:var(--fg);border-color:var(--line)}",
+    ".button.secondary:hover{background:var(--control-hover);border-color:var(--line-hover)}",
+    ".back-link{display:inline-flex;align-items:center;margin-top:1.25rem;font-size:.875rem;font-weight:500;color:var(--muted);text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--line-hover);transition:color 150ms cubic-bezier(.4,0,.2,1),text-decoration-color 150ms cubic-bezier(.4,0,.2,1)}",
+    ".back-link:hover{color:var(--fg);text-decoration-color:currentColor}",
+    ".button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}",
+    "#error{color:var(--danger)}"
+);
+
+const HAMSTER_MARK: &str = r#"<svg viewBox="0 0 21 20" width="16" height="15" preserveAspectRatio="xMidYMid meet" fill="currentColor" aria-hidden="true" focusable="false"><path d="M11.7188 6.11767C11.7673 3.66431 13.1895 0.212155 16.0025 0.00988082C19.1553 -0.215768 21.2095 3.33258 19.5068 5.98642C18.57 7.44549 16.7846 8.2429 15.0738 7.82037C13.8539 7.51831 12.8722 6.57976 11.7196 6.11857L11.7188 6.11767Z"/><path d="M3.29705 0.0251842C6.22778 -0.274182 7.89363 2.48484 8.28829 5.0317C8.31795 5.22409 8.44291 5.98913 8.34133 6.10331C8.29278 6.15815 7.59965 6.48448 7.45671 6.56719C5.69558 7.58755 4.36146 8.58364 2.24253 7.48147C-1.21861 5.68078 -0.384344 0.400965 3.29705 0.0251842Z"/><path d="M15.8821 12.0718L16.0457 12.0574C20.0526 12.1787 21.7966 17.6473 17.9759 19.5604C14.3772 21.362 11.8987 17.2473 11.7117 14.1484C11.7063 14.0576 11.6838 13.8931 11.7557 13.8338C13.1375 13.227 14.2855 12.0996 15.883 12.0718H15.8821Z"/><path d="M8.3779 13.8635C8.27541 15.7514 7.63443 17.8092 6.16187 19.0714C4.36927 20.6077 1.72532 20.0656 0.545832 18.078C-1.24048 15.0681 1.66059 11.4443 4.9716 12.1688C6.16457 12.4296 7.22898 13.4526 8.3779 13.8635Z"/><path d="M11.5506 11.6276C9.40742 13.7978 6.376 10.2666 8.69991 8.39485C10.7919 6.70923 13.4385 9.71638 11.5506 11.6276Z"/></svg>"#;
+
 fn html(status: StatusCode, body: String, nonce: &str) -> AppResult<Response> {
     let product = studio_core::PRODUCT_NAME;
-    let mut result=(status,Html(format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect your agent · {product}</title><style>{STYLE}</style></head><body><main>{body}</main></body></html>"#))).into_response();
-    result.headers_mut().insert(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'").parse().map_err(|_|AppError::Internal(anyhow::anyhow!("invalid consent policy")))?);
+    let mut result = (
+        status,
+        Html(format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect your agent · {product}</title><style>{STYLE}</style></head><body><main><div class="brand">{HAMSTER_MARK}<span>{product}</span></div>{body}</main></body></html>"#
+        )),
+    )
+        .into_response();
+    result.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        format!(
+            "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        )
+        .parse()
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid consent policy")))?,
+    );
     Ok(result)
 }
 pub(super) async fn page(
@@ -81,11 +117,7 @@ pub(super) async fn page(
         if metadata {
             return Ok((StatusCode::FORBIDDEN, Json(json!({"error":NO_PROJECT}))).into_response());
         }
-        return html(
-            StatusCode::FORBIDDEN,
-            format!("<h1>No project yet</h1><p>{NO_PROJECT}</p>"),
-            &nonce,
-        );
+        return no_project_response(NO_PROJECT, &nonce);
     }
     if !metadata {
         // The fragment carries the original public OAuth parameters without
@@ -146,11 +178,24 @@ fn signed_out_response(
         let next: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
         return Ok(Redirect::to(&format!("/auth/login?next={next}")).into_response());
     }
+    let product = studio_core::PRODUCT_NAME;
     let body = format!(
-        r#"<h1>Connect {}</h1><p>Sign in, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
+        r#"<h1>Connect {}</h1><p>Sign in to {product} in a new tab, then come back here and continue.</p><div class="actions"><a class="button primary" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a><button id="continue" type="button" class="button secondary">Continue</button></div><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
         escape(client_name)
     );
     html(StatusCode::UNAUTHORIZED, body, nonce)
+}
+
+fn no_project_response(message: &str, nonce: &str) -> AppResult<Response> {
+    let product = studio_core::PRODUCT_NAME;
+    html(
+        StatusCode::FORBIDDEN,
+        format!(
+            r#"<h1>No project yet</h1><p>{}</p><a class="back-link" href="/">Back to {product}</a>"#,
+            escape(message)
+        ),
+        nonce,
+    )
 }
 
 /// Organizations where the member may create a project (`manage_org`), by name.
@@ -234,6 +279,44 @@ mod tests {
             succeeded &= child.status().unwrap().success();
         }
         assert!(succeeded);
+    }
+
+    #[tokio::test]
+    async fn fallback_screens_render_hamster_card_and_hierarchy() {
+        use axum::body::to_bytes;
+
+        let signed_out = signed_out_response(CONSENT, false, "Claude <Code>", "nonce-123").unwrap();
+        assert_eq!(signed_out.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let csp = signed_out.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("script-src 'nonce-nonce-123'"));
+        assert!(csp.contains("style-src 'unsafe-inline'"));
+        let html = String::from_utf8(
+            to_bytes(signed_out.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains(r#"<div class="brand">"#));
+        assert!(html.contains(studio_core::PRODUCT_NAME));
+        assert!(html.contains("<h1>Connect Claude &lt;Code&gt;</h1>"));
+        assert!(html.contains(r#"<div class="actions"><a class="button primary" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a><button id="continue" type="button" class="button secondary">Continue</button></div>"#));
+        assert!(html.contains(r#"<script nonce="nonce-123">"#));
+
+        let no_project = super::no_project_response("No projects assigned.", "nonce-456").unwrap();
+        assert_eq!(no_project.status(), axum::http::StatusCode::FORBIDDEN);
+        let html = String::from_utf8(
+            to_bytes(no_project.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains(r#"<div class="brand">"#));
+        assert!(html.contains("<h1>No project yet</h1>"));
+        assert!(html.contains(r#"<a class="back-link" href="/">Back to Hamster</a>"#));
     }
 
     #[test]
