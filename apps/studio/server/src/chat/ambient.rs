@@ -99,7 +99,7 @@ pub(crate) async fn buffer(
     let Some((message, ts)) = provider.ambient_message(envelope, app_user) else {
         return Ok(());
     };
-    if message.text.is_empty() {
+    if message.text.is_empty() && message.files.is_empty() {
         return Ok(());
     }
     // The thread-list channel is a projection, not a discussion. Mentions never reach here.
@@ -146,13 +146,14 @@ async fn keep(
         tracing::debug!(%install, "ambient message dropped: not English");
         return Ok(false);
     }
+    let files = serde_json::to_value(&message.files).unwrap_or_else(|_| json!([]));
     let stored = sqlx::query(
-        "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
+        "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text,files) \
          SELECT $1,$2,$3,COALESCE(CASE WHEN $8 THEN (SELECT r.thread_id FROM chat_ambient_messages r \
                   WHERE r.install_id=$1 AND r.conversation_id=$3 AND r.external_user_id=$6 AND r.decided_at IS NULL \
                     AND r.received_at>now()-make_interval(secs=>$9) \
                     AND EXISTS (SELECT 1 FROM chat_ambient_messages p WHERE p.install_id=$1 AND p.conversation_id=$3 AND p.thread_id=r.thread_id AND p.message_id=p.thread_id AND p.external_user_id=$6) \
-                  ORDER BY r.message_id LIMIT 1) END, $4),$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
+                  ORDER BY r.message_id LIMIT 1) END, $4),$5,$6,$7,$10 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
            AND NOT EXISTS (SELECT 1 FROM chat_mutes x WHERE x.install_id=$1 AND x.conversation_id=$3 AND (x.thread_id='' OR x.thread_id=$4) AND (x.expires_at IS NULL OR x.expires_at>now())) \
            AND NOT EXISTS (SELECT 1 FROM chat_quiet q WHERE q.install_id=$1 AND q.external_user_id=$6) \
          ON CONFLICT DO NOTHING",
@@ -166,6 +167,7 @@ async fn keep(
     .bind(text)
     .bind(!message.in_thread)
     .bind(QUIET_SECS)
+    .bind(files)
     .execute(pool)
     .await?;
     Ok(stored.rows_affected() == 1)

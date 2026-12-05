@@ -1802,12 +1802,15 @@ fn shared_files(event: &Value) -> Vec<SharedFile> {
 /// Ambient: a person's channel message that does not address the app, with its own `ts`, or
 /// `None`. DMs, mentions (Slack also sends a `message` copy of each mention), bots, the app
 /// itself and edits are left out, so a message is either acted on or buffered, never both.
+/// Accepts `file_share` events alongside plain messages so uploaded images in ambient
+/// brainstorms are captured and persisted for offer-to-thread ingestion.
 pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Message, String)> {
     let e = &envelope["event"];
+    let subtype = e["subtype"].as_str();
     if e["type"] != "message"
         || !matches!(e["channel_type"].as_str(), Some("channel" | "group"))
         || e.get("bot_id").is_some_and(|v| !v.is_null())
-        || e.get("subtype").is_some_and(|v| !v.is_null())
+        || (e.get("subtype").is_some_and(|v| !v.is_null()) && subtype != Some("file_share"))
     {
         return None;
     }
@@ -1815,7 +1818,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
         .as_str()
         .filter(|u| !u.is_empty() && *u != bot_user)?;
     let raw = strip_footer(e["text"].as_str().unwrap_or_default());
-    if raw.contains(&format!("<@{bot_user}>")) {
+    if strip_bot_mention(raw, bot_user).1 {
         return None;
     }
     let ts = e["ts"].as_str()?;
@@ -1830,7 +1833,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
             direct: false,
             mention: false,
             mentions_other: raw.contains("<@"),
-            files: Vec::new(),
+            files: shared_files(e),
         },
         ts.to_owned(),
     ))
@@ -1999,6 +2002,82 @@ mod tests {
         assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","bot_id":"B1","channel":"C1","ts":"8.8","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","user":"UBOT","channel":"C1","ts":"9.9","text":"x"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_changed","user":"U1","channel":"C1","ts":"1.0"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_deleted","user":"U1","channel":"C1","ts":"1.1"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","subtype":"channel_join","user":"U1","channel":"C1","ts":"1.2"})).is_none());
+    }
+
+    #[test]
+    fn ambient_captures_file_share_events_including_image_only_messages() {
+        let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
+
+        // file_share with text + files in a channel thread
+        let (with_text, ts) = read(json!({
+            "type": "message",
+            "subtype": "file_share",
+            "channel_type": "channel",
+            "user": "U1",
+            "channel": "C1",
+            "ts": "10.2",
+            "thread_ts": "10.1",
+            "text": "Here is the architecture diagram",
+            "files": [
+                {"id": "F01ABC", "name": "diagram.png"},
+                {"id": "F01ABC", "name": "duplicate.png"},
+                {"id": "bad id!", "name": "skip.png"},
+                {"id": "F02DEF", "name": "notes.pdf"}
+            ]
+        }))
+        .expect("file_share with text must be accepted");
+        assert_eq!(ts, "10.2");
+        assert!(with_text.in_thread && with_text.thread == "10.1");
+        assert_eq!(with_text.text, "Here is the architecture diagram");
+        assert_eq!(
+            with_text.files,
+            vec![
+                SharedFile {
+                    id: "F01ABC".into(),
+                    name: "diagram.png".into(),
+                },
+                SharedFile {
+                    id: "F02DEF".into(),
+                    name: "notes.pdf".into(),
+                },
+            ]
+        );
+
+        // Image-only file_share (empty/whitespace text) in a private group
+        let (image_only, ts) = read(json!({
+            "type": "message",
+            "subtype": "file_share",
+            "channel_type": "group",
+            "user": "U2",
+            "channel": "G1",
+            "ts": "11.1",
+            "text": "   ",
+            "files": [{"id": "F03IMG", "name": "mockup.png"}]
+        }))
+        .expect("image-only file_share must be accepted");
+        assert_eq!(ts, "11.1");
+        assert!(!image_only.in_thread && image_only.thread == "11.1");
+        assert!(image_only.text.is_empty());
+        assert_eq!(image_only.files.len(), 1);
+        assert_eq!(image_only.files[0].id, "F03IMG");
+        assert_eq!(image_only.files[0].name, "mockup.png");
+
+        // file_share mentioning the bot is still excluded from ambient (handled as direct mention)
+        assert!(
+            read(json!({
+                "type": "message",
+                "subtype": "file_share",
+                "channel_type": "channel",
+                "user": "U1",
+                "channel": "C1",
+                "ts": "12.1",
+                "text": "<@UBOT> check this screenshot",
+                "files": [{"id": "F04IMG", "name": "s.png"}]
+            }))
+            .is_none()
+        );
     }
 
     #[test]

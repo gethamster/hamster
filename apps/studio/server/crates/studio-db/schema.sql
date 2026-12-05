@@ -1177,6 +1177,7 @@ CREATE TABLE public.chat_ambient_messages (
     text text NOT NULL,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
     decided_at timestamp with time zone,
+    files jsonb DEFAULT '[]'::jsonb NOT NULL,
     CONSTRAINT chat_ambient_messages_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_ambient_messages_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
     CONSTRAINT chat_ambient_messages_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
