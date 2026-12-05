@@ -61,12 +61,22 @@ export function buildConnectPrompt({ connectGuideUrl, mcpUrl, orgName }) {
   return `Read ${guideUrl} and connect me to ${PRODUCT_NAME}.`;
 }
 
-/** Quiet 1-line Slack linking copy for the connect modal and Settings → Personal → Agents. */
-export function slackConnectLine({ appName, workspaceName }) {
+/** Structured parts of the quiet 1-line Slack linking copy so `/hamster updates` renders as an inline copy pill. */
+export function slackConnectParts({ appName, workspaceName }) {
   const app = (appName || '').trim() || PRODUCT_NAME;
   const workspace = (workspaceName || '').trim();
   const target = workspace
     ? (/\bslack$/i.test(workspace) ? workspace : `${workspace} Slack`)
     : 'Slack';
-  return `Or use ${app} in ${target} — send /hamster updates and open the link it sends`;
+  return {
+    prefix: `Or use ${app} in ${target} — send `,
+    command: '/hamster updates',
+    suffix: ' and open the link it sends',
+  };
+}
+
+/** Quiet 1-line Slack linking copy for the connect modal and Settings → Personal → Agents. */
+export function slackConnectLine({ appName, workspaceName }) {
+  const { prefix, command, suffix } = slackConnectParts({ appName, workspaceName });
+  return `${prefix}${command}${suffix}`;
 }

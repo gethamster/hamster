@@ -5,7 +5,7 @@ import { SlackGlyph } from './components/brand-glyphs';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { runAction } from './run-action';
 import { PRODUCT_NAME } from './product-name.mjs';
-import { buildConnectPrompt, slackConnectLine } from './post-invite-connect.mjs';
+import { buildConnectPrompt, slackConnectParts } from './post-invite-connect.mjs';
 import type { SlackDirectMessages } from './chat';
 
 /**
@@ -29,6 +29,7 @@ export function ConnectAgentPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
+  const [slackCopied, setSlackCopied] = useState(false);
 
   const prompt = buildConnectPrompt({ connectGuideUrl, mcpUrl, orgName });
 
@@ -42,6 +43,12 @@ export function ConnectAgentPanel({
     const timer = window.setTimeout(() => setCopied(false), 1800);
     return () => window.clearTimeout(timer);
   }, [copied]);
+
+  useEffect(() => {
+    if (!slackCopied) return;
+    const timer = window.setTimeout(() => setSlackCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [slackCopied]);
 
   async function copyPrompt() {
     const outcome = await runAction(() => navigator.clipboard.writeText(prompt), {
@@ -65,9 +72,21 @@ export function ConnectAgentPanel({
       : 'Paste this into any agent:';
 
   const showSlack = Boolean(slack?.installed && !slack.linked);
-  const slackLine = showSlack
-    ? slackConnectLine({ appName: slack?.appName, workspaceName: slack?.workspaceName })
-    : '';
+  const slackParts = showSlack
+    ? slackConnectParts({ appName: slack?.appName, workspaceName: slack?.workspaceName })
+    : null;
+
+  async function copySlackCommand() {
+    if (!slackParts) return;
+    const outcome = await runAction(() => navigator.clipboard.writeText(slackParts.command), {
+      toastId: 'connect:copy-slack-command',
+      describe: () => `${PRODUCT_NAME} cannot copy ${slackParts.command}. Type it directly in Slack.`,
+    });
+    if (outcome === 'ok') {
+      setSlackCopied(true);
+      sendOnboardingEvent('agent_kit_command_copied', { orgId });
+    }
+  }
 
   return (
     <div className="grid grid-cols-1 gap-4 text-sm">
@@ -107,13 +126,30 @@ export function ConnectAgentPanel({
         </code>
       )}
 
-      {showSlack && (
+      {showSlack && slackParts && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5 text-xs text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="shrink-0 text-foreground/80">
               <SlackGlyph size={14} />
             </span>
-            <span className="min-w-0 leading-relaxed">{slackLine}</span>
+            <span className="min-w-0 leading-relaxed">
+              {slackParts.prefix}
+              <button
+                type="button"
+                onClick={() => void copySlackCommand()}
+                aria-label={slackCopied ? 'Slack command copied' : `Copy ${slackParts.command}`}
+                title={slackCopied ? 'Copied' : `Copy ${slackParts.command}`}
+                className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 align-baseline font-mono text-[11px] text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
+              >
+                <code>{slackParts.command}</code>
+                {slackCopied ? (
+                  <Check size={11} aria-hidden="true" className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Copy size={11} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+                )}
+              </button>
+              {slackParts.suffix}
+            </span>
           </div>
           {slack?.openInSlackUrl && (
             <Button

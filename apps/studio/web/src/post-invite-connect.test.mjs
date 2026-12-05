@@ -11,6 +11,7 @@ import {
   shouldShowPostInviteModal,
   shouldShowSidebarConnect,
   slackConnectLine,
+  slackConnectParts,
   slackLinkHint,
 } from './post-invite-connect.mjs';
 
@@ -144,5 +145,13 @@ test('slackConnectLine avoids duplicate Slack suffix and falls back cleanly', ()
   assert.equal(
     slackConnectLine({ appName: null, workspaceName: null }),
     'Or use Hamster in Slack — send /hamster updates and open the link it sends',
+  );
+  assert.deepEqual(
+    slackConnectParts({ appName: 'Hamster Localhost', workspaceName: 'Acme' }),
+    {
+      prefix: 'Or use Hamster Localhost in Acme Slack — send ',
+      command: '/hamster updates',
+      suffix: ' and open the link it sends',
+    },
   );
 });
