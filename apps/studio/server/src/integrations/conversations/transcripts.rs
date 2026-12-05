@@ -991,12 +991,13 @@ mod tests {
     #[test]
     fn redacts_secret_patterns_before_storage() {
         let gh = format!("ghp_{}", "A".repeat(36));
+        let aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
         let body = format!(
-            "{{\"type\":\"message.completed\",\"data\":{{\"message\":\"Token {gh} and AKIAIOSFODNN7EXAMPLE on thread de486aa3-64a9-4015-a79f-2d18839b1993\"}}}}\n"
+            "{{\"type\":\"message.completed\",\"data\":{{\"message\":\"Token {gh} and {aws} on thread de486aa3-64a9-4015-a79f-2d18839b1993\"}}}}\n"
         );
         let events = complete_events(body.as_bytes());
         let msg = events[0]["data"]["message"].as_str().unwrap();
-        assert!(!msg.contains(&gh) && !msg.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(!msg.contains(&gh) && !msg.contains(aws));
         assert!(msg.contains("[redacted]"));
         assert!(msg.contains("de486aa3-64a9-4015-a79f-2d18839b1993"));
     }

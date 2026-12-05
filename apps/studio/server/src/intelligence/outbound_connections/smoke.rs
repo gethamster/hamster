@@ -70,32 +70,39 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     use futures::StreamExt;
 
     let gh = format!("ghp_{}", "A".repeat(36));
-    let aws = "AKIAIOSFODNN7EXAMPLE";
+    let aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
     let stripe = concat!("sk_live_", "51NxFixtureSecretKey1234");
     let slack = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
-    let openai = "sk-proj-fixtureOpenAiKey1234567890";
-    let whsec = "whsec_fixtureWebhookSigningKey1234";
+    let openai = concat!("sk-", "proj-fixtureOpenAiKey1234567890");
+    let whsec = concat!("whsec_", "fixtureWebhookSigningKey1234");
     let jwt = concat!(
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
         "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
     );
-    let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-    let pem =
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
+    let aws_secret = concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY");
+    let pem = concat!(
+        "-----BEGIN RSA PRIVATE",
+        " KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----"
+    );
     let stripe_test = concat!("sk_test_", "51NxDocFixture1234");
+    let bearer = concat!("tok_", "9876543210");
+    let test_jwt = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+        "eyJzdWIiOiJ0ZXN0In0.sig"
+    );
 
     let completed = json!({
         "type": "message.completed",
         "data": {
             "turnId": 1,
             "message": format!(
-                "Leaked: {gh} {aws} AWS_SECRET_ACCESS_KEY={aws_secret} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer tok_9876543210\n{pem}\n\
+                "Leaked: {gh} {aws} AWS_SECRET_ACCESS_KEY={aws_secret} {stripe} {slack} {openai} {whsec} {jwt} Authorization: Bearer {bearer}\n{pem}\n\
                  Safe: commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff \
                  thread de486aa3-64a9-4015-a79f-2d18839b1993 \
                  https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993 \
                  https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10 \
                  {stripe_test} \
-                 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig \
+                 {test_jwt} \
                  SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n \
                  `fn post(token: &str, session_id: Uuid)`"
             )
@@ -112,8 +119,8 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
         openai,
         whsec,
         jwt,
-        "tok_9876543210",
-        "MIIEpAIBAAKCAQEAfixture",
+        bearer,
+        concat!("MIIE", "pAIBAAKCAQEAfixture"),
     ] {
         assert!(!msg.contains(secret), "{secret} leaked in {msg}");
     }
@@ -124,7 +131,7 @@ async fn conversation_events_and_streams_redact_secrets_and_preserve_developer_t
     );
     assert!(msg.contains("https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=10"));
     assert!(msg.contains(stripe_test));
-    assert!(msg.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig"));
+    assert!(msg.contains(test_jwt));
     assert!(msg.contains("SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5n"));
     assert!(msg.contains("`fn post(token: &str, session_id: Uuid)`"));
 

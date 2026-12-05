@@ -476,16 +476,18 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
 
     // Fake-but-realistic credentials + ordinary developer text in the same session.
-    let sk_key = "sk-proj-liveDemoKey9876543210abcdef";
-    let aws_id = "AKIAIOSFODNN7EXAMPLE";
-    let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    let sk_key = concat!("sk-", "proj-liveDemoKey9876543210abcdef");
+    let aws_id = concat!("AKIA", "IOSFODNN7EXAMPLE");
+    let aws_secret = concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY");
     let git_sha = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
     let thread_uuid = "de486aa3-64a9-4015-a79f-2d18839b1993";
     let query_url = "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z";
     let b64_code =
         r#"const PAYLOAD_B64 = "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=";"#;
-    let jwt_fixture =
-        r#"const TEST_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig";"#;
+    let jwt_fixture = concat!(
+        r#"const TEST_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."#,
+        r#"eyJzdWIiOiJ0ZXN0In0.sig";"#
+    );
     let stripe_test = concat!("sk_test_", "51NxDocFixture1234");
 
     let assistant_reply = format!(
@@ -704,7 +706,10 @@ async fn exercise_live_dlp(pool: sqlx::PgPool) -> anyhow::Result<()> {
             thread_uuid,
             query_url,
             "SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=",
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig",
+            concat!(
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+                "eyJzdWIiOiJ0ZXN0In0.sig"
+            ),
             stripe_test,
         ] {
             assert!(
