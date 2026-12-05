@@ -8,6 +8,22 @@ import { threadSnapshot } from './thread-activity-fixture.mjs';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const distDir = join(webRoot, 'dist');
+const screenshotDir = process.env.SCREENSHOT_DIR || '';
+
+function trackErrors(page) {
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', error => pageErrors.push(String(error)));
+  page.on('console', message => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  return {
+    assertClean(label) {
+      assert.deepEqual(pageErrors, [], `${label}: expected 0 page errors`);
+      assert.deepEqual(consoleErrors, [], `${label}: expected 0 console errors`);
+    },
+  };
+}
 
 const orgId = '11111111-1111-4111-8111-111111111111';
 const projectId = '22222222-2222-4222-8222-222222222222';
@@ -94,6 +110,7 @@ async function verifyDirectLoad(browser, baseUrl, { name, path, colorScheme, vie
     });
   }
   const page = await context.newPage();
+  const errors = trackErrors(page);
 
   // Register generic fallback first (Playwright routes match LIFO).
   await page.route('**/api/v1/**', route => {
@@ -136,6 +153,10 @@ async function verifyDirectLoad(browser, baseUrl, { name, path, colorScheme, vie
 
   chunkGate.release();
   await page.waitForSelector('text=Consistent single loading indicator when opening a thread', { timeout: 5000 });
+  if (screenshotDir && name === 'dark hash thread URL (expanded sidebar)') {
+    await page.screenshot({ path: join(screenshotDir, 'prod-direct-thread-open.png') });
+  }
+  errors.assertClean(name);
 
   assert.equal(phase1.count, 1, `${name}: phase1 loader count`);
   assert.equal(phase2.count, 1, `${name}: phase2 loader count`);
@@ -154,6 +175,7 @@ async function verifyInAppNavigation(browser, baseUrl) {
   const threadGate = gate();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
   const page = await context.newPage();
+  const errors = trackErrors(page);
 
   await page.route('**/api/v1/**', route => {
     const u = route.request().url();
@@ -185,6 +207,10 @@ async function verifyInAppNavigation(browser, baseUrl) {
 
   threadGate.release();
   await page.waitForSelector('text=Opening a thread should show one steady loading indicator.', { timeout: 5000 });
+  if (screenshotDir) {
+    await page.screenshot({ path: join(screenshotDir, 'prod-list-to-thread-nav.png') });
+  }
+  errors.assertClean('in-app navigation');
   await context.close();
 }
 
@@ -194,6 +220,7 @@ async function verifyStandaloneDocument(browser, baseUrl) {
   const docGate = gate();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
   const page = await context.newPage();
+  const errors = trackErrors(page);
 
   await page.route('**/auth/session', async route => {
     await authGate.promise;
@@ -232,6 +259,7 @@ async function verifyStandaloneDocument(browser, baseUrl) {
 
   docGate.release();
   await page.waitForSelector('text=One steady loading indicator across standalone routes.', { timeout: 5000 });
+  errors.assertClean('standalone #document');
 
   for (const [label, phase] of [['chunk', phase2], ['fetch', phase3]]) {
     assert.equal(phase.count, 1, `standalone #document (${label}): single loader`);
@@ -248,6 +276,7 @@ async function verifyKnowledgeDeepLink(browser, baseUrl) {
   const docGate = gate();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
   const page = await context.newPage();
+  const errors = trackErrors(page);
 
   await page.route('**/api/v1/**', route => {
     const u = route.request().url();
@@ -307,6 +336,7 @@ async function verifyKnowledgeDeepLink(browser, baseUrl) {
   listGate.release();
   docGate.release();
   await page.waitForSelector('text=No split-pane double spinner.', { timeout: 5000 });
+  errors.assertClean('knowledge deep-link');
 
   assert.equal(phase1.count, 1, 'knowledge deep-link (auth): single loader');
   assert.equal(phase2.count, 1, 'knowledge deep-link (fetch): single loader (no split-pane double spinner)');
