@@ -1,4 +1,23 @@
 const NON_SESSION_PATHS = new Set(["/agent-consent", "/git-device"]);
+const STANDALONE_HASH_PARAMS = ["document", "decision", "chatLink"];
+const STANDALONE_AUTH_SEARCH_PARAMS = ["identityError", "authRequest", "mfa"];
+const STANDALONE_LINK_HASH = /(?:^#|&)(?:invite|reset|join)=/;
+const DESIGN_INDEX_HASH = /^#dev\/components(?:\?|$)/;
+
+/** True when this location renders inside the workspace shell (sidebar + inset PageShell),
+ * so auth loading paints the same inset frame and keeps the loading indicator in one place. */
+export function usesWorkspaceLoadingShell(loc = typeof window !== "undefined" ? window.location : null) {
+  if (!loc) return false;
+  const pathname = String(loc.pathname || "/");
+  if (NON_SESSION_PATHS.has(pathname)) return false;
+  const hash = String(loc.hash || "");
+  if (STANDALONE_LINK_HASH.test(hash) || hash === "#email" || DESIGN_INDEX_HASH.test(hash)) return false;
+  const search = new URLSearchParams(String(loc.search || ""));
+  if (STANDALONE_AUTH_SEARCH_PARAMS.some(key => search.has(key))) return false;
+  const hashParams = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
+  if (STANDALONE_HASH_PARAMS.some(key => hashParams.has(key))) return false;
+  return true;
+}
 
 /** @type {Promise<Response> | null} */
 let pendingBootstrap = null;

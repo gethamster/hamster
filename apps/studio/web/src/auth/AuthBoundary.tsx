@@ -1,16 +1,20 @@
 import { CircleAlert } from 'lucide-react'
 import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, Fragment, type CSSProperties, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
 import { failureMessage } from './identity-client'
 import { LoadingPulse } from '../components/LoadingPulse'
+import { PageContent } from '../components/PageContent'
+import '../components/page-shell.css'
+import '../components/workspace-navigation.css'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
 import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 import { PRODUCT_NAME } from '../product-name.mjs'
-import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap } from './session-bootstrap.mjs'
+import { readSidebarCollapsed, sidebarWidth } from '../sidebar-state.mjs'
+import { consumeSessionBootstrap, reconcileSession, startSessionBootstrap, usesWorkspaceLoadingShell } from './session-bootstrap.mjs'
 export type { Session } from '../api'
 
 // Kick off GET /auth/session at module evaluation so it runs in parallel with React mount.
@@ -196,7 +200,21 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     pending.current = null
     return refresh()
   }
-  if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
+  if (loading) {
+    const label = error || 'Loading…'
+    if (usesWorkspaceLoadingShell(window.location)) {
+      const width = sidebarWidth(readSidebarCollapsed(() => window.localStorage))
+      return (
+        <div className="app-shell has-navigation" style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
+          <aside className="workspace-nav" aria-hidden="true" />
+          <main className="page-shell">
+            <PageContent fill><LoadingPulse label={label} /></PageContent>
+          </main>
+        </div>
+      )
+    }
+    return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={label} /></main>
+  }
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)
   const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))

@@ -7,6 +7,7 @@ import {
   resetSessionBootstrap,
   sessionsEqual,
   startSessionBootstrap,
+  usesWorkspaceLoadingShell,
 } from "./auth/session-bootstrap.mjs";
 
 const sampleSession = () => ({
@@ -94,4 +95,29 @@ test("unchanged session refresh preserves memoized AuthContext value identity", 
   assert.match(source, /reconcileSession\(previous,\s*next\)/);
   assert.match(source, /useMemo<AuthContextValue \| null>/);
   assert.match(source, /<AuthContext\.Provider value=\{authContextValue\}>/);
+});
+
+test("usesWorkspaceLoadingShell matches workspace routes and excludes standalone/auth screens", () => {
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#thread=b557ede5-c808-45e7-8295-1eaf54dfa895" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/threads/b557ede5-c808-45e7-8295-1eaf54dfa895", search: "", hash: "" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#knowledge" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#signals" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#releases" }), true);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#system" }), true);
+
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#document=doc-1" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#decision=dec-1" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#email" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#chatLink=tok" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#dev/components" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#invite=tok" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#reset=tok" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "", hash: "#join=tok" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "?authRequest=1", hash: "" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "?mfa=1", hash: "" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/", search: "?identityError=denied", hash: "" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/agent-consent", search: "", hash: "" }), false);
+  assert.equal(usesWorkspaceLoadingShell({ pathname: "/git-device", search: "", hash: "" }), false);
+  assert.equal(usesWorkspaceLoadingShell(null), false);
 });

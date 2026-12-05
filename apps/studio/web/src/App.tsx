@@ -73,7 +73,8 @@ const DecisionRequest = lazy(() => import("./DecisionRequest").then(module => ({
 const EmailConfirmations = lazy(() => import("./EmailConfirmations").then(module => ({ default: module.EmailConfirmations })));
 const ChatLink = lazy(() => import("./ChatLink").then(module => ({ default: module.ChatLink })));
 const GlobalSearchDialog = lazy(() => import("./chief/GlobalSearchDialog").then(module => ({ default: module.GlobalSearchDialog })));
-const Detail = lazy(() => import("./ThreadDetail").then(module => ({ default: module.Detail })));
+const loadDetail = () => import("./ThreadDetail");
+const Detail = lazy(() => loadDetail().then(module => ({ default: module.Detail })));
 
 const ScreenFallback = <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>;
 const SurfaceFallback = <PageContent fill><LoadingPulse label="Loading…" /></PageContent>;
@@ -194,6 +195,9 @@ function WorkspaceApp() {
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
   const [selected,setSelected] = useState<string|null>(()=>threadRoute(effectiveHash()).thread);
+  useEffect(() => {
+    if (section === "Threads" && selected) void loadDetail();
+  }, [section, selected]);
   const [chiefConversationId,setChiefConversationId] = useState<string|null>(()=>systemRoute(effectiveHash()).conversation);
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
