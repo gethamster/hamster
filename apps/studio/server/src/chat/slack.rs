@@ -459,19 +459,21 @@ fn closed_audience(channel: &Value) -> bool {
 }
 
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
-/// one `conversations.info` call. Fails closed: an error answers `true`.
-pub(crate) async fn shared_outside(token: &str, conversation: &str) -> bool {
+/// one `conversations.info` call. `None` when Slack could not say.
+pub(crate) async fn shared_with_others(token: &str, conversation: &str) -> Option<bool> {
     match api::call(token, "conversations.info", json!({ "channel": conversation })).await {
         Ok(info) => {
             let flag = |name: &str| info["channel"][name] == json!(true);
-            flag("is_shared")
-                || flag("is_ext_shared")
-                || flag("is_org_shared")
-                || flag("is_pending_ext_shared")
+            Some(
+                flag("is_shared")
+                    || flag("is_ext_shared")
+                    || flag("is_org_shared")
+                    || flag("is_pending_ext_shared"),
+            )
         }
         Err(error) => {
-            tracing::info!(%error, "conversation sharing unknown: treated as shared");
-            true
+            tracing::info!(%error, "conversation sharing unknown");
+            None
         }
     }
 }

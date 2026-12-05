@@ -243,13 +243,13 @@ fn signed(secret: &str, at: i64, body: &[u8]) -> axum::http::HeaderMap {
 }
 
 #[test]
-fn the_actions_route_takes_only_signed_clicks_from_its_own_workspace() {
+fn the_actions_route_takes_only_signed_clicks_and_marks_another_workspace() {
     use super::super::{Provider, ingress::click};
     use axum::http::StatusCode;
     let secret = concat!("8f742231b10e8888", "abcd99yyyzzz85a5");
     let now = chrono::Utc::now().timestamp();
     let body = click_body("T1");
-    let (id, envelope) = click(
+    let (id, envelope, other_team) = click(
         Provider::Slack,
         Some(secret),
         "T1",
@@ -258,6 +258,7 @@ fn the_actions_route_takes_only_signed_clicks_from_its_own_workspace() {
     )
     .expect("a signed click is taken")
     .expect("it is a click");
+    assert!(!other_team);
     assert_eq!(id, "action:1700000000.000100:1700000001.000200:U1");
     let parsed = Click::of(&envelope).expect("the worker reads it back");
     assert_eq!(
@@ -268,7 +269,20 @@ fn the_actions_route_takes_only_signed_clicks_from_its_own_workspace() {
         ),
         ("U1", "D1", "x")
     );
-    // Unsigned, stale, signed with another secret, no secret on record, another workspace.
+    // A person from another organization in a Slack Connect channel clicks from their own
+    // workspace: taken, and marked so the route checks the conversation is shared.
+    let other = click_body("T2");
+    let (_, _, other_team) = click(
+        Provider::Slack,
+        Some(secret),
+        "T1",
+        &signed(secret, now, &other),
+        &other,
+    )
+    .expect("a signed click from another workspace is taken")
+    .expect("it is a click");
+    assert!(other_team);
+    // Unsigned, stale, signed with another secret, no secret on record.
     let refused = [
         click(
             Provider::Slack,
@@ -297,13 +311,6 @@ fn the_actions_route_takes_only_signed_clicks_from_its_own_workspace() {
             "T1",
             &signed(secret, now, &body),
             &body,
-        ),
-        click(
-            Provider::Slack,
-            Some(secret),
-            "T1",
-            &signed(secret, now, &click_body("T2")),
-            &click_body("T2"),
         ),
     ];
     for outcome in refused {

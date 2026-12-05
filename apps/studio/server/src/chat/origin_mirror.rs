@@ -11,8 +11,9 @@
 //! ([`super::audience`]): a DM, or a private conversation where every person is a linked member
 //! who reads the thread, sees images and titles; any other conversation gets one line with the
 //! thread's sign-in link. Each entry posts once per origin (`slack_thread_list_events`, keyed
-//! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread and a
-//! conversation shared outside the workspace (Slack Connect) get nothing.
+//! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread gets
+//! nothing. A conversation shared with other organizations (Slack Connect) is treated as any
+//! other: the inline-media check never counts it as closed, so it gets the one-line form.
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
@@ -134,10 +135,6 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         };
         // An admin can switch the loop off per install (`origin_switch`).
         if !super::origin_switch::enabled(&state.pool, install.id).await? {
-            continue;
-        }
-        // Slack Connect is left alone both ways.
-        if super::slack::shared_outside(&install.token, &origin.channel).await {
             continue;
         }
         if !list::remember_event(&state.pool, install.id, thread, &key).await? {

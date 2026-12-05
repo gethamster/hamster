@@ -94,11 +94,17 @@ async fn save_action(
         Some(reference) => Some(verification_secret(install, &reference).await?),
         None => None,
     };
-    let (event_id, envelope) = match click(provider, secret.as_deref(), &workspace, headers, body) {
-        Err(status) => return Ok(status),
-        Ok(None) => return Ok(StatusCode::OK),
-        Ok(Some(click)) => click,
-    };
+    let (event_id, envelope, other_team) =
+        match click(provider, secret.as_deref(), &workspace, headers, body) {
+            Err(status) => return Ok(status),
+            Ok(None) => return Ok(StatusCode::OK),
+            Ok(Some(click)) => click,
+        };
+    // A person from another organization clicks from their own workspace. That is taken only in
+    // a conversation shared with other organizations (Slack Connect), as for their messages.
+    if other_team && !from_shared_conversation(state, install, &envelope).await? {
+        return Ok(StatusCode::UNAUTHORIZED);
+    }
     let queued = sqlx::query(
         "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
     )
@@ -114,8 +120,9 @@ async fn save_action(
     Ok(StatusCode::OK)
 }
 
-/// The click a request carries, once the provider's proof checks with `secret` and the click is
-/// from the app's own workspace. Unproven or from another workspace: refused. Proven but not a
+/// The click a request carries, once the provider's proof checks with `secret`, and whether the
+/// person clicked from another workspace than the app's own (`true`: the caller takes it only
+/// in a conversation shared with other organizations). Unproven: refused. Proven but not a
 /// click: `None`, acknowledged and not saved.
 pub(super) fn click(
     provider: Provider,
@@ -123,20 +130,33 @@ pub(super) fn click(
     workspace: &str,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Option<(String, serde_json::Value)>, StatusCode> {
+) -> Result<Option<(String, serde_json::Value, bool)>, StatusCode> {
     if !provider.verify(secret, headers, body) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let Some((id, envelope)) = provider.action(body) else {
         return Ok(None);
     };
-    if envelope["team"]
+    let other_team = envelope["team"]
         .as_str()
-        .is_some_and(|team| team != workspace)
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    Ok(Some((id, envelope)))
+        .is_some_and(|team| team != workspace);
+    Ok(Some((id, envelope, other_team)))
+}
+
+/// Whether the click's conversation is shared with other organizations. Anything that cannot be
+/// checked answers `false`, so the click is refused.
+async fn from_shared_conversation(
+    state: &AppState,
+    install: Uuid,
+    envelope: &serde_json::Value,
+) -> AppResult<bool> {
+    let (Some(install), Some(conversation)) = (
+        super::install(state, install).await?,
+        envelope["conversation"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    Ok(super::slack::shared_with_others(&install.token, conversation).await == Some(true))
 }
 
 /// The URL a provider posts the app's commands to for this organization.
