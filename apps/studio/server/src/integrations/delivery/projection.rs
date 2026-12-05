@@ -4,29 +4,59 @@ use super::*;
 #[path = "release_readback.rs"]
 mod release_readback;
 
+/// Thread facts already loaded by `workspace::projection::project_thread_inner` so
+/// delivery projection skips duplicate lookups while preserving every uncached authz check.
+pub struct PreloadedThread {
+    pub conversation_id: Option<Uuid>,
+    pub backend_run_evidence: Option<Value>,
+    pub backend_provisioned: bool,
+}
+
 pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
+    project_thread_with_preloaded(state, actor, id, None).await
+}
+
+pub async fn project_thread_with_preloaded(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    preloaded: Option<PreloadedThread>,
+) -> AppResult<Value> {
     let mut result = json!({});
-    if let Some(conversation) =
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM agent_conversations WHERE thread_id=$1")
+    let (conversation_id, backend_run_evidence, provisioned) = match preloaded {
+        Some(loaded) => (
+            loaded.conversation_id,
+            loaded.backend_run_evidence,
+            loaded.backend_provisioned,
+        ),
+        None => {
+            let conversation_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM agent_conversations WHERE thread_id=$1",
+            )
             .bind(id)
             .fetch_optional(&state.pool)
-            .await?
-    {
+            .await?;
+            let backend_run_evidence =
+                sqlx::query_scalar::<_, Value>("SELECT evidence FROM backend_runs WHERE thread_id=$1")
+                    .bind(id)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let provisioned = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM resources r JOIN projects p ON p.id=r.project_id AND p.org_id=r.org_id WHERE r.id=$1 AND p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)",
+            )
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+            (conversation_id, backend_run_evidence, provisioned)
+        }
+    };
+    if let Some(conversation) = conversation_id {
         let conversation = conversations::load(state, actor, conversation, "read").await?;
         result["conversationId"] = json!(conversation.id)
     }
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1)")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?
-    {
+    if let Some(inputs) = backend_run_evidence {
         let scope = scope(state, actor, id, "read").await?;
         let clients = Clients::configured(scope.org)?;
-        let inputs: Value =
-            sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-                .bind(id)
-                .fetch_one(&state.pool)
-                .await?;
         for source in revisions::source_ids(&inputs)? {
             state.authz.check(actor, scope.org, source, "read").await?;
         }
@@ -157,8 +187,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             }
         }
     }
-    let provisioned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources r JOIN projects p ON p.id=r.project_id AND p.org_id=r.org_id WHERE r.id=$1 AND p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)")
-        .bind(id).fetch_one(&state.pool).await?;
     if provisioned {
         let scope = scope(state, actor, id, "read").await?;
         let clients = Clients::configured(scope.org)?.within_signals_project(scope.project);

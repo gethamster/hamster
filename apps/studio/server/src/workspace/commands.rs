@@ -276,7 +276,10 @@ async fn execute_tracked(
             .await?;
             tx.commit().await?;
             message_committed = is_message(&input.action);
-            let thread = project_thread(state, actor, id).await?;
+            // Preserve the pre-dispatch `read` gate that `project_thread` enforced without
+            // running a full 15+-query projection before `dispatch` (which only reads `id`).
+            state.authz.check(actor, org, id, "read").await?;
+            let thread = json!({"id": id});
             let dispatched_action = if input.action == "forward_message" {
                 "message"
             } else {

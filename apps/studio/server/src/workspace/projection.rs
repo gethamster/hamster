@@ -5,6 +5,7 @@ use crate::{
 };
 use futures::stream::{self, StreamExt};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -31,8 +32,213 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     studio_identity::authz::ensure_request_cache(project_thread_inner(state, actor, id)).await
 }
 
+/// Computes a lightweight per-viewer stamp ETag (`W/"s1:<sha256>"`) for `GET /api/v1/threads/:id`
+/// in one read-only SQL query before running the full 15+-query + S3/RPC projection.
+///
+/// Returns `Ok(None)` (forcing the full projection + body-hash ETag) whenever a thread has
+/// live remote state or delegated work (`backend_runs`, provisioned Signals backend,
+/// `team_work`, `team_deliveries`, or an org GitHub installation) whose response can change
+/// without mutating local rows or whose `teamWork.activity.observedAt` is intentionally part
+/// of the ETag.
+pub(super) async fn thread_fast_stamp(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Option<(Uuid, String)>> {
+    let row = sqlx::query(
+        r#"SELECT
+            r.org_id,
+            CASE
+                WHEN EXISTS(SELECT 1 FROM backend_runs WHERE thread_id = r.id)
+                  OR (p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)
+                  OR EXISTS(SELECT 1 FROM team_work WHERE thread_id = r.id)
+                  OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id = r.id)
+                  OR EXISTS(SELECT 1 FROM github_installations WHERE org_id = r.org_id)
+                THEN NULL
+                ELSE concat_ws('|',
+                r.version::text,
+                extract(epoch FROM r.updated_at)::text,
+                COALESCE(r.project_id::text, ''),
+                md5(r.data::text),
+                t.title,
+                md5(t.brief),
+                t.phase,
+                t.revision::text,
+                t.release_policy,
+                COALESCE(t.run_id, ''),
+                COALESCE(t.follows_from::text, ''),
+                md5(t.build_config::text),
+                COALESCE(p.name, ''),
+                COALESCE(extract(epoch FROM p.archived_at)::text, ''),
+                o.auth_revision::text,
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(sum(hashtext(id::text || ':' || effect || ':' || role_id::text)::bigint)::text, '0')
+                    FROM authz_grants
+                    WHERE org_id = r.org_id AND (expires_at IS NULL OR expires_at > now())
+                ), ''),
+                COALESCE((
+                    SELECT m.kind || ':' || m.active::text
+                    FROM memberships m
+                    WHERE m.org_id = r.org_id AND m.user_id = $2
+                ), ''),
+                (SELECT count(*)::text FROM authz_roles WHERE org_id = r.org_id),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(string_agg(resource_id::text, ',' ORDER BY resource_id), '')
+                    FROM workspace_pins
+                    WHERE user_id = $2 AND thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || md5(COALESCE(string_agg(m.user_id::text || ':' || m.role || ':' || u.name, ',' ORDER BY m.user_id), ''))
+                    FROM workspace_thread_members m
+                    JOIN users u ON u.id = m.user_id
+                    WHERE m.thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '') || ':' || COALESCE(max(id::text), '')
+                    FROM workspace_links
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '') || ':' || COALESCE(max(id::text), '') || ':' || COALESCE(sum(length(text))::text, '0')
+                    FROM workspace_messages
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '')
+                    FROM workspace_attachments
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '')
+                    FROM commands
+                    WHERE org_id = r.org_id AND actor_id = $2 AND state = $3 AND result IS NULL
+                      AND kind IN ('external:message', 'external:forward_message')
+                      AND request->>'threadId' = r.id::text
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(rd.updated_at))::text, '') || ':' || COALESCE(sum(rd.version)::text, '0')
+                    FROM workspace_discussions d
+                    JOIN resources rd ON rd.id = d.id
+                    WHERE d.thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(a.created_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(ra.updated_at))::text, '') || ':' || COALESCE(sum(ra.version)::text, '0')
+                    FROM workspace_artifacts a
+                    JOIN resources ra ON ra.id = a.document_id
+                    WHERE a.thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(decided_at))::text, '') || ':' || md5(COALESCE(string_agg(id::text || ':' || status, ',' ORDER BY id), ''))
+                    FROM workspace_reviews
+                    WHERE thread_id = r.id
+                       OR document_id IN (SELECT document_id FROM workspace_artifacts WHERE thread_id = r.id)
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(accepted_at))::text, '')
+                    FROM knowledge_file_acceptances
+                    WHERE thread_id = r.id
+                       OR project_id = r.project_id
+                       OR file_id IN (SELECT document_id FROM workspace_artifacts WHERE thread_id = r.id)
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || md5(COALESCE(string_agg(file_id::text || ':' || revision::text || ':' || applicability, ',' ORDER BY file_id), ''))
+                    FROM knowledge_file_proposals
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT revision::text
+                    FROM knowledge_file_heads
+                    WHERE project_id = r.project_id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(max(id)::text, '')
+                    FROM audit_events
+                    WHERE org_id = r.org_id
+                      AND (
+                          resource_id = r.id
+                          OR resource_id IN (SELECT document_id FROM workspace_artifacts WHERE thread_id = r.id)
+                      )
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '')
+                    FROM agent_conversations
+                    WHERE thread_id = r.id
+                       OR thread_id IN (SELECT document_id FROM workspace_artifacts WHERE thread_id = r.id)
+                       OR thread_id IN (SELECT id FROM workspace_discussions WHERE thread_id = r.id)
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '') || ':' || COALESCE(max(id::text), '')
+                    FROM thread_activity
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT subscribed::text || ':' || reason || ':' || extract(epoch FROM updated_at)::text
+                    FROM thread_subscriptions
+                    WHERE thread_id = r.id AND member_id = $2
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(created_at))::text, '') || ':' || md5(COALESCE(string_agg(id::text || ':' || status || ':' || COALESCE(answer, ''), ',' ORDER BY id), ''))
+                    FROM workspace_questions
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(a.attached_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(a.removed_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(m.ready_at))::text, '') || ':' || md5(COALESCE(string_agg(a.id::text || ':' || m.state || ':' || COALESCE(a.removed_at::text, ''), ',' ORDER BY a.id), ''))
+                    FROM media_attachments a
+                    JOIN media m ON m.id = a.media_id
+                    WHERE (a.target_kind = 'thread' AND a.target_id = r.id::text)
+                       OR (a.target_kind = 'change' AND a.target_id IN (SELECT 'submission:' || s.id::text FROM source_submissions s WHERE s.thread_id = r.id))
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(updated_at))::text, '') || ':' || md5(COALESCE(string_agg(id::text || ':' || state || ':' || head_sha || ':' || COALESCE(description, ''), ',' ORDER BY id), ''))
+                    FROM source_submissions
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT state || ':' || COALESCE(reason, '') || ':' || COALESCE(note, '') || ':' || extract(epoch FROM set_at)::text
+                    FROM thread_closures
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(max(incident_id::text), '')
+                    FROM signals_discovery_jobs
+                    WHERE thread_id = r.id
+                ), ''),
+                COALESCE((
+                    SELECT f.title
+                    FROM workspace_threads f
+                    WHERE f.id = t.follows_from
+                ), '')
+            )
+            END AS stamp
+        FROM resources r
+        JOIN workspace_threads t ON t.id = r.id
+        JOIN organizations o ON o.id = r.org_id
+        LEFT JOIN projects p ON p.id = r.project_id AND p.org_id = r.org_id
+        WHERE r.id = $1"#,
+    )
+    .bind(id)
+    .bind(actor)
+    .bind(super::commands::UNDELIVERED)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let Some(stamp): Option<String> = row.get("stamp") else {
+        return Ok(None);
+    };
+    let org: Uuid = row.get("org_id");
+    let mut hasher = Sha256::new();
+    hasher.update(actor.as_bytes());
+    hasher.update(b":");
+    hasher.update(id.as_bytes());
+    hasher.update(b":");
+    hasher.update(stamp.as_bytes());
+    let digest = hasher.finalize();
+    Ok(Some((org, format!("W/\"s1:{digest:x}\""))))
+}
+
 async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name,(p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL) AS backend_provisioned FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=$1")
+    let row = sqlx::query("SELECT r.org_id,r.project_id,r.version,r.data,r.created_at,r.updated_at,t.*,p.name AS project_name,(p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL) AS backend_provisioned,(SELECT id FROM agent_conversations WHERE thread_id=r.id ORDER BY created_at,id LIMIT 1) AS thread_conversation_id,(SELECT evidence FROM backend_runs WHERE thread_id=r.id LIMIT 1) AS backend_run_evidence FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id AND p.org_id=r.org_id WHERE r.id=$1")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -42,6 +248,11 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     let thread_version: i64 = row.get("version");
     let thread_data: Value = row.get("data");
     let backend_provisioned: bool = row.get("backend_provisioned");
+    let thread_conversation_id: Option<Uuid> = row.get("thread_conversation_id");
+    let evidence: Option<Value> = row.get("backend_run_evidence");
+    let sources = evidence
+        .as_ref()
+        .map(crate::integrations::source_resource_ids);
     // Evaluate read + action permissions once up front; only re-evaluate after a
     // live remote backend refresh that could outlast a grant change.
     let mut permissions = state
@@ -63,8 +274,6 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
             message_rows,
             mut undelivered,
             discussion_rows,
-            evidence,
-            sources,
             refs,
             conversation_entries,
             following,
@@ -114,14 +323,6 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 .bind(id)
                 .fetch_all(&mut *conn)
                 .await?;
-            let evidence: Option<Value> =
-                sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-                    .bind(id)
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let sources = evidence
-                .as_ref()
-                .map(crate::integrations::source_resource_ids);
             let refs = sqlx::query("SELECT document_id,kind,created_at FROM workspace_artifacts WHERE thread_id=$1 ORDER BY created_at,document_id")
                 .bind(id)
                 .fetch_all(&mut *conn)
@@ -166,8 +367,6 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 message_rows,
                 undelivered,
                 discussion_rows,
-                evidence,
-                sources,
                 refs,
                 conversation_entries,
                 following,
@@ -466,9 +665,14 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
             remote_refreshed = true;
         }
         // The backend projection rechecks access after its own waits: keep it uncached.
-        match studio_identity::authz::without_request_cache(crate::integrations::project_thread(
-            state, actor, id,
-        ))
+        let preloaded = crate::integrations::PreloadedThread {
+            conversation_id: thread_conversation_id,
+            backend_run_evidence: evidence.clone(),
+            backend_provisioned,
+        };
+        match studio_identity::authz::without_request_cache(
+            crate::integrations::project_thread_with_preloaded(state, actor, id, Some(preloaded)),
+        )
         .await
         {
             Ok(patch) => {

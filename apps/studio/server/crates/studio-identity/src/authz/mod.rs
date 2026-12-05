@@ -1278,33 +1278,171 @@ impl Authorization {
         Ok(())
     }
     pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
-        let rows=sqlx::query("SELECT o.id,o.name,m.kind FROM organizations o JOIN memberships m ON m.org_id=o.id WHERE m.user_id=$1 AND m.active AND authz_member_valid(o.id,m.user_id) ORDER BY o.name").bind(user).fetch_all(&self.pool).await?;
-        let mut values = Vec::new();
+        let has_project_scope = self.project_scope.is_some();
+        let resource_scope_org = self.resource_scope.map(|(org, _)| org);
+        let resource_scope_id = self.resource_scope.map(|(_, id)| id);
+        let rows = sqlx::query(
+            "SELECT o.id, o.name, m.kind, \
+                    CASE \
+                      WHEN $2::boolean THEN false \
+                      WHEN $3::uuid IS NOT NULL AND (o.id <> $3 OR o.id <> $4) THEN false \
+                      ELSE authz_permission_valid(o.id, m.user_id, o.id, 'manage_org', false, ARRAY[]::uuid[]) \
+                    END AS can_manage_org \
+             FROM organizations o \
+             JOIN memberships m ON m.org_id = o.id \
+             JOIN users u ON u.id = m.user_id \
+             WHERE m.user_id = $1 AND m.active AND u.active AND authz_member_valid(o.id, m.user_id) \
+             ORDER BY o.name",
+        )
+        .bind(user)
+        .bind(has_project_scope)
+        .bind(resource_scope_org)
+        .bind(resource_scope_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut values = Vec::with_capacity(rows.len());
         for r in rows {
-            let id = r.get::<Uuid, _>("id");
-            let manages = self.check(user, id, id, "manage_org").await.is_ok();
-            values.push(json!({"id":id,"name":r.get::<String,_>("name"),"membershipKind":r.get::<String,_>("kind"),"canManageOrganization":manages}));
+            values.push(json!({
+                "id": r.get::<Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "membershipKind": r.get::<String, _>("kind"),
+                "canManageOrganization": r.get::<bool, _>("can_manage_org"),
+            }));
         }
         Ok(values)
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
-        let rows=sqlx::query(&format!("SELECT p.id,p.org_id,p.name,p.archived_at IS NOT NULL AS archived,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git,{} JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500",studio_core::project_bindings::SCOPE_COLUMNS)).bind(user).fetch_all(&self.pool).await?;
+        let project_scope_org = self.project_scope.map(|(org, _)| org);
+        let project_scope_id = self.project_scope.map(|(_, id)| id);
+        let resource_scope_org = self.resource_scope.map(|(org, _)| org);
+        let resource_scope_id = self.resource_scope.map(|(_, id)| id);
+        let (approved_org, approved_ids, approved_versions) =
+            match self.approved_read_sources.as_ref() {
+                Some((org, sources)) => (
+                    Some(*org),
+                    sources.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                    sources.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+                ),
+                None => (None, Vec::new(), Vec::new()),
+            };
+        // Batch all project permission checks (`read`, `git_read`, `manage_access`, `git_merge`)
+        // in one read-only SQL query using the exact same grant/lineage/archive/guest/scope rules
+        // as `evaluate_all`, eliminating the N+1 sequential `self.permissions()` loop.
+        // Note: `can_read_git` preserves the pre-existing `authz_permission_valid(..., 'git_read')`
+        // semantics; `can_manage_access` and `can_manage_source` enforce `NOT archived` and
+        // `within_resource_scope` exactly as `evaluate_all` does.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL jit = off")
+            .execute(&mut *tx)
+            .await?;
+        let rows = sqlx::query(&format!(
+            "WITH base AS MATERIALIZED ( \
+                SELECT p.id, p.org_id, p.name, p.archived_at IS NOT NULL AS archived, \
+                       r.version AS resource_version, m.user_id, \
+                       ($4::uuid IS NULL OR ( \
+                           p.org_id = $4 AND EXISTS ( \
+                               WITH RECURSIVE ancestors AS ( \
+                                   SELECT r2.id, r2.parent_id, ARRAY[r2.id] AS seen \
+                                   FROM resources r2 \
+                                   WHERE r2.id = p.id AND r2.org_id = p.org_id \
+                                   UNION ALL \
+                                   SELECT r3.id, r3.parent_id, a.seen || r3.id \
+                                   FROM resources r3 \
+                                   JOIN ancestors a ON r3.id = a.parent_id \
+                                   WHERE r3.org_id = p.org_id AND NOT r3.id = ANY(a.seen) AND cardinality(a.seen) < 128 \
+                               ) \
+                               SELECT 1 FROM ancestors WHERE id = $5 \
+                           ) \
+                       )) AS within_resource_scope, \
+                       ($4::uuid IS NOT NULL AND $6::uuid IS NOT NULL AND p.org_id = $6 AND EXISTS ( \
+                           SELECT 1 FROM unnest($7::uuid[], $8::bigint[]) s(id, version) \
+                           WHERE s.id = p.id AND s.version = r.version \
+                       )) AS approved_read, \
+                       {} \
+                JOIN resources r ON r.id = p.id AND r.org_id = p.org_id AND r.kind = 'project' \
+                JOIN memberships m ON m.org_id = p.org_id \
+                JOIN users u ON u.id = m.user_id \
+                WHERE m.user_id = $1 AND m.active AND u.active \
+                  AND m.kind <> 'guest' \
+                  AND authz_member_valid(p.org_id, m.user_id) \
+                  AND ($2::uuid IS NULL OR (p.org_id = $2 AND p.id = $3)) \
+                  AND ($4::uuid IS NULL OR p.org_id = $4) \
+            ), scoped AS MATERIALIZED ( \
+                SELECT * FROM base WHERE within_resource_scope OR approved_read \
+            ), grants AS MATERIALIZED ( \
+                SELECT b.id AS project_id, b.org_id, b.archived, b.within_resource_scope, \
+                       g.id AS grant_id, g.resource_id, g.effect, g.actions, g.blocked, g.overflow \
+                FROM scoped b \
+                CROSS JOIN LATERAL authz_scope_grants(b.org_id, b.user_id, b.id) g \
+                WHERE g.overflow OR (g.expires_at IS NULL OR g.expires_at > now()) \
+            ), candidates AS MATERIALIZED ( \
+                SELECT g.project_id, q.action, g.grant_id, g.effect, \
+                       CASE WHEN q.action = ANY(g.actions) THEN q.action ELSE 'manage_org' END AS checked \
+                FROM grants g \
+                CROSS JOIN unnest(ARRAY['read', 'git_read', 'manage_access', 'git_merge']) q(action) \
+                WHERE NOT g.overflow \
+                  AND (q.action IN ('read', 'git_read') OR (NOT g.archived AND g.within_resource_scope)) \
+                  AND (q.action = ANY(g.actions) \
+                       OR (authz_org_admin_implies(q.action, false) \
+                           AND g.resource_id = g.org_id \
+                           AND g.effect = 'allow' \
+                           AND 'manage_org' = ANY(g.actions))) \
+                  AND (g.effect = 'deny' OR NOT g.blocked) \
+            ), valid_grants AS MATERIALIZED ( \
+                SELECT grant_id \
+                FROM (SELECT DISTINCT ON (grant_id) grant_id, checked FROM candidates ORDER BY grant_id) c \
+                WHERE authz_grant_valid(grant_id, checked, ARRAY[]::uuid[]) \
+            ), effects AS MATERIALIZED ( \
+                SELECT c.project_id, c.action, \
+                       bool_or(c.effect = 'allow') AS has_allow, \
+                       bool_or(c.effect = 'deny') AS has_deny \
+                FROM candidates c \
+                JOIN valid_grants v ON v.grant_id = c.grant_id \
+                GROUP BY c.project_id, c.action \
+            ), overflowed AS MATERIALIZED ( \
+                SELECT DISTINCT project_id FROM grants WHERE overflow \
+            ) \
+            SELECT b.id, b.org_id, b.name, b.archived, \
+                   b.backend_tenant_id, b.backend_project_id, \
+                   b.stored_tenant_id, b.stored_project_id, \
+                   COALESCE(e_git_read.has_allow AND NOT e_git_read.has_deny, false) AS can_read_git, \
+                   COALESCE(e_manage_access.has_allow AND NOT e_manage_access.has_deny, false) AS can_manage_access, \
+                   COALESCE(e_git_merge.has_allow AND NOT e_git_merge.has_deny, false) AS can_manage_source \
+            FROM scoped b \
+            JOIN effects e_read ON e_read.project_id = b.id AND e_read.action = 'read' \
+                 AND e_read.has_allow AND NOT e_read.has_deny \
+            LEFT JOIN effects e_git_read ON e_git_read.project_id = b.id AND e_git_read.action = 'git_read' \
+            LEFT JOIN effects e_manage_access ON e_manage_access.project_id = b.id AND e_manage_access.action = 'manage_access' \
+            LEFT JOIN effects e_git_merge ON e_git_merge.project_id = b.id AND e_git_merge.action = 'git_merge' \
+            WHERE NOT EXISTS (SELECT 1 FROM overflowed o WHERE o.project_id = b.id) \
+            ORDER BY b.name \
+            LIMIT 500",
+            studio_core::project_bindings::SCOPE_COLUMNS
+        ))
+        .bind(user)
+        .bind(project_scope_org)
+        .bind(project_scope_id)
+        .bind(resource_scope_org)
+        .bind(resource_scope_id)
+        .bind(approved_org)
+        .bind(&approved_ids)
+        .bind(&approved_versions)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
         // Sign-in never depends on telemetry configuration: an unreadable value only leaves
         // projects without a telemetry scope from the instance.
         let instance = InstanceSignals::configured().unwrap_or_else(|error| {
             tracing::warn!(%error, "Studio could not read this instance's Signals connection");
             None
         });
-        let mut values = Vec::new();
+        let mut values = Vec::with_capacity(rows.len());
         for r in rows {
             let id = r.get::<Uuid, _>("id");
             let org = r.get::<Uuid, _>("org_id");
-            let permissions = self
-                .permissions(user, org, id, &["read", "manage_access", "git_merge"])
-                .await?;
-            if !permissions.allows("read") {
-                continue;
-            }
             let backend_project: Option<String> = r.get("backend_project_id");
             let tenant = r.get("backend_tenant_id");
             let telemetry = InstanceSignals::scope(
@@ -1315,9 +1453,18 @@ impl Authorization {
                 tenant,
                 backend_project.clone(),
             );
-            let can_manage_access = permissions.allows("manage_access");
-            let can_manage_source = permissions.allows("git_merge");
-            values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"telemetryConfigured":telemetry.is_ok(),"canReadGit":r.get::<bool,_>("can_read_git"),"canManageAccess":can_manage_access,"canManageSource":can_manage_source,"archived":r.get::<bool,_>("archived")}))
+            values.push(json!({
+                "id": id,
+                "orgId": org,
+                "name": r.get::<String, _>("name"),
+                "executionConfigured": backend_project.is_some(),
+                "backendProjectId": backend_project,
+                "telemetryConfigured": telemetry.is_ok(),
+                "canReadGit": r.get::<bool, _>("can_read_git"),
+                "canManageAccess": r.get::<bool, _>("can_manage_access"),
+                "canManageSource": r.get::<bool, _>("can_manage_source"),
+                "archived": r.get::<bool, _>("archived"),
+            }));
         }
         Ok(values)
     }

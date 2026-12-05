@@ -366,13 +366,33 @@ async fn postgres_session_reports_organization_and_installation_management() -> 
         let mut sessions=Vec::new();
         for user in [admin,member] {
             let identity=Uuid::new_v4();let session=Uuid::new_v4();
+            let token=random()?;
             sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)").bind(identity).bind(user).bind(&issuer).bind(user.to_string()).execute(&pool).await?;
-            sqlx::query("INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'csrf','oidc',now()+interval '1 hour')").bind(session).bind(user).bind(identity).bind(hash(&session.to_string())).execute(&pool).await?;
-            sessions.push(CurrentUser{user_id:user,session_id:session});
+            sqlx::query("INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,login_kind,expires_at,provider_verified_at) VALUES($1,$2,$3,$4,'csrf','oidc',now()+interval '1 hour',now())").bind(session).bind(user).bind(identity).bind(hash(&token)).execute(&pool).await?;
+            sessions.push((CurrentUser{user_id:user,session_id:session},token));
         }
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1").bind(admin).execute(&pool).await?;
-        for (user,manages) in sessions.into_iter().zip([true,false]) {
-            let response=super::session(State(s.clone()),user,&HeaderMap::new()).await?;
+        for ((user,token),manages) in sessions.into_iter().zip([true,false]) {
+            let mut headers=HeaderMap::new();
+            headers.insert(header::COOKIE,format!("{}={token}",cookie_name(&s,"session")).parse()?);
+            let auth = if configured {
+                super::authenticated_session(&s,&headers,&Method::GET).await?
+            } else {
+                super::AuthenticatedSession {
+                    user,
+                    name: "Session test".into(),
+                    email: None,
+                    csrf_token: "csrf".into(),
+                    login_kind: "oidc".into(),
+                    expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                    provider_session_id: None,
+                    identity_subject: Some(user.user_id.to_string()),
+                    identity_issuer: Some(issuer.clone()),
+                    has_active_membership: true,
+                    is_installation_admin: false,
+                }
+            };
+            let response=super::session_with_auth(&s,&auth,&headers).await?;
             let body:Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),65536).await?)?;
             assert_eq!(body["organizations"][0]["id"],json!(org));
             assert_eq!(body["organizations"][0]["canManageOrganization"],json!(manages),"only organization administrators manage the organization");

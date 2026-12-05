@@ -428,3 +428,407 @@ async fn fastest(
     }
     Ok(best)
 }
+
+/// Reference oracle matching the pre-Phase-4 sequential `self.check` / `self.permissions` loops
+/// for `accessible_organizations` and `accessible_projects`.
+async fn sequential_accessible_organizations(
+    authz: &Authorization,
+    user: Uuid,
+) -> anyhow::Result<Vec<Value>> {
+    let rows = sqlx::query(
+        "SELECT o.id,o.name,m.kind FROM organizations o JOIN memberships m ON m.org_id=o.id \
+         WHERE m.user_id=$1 AND m.active AND authz_member_valid(o.id,m.user_id) ORDER BY o.name",
+    )
+    .bind(user)
+    .fetch_all(&authz.pool)
+    .await?;
+    let mut values = Vec::new();
+    for r in rows {
+        let id = r.get::<Uuid, _>("id");
+        let manages = authz.check(user, id, id, "manage_org").await.is_ok();
+        values.push(json!({
+            "id": id,
+            "name": r.get::<String, _>("name"),
+            "membershipKind": r.get::<String, _>("kind"),
+            "canManageOrganization": manages,
+        }));
+    }
+    Ok(values)
+}
+
+async fn sequential_accessible_projects(
+    authz: &Authorization,
+    user: Uuid,
+) -> anyhow::Result<Vec<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT p.id,p.org_id,p.name,p.archived_at IS NOT NULL AS archived,\
+         authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git,{} \
+         JOIN memberships m ON m.org_id=p.org_id \
+         WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) \
+           AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) \
+         ORDER BY p.name LIMIT 500",
+        studio_core::project_bindings::SCOPE_COLUMNS
+    ))
+    .bind(user)
+    .fetch_all(&authz.pool)
+    .await?;
+    let instance = InstanceSignals::configured().unwrap_or(None);
+    let mut values = Vec::new();
+    for r in rows {
+        let id = r.get::<Uuid, _>("id");
+        let org = r.get::<Uuid, _>("org_id");
+        let permissions = authz
+            .permissions(user, org, id, &["read", "manage_access", "git_merge"])
+            .await?;
+        if !permissions.allows("read") {
+            continue;
+        }
+        let backend_project: Option<String> = r.get("backend_project_id");
+        let tenant = r.get("backend_tenant_id");
+        let telemetry = InstanceSignals::scope(
+            instance.as_ref(),
+            org,
+            id,
+            studio_core::project_bindings::stored(&r),
+            tenant,
+            backend_project.clone(),
+        );
+        values.push(json!({
+            "id": id,
+            "orgId": org,
+            "name": r.get::<String, _>("name"),
+            "executionConfigured": backend_project.is_some(),
+            "backendProjectId": backend_project,
+            "telemetryConfigured": telemetry.is_ok(),
+            "canReadGit": r.get::<bool, _>("can_read_git"),
+            "canManageAccess": permissions.allows("manage_access"),
+            "canManageSource": permissions.allows("git_merge"),
+            "archived": r.get::<bool, _>("archived"),
+        }));
+    }
+    Ok(values)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_accessible_orgs_and_projects_viewer_parity() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("authz_accessible_parity", |pool| async move {
+        let authz = Authorization::new(pool.clone()).await?;
+
+        let add_user = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name,email,active) VALUES($1,$2,$3,true)")
+                    .bind(id)
+                    .bind(name)
+                    .bind(format!("{id}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                Ok::<_, anyhow::Error>(id)
+            }
+        };
+
+        let founder = add_user("Founder").await?;
+        let direct_admin = add_user("Direct Admin").await?;
+        let two_hop_admin = add_user("2-hop Admin").await?;
+        let broken_hop_admin = add_user("Broken 2-hop Admin").await?;
+        let contributor = add_user("Contributor").await?;
+        let readonly = add_user("Read Only").await?;
+        let guest = add_user("Guest").await?;
+        let denied = add_user("Denied").await?;
+        let expired = add_user("Expired").await?;
+        let outsider = add_user("Outsider").await?;
+
+        // Seed 3 organizations and 6 projects (2 per org, including an archived project and
+        // a project with explicit deny).
+        let mut orgs = Vec::new();
+        let mut projects = Vec::new();
+        for o_idx in 0..3usize {
+            let org = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,$2,$3)")
+                .bind(org)
+                .bind(format!("Org {o_idx}"))
+                .bind(format!("org-{o_idx}-{}", org.simple()))
+                .execute(&mut *tx)
+                .await?;
+            authz.initialize_owned_org(&mut tx, founder, org).await?;
+            tx.commit().await?;
+
+            for (u, kind) in [
+                (direct_admin, "member"),
+                (two_hop_admin, "member"),
+                (broken_hop_admin, "member"),
+                (contributor, "member"),
+                (readonly, "member"),
+                (guest, "guest"),
+                (denied, "member"),
+                (expired, "member"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,$3,true) \
+                     ON CONFLICT (org_id,user_id) DO NOTHING",
+                )
+                .bind(org)
+                .bind(u)
+                .bind(kind)
+                .execute(&pool)
+                .await?;
+            }
+
+            let mut tx = pool.begin().await?;
+            let (admin_role, _) = tier_role(&mut tx, org, ADMIN_TIER).await?;
+            let (contrib_role, _) = tier_role(&mut tx, org, CONTRIBUTOR_TIER).await?;
+            let (read_role, _) = tier_role(&mut tx, org, READ_ONLY_TIER).await?;
+
+            // Direct Admin granted by founder (valid 1-hop lineage).
+            let direct_grant = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) \
+                 VALUES($1,$2,$2,'user',$3,$4,'allow',true,'test')",
+            )
+            .bind(direct_grant)
+            .bind(org)
+            .bind(direct_admin)
+            .bind(admin_role)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_manage_access,require_delegable) \
+                 VALUES($1,$2,$3,$2,ARRAY['manage_org','manage_access','read'],true,true)",
+            )
+            .bind(direct_grant)
+            .bind(org)
+            .bind(founder)
+            .execute(&mut *tx)
+            .await?;
+
+            // 2-hop Admin granted by direct_admin (valid 2-hop lineage).
+            let hop2_grant = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) \
+                 VALUES($1,$2,$2,'user',$3,$4,'allow',true,'test')",
+            )
+            .bind(hop2_grant)
+            .bind(org)
+            .bind(two_hop_admin)
+            .bind(admin_role)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_manage_access,require_delegable) \
+                 VALUES($1,$2,$3,$2,ARRAY['manage_org','manage_access','read'],true,true)",
+            )
+            .bind(hop2_grant)
+            .bind(org)
+            .bind(direct_admin)
+            .execute(&mut *tx)
+            .await?;
+
+            // Broken 2-hop Admin granted by contributor (who lacks manage_access/manage_org).
+            let broken_grant = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) \
+                 VALUES($1,$2,$2,'user',$3,$4,'allow',false,'test')",
+            )
+            .bind(broken_grant)
+            .bind(org)
+            .bind(broken_hop_admin)
+            .bind(admin_role)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_manage_access,require_delegable) \
+                 VALUES($1,$2,$3,$2,ARRAY['manage_org','manage_access','read'],true,true)",
+            )
+            .bind(broken_grant)
+            .bind(org)
+            .bind(contributor)
+            .execute(&mut *tx)
+            .await?;
+
+            // Contributor, Read-only, Guest (given read role at org, still blocked by guest rule).
+            for (u, role_id) in [
+                (contributor, contrib_role),
+                (readonly, read_role),
+                (guest, read_role),
+                (denied, contrib_role),
+            ] {
+                sqlx::query(
+                    "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                     VALUES($1,$2,$2,'user',$3,$4,'allow','test')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(u)
+                .bind(role_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            // Expired grant for `expired`.
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at,source) \
+                 VALUES($1,$2,$2,'user',$3,$4,'allow',now() - interval '1 hour','test')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(expired)
+            .bind(admin_role)
+            .execute(&mut *tx)
+            .await?;
+
+            // Create 2 projects per org (second project in org 1 is archived).
+            for p_idx in 0..2usize {
+                let project = Uuid::new_v4();
+                let archived = o_idx == 1 && p_idx == 1;
+                sqlx::query(
+                    "INSERT INTO projects(id,org_id,name,slug,archived_at) \
+                     VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() ELSE NULL END)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(format!("Project {o_idx}-{p_idx}"))
+                .bind(format!("proj-{o_idx}-{p_idx}-{}", project.simple()))
+                .bind(archived)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) \
+                     VALUES($1,$2,$1,$2,'project',$3)",
+                )
+                .bind(project)
+                .bind(org)
+                .bind(founder)
+                .execute(&mut *tx)
+                .await?;
+
+                // Explicit deny on project 0 of every org for `denied`.
+                if p_idx == 0 {
+                    sqlx::query(
+                        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) \
+                         VALUES($1,$2,$3,'user',$4,$5,'deny','test')",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(org)
+                    .bind(project)
+                    .bind(denied)
+                    .bind(contrib_role)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                projects.push((org, project));
+            }
+            tx.commit().await?;
+            orgs.push(org);
+        }
+
+        let viewers = [
+            ("founder", founder),
+            ("direct_admin", direct_admin),
+            ("two_hop_admin", two_hop_admin),
+            ("broken_hop_admin", broken_hop_admin),
+            ("contributor", contributor),
+            ("readonly", readonly),
+            ("guest", guest),
+            ("denied", denied),
+            ("expired", expired),
+            ("outsider", outsider),
+        ];
+
+        // 1. Unscoped parity across all 10 viewers (8 viewer kinds + broken 2-hop + outsider).
+        for (label, viewer) in viewers {
+            let actual_orgs = authz.accessible_organizations(viewer).await?;
+            let expected_orgs = sequential_accessible_organizations(&authz, viewer).await?;
+            assert_eq!(
+                actual_orgs, expected_orgs,
+                "accessible_organizations parity mismatch for {label}"
+            );
+
+            let actual_projects = authz.accessible_projects(viewer).await?;
+            let expected_projects = sequential_accessible_projects(&authz, viewer).await?;
+            assert_eq!(
+                actual_projects, expected_projects,
+                "accessible_projects parity mismatch for {label}"
+            );
+        }
+
+        // Spot-check non-vacuous expectations.
+        assert_eq!(authz.accessible_organizations(founder).await?.len(), 3);
+        assert_eq!(authz.accessible_projects(founder).await?.len(), 6);
+        assert_eq!(authz.accessible_projects(two_hop_admin).await?.len(), 6);
+        assert_eq!(authz.accessible_projects(broken_hop_admin).await?.len(), 0);
+        assert_eq!(authz.accessible_projects(guest).await?.len(), 0);
+        assert_eq!(authz.accessible_projects(denied).await?.len(), 3);
+        assert_eq!(authz.accessible_projects(expired).await?.len(), 0);
+        assert_eq!(authz.accessible_projects(outsider).await?.len(), 0);
+
+        // Archived project has canManageAccess=false and canManageSource=false even for Founder.
+        let founder_projects = authz.accessible_projects(founder).await?;
+        let archived_proj = founder_projects
+            .iter()
+            .find(|p| p["archived"] == json!(true))
+            .expect("archived project present");
+        assert_eq!(archived_proj["canManageAccess"], json!(false));
+        assert_eq!(archived_proj["canManageSource"], json!(false));
+        assert_eq!(archived_proj["canReadGit"], json!(true));
+
+        // 2. Scoped Authorization (`within_project` and `within_resource`).
+        let (target_org, target_proj) = projects[0];
+        let project_scoped = authz.within_project(target_org, target_proj, Uuid::new_v4());
+        for (label, viewer) in [("founder", founder), ("contributor", contributor)] {
+            assert_eq!(
+                project_scoped.accessible_organizations(viewer).await?,
+                sequential_accessible_organizations(&project_scoped, viewer).await?,
+                "project_scoped accessible_organizations mismatch for {label}"
+            );
+            assert_eq!(
+                project_scoped.accessible_projects(viewer).await?,
+                sequential_accessible_projects(&project_scoped, viewer).await?,
+                "project_scoped accessible_projects mismatch for {label}"
+            );
+        }
+        let resource_scoped = authz.within_resource(target_org, target_proj);
+        for (label, viewer) in [("founder", founder), ("contributor", contributor)] {
+            assert_eq!(
+                resource_scoped.accessible_organizations(viewer).await?,
+                sequential_accessible_organizations(&resource_scoped, viewer).await?,
+                "resource_scoped accessible_organizations mismatch for {label}"
+            );
+            assert_eq!(
+                resource_scoped.accessible_projects(viewer).await?,
+                sequential_accessible_projects(&resource_scoped, viewer).await?,
+                "resource_scoped accessible_projects mismatch for {label}"
+            );
+        }
+
+        // 3. Approved read sources outside `resource_scope` (both exact version and stale version).
+        let (other_org, other_proj) = projects[1];
+        assert_eq!(target_org, other_org);
+        let proj_version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id = $1")
+            .bind(other_proj)
+            .fetch_one(&pool)
+            .await?;
+        for (tag, version) in [("matching_version", proj_version), ("stale_version", proj_version + 99)] {
+            let approved_scoped = authz
+                .within_resource(target_org, target_proj)
+                .within_approved_read_sources(target_org, vec![(other_proj, version)])?;
+            for (label, viewer) in [("founder", founder), ("contributor", contributor), ("denied", denied)] {
+                assert_eq!(
+                    approved_scoped.accessible_organizations(viewer).await?,
+                    sequential_accessible_organizations(&approved_scoped, viewer).await?,
+                    "approved_read_sources ({tag}) accessible_organizations mismatch for {label}"
+                );
+                assert_eq!(
+                    approved_scoped.accessible_projects(viewer).await?,
+                    sequential_accessible_projects(&approved_scoped, viewer).await?,
+                    "approved_read_sources ({tag}) accessible_projects mismatch for {label}"
+                );
+            }
+        }
+
+        Ok(())
+    })
+    .await
+}

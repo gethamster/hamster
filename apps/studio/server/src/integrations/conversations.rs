@@ -609,14 +609,14 @@ async fn message(
             .await
             .map(|value| Json(value).into_response())
     };
-    crate::tenant_activity::ui_message(
-        &state,
-        user.user_id,
-        id,
-        &input.operation_id,
-        crate::tenant_activity::admitted(&result),
-    )
-    .await;
+    if crate::tenant_activity::admitted(&result) {
+        let state = state.clone();
+        let actor = user.user_id;
+        let operation_id = input.operation_id.clone();
+        tokio::spawn(async move {
+            crate::tenant_activity::ui_message(&state, actor, id, &operation_id, true).await;
+        });
+    }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let error_code = result
         .as_ref()

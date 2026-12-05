@@ -15,7 +15,7 @@ mod retry_native_smoke;
 mod revisions;
 mod signals;
 use acceptance::{accept, release};
-pub use projection::project_thread;
+pub use projection::{PreloadedThread, project_thread, project_thread_with_preloaded};
 use revisions::feedback;
 pub use signals::inspect_signals;
 
