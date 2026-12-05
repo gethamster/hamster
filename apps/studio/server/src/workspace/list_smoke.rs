@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[path = "list_parity_smoke.rs"]
+mod parity;
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real policy and projections"]
 async fn postgres_the_thread_list_summarizes_what_each_thread_shows() -> anyhow::Result<()> {
@@ -16,10 +19,9 @@ async fn postgres_the_thread_list_summarizes_what_each_thread_shows() -> anyhow:
     result
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let _identity = crate::identity_fixture::Fixture::start().await?;
-    studio_db::migrate(&pool).await?;
-    let state = AppState {
+/// A Studio state on `pool` with the real policy and no request scope.
+pub(super) async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         config: Arc::new(crate::config::Config {
@@ -38,7 +40,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             agent_oauth_clients: vec![],
             harness_service_secret: None,
         }),
-    };
+    })
+}
+
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::migrate(&pool).await?;
+    let state = state(pool.clone()).await?;
     let (actor, teammate, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let [work, reviewed, readable_parent, hidden_parent] = [(); 4].map(|_| Uuid::new_v4());
     let [open_discussion, private_discussion] = [(); 2].map(|_| Uuid::new_v4());
