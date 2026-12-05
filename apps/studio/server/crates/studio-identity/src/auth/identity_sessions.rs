@@ -1,20 +1,18 @@
 //! Renew the browser and identity-provider session together while Studio is in use.
-use super::{
-    AuthenticatedSession, cookie, cookie_name, identity::ZitadelClient, set_cookie,
-};
-#[cfg(test)]
-use super::CurrentUser;
+use super::{AuthenticatedSession, cookie, cookie_name, identity::ZitadelClient, set_cookie};
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use axum::{extract::State, http::{HeaderMap, Method as AxumMethod}, response::Response};
+use axum::{
+    extract::State,
+    http::{HeaderMap, Method as AxumMethod},
+    response::Response,
+};
 use chrono::{DateTime, Utc};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-#[cfg(test)]
-use sqlx::Row;
 
 pub(super) const LIFETIME_SECONDS: i64 = 18 * 60 * 60;
 pub(super) const LIFETIME: &str = "64800s";
@@ -48,6 +46,7 @@ async fn renew_with_session(
     auth: &AuthenticatedSession,
 ) -> AppResult<DateTime<Utc>> {
     if !auth.has_active_membership
+        || auth.expires_at <= Utc::now()
         || auth.identity_issuer.as_deref() != Some(identity.config.issuer.as_str())
     {
         return Err(AppError::Unauthorized);
@@ -63,30 +62,6 @@ async fn renew_with_session(
         auth.expires_at,
         auth.provider_session_id.as_deref(),
         subject,
-    )
-    .await
-}
-
-#[cfg(test)]
-async fn renew(
-    pool: &PgPool,
-    identity: &ZitadelClient,
-    user: CurrentUser,
-) -> AppResult<DateTime<Utc>> {
-    let row = sqlx::query("SELECT b.expires_at,b.provider_session_id,e.subject FROM browser_sessions b JOIN external_identities e ON e.id=b.identity_id JOIN users u ON u.id=b.user_id WHERE b.id=$1 AND b.user_id=$2 AND e.user_id=b.user_id AND e.issuer=$3 AND b.expires_at>now() AND u.active AND EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active)")
-        .bind(user.session_id).bind(user.user_id).bind(&identity.config.issuer)
-        .fetch_optional(pool).await?.ok_or(AppError::Unauthorized)?;
-    let expires: DateTime<Utc> = row.get("expires_at");
-    let provider_session: Option<String> = row.get("provider_session_id");
-    let subject: String = row.get("subject");
-    renew_loaded(
-        pool,
-        identity,
-        user.session_id,
-        user.user_id,
-        expires,
-        provider_session.as_deref(),
-        &subject,
     )
     .await
 }

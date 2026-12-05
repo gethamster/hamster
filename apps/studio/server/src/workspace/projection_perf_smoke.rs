@@ -1028,9 +1028,11 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         let (actor_b, cookie_b) = seed_second_viewer(&auth_app, &pool, org, "fast304-reader").await?;
 
         // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s1:..."`).
-        let (st1, etag1, _) = get_thread_http(&app, thread, &cookie_a, None).await?;
+        let (st1, etag1, body1_bytes) = get_thread_http(&app, thread, &cookie_a, None).await?;
         assert_eq!(st1, StatusCode::OK);
         let etag1 = etag1.expect("ETag present");
+        let body1_json: serde_json::Value = serde_json::from_slice(&body1_bytes)?;
+        let body_etag1 = super::thread_etag(&body1_json)?;
         assert!(
             etag1.starts_with("W/\"s1:"),
             "eligible thread should emit fast-path stamp ETag, got {etag1}"
@@ -1061,17 +1063,55 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
             "fast-path 304 total statements should be <= 8, executed {total_poll_queries}"
         );
 
-        // 3. Invalidation on comment (`workspace_messages`).
+        // 3. Invalidation on comment (`workspace_messages`) — also verify stamp-vs-body ETag lockstep.
         sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'new comment','fast304-msg-1')")
             .bind(Uuid::new_v4())
             .bind(thread)
             .bind(actor_a)
             .execute(&pool)
             .await?;
-        let (st_msg, etag_msg, _) = get_thread_http(&app, thread, &cookie_a, Some(&etag1)).await?;
+        let (st_msg, etag_msg, body_msg_bytes) =
+            get_thread_http(&app, thread, &cookie_a, Some(&etag1)).await?;
         assert_eq!(st_msg, StatusCode::OK, "comment must invalidate 304");
         let etag_msg = etag_msg.expect("etag_msg");
         assert_ne!(etag1, etag_msg);
+        let body_msg_json: serde_json::Value = serde_json::from_slice(&body_msg_bytes)?;
+        assert_ne!(
+            body_etag1,
+            super::thread_etag(&body_msg_json)?,
+            "body ETag and stamp ETag must both change on thread mutation"
+        );
+
+        // Additional stamp-vs-body-etag lockstep checks: pin, link, and title mutations.
+        let mut prev_stamp = etag_msg.clone();
+        let mut prev_body_etag = super::thread_etag(&body_msg_json)?;
+        for (label, sql) in [
+            (
+                "pin",
+                format!("INSERT INTO workspace_pins(user_id,thread_id,resource_id) VALUES('{actor_a}','{thread}','{thread}')"),
+            ),
+            (
+                "link",
+                format!("INSERT INTO workspace_links(id,thread_id,label,url) VALUES(gen_random_uuid(),'{thread}','Docs','https://example.com')"),
+            ),
+            (
+                "title",
+                format!("UPDATE workspace_threads SET title='Updated Title' WHERE id='{thread}'"),
+            ),
+        ] {
+            sqlx::query(&sql).execute(&pool).await?;
+            let (st_m, etag_m, bytes_m) =
+                get_thread_http(&app, thread, &cookie_a, Some(&prev_stamp)).await?;
+            assert_eq!(st_m, StatusCode::OK, "{label} mutation must invalidate 304");
+            let etag_m = etag_m.expect("fresh stamp ETag");
+            let json_m: serde_json::Value = serde_json::from_slice(&bytes_m)?;
+            let body_etag_m = super::thread_etag(&json_m)?;
+            assert_ne!(prev_body_etag, body_etag_m, "{label} changed projected body");
+            assert_ne!(prev_stamp, etag_m, "{label} must advance stamp ETag in lockstep with body ETag");
+            prev_stamp = etag_m;
+            prev_body_etag = body_etag_m;
+        }
+        let etag_msg = prev_stamp;
 
         // 4. Invalidation on thread_activity entry.
         sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,body,operation_id) VALUES($1,$2,$3,$4,'comment','activity note','fast304-act-1')")

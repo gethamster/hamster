@@ -803,6 +803,31 @@ async fn postgres_accessible_orgs_and_projects_viewer_parity() -> anyhow::Result
             );
         }
 
+        // 3. Approved read sources outside `resource_scope` (both exact version and stale version).
+        let (other_org, other_proj) = projects[1];
+        assert_eq!(target_org, other_org);
+        let proj_version: i64 = sqlx::query_scalar("SELECT version FROM resources WHERE id = $1")
+            .bind(other_proj)
+            .fetch_one(&pool)
+            .await?;
+        for (tag, version) in [("matching_version", proj_version), ("stale_version", proj_version + 99)] {
+            let approved_scoped = authz
+                .within_resource(target_org, target_proj)
+                .within_approved_read_sources(target_org, vec![(other_proj, version)])?;
+            for (label, viewer) in [("founder", founder), ("contributor", contributor), ("denied", denied)] {
+                assert_eq!(
+                    approved_scoped.accessible_organizations(viewer).await?,
+                    sequential_accessible_organizations(&approved_scoped, viewer).await?,
+                    "approved_read_sources ({tag}) accessible_organizations mismatch for {label}"
+                );
+                assert_eq!(
+                    approved_scoped.accessible_projects(viewer).await?,
+                    sequential_accessible_projects(&approved_scoped, viewer).await?,
+                    "approved_read_sources ({tag}) accessible_projects mismatch for {label}"
+                );
+            }
+        }
+
         Ok(())
     })
     .await

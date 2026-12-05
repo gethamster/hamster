@@ -48,14 +48,14 @@ pub(super) async fn thread_fast_stamp(
     let row = sqlx::query(
         r#"SELECT
             r.org_id,
-            (
-                EXISTS(SELECT 1 FROM backend_runs WHERE thread_id = r.id)
-                OR (p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)
-                OR EXISTS(SELECT 1 FROM team_work WHERE thread_id = r.id)
-                OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id = r.id)
-                OR EXISTS(SELECT 1 FROM github_installations WHERE org_id = r.org_id)
-            ) AS needs_full_projection,
-            concat_ws('|',
+            CASE
+                WHEN EXISTS(SELECT 1 FROM backend_runs WHERE thread_id = r.id)
+                  OR (p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)
+                  OR EXISTS(SELECT 1 FROM team_work WHERE thread_id = r.id)
+                  OR EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id = r.id)
+                  OR EXISTS(SELECT 1 FROM github_installations WHERE org_id = r.org_id)
+                THEN NULL
+                ELSE concat_ws('|',
                 r.version::text,
                 extract(epoch FROM r.updated_at)::text,
                 COALESCE(r.project_id::text, ''),
@@ -208,7 +208,8 @@ pub(super) async fn thread_fast_stamp(
                     FROM workspace_threads f
                     WHERE f.id = t.follows_from
                 ), '')
-            ) AS stamp
+            )
+            END AS stamp
         FROM resources r
         JOIN workspace_threads t ON t.id = r.id
         JOIN organizations o ON o.id = r.org_id
@@ -222,12 +223,10 @@ pub(super) async fn thread_fast_stamp(
     .await?
     .ok_or(AppError::NotFound)?;
 
-    let needs_full_projection: bool = row.get("needs_full_projection");
-    if needs_full_projection {
+    let Some(stamp): Option<String> = row.get("stamp") else {
         return Ok(None);
-    }
+    };
     let org: Uuid = row.get("org_id");
-    let stamp: String = row.get("stamp");
     let mut hasher = Sha256::new();
     hasher.update(actor.as_bytes());
     hasher.update(b":");

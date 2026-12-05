@@ -287,75 +287,7 @@ async fn authenticated(
     headers: &HeaderMap,
     method: &Method,
 ) -> AppResult<CurrentUser> {
-    let token = cookie(headers, &cookie_name(state, "session"))?;
-    let row = sqlx::query(
-        "SELECT s.id, s.user_id, s.csrf_token, s.login_kind, u.google_subject, \
-                s.provider_session_id, s.provider_verified_at, \
-                e.subject AS identity_subject, e.issuer AS identity_issuer, \
-                CASE WHEN s.login_kind IN ('oidc','recovery') \
-                     THEN EXISTS(SELECT 1 FROM memberships WHERE user_id=u.id AND active) \
-                     ELSE false END AS has_active_membership \
-         FROM browser_sessions s \
-         JOIN users u ON u.id = s.user_id \
-         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
-         WHERE s.session_hash = $1 AND s.expires_at > now() AND u.active",
-    )
-    .bind(hash(&token))
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError::Unauthorized)?;
-    let kind: String = row.get("login_kind");
-    if !session_kind_allowed(&kind)? {
-        return Err(AppError::Unauthorized);
-    }
-    if matches!(kind.as_str(), "oidc" | "recovery")
-        && !identity::active_with_session(
-            state,
-            identity::ActiveSessionRow {
-                id: row.get("id"),
-                user_id: row.get("user_id"),
-                provider_session_id: row.get("provider_session_id"),
-                provider_verified_at: row.get("provider_verified_at"),
-                subject: row.get("identity_subject"),
-                issuer: row.get("identity_issuer"),
-                has_active_membership: row.get("has_active_membership"),
-            },
-        )
-        .await?
-    {
-        return Err(AppError::Unauthorized);
-    }
-    if kind == "smoke" && state.config.smoke_token.is_none() {
-        return Err(AppError::Unauthorized);
-    }
-    if kind == "federation"
-        && !federation::identity_session_active(state, row.get("id"), row.get("user_id")).await?
-    {
-        return Err(AppError::Unauthorized);
-    }
-    if kind == "tenant"
-        && !federation::tenant_session_active(state, row.get("id"), row.get("user_id")).await?
-    {
-        return Err(AppError::Unauthorized);
-    }
-    if kind == "local" && !local::session_active(state, row.get("user_id")).await? {
-        return Err(AppError::Unauthorized);
-    }
-    if kind == "google" {
-        let subject: String = row.get("google_subject");
-        if state.config.bootstrap_subject.as_deref() != Some(subject.as_str()) {
-            let invited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_invitations i JOIN memberships m ON m.org_id=i.org_id WHERE i.google_subject=$1 AND m.user_id=$2 AND m.active AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()))")
-                .bind(&subject).bind(row.get::<Uuid,_>("user_id")).fetch_one(&state.pool).await?;
-            if !invited {
-                return Err(AppError::Unauthorized);
-            }
-        }
-    }
-    origin_check(state, headers, method, &row.get::<String, _>("csrf_token"))?;
-    Ok(CurrentUser {
-        user_id: row.get("user_id"),
-        session_id: row.get("id"),
-    })
+    Ok(authenticated_session(state, headers, method).await?.user)
 }
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -754,45 +686,6 @@ async fn issue_session_in_tx(
     )?;
     Ok(result)
 }
-#[cfg(test)]
-async fn session(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    headers: &HeaderMap,
-) -> AppResult<Response> {
-    let configured_issuer = identity::IdentityConfig::from_env()?.map(|c| c.issuer);
-    let row = sqlx::query(
-        "SELECT u.name, u.email, s.csrf_token, s.login_kind, s.expires_at, \
-                s.provider_session_id, e.subject AS identity_subject, e.issuer AS identity_issuer, \
-                CASE WHEN $3::text IS NOT NULL AND s.login_kind IN ('oidc','recovery') AND e.issuer = $3 \
-                     THEN EXISTS(SELECT 1 FROM identity_administrators a WHERE a.identity_id = e.id) \
-                     ELSE false END AS is_installation_admin \
-         FROM users u \
-         JOIN browser_sessions s ON s.user_id = u.id \
-         LEFT JOIN external_identities e ON e.id = s.identity_id AND e.user_id = u.id \
-         WHERE s.id = $1 AND u.id = $2",
-    )
-    .bind(user.session_id)
-    .bind(user.user_id)
-    .bind(configured_issuer.as_deref())
-    .fetch_one(&state.pool)
-    .await?;
-    let auth = AuthenticatedSession {
-        user,
-        name: row.get("name"),
-        email: row.get("email"),
-        csrf_token: row.get("csrf_token"),
-        login_kind: row.get("login_kind"),
-        expires_at: row.get("expires_at"),
-        provider_session_id: row.get("provider_session_id"),
-        identity_subject: row.get("identity_subject"),
-        identity_issuer: row.get("identity_issuer"),
-        has_active_membership: true,
-        is_installation_admin: row.get("is_installation_admin"),
-    };
-    session_with_auth(&state, &auth, headers).await
-}
-
 pub(super) async fn session_with_auth(
     state: &AppState,
     auth: &AuthenticatedSession,
