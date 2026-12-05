@@ -97,13 +97,14 @@ pub fn connect_guide_markdown(mcp_url: &str) -> String {
          ```\n\
          Sign in from Antigravity's MCP settings, then restart Antigravity before calling `read /`.\n\
          \n\
-         ## Web chat clients (Claude, ChatGPT, Grok)\n\
+         ## Web chat clients (Claude, ChatGPT, Grok, Grok Bot)\n\
          \n\
          Add a custom MCP connector in the client's settings and enter:\n\
          - **URL:** `{mcp_url}`\n\
          - **Name:** `{server}`\n\
          \n\
          Complete the sign-in prompt in your browser, then start a new chat before calling `read /`.\n\
+         For Grok Bot desktop, call `read agent-kit?client=grok-bot` after connecting to install the coordinator skill.\n\
          \n\
          Once connected, call `read /` on `{server}` to finish setup.\n"
     )
@@ -165,7 +166,8 @@ mod tests {
             md.contains(r#"{"hamster-acme":{"url":"https://acme.tryhamster.dev/mcp"}}"#),
             "{md}"
         );
-        assert!(md.contains("Claude, ChatGPT, Grok"), "{md}");
+        assert!(md.contains("Claude, ChatGPT, Grok, Grok Bot"), "{md}");
+        assert!(md.contains("agent-kit?client=grok-bot"), "{md}");
         assert!(
             md.contains("Add a custom MCP connector in the client's settings and enter:"),
             "{md}"

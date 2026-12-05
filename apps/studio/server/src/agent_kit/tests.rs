@@ -411,7 +411,8 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains("--scope user"), "{body}");
     assert!(body.contains("hamster-acme"), "{body}");
     assert!(body.contains("https://acme.tryhamster.dev/mcp"), "{body}");
-    assert!(body.contains("Claude, ChatGPT, Grok"), "{body}");
+    assert!(body.contains("Claude, ChatGPT, Grok, Grok Bot"), "{body}");
+    assert!(body.contains("agent-kit?client=grok-bot"), "{body}");
     assert!(
         body.contains("Add a custom MCP connector in the client's settings and enter:"),
         "{body}"
