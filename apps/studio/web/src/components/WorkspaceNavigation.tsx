@@ -8,6 +8,7 @@ import {
   Library,
   Activity,
   Package,
+  Plug,
   X,
   MessagesSquare,
   MessageCircle,
@@ -51,6 +52,7 @@ export function WorkspaceNavigation({
   projects,
   projectId,
   onProjectChange,
+  connectPrompt,
 }: {
   systemActive: boolean;
   knowledgeActive?: boolean;
@@ -76,6 +78,11 @@ export function WorkspaceNavigation({
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
+  connectPrompt?: {
+    onConnect: () => void;
+    onBrowserOnly: () => void;
+    busy?: boolean;
+  };
 }) {
   const mobileMenuId = useId();
   // An unpin's uncertain outcome (`App.tsx` `pin`) shows under the pins, even when none is left.
@@ -193,6 +200,47 @@ export function WorkspaceNavigation({
   const accountMenu = <AccountMenu orgId={orgId}
     onOrganizationChange={id => navigate(() => onOrganizationChange(id))}
     onSettings={() => navigate(onSettings)} />;
+  const connectAffordance = (compact = false) => {
+    if (!connectPrompt) return null;
+    if (compact) {
+      return (
+        <div className="mt-auto mb-2 flex justify-center">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Connect your agent"
+            title="Connect your agent"
+            disabled={connectPrompt.busy}
+            onClick={() => navigate(connectPrompt.onConnect)}
+          >
+            <Plug size={16} aria-hidden="true" />
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <div className="mt-auto mb-2 grid gap-1 rounded-lg border border-border bg-surface-panel/70 px-2.5 py-2 text-xs">
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 text-left font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+          disabled={connectPrompt.busy}
+          onClick={() => navigate(connectPrompt.onConnect)}
+        >
+          <Plug size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+          <span className="truncate">Connect your agent</span>
+        </button>
+        <button
+          type="button"
+          className="w-fit text-left text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+          disabled={connectPrompt.busy}
+          onClick={connectPrompt.onBrowserOnly}
+        >
+          Browser only
+        </button>
+      </div>
+    );
+  };
   const projectPicker = (compact = false) => <ProjectPicker projects={projects} value={projectId} onChange={onProjectChange} compact={compact} />;
   return (
     <aside
@@ -236,6 +284,7 @@ export function WorkspaceNavigation({
             </div>
             {projectPicker()}
             {navigationContent()}
+            {connectAffordance(false)}
             {accountMenu}
           </Dialog.Popup>
         </Dialog.Portal>
@@ -252,6 +301,7 @@ export function WorkspaceNavigation({
         )}
         {projectPicker(!showContent)}
         {navigationContent(!showContent)}
+        {connectAffordance(!showContent)}
         {accountMenu}
       </div>
       <ResizeHandle

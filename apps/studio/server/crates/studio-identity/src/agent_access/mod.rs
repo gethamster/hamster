@@ -117,6 +117,10 @@ pub fn router() -> Router<AppState> {
             get(connections::list).post(connections::create),
         )
         .route(
+            "/api/v1/agent-connections/browser-only",
+            axum::routing::put(connections::set_browser_only),
+        )
+        .route(
             "/api/v1/agent-connections/{id}",
             delete(connections::revoke).patch(connections::rename),
         )
