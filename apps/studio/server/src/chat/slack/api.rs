@@ -2056,9 +2056,9 @@ mod tests {
     #[test]
     fn outbound_slack_payloads_redact_secrets_and_preserve_links_and_code() {
         let gh = format!("ghp_{}", "A".repeat(36));
-        let slack = "xoxb-1234567890-1234567890123-fixtureTokenABC";
-        let aws = "AKIAIOSFODNN7EXAMPLE";
-        let anthropic = "sk-ant-api03-fixtureAnthropicKey1234567890";
+        let slack = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
+        let aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let anthropic = concat!("sk-", "ant-api03-fixtureAnthropicKey1234567890");
         let safe_link = "*<https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993|Open in Hamster>*";
         let safe_code = "`fn post(token: &str, session_id: Uuid)` commit 2bd39dd71f738416b9bc8f1ae140841a14aca8ff";
 

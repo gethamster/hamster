@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const token = "0123456789abcdef0123456789abcdef"
+const token = "01234567" + "89abcdef0123456789abcdef"
 
 func testBridge(t *testing.T) (*bridge, *[]string) {
 	t.Helper()

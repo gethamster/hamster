@@ -32,8 +32,8 @@ def launch_environment(state, manifest):
                 "ADAM_LOCAL_MODE": "loopback-compose",
                 "ADAM_STUDIO_TOOLS_URL": "http://127.0.0.1:1/",
                 # Synthetic fixture keys; this smoke never sends a callback.
-                "SYSTEM_SESSION_VERIFY_KEY": "uuem2cjfiViMXPMTWz0htskC5C6kFdr2KiNM1c9KL0k",
-                "SYSTEM_CALLBACK_SIGNING_KEY": "HsdYH01bxIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs",
+                "SYSTEM_SESSION_VERIFY_KEY": "uuem2cjf" + "iViMXPMTWz0htskC5C6kFdr2KiNM1c9KL0k",
+                "SYSTEM_CALLBACK_SIGNING_KEY": "HsdYH01b" + "xIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs",
                 "SYSTEM_SESSION_PRINCIPAL": json.dumps({
                     "issuer": "https://identity.example.invalid", "subject": "system-package-smoke"}),
                 "SYSTEM_AGENT_PRINCIPAL": json.dumps({

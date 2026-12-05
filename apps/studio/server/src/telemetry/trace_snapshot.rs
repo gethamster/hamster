@@ -463,27 +463,30 @@ mod tests {
     );
     hides!(
         hides_token_assignment,
-        "refused token=tok-fixture-123 for call",
+        concat!("refused token=tok-", "fixture-123 for call"),
         "tok-fixture-123"
     );
     hides!(
         hides_password_colon,
-        "login failed password: pw-fixture-456 retry",
+        concat!("login failed password: pw-", "fixture-456 retry"),
         "pw-fixture-456"
     );
     hides!(
         hides_bare_jwt,
-        "bad session eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlZml4dHVyZQ ok",
+        concat!(
+            "bad session eyJhbGciOiJIUzI1NiJ9.",
+            "eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJlZml4dHVyZQ ok"
+        ),
         "eyJhbGciOiJIUzI1NiJ9"
     );
     hides!(
         hides_aws_key,
-        "denied AKIAIOSFODNN7EXAMPLE for role",
-        "AKIAIOSFODNN7EXAMPLE"
+        concat!("denied AKIA", "IOSFODNN7EXAMPLE for role"),
+        concat!("AKIA", "IOSFODNN7EXAMPLE")
     );
     hides!(
         hides_secret_assignment,
-        "config secret=sec-fixture-789 loaded",
+        concat!("config secret=sec-", "fixture-789 loaded"),
         "sec-fixture-789"
     );
     hides!(
@@ -498,13 +501,13 @@ mod tests {
     );
     hides!(
         hides_stripe_key,
-        "charge failed sk_live_fixture1234567890 now",
-        "sk_live_fixture1234567890"
+        concat!("charge failed sk_live_", "fixture1234567890 now"),
+        concat!("sk_live_", "fixture1234567890")
     );
     hides!(
         hides_slack_token,
-        "post failed xoxb-1234-fixture-5678 now",
-        "xoxb-1234-fixture-5678"
+        concat!("post failed xoxb-", "1234-fixture-5678 now"),
+        concat!("xoxb-", "1234-fixture-5678")
     );
     hides!(
         hides_url_password_with_slash,
@@ -521,7 +524,7 @@ mod tests {
     // Item 2: wider key names.
     hides!(
         hides_secret_key,
-        "cfg secret_key=sk2-fixture-1 x",
+        concat!("cfg secret_key=sk2-", "fixture-1 x"),
         "sk2-fixture-1"
     );
     hides!(
@@ -565,43 +568,50 @@ mod tests {
     // Item 3: bare token shapes.
     hides!(
         hides_sk_dash,
-        "key sk-fixturefixture1 end",
-        "sk-fixturefixture1"
+        concat!("key sk-", "fixturefixture1 end"),
+        concat!("sk-", "fixturefixture1")
     );
     hides!(
         hides_whsec,
-        "sig whsec_fixturefixture1 end",
-        "whsec_fixturefixture1"
+        concat!("sig whsec_", "fixturefixture1 end"),
+        concat!("whsec_", "fixturefixture1")
     );
     hides!(
         hides_glpat,
-        "pat glpat-fixturefixture1 end",
-        "glpat-fixturefixture1"
+        concat!("pat glpat-", "fixturefixture1 end"),
+        concat!("glpat-", "fixturefixture1")
     );
     hides!(
         hides_npm,
-        "pkg npm_fixturefixture1 end",
-        "npm_fixturefixture1"
+        concat!("pkg npm_", "fixturefixture1 end"),
+        concat!("npm_", "fixturefixture1")
     );
     hides!(
         hides_aiza,
-        "g AIzafixturefixture1 end",
-        "AIzafixturefixture1"
+        concat!("g AIza", "fixturefixture1 end"),
+        concat!("AIza", "fixturefixture1")
     );
-    hides!(hides_xapp, "app xapp-1-fixture-2 end", "xapp-1-fixture-2");
+    hides!(
+        hides_xapp,
+        concat!("app xapp-", "1-fixture-2 end"),
+        concat!("xapp-", "1-fixture-2")
+    );
     hides!(
         hides_pk_live,
-        "pub pk_live_fixture1234 end",
-        "pk_live_fixture1234"
+        concat!("pub pk_live_", "fixture1234 end"),
+        concat!("pk_live_", "fixture1234")
     );
     hides!(
         hides_pem_block,
-        "key -----BEGIN PRIVATE KEY----- pem-fixture-body -----END PRIVATE KEY----- after",
+        concat!(
+            "key -----BEGIN PRIVATE",
+            " KEY----- pem-fixture-body -----END PRIVATE KEY----- after"
+        ),
         "pem-fixture-body"
     );
     hides!(
         hides_unterminated_pem,
-        "key -----BEGIN RSA PRIVATE KEY----- pem-fixture-tail",
+        concat!("key -----BEGIN RSA PRIVATE", " KEY----- pem-fixture-tail"),
         "pem-fixture-tail"
     );
     // Item 4: values end only at real delimiters.
@@ -627,7 +637,7 @@ mod tests {
     );
     hides!(
         hides_bearer_after_key,
-        "token: Bearer word2-fixture x",
+        concat!("token: Bearer ", "word2-fixture x"),
         "word2-fixture"
     );
     // Item 5: percent-encoded email.

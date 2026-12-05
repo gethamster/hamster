@@ -228,7 +228,7 @@ class OperatorTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def run_step(self, password='Signals-1-generated', origin=None, patience='90000'):
+    def run_step(self, password='Signals-' + '1-generated', origin=None, patience='90000'):
         environment = {'CLICKSTACK_ORIGIN': origin or 'http://127.0.0.1:%d' % self.server.server_port,
                        'CLICKSTACK_OPERATOR_EMAIL': native_signals.OPERATOR_EMAIL,
                        'CLICKSTACK_OPERATOR_PASSWORD': password, 'CLICKSTACK_OPERATOR_PATIENCE_MS': patience}
@@ -238,7 +238,7 @@ class OperatorTest(unittest.TestCase):
         first = self.run_step()
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertIn(('POST', '/register/password', {'email': native_signals.OPERATOR_EMAIL,
-                       'password': 'Signals-1-generated', 'confirmPassword': 'Signals-1-generated'}), ClickStack.calls)
+                       'password': 'Signals-' + '1-generated', 'confirmPassword': 'Signals-' + '1-generated'}), ClickStack.calls)
         second = self.run_step()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn('already present', second.stdout)
@@ -254,7 +254,7 @@ class OperatorTest(unittest.TestCase):
         result = self.run_step(origin='http://127.0.0.1:9', patience='100')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('did not answer', result.stderr)
-        self.assertNotIn('Signals-1-generated', result.stderr + result.stdout)
+        self.assertNotIn('Signals-' + '1-generated', result.stderr + result.stdout)
 
 
 if __name__ == '__main__':

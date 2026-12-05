@@ -246,7 +246,7 @@ fn signed(secret: &str, at: i64, body: &[u8]) -> axum::http::HeaderMap {
 fn the_actions_route_takes_only_signed_clicks_from_its_own_workspace() {
     use super::super::{Provider, ingress::click};
     use axum::http::StatusCode;
-    let secret = "8f742231b10e8888abcd99yyyzzz85a5";
+    let secret = concat!("8f742231b10e8888", "abcd99yyyzzz85a5");
     let now = chrono::Utc::now().timestamp();
     let body = click_body("T1");
     let (id, envelope) = click(

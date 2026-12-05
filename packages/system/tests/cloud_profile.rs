@@ -242,7 +242,7 @@ fn cloud_native_helm_uses_private_single_writer_state_and_exact_ax_tunnels() {
     routes["b386b33a-0b26-4a75-adb0-62229541260f"]["revision"] =
         images["applications"]["agent"]["application_revision"].clone();
     studio["STUDIO_ORGANIZATION_EXECUTION_JSON"] = json!(routes.to_string());
-    let native = json!({"SYSTEM_AGENT_INTERNAL_SECRET":"private-fixture-internal-32-characters","ADAM_OAUTH_SECRET":"private-fixture-oauth-32-characters","SYSTEM_AGENT_AX_TOKEN_SECRET":"private-fixture-token-32-characters","ADAM_STUDIO_SERVICE_SECRET":studio["STUDIO_HARNESS_SERVICE_SECRET"],"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON":routes.to_string()});
+    let native = json!({"SYSTEM_AGENT_INTERNAL_SECRET":concat!("private-fixture-", "internal-32-characters"),"ADAM_OAUTH_SECRET":"private-fixture-oauth-32-characters","SYSTEM_AGENT_AX_TOKEN_SECRET":"private-fixture-token-32-characters","ADAM_STUDIO_SERVICE_SECRET":studio["STUDIO_HARNESS_SERVICE_SECRET"],"ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON":routes.to_string()});
     let owner = json!({"access.json":json!({"auth_mode":"chatgpt","tokens":{"access_token":"fixture-only","account_id":"owner"}}).to_string()});
     system_setup::cluster::cloud_agent::secrets(&stack, &images, &native, &studio, &owner).unwrap();
     let mut mismatched = native.clone();

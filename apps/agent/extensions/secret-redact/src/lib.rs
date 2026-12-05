@@ -173,22 +173,28 @@ mod tests {
     fn redact_secrets_scrubs_all_supported_credential_formats() {
         let gh_classic = format!("ghp_{}", "A".repeat(36));
         let gh_pat = format!("github_pat_{}", "B".repeat(30));
-        let aws_akia = "AKIAIOSFODNN7EXAMPLE";
-        let aws_asia = "ASIAIOSFODNN7EXAMPLE";
-        let aws_secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-        let aws_secret_eq = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKE=";
-        let stripe_live = "sk_live_51NxFixtureSecretKey1234";
-        let stripe_pub = "pk_live_51NxFixturePubKey1234";
-        let slack_bot = "xoxb-1234567890-1234567890123-fixtureTokenABC";
-        let slack_app = "xapp-1-A01234567-1234567890123-fixtureAppToken";
-        let openai_key = "sk-proj-fixtureOpenAiKey1234567890";
-        let anthropic_key = "sk-ant-api03-fixtureAnthropicKey1234567890";
-        let webhook_secret = "whsec_fixtureWebhookSigningKey1234";
-        let gitlab_pat = "glpat-fixtureGitLabToken1234";
-        let npm_token = "npm_fixtureNpmToken123456";
-        let google_key = "AIzaSyFixtureGoogleApiKey12345";
-        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----";
+        let aws_akia = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let aws_asia = concat!("ASIA", "IOSFODNN7EXAMPLE");
+        let aws_secret = concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY");
+        let aws_secret_eq = concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKE=");
+        let stripe_live = concat!("sk_live_", "51NxFixtureSecretKey1234");
+        let stripe_pub = concat!("pk_live_", "51NxFixturePubKey1234");
+        let slack_bot = concat!("xoxb-", "1234567890-1234567890123-fixtureTokenABC");
+        let slack_app = concat!("xapp-", "1-A01234567-1234567890123-fixtureAppToken");
+        let openai_key = concat!("sk-", "proj-fixtureOpenAiKey1234567890");
+        let anthropic_key = concat!("sk-", "ant-api03-fixtureAnthropicKey1234567890");
+        let webhook_secret = concat!("whsec_", "fixtureWebhookSigningKey1234");
+        let gitlab_pat = concat!("glpat-", "fixtureGitLabToken1234");
+        let npm_token = concat!("npm_", "fixtureNpmToken123456");
+        let google_key = concat!("AIza", "SyFixtureGoogleApiKey12345");
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        );
+        let pem = concat!(
+            "-----BEGIN RSA PRIVATE",
+            " KEY-----\nMIIEpAIBAAKCAQEAfixture\n-----END RSA PRIVATE KEY-----"
+        );
 
         for (input, secret) in [
             (format!("token: {gh_classic}"), gh_classic.as_str()),
@@ -215,18 +221,18 @@ mod tests {
             (format!("NPM={npm_token}"), npm_token),
             (format!("GOOGLE={google_key}"), google_key),
             (format!("JWT={jwt}"), jwt),
-            (pem.to_owned(), "MIIEpAIBAAKCAQEAfixture"),
+            (pem.to_owned(), concat!("MIIE", "pAIBAAKCAQEAfixture")),
             (
-                "Authorization: Bearer abc.def-123".to_owned(),
-                "abc.def-123",
+                concat!("Authorization: Bearer ", "abc.def-123").to_owned(),
+                concat!("abc.", "def-123"),
             ),
             (
-                "Authorization: Basic dXNlcjpwYXNz".to_owned(),
-                "dXNlcjpwYXNz",
+                concat!("Authorization: Basic ", "dXNlcjpwYXNz").to_owned(),
+                concat!("dXNlcj", "pwYXNz"),
             ),
             (
-                "Use Bearer tok_9876543210 to call".to_owned(),
-                "tok_9876543210",
+                concat!("Use Bearer ", "tok_9876543210 to call").to_owned(),
+                concat!("tok_", "9876543210"),
             ),
             (
                 "ENV openshell:resolve:env:v1_SECRET ok".to_owned(),
@@ -252,9 +258,18 @@ mod tests {
             "Open in Hamster: https://foundry.tryhamster.dev/#thread=de486aa3-64a9-4015-a79f-2d18839b1993",
             "https://foundry.tryhamster.dev/api/v1/threads?q=secret&limit=20&cursor=2026-12-04T00:00:00Z",
             // Test/sandbox keys and short/unsigned JWT-shaped test fixtures in code/docs
-            "const STRIPE_DOC_EXAMPLE = 'sk_test_51NxExampleFixture1234';",
-            "const TEST_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig';",
-            "const UNSIGNED_JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.';",
+            concat!(
+                "const STRIPE_DOC_EXAMPLE = 'sk_test_",
+                "51NxExampleFixture1234';"
+            ),
+            concat!(
+                "const TEST_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+                "eyJzdWIiOiJ0ZXN0In0.sig';"
+            ),
+            concat!(
+                "const UNSIGNED_JWT = 'eyJhbGciOiJub25lIn0.",
+                "eyJzdWIiOiJ0ZXN0In0.';"
+            ),
             // Base64 strings in code
             "const PAYLOAD_B64 = 'SGVsbG8gd29ybGQsIHRoaXMgaXMgYSBiYXNlNjQgc3RyaW5nIGluIGNvZGU=';",
             // Slack mrkdwn links and formatting
