@@ -16,7 +16,6 @@ export function PostInviteConnectModal({
   onOpenChange,
   orgId,
   orgName,
-  mcpUrl,
   connectGuideUrl,
   slack,
   connected,
@@ -26,7 +25,6 @@ export function PostInviteConnectModal({
   onOpenChange: (open: boolean) => void;
   orgId: string;
   orgName: string;
-  mcpUrl: string;
   connectGuideUrl?: string | null;
   slack: SlackDirectMessages | null;
   connected: boolean;
@@ -71,7 +69,6 @@ export function PostInviteConnectModal({
           <DialogTitle className="pr-8 text-base font-semibold tracking-tight">{title}</DialogTitle>
         </DialogHeader>
         <ConnectAgentPanel
-          mcpUrl={mcpUrl}
           connectGuideUrl={connectGuideUrl}
           orgName={orgName}
           slack={slack}

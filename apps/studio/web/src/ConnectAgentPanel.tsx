@@ -13,14 +13,12 @@ import type { SlackDirectMessages } from './chat';
  * Settings → Personal → Agents.
  */
 export function ConnectAgentPanel({
-  mcpUrl,
   connectGuideUrl,
   orgName,
   slack,
   orgId,
   variant = 'modal',
 }: {
-  mcpUrl: string;
   connectGuideUrl?: string | null;
   orgName?: string;
   slack?: SlackDirectMessages | null;
@@ -31,7 +29,7 @@ export function ConnectAgentPanel({
   const [copyFallback, setCopyFallback] = useState(false);
   const [slackCopied, setSlackCopied] = useState(false);
 
-  const prompt = buildConnectPrompt({ connectGuideUrl, mcpUrl, orgName });
+  const prompt = buildConnectPrompt({ connectGuideUrl });
 
   useEffect(() => {
     setCopied(false);
@@ -84,46 +82,49 @@ export function ConnectAgentPanel({
     });
     if (outcome === 'ok') {
       setSlackCopied(true);
-      sendOnboardingEvent('agent_kit_command_copied', { orgId });
     }
   }
 
   return (
     <div className="grid grid-cols-1 gap-4 text-sm">
-      <p className="text-sm leading-relaxed text-muted-foreground">{subtitle}</p>
+      {prompt && (
+        <>
+          <p className="text-sm leading-relaxed text-muted-foreground">{subtitle}</p>
 
-      <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
-        <p
-          className="min-w-0 flex-1 select-all font-mono text-[13px] leading-relaxed text-foreground break-words"
-          data-testid="connect-prompt-text"
-        >
-          {prompt}
-        </p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0 text-muted-foreground hover:text-foreground"
-          aria-label={copied ? 'Connect prompt copied' : 'Copy connect prompt'}
-          title={copied ? 'Copied' : 'Copy prompt'}
-          onClick={() => void copyPrompt()}
-        >
-          {copied ? (
-            <Check size={15} aria-hidden="true" className="text-emerald-600 dark:text-emerald-400" />
-          ) : (
-            <Copy size={15} aria-hidden="true" />
+          <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-3">
+            <p
+              className="min-w-0 flex-1 select-all font-mono text-[13px] leading-relaxed text-foreground break-words"
+              data-testid="connect-prompt-text"
+            >
+              {prompt}
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+              aria-label={copied ? 'Connect prompt copied' : 'Copy connect prompt'}
+              title={copied ? 'Copied' : 'Copy prompt'}
+              onClick={() => void copyPrompt()}
+            >
+              {copied ? (
+                <Check size={15} aria-hidden="true" className="text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy size={15} aria-hidden="true" />
+              )}
+            </Button>
+          </div>
+
+          {copyFallback && (
+            <code
+              tabIndex={0}
+              aria-label="Connect prompt"
+              className="block max-w-full whitespace-pre-wrap break-all rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-xs select-all"
+            >
+              {prompt}
+            </code>
           )}
-        </Button>
-      </div>
-
-      {copyFallback && (
-        <code
-          tabIndex={0}
-          aria-label="Connect prompt"
-          className="block max-w-full whitespace-pre-wrap break-all rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-xs select-all"
-        >
-          {prompt}
-        </code>
+        </>
       )}
 
       {showSlack && slackParts && (

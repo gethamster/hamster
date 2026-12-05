@@ -357,22 +357,43 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
 }
 
 #[tokio::test]
-async fn get_connect_md_serves_unauthenticated_markdown_guide() {
+async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Result<()> {
     use axum::{body::to_bytes, http::Request};
+    use std::sync::Arc;
     use tower::ServiceExt;
 
-    let app = Router::new().route(
-        CONNECT_GUIDE_PATH,
-        get(|| async { connect_guide_response("https://acme.tryhamster.dev/mcp") }),
-    );
-    let response = app
+    let web = tempfile::tempdir()?;
+    std::fs::write(web.path().join("index.html"), "<!doctype html>app")?;
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = crate::AppState {
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool,
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:18420".parse()?,
+            database_url: "unused".into(),
+            public_origin: "https://acme.tryhamster.dev".into(),
+            web_dir: web.path().into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "connect-guide-test".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+    };
+
+    let response = crate::router(state)
         .oneshot(
             Request::get(CONNECT_GUIDE_PATH)
-                .body(Body::empty())
-                .expect("request"),
+                .header(header::HOST, "evil.example")
+                .header("x-forwarded-host", "attacker.example")
+                .body(Body::empty())?,
         )
-        .await
-        .expect("response");
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -385,16 +406,14 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() {
             .unwrap(),
         "*"
     );
-    let bytes = to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .expect("body bytes");
-    let body = std::str::from_utf8(&bytes).expect("utf-8");
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let body = std::str::from_utf8(&bytes)?;
     assert!(body.contains("--scope user"), "{body}");
     assert!(body.contains("hamster-acme"), "{body}");
     assert!(body.contains("https://acme.tryhamster.dev/mcp"), "{body}");
     assert!(body.contains("Claude, ChatGPT, Grok"), "{body}");
     assert!(
-        body.contains("Settings → Connectors → Add custom connector"),
+        body.contains("Add a custom MCP connector in the client's settings and enter:"),
         "{body}"
     );
     assert!(
@@ -402,6 +421,12 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() {
             .ends_with("Once connected, call `read /` on `hamster-acme` to finish setup."),
         "{body}"
     );
+    // Must use configured public_origin, never forged Host / X-Forwarded-Host headers,
+    // and never leak secrets, org names, or member data.
+    assert!(!body.contains("evil.example"), "{body}");
+    assert!(!body.contains("attacker.example"), "{body}");
     assert!(!body.to_lowercase().contains("bearer "), "{body}");
     assert!(!body.to_lowercase().contains("supabuild"), "{body}");
+    assert!(!body.contains('@'), "{body}");
+    Ok(())
 }

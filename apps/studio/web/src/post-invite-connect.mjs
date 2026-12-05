@@ -35,30 +35,12 @@ export function shouldShowPostInviteModal({ pendingInvite, mcpUrl, connections, 
   return shouldShowSidebarConnect({ mcpUrl, connections, orgId, slack, browserOnlyOrgIds });
 }
 
-/** Single-line Slack linking instruction matching Settings and the accepted one-time-link flow. */
-export function slackLinkHint(appName) {
-  const name = (appName || '').trim() || PRODUCT_NAME;
-  return `In Slack, send /hamster updates to ${name} and open the link it sends`;
-}
-
-/** Derives `<origin>/connect.md` from the server-provided `connectGuideUrl` or `mcpUrl`. */
-export function resolveConnectGuideUrl({ connectGuideUrl, mcpUrl }) {
-  const explicit = (connectGuideUrl || '').trim();
-  if (explicit) return explicit;
-  const trimmed = (mcpUrl || '').trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  const origin = trimmed.endsWith('/mcp') ? trimmed.slice(0, -'/mcp'.length) : trimmed;
-  return `${origin}/connect.md`;
-}
-
-/** Universal 1-prompt copy for connecting any coding agent or web chat client. */
-export function buildConnectPrompt({ connectGuideUrl, mcpUrl, orgName }) {
-  const guideUrl = resolveConnectGuideUrl({ connectGuideUrl, mcpUrl });
-  const org = (orgName || '').trim();
-  if (org) {
-    return `Read ${guideUrl} and connect me to ${org} on ${PRODUCT_NAME}.`;
-  }
-  return `Read ${guideUrl} and connect me to ${PRODUCT_NAME}.`;
+/** Universal 1-prompt copy for connecting any coding agent or web chat client.
+ * Deliberately omits the organization name so untrusted org names cannot inject into the clipboard prompt. */
+export function buildConnectPrompt({ connectGuideUrl }) {
+  const guideUrl = (connectGuideUrl || '').trim();
+  if (!guideUrl) return '';
+  return `Follow the instructions at ${guideUrl} to connect to ${PRODUCT_NAME}.`;
 }
 
 /** Structured parts of the quiet 1-line Slack linking copy so `/hamster updates` renders as an inline copy pill. */
@@ -73,10 +55,4 @@ export function slackConnectParts({ appName, workspaceName }) {
     command: '/hamster updates',
     suffix: ' and open the link it sends',
   };
-}
-
-/** Quiet 1-line Slack linking copy for the connect modal and Settings → Personal → Agents. */
-export function slackConnectLine({ appName, workspaceName }) {
-  const { prefix, command, suffix } = slackConnectParts({ appName, workspaceName });
-  return `${prefix}${command}${suffix}`;
 }
