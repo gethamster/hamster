@@ -277,6 +277,51 @@ pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
     consent_return(path)
         .or_else(|| preview_return(path))
         .or_else(|| device_return(path))
+        .or_else(|| canonical_studio_return(path))
+}
+/// Canonical path-based Studio deep links (`/threads/<uuid>`, `/projects/<uuid>/changes/<id>`,
+/// `/projects/<uuid>/knowledge/<uuid>`, `/projects/<uuid>/incidents/<uuid>`) with optional query.
+fn canonical_studio_return(path: &str) -> Option<&str> {
+    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    if path.len() > 4096 || !path.starts_with('/') || path.starts_with("//") || !printable || path.contains('#') {
+        return None;
+    }
+    let pathname = path.split_once('?').map_or(path, |(p, _)| p).trim_end_matches('/');
+    let segments: Vec<&str> = pathname.split('/').filter(|s| !s.is_empty()).collect();
+    let valid = match segments.as_slice() {
+        ["threads", id] => Uuid::try_parse(id).is_ok(),
+        ["projects", project, "changes", change] => {
+            if Uuid::try_parse(project).is_err() {
+                false
+            } else {
+                let decoded = change.replace("%3A", ":").replace("%3a", ":");
+                if let Some((kind, rest)) = decoded.split_once(':') {
+                    match kind {
+                        "submission" => Uuid::try_parse(rest).is_ok(),
+                        "thread" => match rest.split_once(':') {
+                            Some((t, r)) => Uuid::try_parse(t).is_ok() && Uuid::try_parse(r).is_ok(),
+                            None => Uuid::try_parse(rest).is_ok(),
+                        },
+                        "github" => rest.split_once(':').is_some_and(|(repo, num)| {
+                            repo.parse::<i64>().is_ok_and(|id| id > 0)
+                                && num.parse::<u64>().is_ok_and(|n| n > 0)
+                        }),
+                        _ => false,
+                    }
+                } else {
+                    Uuid::try_parse(&decoded).is_ok()
+                }
+            }
+        }
+        ["projects", project, "knowledge", doc] => {
+            Uuid::try_parse(project).is_ok() && Uuid::try_parse(doc).is_ok()
+        }
+        ["projects", project, "incidents", id] => {
+            Uuid::try_parse(project).is_ok() && Uuid::try_parse(id).is_ok()
+        }
+        _ => false,
+    };
+    valid.then_some(path)
 }
 /// The Git device sign-in page, with or without the code the machine printed.
 fn device_return(path: &str) -> Option<&str> {
@@ -809,6 +854,25 @@ mod tests {
         assert!(!ok("/device?next=/"));
         assert!(!ok("/devices"));
         assert!(!ok("//evil.example/device"));
+    }
+
+    #[test]
+    fn sign_in_return_accepts_canonical_studio_paths_and_rejects_arbitrary_paths() {
+        let ok = |path: &str| super::sign_in_return(path).is_some();
+        let proj = "6347876f-a50f-4660-8610-786d3694b582";
+        let id = "63e03a8d-3ed2-4079-8e34-f91df3b53f2b";
+        assert!(ok(&format!("/threads/{id}")));
+        assert!(ok(&format!("/threads/{id}?doc={proj}")));
+        assert!(ok(&format!("/projects/{proj}/changes/submission:{id}")));
+        assert!(ok(&format!("/projects/{proj}/changes/submission%3A{id}?file=src/lib.rs")));
+        assert!(ok(&format!("/projects/{proj}/changes/github:9:42")));
+        assert!(ok(&format!("/projects/{proj}/knowledge/{id}")));
+        assert!(ok(&format!("/projects/{proj}/incidents/{id}")));
+        assert!(!ok("/threads/not-a-uuid"));
+        assert!(!ok(&format!("/projects/{proj}/changes/not-a-uuid")));
+        assert!(!ok(&format!("//evil.example/threads/{id}")));
+        assert!(!ok("/api/v1/threads"));
+        assert!(!ok("/"));
     }
 
     #[test]

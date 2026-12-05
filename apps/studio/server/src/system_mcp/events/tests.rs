@@ -1099,7 +1099,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(headers["authorization"], "Bearer routine-token");
     assert_eq!(
         started["studioUrl"],
-        format!("http://localhost/#thread={thread}")
+        format!("http://localhost/threads/{thread}")
     );
     assert_eq!(
         started["readWith"],
@@ -1129,7 +1129,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         progress["summary"],
         format!(
-            "“Events” reported progress: “Running tests.” Open in Hamster: http://localhost/#thread={thread}"
+            "“Events” reported progress: “Running tests.” Open in Hamster: http://localhost/threads/{thread}"
         )
     );
 
@@ -1147,7 +1147,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         theirs["summary"],
         format!(
-            "“Events” asked a teammate: “Which API?” Open in Hamster: http://localhost/#thread={thread}"
+            "“Events” asked a teammate: “Which API?” Open in Hamster: http://localhost/threads/{thread}"
         )
     );
     let mine = Uuid::new_v4();
@@ -2006,7 +2006,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert!(
         data["studioUrl"].as_str().is_some_and(|link| link
             == format!(
-                "http://localhost/#knowledge&project={}&doc={later}",
+                "http://localhost/projects/{}/knowledge/{later}",
                 decider.project_id
             )),
         "{data}"

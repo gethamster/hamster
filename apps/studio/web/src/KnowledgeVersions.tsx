@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
-import { knowledgeHash, statusLabel } from "./knowledge.mjs";
+import { statusLabel } from "./knowledge.mjs";
+import { knowledgeUrl } from "./navigation.mjs";
 import { lineDiff } from "./line-diff.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
@@ -53,7 +54,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
 
   async function copyLink() {
     if (!entry) return;
-    const url = `${window.location.origin}${window.location.pathname}#${knowledgeHash({ project: projectId, doc: view.document.id, version: entry.revision })}`;
+    const url = `${window.location.origin}${knowledgeUrl({ project: projectId, doc: view.document.id, version: entry.revision })}`;
     try { await navigator.clipboard.writeText(url); toast.success("Link to this version copied.", { id: "knowledge:version-link" }); }
     catch { toast.error("The link could not be copied.", { id: "knowledge:version-link" }); }
   }

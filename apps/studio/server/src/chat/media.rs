@@ -60,21 +60,31 @@ pub(crate) struct Image {
 }
 
 /// The threads an answer names: the threads it started, then threads its text links to on
-/// this Studio (`<origin>/#thread=<id>`), each once, in that order.
+/// this Studio (`<origin>/threads/<id>` or `<origin>/#thread=<id>`), each once, in that order.
 pub(crate) fn threads_named(result: &Value, origin: &str) -> Vec<Uuid> {
     let started = result["startedThreads"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|thread| thread["threadId"].as_str()?.parse().ok());
-    let marker = format!("{}/#thread=", origin.trim_end_matches('/'));
+    let base = origin.trim_end_matches('/');
+    let path_marker = format!("{base}/threads/");
+    let hash_marker = format!("{base}/#thread=");
     let text = result["result"]["text"].as_str().unwrap_or_default();
-    let linked = text.match_indices(&marker).filter_map(|(at, _)| {
-        let rest = &text[at + marker.len()..];
-        rest.get(..36)?.parse().ok()
-    });
+    let mut linked_positions: Vec<(usize, Uuid)> = text
+        .match_indices(&path_marker)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + path_marker.len()..];
+            Some((at, rest.get(..36)?.parse().ok()?))
+        })
+        .chain(text.match_indices(&hash_marker).filter_map(|(at, _)| {
+            let rest = &text[at + hash_marker.len()..];
+            Some((at, rest.get(..36)?.parse().ok()?))
+        }))
+        .collect();
+    linked_positions.sort_by_key(|(at, _)| *at);
     let mut threads: Vec<Uuid> = Vec::new();
-    for thread in started.chain(linked) {
+    for thread in started.chain(linked_positions.into_iter().map(|(_, id)| id)) {
         if !threads.contains(&thread) {
             threads.push(thread);
         }
@@ -323,7 +333,7 @@ mod tests {
             "• [Walkthrough](https://s.example/api/v1/media/{video}) (video)\n"
         )));
         assert!(text.ends_with(&format!(
-            "• 2 more on the thread: https://s.example/#thread={thread}"
+            "• 2 more on the thread: https://s.example/threads/{thread}"
         )));
         assert!(!text.contains("data:"), "no bytes go to chat");
     }

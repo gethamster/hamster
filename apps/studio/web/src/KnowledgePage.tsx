@@ -9,7 +9,8 @@ import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
+import { knowledgeRoute, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
+import { effectiveHash, knowledgeUrl, navigate, subscribeNavigation } from "./navigation.mjs";
 import { ArrowLeft, X } from "lucide-react";
 import { PageAddAction } from "./components/PageAddAction";
 import { ListDisplay } from "./components/ListDisplay";
@@ -46,8 +47,8 @@ export function KnowledgePage(props: Props) {
 }
 function KnowledgeLibrary({ orgId, active = true }: Props) {
   const client = useQueryClient();
-  const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
-  const [filters, setFilters] = useState(() => knowledgeFilters(window.location.hash));
+  const [route, setRoute] = useState(() => knowledgeRoute(effectiveHash()));
+  const [filters, setFilters] = useState(() => knowledgeFilters(effectiveHash()));
   const [search, setSearch] = useState(filters.query.trim());
   const [projects, setProjects] = useState<{ id: string; name: string; archived?: boolean }[]>(() =>
     (apiSession()?.projects || []).filter(project => !orgId || project.orgId === orgId));
@@ -75,11 +76,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   useEffect(() => {
     if (!active) return;
     const onHash = () => {
-      if (!isKnowledgeHash(window.location.hash)) return;
-      setRoute(knowledgeRoute(window.location.hash)); setFilters(knowledgeFilters(window.location.hash));
+      const hash = effectiveHash();
+      if (!isKnowledgeHash(hash)) return;
+      setRoute(knowledgeRoute(hash)); setFilters(knowledgeFilters(hash));
     };
-    onHash(); window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    onHash();
+    return subscribeNavigation(onHash);
   }, [active]);
   useEffect(() => {
     if (!active) return;
@@ -97,11 +99,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   // A link for another organization's project is the workspace's to open: it switches organization, which remounts this page.
   const isInOtherOrganization = (project: string | null) => { const organization = projectOrganization(apiSession()?.projects ?? [], project); return !!organization && organization !== orgId; };
   useEffect(() => {
-    if (!active || !isKnowledgeHash(window.location.hash) || knowledgeRoute(window.location.hash).project !== route.project || !projects.length) return;
+    const hash = effectiveHash();
+    if (!active || !isKnowledgeHash(hash) || knowledgeRoute(hash).project !== route.project || !projects.length) return;
     if (route.project && allowed) {
       if (lastRouteProject.current !== route.project) { lastRouteProject.current = route.project; selectProject(route.project); }
     } else if (selectedProject && !isInOtherOrganization(route.project)) {
-      lastRouteProject.current = null; window.location.hash = knowledgeHash({ project: selectedProject, filters });
+      lastRouteProject.current = null; navigate(knowledgeUrl({ project: selectedProject, filters }));
     }
   }, [active, route.project, projects, selectedProject, selectProject, allowed, filters]);
 
@@ -146,12 +149,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   }, [documentOutcome, listOutcome, list.error, document.error, client]);
   function changeFilters(next: KnowledgeFilters) {
     setFilters(next);
-    // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
-    window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
+    // Read the route from the address: a document opened just before has not reached `route` until its navigation event.
+    navigate(knowledgeUrl({ ...knowledgeRoute(effectiveHash()), filters: next }), { replace: true });
   }
   const show = (doc: string) => {
-    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return false;
-    setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, filters });
+    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(effectiveHash())) return false;
+    setCreating(false); navigate(knowledgeUrl({ project: route.project, doc, filters }));
     return true;
   };
   const open = (doc: string) => {
@@ -190,7 +193,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     }
     finally { setPending(false); }
   }
-  const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
+  const close = () => { setCreating(false); navigate(knowledgeUrl({ project: route.project, filters })); };
   const shownIds = useMemo(() => listedDocuments(results, display.group === "Type").flatMap(group => group.items.map(item => item.id)), [results, display.group]);
   // j and k step through the shown rows; Esc closes the open document. Typing in a field or an open menu keeps its keys.
   useEffect(() => {
@@ -200,7 +203,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu'], [role='listbox']")) return;
       // The address is the truth: a key pressed right after a move may come before the page has caught up.
-      const shown = knowledgeRoute(window.location.hash).doc;
+      const shown = knowledgeRoute(effectiveHash()).doc;
       if (event.key === "Escape" && shown && !creating) { event.preventDefault(); close(); return; }
       const step = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
       if (!step || creating) return;
@@ -231,7 +234,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
     <Panel id="library" label="Knowledge" surface="page" fill contentWidth="wide" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
-        actions={<PageAddAction label="Add knowledge" disabled={!allowed || archived} onClick={() => { returnDocumentId.current = null; setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }} />}
+        actions={<PageAddAction label="Add knowledge" disabled={!allowed || archived} onClick={() => { returnDocumentId.current = null; setCreating(true); navigate(knowledgeUrl({ project: route.project, filters })); }} />}
         search={<SearchInput label="Search knowledge" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
         filters={[
           { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },

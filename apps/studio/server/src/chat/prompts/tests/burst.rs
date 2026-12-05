@@ -363,7 +363,7 @@ fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
     );
     assert_eq!(card["source"], "+2 more");
     // The card opens its newest message, on the thread they share.
-    assert_eq!(link, "https://s/#thread=t1&message=m9");
+    assert_eq!(link, "https://s/threads/t1?message=m9");
     // Messages about different threads have no single deep link, so no Open in Hamster button.
     let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s");
     assert_eq!(link, "");

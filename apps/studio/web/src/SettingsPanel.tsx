@@ -2,6 +2,7 @@ import { OrganizationAdmin } from "./admin/OrganizationAdmin";
 import { UsagePage } from "./admin/UsagePage";
 import { isOrganizationPage } from "./admin/admin-types";
 import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkReturn, setSettingsBeneathHash, settingsPageFromHash, type SettingsPage } from "./settings-route";
+import { effectiveHash, syncTrackedUrl } from "./navigation.mjs";
 export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -77,7 +78,7 @@ const instancePages: SettingsNavItem[] = [
 ];
 
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
-const replaceHash = (hash: string) => { if (location.hash !== hash) history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`); };
+const replaceHash = (hash: string) => { if (location.hash !== hash) { history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`); syncTrackedUrl(); } };
 
 export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage, initialProjectId }: {
   open: boolean;
@@ -97,9 +98,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
   useEffect(() => {
-    // A settings link followed in this tab (paste, Forward) replaced this hash; remember it for close.
+    // A settings link followed in this tab (paste, Forward) replaced this route; remember it for close.
     const remember = (event: HashChangeEvent) => {
-      recordSettingsLinkReturn(new URL(event.oldURL).hash);
+      recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
     };
     window.addEventListener("hashchange", remember);
     return () => window.removeEventListener("hashchange", remember);
@@ -108,11 +109,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
     if (!open) return;
     const fromLink = settingsPageFromHash() !== null;
     const returnedFrom = consumeSettingsLinkReturn();
-    const beneath = fromLink ? returnedFrom ?? "" : location.hash;
+    const beneath = fromLink ? returnedFrom ?? "" : effectiveHash();
     setSettingsBeneathHash(beneath);
     // Only a page that loaded straight onto a settings link has no entry beneath to go back to.
     backOnClose.current = !fromLink || returnedFrom !== null;
-    if (!fromLink) history.pushState(history.state, "", `${location.pathname}${location.search}#settings`);
+    if (!fromLink) { history.pushState(history.state, "", `${location.pathname}${location.search}#settings`); syncTrackedUrl(); }
     // Closing goes Back and keeps this entry's settings hash, so Forward reopens the same page.
     // Without an entry beneath (loaded on a link), close in place by restoring the hash.
     return () => { if (!backOnClose.current && settingsPageFromHash() !== null) replaceHash(beneath); };

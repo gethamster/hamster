@@ -26,6 +26,7 @@ import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { PRODUCT_NAME } from './product-name.mjs';
 import { changeAction, changeProject, loadChange, loadChanges, loadRecordedChanges, mergeNote, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
+import { effectiveHash, subscribeNavigation } from './navigation.mjs';
 import { ReleaseNotice } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { startVisibilityPoll } from './visibility-poll.mjs';
@@ -49,10 +50,9 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
   if (location.change) returnChange.current = location.change;
   useEffect(() => {
     if (!active) return;
-    const update = () => { if (releasesRoute(window.location.hash)) setLocation(releaseLocation()); };
+    const update = () => { if (releasesRoute(effectiveHash())) setLocation(releaseLocation()); };
     update();
-    window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
+    return subscribeNavigation(update);
   }, [active]);
   const project = session.projects.find(value => value.id === props.projectId && value.orgId === props.orgId);
   const allowed = session.organizations.find(value => value.id === props.orgId)?.canManageOrganization;
@@ -230,7 +230,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       // A queue read still in flight started before the action landed, so it carries the change as it was (an
       // approved change back at Awaiting approval, with Approve and merge). Discard it and read the queue again.
       generation.current++; pending.current = false;
-      if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
+      if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(effectiveHash())) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
         await refresh(action);

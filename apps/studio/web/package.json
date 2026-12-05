@@ -73,7 +73,8 @@
     "test:virtual-lists": "node tests/virtual-lists.browser.mjs",
     "test:virtual-timelines": "node tests/virtual-timelines.browser.mjs",
     "test:production-markdown-bundle": "node tests/production-markdown-bundle.browser.mjs",
-    "test:html-media": "node tests/html-media.browser.mjs"
+    "test:html-media": "node tests/html-media.browser.mjs",
+    "test:canonical-urls": "node tests/canonical-urls.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

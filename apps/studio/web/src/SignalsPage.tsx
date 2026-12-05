@@ -20,7 +20,8 @@ import { SignalTraceDetail, SignalTraces } from "./SignalTraces";
 import { SignalSuggestions, signalMutation } from "./SignalSuggestions";
 import { SignalMore, SignalResults } from "./SignalResults";
 import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
-import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, sourceChoices, traceSpanKey, traceWindow } from "./signals.mjs";
+import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsRoute, signalWindow, sourceChoices, traceSpanKey, traceWindow } from "./signals.mjs";
+import { effectiveHash, hashUrl, navigate as navigateUrl, signalsUrl, subscribeNavigation } from "./navigation.mjs";
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSources, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
 import "./uncertain-line.css";
@@ -48,27 +49,27 @@ export function SignalsPage({ orgId, active = true }: { orgId: string; active?: 
   const { session } = useAuth();
   const projects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [orgId, session.projects]);
   const [project, setProject] = useProjectSelection(orgId, projects);
-  const [route, setRoute] = useState<Route>(() => signalsRoute(window.location.hash));
+  const [route, setRoute] = useState<Route>(() => signalsRoute(effectiveHash()));
   const previousProject = useRef(project);
   const activeProject = route.project || project;
   const config = projects.find(item => item.id === activeProject);
 
   useEffect(() => {
     if (!active) return;
-    const onHash = () => { if (isSignalsHash(window.location.hash)) setRoute(signalsRoute(window.location.hash)); };
+    const onHash = () => { const hash = effectiveHash(); if (isSignalsHash(hash)) setRoute(signalsRoute(hash)); };
     onHash();
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    return subscribeNavigation(onHash);
   }, [active]);
   useEffect(() => {
-    if (!active || !isSignalsHash(window.location.hash) || signalsRoute(window.location.hash).project !== route.project) return;
+    const hash = effectiveHash();
+    if (!active || !isSignalsHash(hash) || signalsRoute(hash).project !== route.project) return;
     if (route.project && config) setProject(route.project);
   }, [active, route.project, config, setProject]);
   useEffect(() => {
-    if (!active || !isSignalsHash(window.location.hash)) return;
+    if (!active || !isSignalsHash(effectiveHash())) return;
     if (project === previousProject.current) return;
     previousProject.current = project;
-    if (project !== route.project) window.location.hash = signalsHash(tabOf(route.view), "", { project });
+    if (project !== route.project) navigateUrl(signalsUrl(tabOf(route.view), "", { project }));
   }, [active, project, route.project, route.view]);
 
   return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId}
@@ -149,15 +150,15 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   }, [route.view, route.signal]);
 
   const navigate = (nextView: SignalView, signal = "", context = {}) => {
-    if (!current.current.active || !isSignalsHash(window.location.hash)) return;
+    if (!current.current.active || !isSignalsHash(effectiveHash())) return;
     setSuggestions(false);
     if (nextView !== "alerts") setAlertDraft(undefined);
-    window.location.hash = signalsHash(nextView, signal, { ...context, project });
+    navigateUrl(signalsUrl(nextView, signal, { ...context, project }));
   };
   const close = () => navigate(view);
 
   function openSuggestions() {
-    if (!current.current.active || !isSignalsHash(window.location.hash)) return;
+    if (!current.current.active || !isSignalsHash(effectiveHash())) return;
     focusSuggestions.current = true;
     setSuggestions(true);
   }
@@ -239,7 +240,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             />,
         }}>
           {view === "alerts" ? accessible && project ? <Alerts projectId={project} initial={alertDraft}
-            onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { window.location.hash = "settings/agents"; }}
+            onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { navigateUrl(hashUrl("settings/agents")); }}
             showDestinations={false} showHeading={false} actionTarget={alertActionTarget} /> : <EmptyList message={unconfigured} /> : <SignalResults {...list} empty={empty}>
             {view === "traces" && traceItems.length > 0 && <SignalTraces items={traceItems} selected={route.signal} onOpen={trace =>
               navigate("traces", trace.trace_id, { ...traceWindow(trace.timestamp, times), scope: trace.scope, environment: trace.environment, span: traceSpanKey(trace) })} />}
@@ -259,7 +260,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
         configured={configured} maintenance={maintenance} onClose={closeSuggestions}
         onFocus={active && focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
         : configured && traceDetails ? <SignalTraceDetail key={detailKey} base={base} traceId={route.signal} window={windowForDetail} selected={route.span}
-          onSelect={span => { window.location.hash = signalsHash("traces", route.signal, { ...windowForDetail, project, span: traceSpanKey(span) }); }}
+          onSelect={span => { navigateUrl(signalsUrl("traces", route.signal, { ...windowForDetail, project, span: traceSpanKey(span) })); }}
           onClose={close} onInvestigate={input => void investigate(input)} onCreateAlert={span => {
             const status = Number(span.attributes?.["http.response.status_code"] ?? span.attributes?.["http.status_code"]);
             setAlertDraft({ name: `HTTP ${status} on ${span.service}`, projectId: project, environment: span.environment,

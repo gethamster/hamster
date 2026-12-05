@@ -1552,7 +1552,7 @@ mod tests {
             "http://localhost:3000",
         ] {
             let started = started_threads(&turn, origin);
-            assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
+            assert_eq!(started[0]["studioUrl"], format!("{origin}/threads/{id}"));
             assert!(started[1].get("studioUrl").is_none());
         }
     }

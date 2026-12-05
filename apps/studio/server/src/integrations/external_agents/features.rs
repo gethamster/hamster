@@ -145,7 +145,10 @@ async fn overview(state: &AppState, viewer: Viewer<'_>, args: &Value) -> AppResu
         });
         detail["readWith"] = read_with(format!("threads/{thread}"));
         detail["mcpApp"] = json!({"tool":"show_thread","arguments":{"thread_id":thread}});
-        detail["studioUrl"] = json!(format!("{}/#thread={thread}", state.config.origin()));
+        detail["studioUrl"] = json!(format!(
+            "{}/threads/{thread}",
+            state.config.origin().trim_end_matches('/')
+        ));
         let mut changes = guidance_changes(&detail["scopeBinding"], &context);
         if row.get::<Option<bool>, _>("exact") == Some(true)
             && let Some(content) = feature["document"]["content"].as_str()

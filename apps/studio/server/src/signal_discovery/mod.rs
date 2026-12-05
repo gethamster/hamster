@@ -866,7 +866,7 @@ impl NoStart {
         };
         Some(format!(
             "Work did not start. {reason} [Open incident](\
-             {origin}/#signals&view=incidents&signal={incident}&project={project})"
+             {origin}/projects/{project}/incidents/{incident})"
         ))
     }
 }
@@ -876,8 +876,7 @@ fn signals_no_start_notice_names_the_reason_and_links_the_incident() {
     let origin = "https://studio.example";
     let project = Uuid::new_v4();
     let incident = Uuid::new_v4();
-    let investigation =
-        format!("{origin}/#signals&view=incidents&signal={incident}&project={project}");
+    let investigation = format!("{origin}/projects/{project}/incidents/{incident}");
     for (reason, text) in [
         (
             NoStart::Capacity,

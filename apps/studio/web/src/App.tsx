@@ -43,6 +43,7 @@ import { navigateReleases, releaseLocation } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
+import { currentRouteUrl, effectiveHash, hashUrl, navigate, normalizeLegacyHashInPlace, subscribeNavigation, threadUrl } from "./navigation.mjs";
 import { projectOrganization } from "./project-selection.mjs";
 import { useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
@@ -123,14 +124,20 @@ function WorkspaceApp() {
     window.addEventListener("studio-session-expired", clear);
     return () => { window.removeEventListener("studio-session-expired", clear); queryClient.clear(); };
   }, [queryClient]);
-  const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(window.location.hash) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
+  const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(effectiveHash()) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
-  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(releasesRoute(window.location.hash) ? "Releases" : isSignalsHash(window.location.hash) ? "Signals" : isSystemHash(window.location.hash) ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
+  const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(() => {
+    const hash = effectiveHash();
+    return releasesRoute(hash) ? "Releases" : isSignalsHash(hash) ? "Signals" : isSystemHash(hash) ? "System" : isKnowledgeHash(hash) ? "Knowledge" : "Threads";
+  });
 
-  const [orgId,setOrgId] = useState(() => projectOrganization(session.projects, releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(window.location.hash).project || systemRoute(window.location.hash).project || new URLSearchParams(window.location.hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => {
+    const hash = effectiveHash();
+    return projectOrganization(session.projects, releasesRoute(hash)?.projectId || settingsProjectFromHash() || knowledgeRoute(hash).project || systemRoute(hash).project || new URLSearchParams(hash.slice(1)).get("project") || new URLSearchParams(window.location.search).get("project")) || session.organizations[0]?.id || "";
+  });
   const organizationGeneration = useRef(0);
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
@@ -186,8 +193,8 @@ function WorkspaceApp() {
   const [nudged,setNudged] = useState<ReadonlySet<string>>(new Set());
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
-  const [selected,setSelected] = useState<string|null>(()=>threadRoute(window.location.hash).thread);
-  const [chiefConversationId,setChiefConversationId] = useState<string|null>(()=>systemRoute(window.location.hash).conversation);
+  const [selected,setSelected] = useState<string|null>(()=>threadRoute(effectiveHash()).thread);
+  const [chiefConversationId,setChiefConversationId] = useState<string|null>(()=>systemRoute(effectiveHash()).conversation);
   const threadsActive=section==="Threads";
   const chiefActive=section==="System";
   const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
@@ -262,68 +269,70 @@ function WorkspaceApp() {
   }
   const [createdProjectId, setCreatedProjectId] = useState("");
   useEffect(() => {
+    normalizeLegacyHashInPlace();
+  }, []);
+  useEffect(() => {
     if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
     setProjectId(createdProjectId);
     setCreatedProjectId("");
     setSection("System");
     setChiefConversationId(null);
-    window.location.hash = systemHash();
+    navigate(hashUrl(systemHash()));
   }, [createdProjectId, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
-    releasesRoute(window.location.hash)?.projectId || "");
+    releasesRoute(effectiveHash())?.projectId || "");
   const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
   const openReleases = () => {
-    // On Releases with an item open, the remembered hash is the current hash and fires no hashchange: return to the list instead.
+    // On Releases with an item open, the remembered route is the current URL and fires no navigation: return to the list instead.
     const open = section === "Releases" ? releaseLocation() : null;
     if (open && (open.change || open.file || open.imported || open.build)) navigateReleases(releaseProject, { change: null, file: null, imported: false, build: null });
-    else window.location.hash = pageRoutes.current.Releases;
+    else navigate(pageRoutes.current.Releases);
   };
   const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
-  const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
+  const pageRoutes = useRef({ context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") });
   if (pageRoutes.current.context !== pageContext) {
-    pageRoutes.current = { context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" };
+    pageRoutes.current = { context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") };
   }
   useEffect(() => {
     const remember = () => {
       if (pageRoutes.current.context !== pageContext) return;
-      const hash = window.location.hash;
-      if (isKnowledgeHash(hash)) pageRoutes.current.Knowledge = hash;
-      if (isSignalsHash(hash)) pageRoutes.current.Signals = hash;
-      if (releasesRoute(hash)) pageRoutes.current.Releases = hash;
+      const hash = effectiveHash();
+      const url = currentRouteUrl();
+      if (isKnowledgeHash(hash)) pageRoutes.current.Knowledge = url;
+      if (isSignalsHash(hash)) pageRoutes.current.Signals = url;
+      if (releasesRoute(hash)) pageRoutes.current.Releases = url;
     };
     remember();
-    window.addEventListener("hashchange", remember);
-    return () => window.removeEventListener("hashchange", remember);
+    return subscribeNavigation(remember);
   }, [pageContext]);
   useEffect(() => {
     const select = () => {
-      const route = releasesRoute(window.location.hash);
+      const hash = effectiveHash();
+      const route = releasesRoute(hash);
       setArchiveReleaseProject(route?.projectId || "");
       if (!route) return;
       if (route.projectId && availableProjects.some(project => project.id === route.projectId)) setProjectId(route.projectId);
       if (window.location.hash.startsWith('#settings')) {
-        const hash = route.projectId ? `#releases?project=${encodeURIComponent(route.projectId)}` : '#releases';
-        history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`);
+        const nextHash = route.projectId ? `#releases?project=${encodeURIComponent(route.projectId)}` : '#releases';
+        navigate(hashUrl(nextHash), { replace: true });
       }
     };
     select();
-    window.addEventListener('hashchange', select);
-    return () => window.removeEventListener('hashchange', select);
+    return subscribeNavigation(select);
   }, [availableProjects, setProjectId]);
   useEffect(() => {
     const select = () => {
-      const route = systemRoute(window.location.hash);
+      const route = systemRoute(effectiveHash());
       if (route.project && route.project !== projectId && availableProjects.some(project => project.id === route.project)) setProjectId(route.project);
     };
     select();
-    window.addEventListener("hashchange", select);
-    return () => window.removeEventListener("hashchange", select);
+    return subscribeNavigation(select);
   }, [availableProjects, projectId, setProjectId]);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(()=>{
-    const { thread, doc } = threadRoute(window.location.hash);
+    const { thread, doc } = threadRoute(effectiveHash());
     return thread && doc ? { section: "Artifacts", threadId: thread, id: doc, title: "" } : null;
   });
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
@@ -431,8 +440,10 @@ function WorkspaceApp() {
     }finally{loadingMoreRef.current=false;setLoadingMore(false);}
   }
   useEffect(()=>{
-    const route=(event:HashChangeEvent)=>{
-      const releases = releasesRoute(window.location.hash);
+    const route=(event:{oldURL:string;newURL:string})=>{
+      normalizeLegacyHashInPlace();
+      const hash = effectiveHash();
+      const releases = releasesRoute(hash);
       if (releases) {
         const targetOrganization = projectOrganization(session.projects, releases.projectId);
         if (targetOrganization) setOrgId(targetOrganization);
@@ -442,7 +453,7 @@ function WorkspaceApp() {
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
       const settings=settingsPageFromHash();
       if(settings!==null){
-        recordSettingsLinkReturn(new URL(event.oldURL).hash);
+        recordSettingsLinkReturn(effectiveHash(new URL(event.oldURL)));
         const targetProject = settingsProjectFromHash();
         const targetOrganization = projectOrganization(session.projects, targetProject);
         if(targetOrganization)setOrgId(targetOrganization);
@@ -450,15 +461,15 @@ function WorkspaceApp() {
       }
       if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
-      if(isKnowledgeHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(window.location.hash).project);if(targetOrganization)setOrgId(targetOrganization);}
-      const system = systemRoute(window.location.hash);
-      if(isSystemHash(window.location.hash)){const targetOrganization=projectOrganization(session.projects,system.project);if(targetOrganization)setOrgId(targetOrganization);}
-      const nextThread = threadRoute(window.location.hash);
+      if(isKnowledgeHash(hash)){const targetOrganization=projectOrganization(session.projects,knowledgeRoute(hash).project);if(targetOrganization)setOrgId(targetOrganization);}
+      const system = systemRoute(hash);
+      if(isSystemHash(hash)){const targetOrganization=projectOrganization(session.projects,system.project);if(targetOrganization)setOrgId(targetOrganization);}
+      const nextThread = threadRoute(hash);
       setSelected(nextThread.thread);
       setRecordTarget(nextThread.thread && nextThread.doc ? { section: "Artifacts", threadId: nextThread.thread, id: nextThread.doc, title: "" } : null);
-      setChiefConversationId(isSystemHash(window.location.hash) ? system.conversation : null);
-      setSection(isSignalsHash(window.location.hash)?"Signals":isSystemHash(window.location.hash)?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");};
-    window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
+      setChiefConversationId(isSystemHash(hash) ? system.conversation : null);
+      setSection(isSignalsHash(hash)?"Signals":isSystemHash(hash)?"System":isKnowledgeHash(hash)?"Knowledge":"Threads");};
+    return subscribeNavigation(route);
   },[session.projects]);
   // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
   const conversations = useMemo(()=>{
@@ -533,7 +544,7 @@ function WorkspaceApp() {
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
-  function backToThreads(){setSelected(null);setChiefConversationId(null);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
+  function backToThreads(){setSelected(null);setChiefConversationId(null);setSection("Threads");navigate(hashUrl(""),{replace:true});}
   const pins:PinTarget[]=useMemo(()=>items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=artifactConversationByKey.get(`${item.id}:${id}`);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
@@ -547,7 +558,7 @@ function WorkspaceApp() {
     [pins, projectThreadIds, conversationById],
   );
   const navigationGeneration = organizationGeneration.current;
-  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);navigate(threadUrl({thread:id}));}
   function openRecord(ownerId:string,kind:string,id:string){
     // A thread's document opens in that thread's side panel, beside its timeline (`selectedRecordId`), not as a
     // conversation of its own.
@@ -662,18 +673,17 @@ function WorkspaceApp() {
     window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
   },[]);
   function openChief(conversationId: string | null = null) {
-    const nextHash = `#${systemHash({ conversation: conversationId })}`;
+    const nextUrl = hashUrl(systemHash({ conversation: conversationId }));
     setSection("System");
     setSelected(null);
     setRecordTarget(null);
     setChiefConversationId(conversationId);
-    if (window.location.hash !== nextHash) window.location.hash = nextHash;
+    navigate(nextUrl);
   }
   function syncChiefConversation(conversationId: string | null) {
     setChiefConversationId(conversationId);
-    if (!isSystemHash(window.location.hash)) return;
-    const nextHash = `#${systemHash({ conversation: conversationId })}`;
-    if (window.location.hash !== nextHash) window.location.hash = nextHash;
+    if (!isSystemHash(effectiveHash())) return;
+    navigate(hashUrl(systemHash({ conversation: conversationId })));
   }
   return (
     <QueryClientProvider client={queryClient}>
@@ -684,7 +694,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "System") { setChiefConversationId(null); if (window.location.hash !== `#${systemHash()}`) window.location.hash = systemHash(); } if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "System") { setChiefConversationId(null); navigate(hashUrl(systemHash())); } if (section === "Signals") navigate(hashUrl(signalsHash(signalsRoute(effectiveHash()).view, "", { project: id }))); if (section === "Knowledge") navigate(hashUrl(`knowledge&project=${encodeURIComponent(id)}`)); if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -698,11 +708,11 @@ function WorkspaceApp() {
           uncertain.clear();
           setQuery("");
           setSection("Threads");
-          history.replaceState(null, "", window.location.pathname);
+          navigate(hashUrl(""), { replace: true });
         }}
         onSettings={() => setSettingsOpen(true)}
-        onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
-        onSignals={() => { setSection("Signals"); setSelected(null); window.location.hash=pageRoutes.current.Signals; }}
+        onKnowledge={() => { navigate(pageRoutes.current.Knowledge); }}
+        onSignals={() => { setSection("Signals"); setSelected(null); navigate(pageRoutes.current.Signals); }}
         signalsActive={section === "Signals"}
         onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? openReleases : undefined}
         releasesActive={section === "Releases"}
@@ -721,7 +731,7 @@ function WorkspaceApp() {
         })}
         onSystem={() => openChief()}
         onThreads={() => {
-          history.replaceState(null, "", window.location.pathname);
+          navigate(hashUrl(""), { replace: true });
           setSection("Threads");
           setSelected(null);
           setChiefConversationId(null);

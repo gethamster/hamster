@@ -260,6 +260,52 @@ fn parse_submission_id(raw: &str) -> Option<Uuid> {
     Uuid::parse_str(stripped.trim()).ok()
 }
 
+pub(crate) fn change_url_for_origin(origin: &str, project_id: Uuid, submission_id: Uuid) -> String {
+    format!(
+        "{}/projects/{project_id}/changes/submission:{submission_id}",
+        origin.trim_end_matches('/')
+    )
+}
+
+pub(crate) fn knowledge_url_for_origin(origin: &str, project_id: Uuid, doc_id: Uuid) -> String {
+    format!(
+        "{}/projects/{project_id}/knowledge/{doc_id}",
+        origin.trim_end_matches('/')
+    )
+}
+
+pub(crate) fn incident_url_for_origin(
+    origin: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> String {
+    format!(
+        "{}/projects/{project_id}/incidents/{incident_id}",
+        origin.trim_end_matches('/')
+    )
+}
+
+/// True when a URL targets `expected_host` at the root path with no fragment, which is the
+/// exact shape produced when Slack strips a legacy `#fragment` (e.g. `/#thread=...` -> `/`).
+fn is_suspected_stripped_fragment_url(raw_url: &str, expected_host: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case(expected_host.trim()) {
+        return false;
+    }
+    let has_path_segments = parsed
+        .path_segments()
+        .is_some_and(|mut s| s.any(|seg| !seg.is_empty()));
+    !has_path_segments && parsed.fragment().is_none()
+}
+
 /// Handles a queued Slack `link_shared` event. Returns `Ok(true)` when at least one link was
 /// sent to `chat.unfurl`, or `Ok(false)` when all links were ignored or skipped.
 pub(crate) async fn handle(
@@ -272,22 +318,49 @@ pub(crate) async fn handle(
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
     else {
+        tracing::info!(
+            install = %install.id,
+            channel = %event.channel,
+            reason = "invalid_public_origin",
+            "skipping unfurl: public origin has no host"
+        );
         return Ok(false);
     };
 
     // Deduplicate by exact URL string (preserving order) and cap per message.
+    let link_count = event.links.len();
+    let mut suspected_stripped_fragment = false;
     let mut seen = HashSet::new();
     let targets: Vec<(String, UnfurlTarget)> = event
         .links
         .into_iter()
         .filter(|url| seen.insert(url.clone()))
         .filter_map(|url| {
-            let target = parse_unfurl_url(&url, &expected_host)?;
-            Some((url, target))
+            if let Some(target) = parse_unfurl_url(&url, &expected_host) {
+                Some((url, target))
+            } else {
+                if is_suspected_stripped_fragment_url(&url, &expected_host) {
+                    suspected_stripped_fragment = true;
+                }
+                None
+            }
         })
         .take(MAX_UNFURLS_PER_MESSAGE)
         .collect();
     if targets.is_empty() {
+        let reason = if suspected_stripped_fragment {
+            "stripped_fragment_or_root_url"
+        } else {
+            "no_matching_target_urls"
+        };
+        tracing::info!(
+            install = %install.id,
+            channel = %event.channel,
+            link_count,
+            suspected_stripped_fragment,
+            reason,
+            "skipping unfurl: no supported Hamster target URLs"
+        );
         return Ok(false);
     }
 
@@ -299,6 +372,12 @@ pub(crate) async fn handle(
     .fetch_optional(&state.pool)
     .await?
     else {
+        tracing::info!(
+            install = %install.id,
+            channel = %event.channel,
+            reason = "install_not_found_or_revoked",
+            "skipping unfurl: chat install missing or revoked"
+        );
         return Ok(false);
     };
 
@@ -317,21 +396,30 @@ pub(crate) async fn handle(
                 %error,
                 install = %install.id,
                 channel = %event.channel,
+                reason = "channel_verify_failed",
                 "skipping unfurl: could not verify channel type"
             );
             return Ok(false);
         }
     };
     if channel_kind == UnfurlChannel::Ineligible {
+        tracing::info!(
+            install = %install.id,
+            channel = %event.channel,
+            reason = "ineligible_channel",
+            "skipping unfurl: channel is ineligible (e.g. Slack Connect or unsupported type)"
+        );
         return Ok(false);
     }
 
     // Sharer must have a live link + active connection on this install.
     let Some(actor_id) = super::audience::linked_actor(state, install.id, &event.user).await?
     else {
-        tracing::debug!(
+        tracing::info!(
             install = %install.id,
             channel = %event.channel,
+            channel_kind = channel_kind_label(channel_kind),
+            reason = "unlinked_sharer",
             "skipping unfurl: sharer is not linked"
         );
         maybe_nudge_unlinked_user(state, install, &event.user).await;
@@ -345,12 +433,21 @@ pub(crate) async fn handle(
         UnfurlChannel::ClosedPrivate => {
             match super::audience::private_linked_actors(state, install, &event.channel).await {
                 Ok(Some(actors)) => UnfurlAudience::ClosedPrivate(actors),
-                Ok(None) => return Ok(false),
+                Ok(None) => {
+                    tracing::info!(
+                        install = %install.id,
+                        channel = %event.channel,
+                        reason = "private_audience_ineligible",
+                        "skipping unfurl: private channel has unlinked members or exceeds member cap"
+                    );
+                    return Ok(false);
+                }
                 Err(error) => {
                     tracing::info!(
                         %error,
                         install = %install.id,
                         channel = %event.channel,
+                        reason = "private_audience_verify_failed",
                         "skipping unfurl: audience unknown"
                     );
                     return Ok(false);
@@ -361,6 +458,7 @@ pub(crate) async fn handle(
         UnfurlChannel::Ineligible => return Ok(false),
     };
 
+    let target_count = targets.len();
     let mut unfurls = Map::new();
     let mut entities = Vec::new();
     let mut tracked_links = Vec::new();
@@ -383,6 +481,14 @@ pub(crate) async fn handle(
     }
 
     if unfurls.is_empty() {
+        tracing::info!(
+            install = %install.id,
+            channel = %event.channel,
+            channel_kind = channel_kind_label(channel_kind),
+            target_count,
+            reason = "all_targets_skipped",
+            "skipping unfurl: no target passed permission and audience checks"
+        );
         return Ok(false);
     }
 
@@ -873,9 +979,11 @@ async fn unfurl_thread(
     thread_id: Uuid,
 ) -> AppResult<Option<UnfurlEntry>> {
     let Some(snapshot) = thread_list::load_thread_snapshot(&state.pool, thread_id).await? else {
+        tracing::debug!(target_kind = "thread", %thread_id, reason = "not_found", "skipping unfurl target");
         return Ok(None);
     };
     if snapshot.org_id != install_org_id {
+        tracing::debug!(target_kind = "thread", %thread_id, reason = "org_mismatch", "skipping unfurl target");
         return Ok(None);
     }
     let target = media::TargetRef::Thread(thread_id);
@@ -889,6 +997,7 @@ async fn unfurl_thread(
     )
     .await?
     {
+        tracing::debug!(target_kind = "thread", %thread_id, reason = "sharer_forbidden", "skipping unfurl target");
         return Ok(None);
     }
     match audience {
@@ -908,6 +1017,7 @@ async fn unfurl_thread(
                 )
                 .await?
                 {
+                    tracing::debug!(target_kind = "thread", %thread_id, reason = "private_audience_forbidden", "skipping unfurl target");
                     return Ok(None);
                 }
             }
@@ -921,6 +1031,7 @@ async fn unfurl_thread(
             )
             .await?
             {
+                tracing::debug!(target_kind = "thread", %thread_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
         }
@@ -988,16 +1099,19 @@ async fn unfurl_change(
         .fetch_optional(&state.pool)
         .await?
     else {
+        tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "not_found", "skipping unfurl target");
         return Ok(None);
     };
     let org_id: Uuid = row.get("org_id");
     if org_id != install_org_id {
+        tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "org_mismatch", "skipping unfurl target");
         return Ok(None);
     }
     let access_project_id: Option<Uuid> = row.get("access_project_id");
     let change_ref = format!("submission:{submission_id}");
     let target = media::TargetRef::Change(change_ref);
     if !media::allows(state, actor_id, org_id, project_id, &target, media::Access::Read).await? {
+        tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "sharer_forbidden", "skipping unfurl target");
         return Ok(None);
     }
     match audience {
@@ -1010,6 +1124,7 @@ async fn unfurl_change(
                 if !media::allows(state, member, org_id, project_id, &target, media::Access::Read)
                     .await?
                 {
+                    tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "private_audience_forbidden", "skipping unfurl target");
                     return Ok(None);
                 }
             }
@@ -1023,6 +1138,7 @@ async fn unfurl_change(
             )
             .await?
             {
+                tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
             if let Some(access_project) = access_project_id
@@ -1034,6 +1150,7 @@ async fn unfurl_change(
                 )
                 .await?
             {
+                tracing::debug!(target_kind = "change", %project_id, %submission_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
         }
@@ -1098,10 +1215,7 @@ async fn unfurl_change(
     }
     let line3 = (!line3_parts.is_empty()).then(|| line3_parts.join(" · "));
 
-    let canonical_url = format!(
-        "{}/#releases?project={project_id}&change=submission%3A{submission_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = change_url_for_origin(public_origin, project_id, submission_id);
     let card = render_entity_unfurl(
         &title,
         &canonical_url,
@@ -1153,15 +1267,18 @@ async fn unfurl_knowledge(
             .fetch_optional(&state.pool)
             .await?
     else {
+        tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "not_found", "skipping unfurl target");
         return Ok(None);
     };
     if org_id != install_org_id {
+        tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "org_mismatch", "skipping unfurl target");
         return Ok(None);
     }
 
     let graph = match knowledge_files::current_graph(state, actor_id, project_id).await {
         Ok(graph) => graph,
         Err(crate::error::AppError::Forbidden | crate::error::AppError::NotFound) => {
+            tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "sharer_forbidden", "skipping unfurl target");
             return Ok(None);
         }
         Err(error) => {
@@ -1169,12 +1286,14 @@ async fn unfurl_knowledge(
                 %error,
                 %project_id,
                 %doc_id,
+                reason = "knowledge_graph_load_failed",
                 "skipping knowledge unfurl: could not load graph"
             );
             return Ok(None);
         }
     };
     let Some(node) = graph.nodes.get(&doc_id) else {
+        tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "not_found", "skipping unfurl target");
         return Ok(None);
     };
 
@@ -1196,12 +1315,14 @@ async fn unfurl_knowledge(
                         %error,
                         %project_id,
                         %doc_id,
+                        reason = "private_audience_verify_failed",
                         "skipping knowledge unfurl: could not verify channel audience"
                     );
                     return Ok(None);
                 }
             };
             if !readable.contains(&doc_id) {
+                tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "private_audience_forbidden", "skipping unfurl target");
                 return Ok(None);
             }
         }
@@ -1214,10 +1335,12 @@ async fn unfurl_knowledge(
             )
             .await?
             {
+                tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
             let readers = super::audience::project_readers(state, org_id, project_id).await?;
             if readers.is_empty() || readers.len() > 500 {
+                tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reader_count = readers.len(), reason = "knowledge_readers_cap", "skipping unfurl target");
                 return Ok(None);
             }
             let readable = match knowledge_files::readable_by_all(
@@ -1235,12 +1358,14 @@ async fn unfurl_knowledge(
                         %error,
                         %project_id,
                         %doc_id,
+                        reason = "public_audience_verify_failed",
                         "skipping knowledge unfurl in public channel: could not verify doc readers"
                     );
                     return Ok(None);
                 }
             };
             if !readable.contains(&doc_id) {
+                tracing::debug!(target_kind = "knowledge", %project_id, %doc_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
         }
@@ -1300,10 +1425,7 @@ async fn unfurl_knowledge(
     } else {
         vec![project_name]
     };
-    let canonical_url = format!(
-        "{}/#knowledge&project={project_id}&doc={doc_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = knowledge_url_for_origin(public_origin, project_id, doc_id);
     let card = render_entity_unfurl(
         &title,
         &canonical_url,
@@ -1346,9 +1468,11 @@ async fn unfurl_incident(
             .fetch_optional(&state.pool)
             .await?
     else {
+        tracing::debug!(target_kind = "incident", %project_id, %incident_id, reason = "not_found", "skipping unfurl target");
         return Ok(None);
     };
     if org_id != install_org_id {
+        tracing::debug!(target_kind = "incident", %project_id, %incident_id, reason = "org_mismatch", "skipping unfurl target");
         return Ok(None);
     }
 
@@ -1360,6 +1484,7 @@ async fn unfurl_incident(
                     continue;
                 }
                 if !super::audience::actor_reads_project(state, member, org_id, project_id).await? {
+                    tracing::debug!(target_kind = "incident", %project_id, %incident_id, reason = "private_audience_forbidden", "skipping unfurl target");
                     return Ok(None);
                 }
             }
@@ -1373,6 +1498,7 @@ async fn unfurl_incident(
             )
             .await?
             {
+                tracing::debug!(target_kind = "incident", %project_id, %incident_id, reason = "not_org_wide_public", "skipping unfurl target");
                 return Ok(None);
             }
         }
@@ -1391,6 +1517,7 @@ async fn unfurl_incident(
     {
         Ok(value) => value,
         Err(crate::error::AppError::Forbidden | crate::error::AppError::NotFound) => {
+            tracing::debug!(target_kind = "incident", %project_id, %incident_id, reason = "sharer_forbidden", "skipping unfurl target");
             return Ok(None);
         }
         Err(error) => {
@@ -1398,6 +1525,7 @@ async fn unfurl_incident(
                 %error,
                 %project_id,
                 %incident_id,
+                reason = "incident_read_failed",
                 "skipping incident unfurl: could not read incident"
             );
             return Ok(None);
@@ -1479,10 +1607,7 @@ async fn unfurl_incident(
     }
     let line3 = (!line3_parts.is_empty()).then(|| line3_parts.join(" · "));
 
-    let canonical_url = format!(
-        "{}/#signals&view=incidents&signal={incident_id}&project={project_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
     let card = render_entity_unfurl(
         &title,
         &canonical_url,
@@ -1833,10 +1958,7 @@ async fn flexpane_change(
         custom_fields.push(json!({"key": "author", "label": "Author", "value": author, "type": "string"}));
     }
 
-    let canonical_url = format!(
-        "{}/#releases?project={project_id}&change=submission%3A{submission_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = change_url_for_origin(public_origin, project_id, submission_id);
     Ok(Some(build_flexpane_metadata(
         "slack#/entities/task",
         "change",
@@ -1910,10 +2032,7 @@ async fn flexpane_knowledge(
     }
     custom_fields.push(json!({"key": "path", "label": "Path", "value": node.path, "type": "string"}));
 
-    let canonical_url = format!(
-        "{}/#knowledge&project={project_id}&doc={doc_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = knowledge_url_for_origin(public_origin, project_id, doc_id);
     Ok(Some(build_flexpane_metadata(
         "slack#/entities/content_item",
         "knowledge",
@@ -1991,10 +2110,7 @@ async fn flexpane_incident(
         custom_fields.push(json!({"key": "environment", "label": "Environment", "value": env, "type": "string"}));
     }
 
-    let canonical_url = format!(
-        "{}/#signals&view=incidents&signal={incident_id}&project={project_id}",
-        public_origin.trim_end_matches('/')
-    );
+    let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
     Ok(Some(build_flexpane_metadata(
         "slack#/entities/incident",
         "incident",
@@ -2323,6 +2439,83 @@ mod tests {
             None
         );
         assert_eq!(parse_unfurl_url("not a url", host), None);
+    }
+
+    #[test]
+    fn emitted_canonical_urls_round_trip_through_parse_unfurl_url() {
+        let origin = "https://foundry.tryhamster.dev/";
+        let host = "foundry.tryhamster.dev";
+        let id = Uuid::parse_str("63e03a8d-3ed2-4079-8e34-f91df3b53f2b").unwrap();
+        let proj = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+
+        let thread_url = thread_list::thread_url_for_origin(origin, id);
+        assert_eq!(thread_url, format!("https://{host}/threads/{id}"));
+        assert_eq!(
+            parse_unfurl_url(&thread_url, host),
+            Some(UnfurlTarget::Thread(id))
+        );
+
+        let change_url = change_url_for_origin(origin, proj, id);
+        assert_eq!(
+            change_url,
+            format!("https://{host}/projects/{proj}/changes/submission:{id}")
+        );
+        assert_eq!(
+            parse_unfurl_url(&change_url, host),
+            Some(UnfurlTarget::Change {
+                project: proj,
+                submission: id
+            })
+        );
+
+        let knowledge_url = knowledge_url_for_origin(origin, proj, id);
+        assert_eq!(
+            knowledge_url,
+            format!("https://{host}/projects/{proj}/knowledge/{id}")
+        );
+        assert_eq!(
+            parse_unfurl_url(&knowledge_url, host),
+            Some(UnfurlTarget::Knowledge {
+                project: proj,
+                doc: id
+            })
+        );
+
+        let incident_url = incident_url_for_origin(origin, proj, id);
+        assert_eq!(
+            incident_url,
+            format!("https://{host}/projects/{proj}/incidents/{id}")
+        );
+        assert_eq!(
+            parse_unfurl_url(&incident_url, host),
+            Some(UnfurlTarget::Incident {
+                project: proj,
+                incident: id
+            })
+        );
+
+        let mcp_origin = "https://foundry.tryhamster.dev";
+        assert_eq!(
+            parse_unfurl_url(
+                &crate::system_mcp::links::thread_document(
+                    mcp_origin,
+                    &id.to_string(),
+                    &proj.to_string()
+                ),
+                host
+            ),
+            Some(UnfurlTarget::Thread(id))
+        );
+    }
+
+    #[test]
+    fn suspected_stripped_fragment_url_detection() {
+        let host = "foundry.tryhamster.dev";
+        assert!(is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev", host));
+        assert!(is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/", host));
+        assert!(!is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/#thread=123", host));
+        assert!(!is_suspected_stripped_fragment_url("https://foundry.tryhamster.dev/threads/123", host));
+        assert!(!is_suspected_stripped_fragment_url("https://other.tryhamster.dev/", host));
     }
 
     #[test]
@@ -2786,7 +2979,7 @@ mod tests {
                 assert_eq!(sent[0]["unfurls"][&path_url]["color"], "#74716E");
                 assert_eq!(
                     sent[0]["unfurls"][&path_url]["blocks"][0]["text"]["text"],
-                    format!("*<{hash_url}|Slack link unfurling>*")
+                    format!("*<{path_url}|Slack link unfurling>*")
                 );
                 assert!(sent[0]["unfurls"].get(&hash_url).is_some());
 

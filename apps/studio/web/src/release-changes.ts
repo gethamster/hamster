@@ -1,6 +1,7 @@
 import { apiSession, ApiError, request } from './api';
 import type { ChangeState } from './change-labels.mjs';
 import { isTransientError } from './api-errors.mjs';
+import { changeUrl, effectiveHash, hashUrl, navigate } from './navigation.mjs';
 
 /** Studio's check of a change's evidence against what its files need (decision e2523454). */
 export type EvidenceCheck = {
@@ -90,17 +91,21 @@ export async function changeAction(org: string, project: string, change: Release
 
 export type ReleaseLocation = { view: 'changes' | 'builds' | 'tracks'; change: string | null; track: string | null; file: string | null; imported: boolean; build: string | null; repository: string | null };
 export function releaseLocation(): ReleaseLocation {
-  const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+  const hash = effectiveHash();
+  const query = new URLSearchParams(hash.split('?')[1] ?? '');
   return { view: query.get('view') === 'tracks' ? 'tracks' : query.get('view') === 'builds' ? 'builds' : 'changes', change: query.get('change'), track: query.get('track'), file: query.get('file'), imported: query.get('review') === 'imported', build: query.get('build'), repository: query.get('repository') };
 }
 export function navigateReleases(project: string | null, patch: Partial<ReleaseLocation>, replace = false) {
   const next = { ...releaseLocation(), ...patch };
+  if (next.view === 'changes' && !next.imported && project && next.change) {
+    navigate(changeUrl({ project, change: next.change, file: next.file }), { replace });
+    return;
+  }
   const query = new URLSearchParams();
   if (project) query.set('project', project);
   if (next.view === 'tracks') { query.set('view', 'tracks'); if (next.track) query.set('track', next.track); }
   else if (next.view === 'builds') { query.set('view', 'builds'); if (next.build) query.set('build', next.build); if (next.repository) query.set('repository', next.repository); }
   else { if (next.imported) query.set('review', 'imported'); if (next.change) query.set('change', next.change); if (next.file) query.set('file', next.file); }
   const hash = `#releases${query.size ? `?${query}` : ''}`;
-  if (window.location.hash === hash) return;
-  if (replace) window.location.replace(hash); else window.location.hash = hash;
+  navigate(hashUrl(hash), { replace });
 }

@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
-import { knowledgeHash, knowledgeTypeLabel } from "../knowledge.mjs";
+import { knowledgeTypeLabel } from "../knowledge.mjs";
+import { knowledgeUrl, navigate } from "../navigation.mjs";
 import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
@@ -151,7 +152,7 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
     onOpenChange(false);
     if (result.kind === "conversation") onOpenConversation(result.id);
     else if (result.kind === "thread") onOpenThread(result.id);
-    else if (result.kind === "knowledge") window.location.hash = knowledgeHash({ project: projectId, doc: result.id });
+    else if (result.kind === "knowledge") navigate(knowledgeUrl({ project: projectId, doc: result.id }));
     else if (result.item.threadId) onOpenThread(result.item.threadId);
   }
   const onKeyDown = (event: KeyboardEvent) => handleListboxKey(event, { count: flat.length, active, onActive: setActive, onChoose: index => choose(flat[index]), onDismiss: () => onOpenChange(false) });
