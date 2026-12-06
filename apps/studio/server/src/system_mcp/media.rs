@@ -253,27 +253,70 @@ async fn replayed(
     }
 }
 
+/// Actionable hint returned when an HTML item is created without a poster image.
+const HTML_POSTER_HINT: &str = "HTML attachments show only as a link in Slack without a poster image. Upload a screenshot first and pass poster=<imageMediaId> at creation time.";
+
 /// The item, where it shows and, while it waits for its file, a fresh upload link.
 async fn created(state: &AppState, item: Item) -> AppResult<Value> {
     let attachments = media::attachments(state, item.id).await?;
+    let link = if item.state == State::Uploading {
+        Some(media::link(&item)?)
+    } else {
+        None
+    };
+    Ok(created_response(
+        state.config.origin(),
+        item,
+        attachments,
+        link,
+    ))
+}
+
+fn created_response(
+    origin: &str,
+    item: Item,
+    attachments: Vec<media::Attachment>,
+    link: Option<media::Link>,
+) -> Value {
+    let needs_poster_hint = item.kind == media::Kind::Html && item.poster.is_none();
     let mut result = json!({ "media": item, "attachments": attachments });
-    if item.state == State::Uploading {
-        let link = media::link(&item)?;
-        let url = format!(
-            "{}{}",
-            state.config.origin().trim_end_matches('/'),
-            link.path
-        );
+    if let Some(link) = link {
+        let url = format!("{}{}", origin.trim_end_matches('/'), link.path);
         result["uploadUrl"] = json!(url);
         result["expiresAt"] = json!(link.expires_at);
         result["uploadWith"] = json!(format!("curl --fail --upload-file <file> '{url}'"));
     }
-    Ok(result)
+    if needs_poster_hint {
+        result["hint"] = json!(HTML_POSTER_HINT);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_item(kind: media::Kind, media_type: media::MediaType, poster: Option<Uuid>) -> Item {
+        Item {
+            id: Uuid::nil(),
+            org: Uuid::nil(),
+            project: Uuid::nil(),
+            uploader: Uuid::nil(),
+            kind,
+            media_type,
+            size: 128,
+            sha256: "0".repeat(64),
+            width: None,
+            height: None,
+            caption: "Chart".into(),
+            poster,
+            state: State::Uploading,
+            created_at: chrono::Utc::now(),
+            ready_at: None,
+            object: None,
+            preview_object: None,
+        }
+    }
 
     #[test]
     fn the_body_holds_the_caption_and_an_optional_data_url() {
@@ -284,5 +327,43 @@ mod tests {
         assert_eq!(inline.caption, "Login page");
         assert_eq!(inline.inline.as_deref(), Some("data:image/png;base64,AAAA"));
         assert_eq!(body("data:image/png;base64,AAAA").caption, "");
+    }
+
+    #[test]
+    fn html_create_without_poster_includes_hint() {
+        let item = test_item(media::Kind::Html, media::MediaType::Html, None);
+        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        let hint = result["hint"]
+            .as_str()
+            .expect("HTML without poster should emit hint");
+        assert!(hint.contains("Slack"), "hint should mention Slack: {hint}");
+        assert!(
+            hint.contains("poster=<imageMediaId>"),
+            "hint should name poster=<imageMediaId>: {hint}"
+        );
+    }
+
+    #[test]
+    fn html_create_with_poster_omits_hint() {
+        let item = test_item(
+            media::Kind::Html,
+            media::MediaType::Html,
+            Some(Uuid::new_v4()),
+        );
+        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        assert!(
+            result.get("hint").is_none(),
+            "HTML with poster should omit hint: {result}"
+        );
+    }
+
+    #[test]
+    fn png_create_without_poster_omits_hint() {
+        let item = test_item(media::Kind::Image, media::MediaType::Png, None);
+        let result = created_response("https://foundry.tryhamster.dev", item, Vec::new(), None);
+        assert!(
+            result.get("hint").is_none(),
+            "PNG image should omit hint: {result}"
+        );
     }
 }
