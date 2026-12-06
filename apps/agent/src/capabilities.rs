@@ -671,6 +671,13 @@ fn native_tool_definitions(
             Connections,
             "Replace the project's GitHub repositories with exactly the ones named, each owner/name or owner/name@branch. Name the repositories already chosen to keep them. Save only repositories the person named that source_repositories_list returned. Needs the member's own right to choose the project's repositories, in a conversation only they read."
         );
+        tool!(
+            SourceRepositoriesNew,
+            "source_repositories_new",
+            "source.repositories.new",
+            Connections,
+            "Start a new GitHub repository for the project when the person asks for one. Nothing is created by this call: it answers GitHub's new-repository page for each connected account, with the name filled in when the person gave one, and the GitHub card under your reply opens it; after the person creates the repository there, the card shows it ready to choose. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+        );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
     if crate::minion::thread_minion() {
@@ -943,6 +950,7 @@ mod chief_catalog_tests {
             "source_readiness",
             "source_repositories_list",
             "source_repositories_select",
+            "source_repositories_new",
         ] {
             assert!(tools.contains_key(source_tool), "{source_tool}");
         }
@@ -987,6 +995,7 @@ mod chief_catalog_tests {
             "source_readiness",
             "source_repositories_list",
             "source_repositories_select",
+            "source_repositories_new",
         ] {
             let def = tools.get(name).unwrap_or_else(|| panic!("missing {name}"));
             let project = def

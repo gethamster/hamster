@@ -9,7 +9,7 @@ type Props = { orgId: string; projectId: string; card: Descriptor; revision: num
 const CARDS: { [Kind in InlineCardKind]: (props: Props) => ReactNode } = {
   github: ({ orgId, projectId, card, revision }) =>
     <ChiefGitHubCard orgId={orgId} projectId={card.projectId || projectId} provider={card.provider}
-      sourceReady={card.sourceReady} ourGitCreationAvailable={card.ourGitCreationAvailable} revision={revision} />,
+      sourceReady={card.sourceReady} ourGitCreationAvailable={card.ourGitCreationAvailable} newRepository={card.newRepository} revision={revision} />,
 };
 
 export function InlineCard(props: Props) {

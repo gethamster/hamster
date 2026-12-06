@@ -548,3 +548,16 @@ pub struct SourceRepositoriesSelect {
     /// One or more repositories as `owner/name` or `owner/name@branch`.
     pub repositories: Vec<String>,
 }
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceRepositoriesNew {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// The new repository's name, when the person gave one: letters, digits, `.`, `-` or `_`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The GitHub account or organization for it, when the person named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
