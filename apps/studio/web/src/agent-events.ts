@@ -3,10 +3,62 @@ import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 export const AGENT_WORKING_LABEL='Working on it…';
 /** What a failed turn says when its event carries no sentence of its own. */
 export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
+/** Readable per-tool progress label matching the MCP Chief progress phrases (`external_agents/chief.rs`). */
+export function toolProgressLabel(tool:unknown):string|null {
+  if(typeof tool!=="string")return null;
+  const name=tool.trim().replace(/^system_/,"");
+  if(!name)return null;
+  switch(name){
+    case "orient": return "Reading your project to get oriented…";
+    case "load_skill": return "Reading its guide for this kind of work…";
+    case "context":
+    case "knowledge_context":
+    case "decisions_list":
+    case "decision_record": return "Checking your team’s existing decisions…";
+    case "feature_context":
+    case "knowledge_neighbors": return "Reading related knowledge…";
+    case "knowledge_files": return "Reading and publishing your project’s knowledge…";
+    case "write_file":
+    case "edit_file": return "Drafting documents…";
+    case "read_file":
+    case "list_files":
+    case "glob":
+    case "grep": return "Reading files…";
+    case "memory_search":
+    case "memory_remember":
+    case "memory_forget": return "Checking team memory…";
+    case "research_list":
+    case "source_readiness":
+    case "source_repositories_list":
+    case "source_repositories_select": return "Checking your project’s repositories…";
+    case "research_search": return "Searching your project’s code…";
+    case "research_read": return "Reading your project’s code…";
+    case "research_fetch": return "Reading a registered source…";
+    case "people_list":
+    case "teammate_prepare": return "Checking who is on your team…";
+    case "terminology_check":
+    case "vocabulary_correct": return "Checking your team’s terms…";
+    case "repositories_list":
+    case "repository_checkout": return "Looking at your code…";
+    case "team_question":
+    case "ask_question": return "Preparing a question for you…";
+    case "create_thread": return "Starting a thread for the work…";
+    case "message_thread":
+    case "comment_thread":
+    case "stop_thread":
+    case "team_status":
+    case "pickup_comment": return "Checking thread status…";
+    case "bash": return "Working in its workspace…";
+    case "signals_inspect":
+    case "signals_investigate": return "Checking your project’s telemetry…";
+    case "signals_lookup_error": return "Looking up an error record…";
+    default: return null;
+  }
+}
 type ChiefSession={terminal:boolean;waiting:boolean;active:Set<string>;completed:Set<string>;streaming:Set<string>;stage:string};
 export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
 export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};
-type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown;messageDelta?:unknown;message?:unknown}|null};
+type ChiefEvent={type?:string;$eve?:unknown;data?:{sessionId?:unknown;turnId?:unknown;messageDelta?:unknown;message?:unknown;name?:unknown;toolName?:unknown}|null};
 function runtimeId(value:unknown):value is string {
   return typeof value==="string"&&!!value.trim();
 }
@@ -65,7 +117,8 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
     }
     if(!value.active.has(data.turnId))continue;
     if(["reasoning.appended","reasoning.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage="Thinking…";}
-    if(["step.started","action.started","action.result","action.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
+    if(event.type==="action.input.appended"||event.type==="action.started"){value.waiting=false;value.streaming.delete(data.turnId);value.stage=toolProgressLabel(data.name??data.toolName)??AGENT_WORKING_LABEL;}
+    if(["step.started","action.result","action.completed"].includes(event.type)){value.waiting=false;value.streaming.delete(data.turnId);value.stage=AGENT_WORKING_LABEL;}
     if(event.type==="message.appended"&&hasVisibleText(data.messageDelta)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
     if(event.type==="message.completed"&&hasVisibleText(data.message)){value.waiting=false;value.streaming.add(data.turnId);value.stage=AGENT_WORKING_LABEL;}
   }
@@ -123,9 +176,10 @@ function modelReference(value:unknown):AgentModel|undefined {
 }
 /** Chief's Source tools (`intelligence::source`): their latest result places the one live GitHub card. */
 const SOURCE_TOOLS=new Set(["source_readiness","source_repositories_list","source_repositories_select"]);
-/** Where the GitHub card goes: in the reply `assistantId`, else after the message `precedingId` (null: first). `revision` counts Source results, so a new one reads again. */
-export type SourceCard={assistantId?:string;precedingId:string|null;projectId?:string;provider?:string;revision:number};
+/** Where the Source card goes: in the reply `assistantId`, else after the message `precedingId` (null: first). `revision` counts Source results, so a new one reads again. */
+export type SourceCard={assistantId?:string;precedingId:string|null;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean;revision:number};
 const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
+const optionalBool=(value:unknown)=>typeof value==="boolean"?value:undefined;
 export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;sourceCard:SourceCard|null}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
@@ -133,7 +187,7 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
   type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
-  let source:{turn:Turn;precedingId:string|null;projectId?:string;provider?:string}|undefined;
+  let source:{turn:Turn;precedingId:string|null;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean}|undefined;
   let sourceResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
@@ -159,7 +213,7 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(event.type==="action.result"&&SOURCE_TOOLS.has(data.result?.toolName)){
       const output=data.result?.output;
       sourceResults++;
-      source={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,projectId:nonEmpty(output?.projectId),provider:nonEmpty(output?.provider)};
+      source={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,projectId:nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable)};
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
@@ -193,7 +247,7 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
-  const sourceCard=source?{assistantId:source.turn.assistantId,precedingId:source.precedingId,projectId:source.projectId,provider:source.provider,revision:sourceResults}:null;
+  const sourceCard=source?{assistantId:source.turn.assistantId,precedingId:source.precedingId,projectId:source.projectId,provider:source.provider,sourceReady:source.sourceReady,ourGitCreationAvailable:source.ourGitCreationAvailable,revision:sourceResults}:null;
   return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,sourceCard};
 }
 export function agentMessages(events:any[]):AgentMessage[]{

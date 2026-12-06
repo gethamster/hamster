@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ExternalLink, FolderGit2 } from "lucide-react";
+import { request } from "../api";
 import { useAuth } from "../auth/AuthBoundary";
 import { authorizeInPopup } from "../authorization-window.mjs";
 import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import { RepositoryPicker, type PickedRepository } from "../components/RepositoryPicker";
 import {
   connectGitHubInstallations, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, selectProjectRepositories,
@@ -37,12 +39,29 @@ function waitingLine(repository: GitHubProjectRepository) {
  * endpoints as Source settings, as the person viewing it, and refreshes when the page gets focus
  * back, as when an authorization popup closes.
  */
-export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string; projectId: string; provider?: string }) {
+export function ChiefGitHubCard({
+  orgId,
+  projectId,
+  provider,
+  sourceReady,
+  ourGitCreationAvailable,
+}: {
+  orgId: string;
+  projectId: string;
+  provider?: string;
+  sourceReady?: boolean;
+  ourGitCreationAvailable?: boolean;
+}) {
   const { session } = useAuth();
   const canConnect = !!session.organizations.find(org => org.id === orgId)?.canManageOrganization;
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picking, setPicking] = useState(false);
+  const [creatingOurGit, setCreatingOurGit] = useState(false);
+  const [repoName, setRepoName] = useState("");
+  const [baseBranch, setBaseBranch] = useState("main");
+  const createOpId = useRef<string | null>(null);
+  const [createdRepo, setCreatedRepo] = useState<{ name: string; branch: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -109,11 +128,38 @@ export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string;
   const connectInstallations = () => { sendOnboardingEvent("github_setup_started", { orgId, projectId }); authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect"); };
   const linkAccount = () => authorize(linkGitHubAccount().then(r => r.redirectUrl), "chief-github:account");
 
+  async function createOurGitRepository() {
+    const name = repoName.trim();
+    const branch = baseBranch.trim() || "main";
+    const base = `/api/v1/admin/organizations/${orgId}/projects/${projectId}/source`;
+    const operationId = (createOpId.current ??= crypto.randomUUID());
+    const created = await request<{ repositoryId: string }>(`${base}/our-git/create`, {
+      method: "POST",
+      body: JSON.stringify({ operationId, name, baseBranch: branch }),
+    });
+    await request(`${base}/our-git/selection`, {
+      method: "PUT",
+      body: JSON.stringify({ repositoryId: created.repositoryId }),
+    });
+    if (mounted.current) {
+      setCreatedRepo({ name, branch });
+      setCreatingOurGit(false);
+      createOpId.current = null;
+    }
+    return "Built-in Git repository created and connected.";
+  }
+
+  if (createdRepo) {
+    return <Card title="Built-in Git" description={`${createdRepo.name} · ${createdRepo.branch}`} status={<Connected />} />;
+  }
   if (provider === "our_git") {
+    if (sourceReady === false) {
+      return <Card title="Built-in Git" description="This project’s Built-in Git repository is currently unavailable." status={<span className="shrink-0 text-xs font-medium text-destructive">Unavailable</span>} />;
+    }
     return <Card title="Built-in Git" description={`This project keeps its code in ${PRODUCT_NAME}.`} status={<Connected />} />;
   }
   if (!view) {
-    return <Card title={loadError ? "GitHub status unavailable" : "Checking GitHub…"} busy={!loadError}
+    return <Card title={loadError ? "Source status unavailable" : "Checking Source…"} busy={!loadError}
       description={loadError && <span role="alert" className="text-destructive">{loadError}</span>}
       status={loadError && <Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>Try again</Button>} />;
   }
@@ -122,9 +168,41 @@ export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string;
     {error && <p role="alert" className="m-0 text-xs text-destructive">{error}</p>}
     {notice && <p role="status" className="m-0 text-xs text-muted-foreground">{notice}</p>}
   </Section>;
+  const builtInGitSection = ourGitCreationAvailable && view.kind === "project" && (
+    creatingOurGit ? <Section>
+      <form className="grid gap-2.5" onSubmit={event => { event.preventDefault(); void act(createOurGitRepository, "chief-source:our-git-create"); }}>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-xs font-medium text-foreground">
+            <span>Repository name</span>
+            <Input required placeholder="my-project" maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]*" value={repoName} onChange={event => { setRepoName(event.target.value); createOpId.current = null; }} disabled={busy} />
+          </label>
+          <label className="grid gap-1 text-xs font-medium text-foreground">
+            <span>Base branch</span>
+            <Input required value={baseBranch} onChange={event => { setBaseBranch(event.target.value); createOpId.current = null; }} disabled={busy} />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" size="sm" disabled={busy}>{busy ? "Creating…" : "Create and use repository"}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setCreatingOurGit(false); setError(""); }}>Cancel</Button>
+        </div>
+      </form>
+    </Section> : <Section className="flex flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0">
+        <p className="m-0 text-xs font-medium text-foreground">Or use Built-in Git</p>
+        <p className="m-0 text-xs text-muted-foreground">Host code in {PRODUCT_NAME} with no GitHub account required.</p>
+      </div>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setError(""); setCreatingOurGit(true); }}>Create repository</Button>
+    </Section>
+  );
   const configured = view.kind === "project" ? view.data.configured : view.account.configured;
   if (!configured) {
     const unusable = view.kind === "project" ? view.data.unusable : view.account.unusable;
+    if (builtInGitSection) {
+      return <Card busy={busy} title="Built-in Git or GitHub" description={unusable ?? `GitHub is not set up on this ${PRODUCT_NAME} installation yet. You can create a Built-in Git repository here.`}>
+        {builtInGitSection}
+        {feedback}
+      </Card>;
+    }
     return <Card title="GitHub is not set up" description={unusable ?? `An administrator of this ${PRODUCT_NAME} installation sets up the GitHub app.`} />;
   }
 
@@ -208,6 +286,7 @@ export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string;
         render={<a href={item.newRepositoryUrl!} target="_blank" rel="noopener noreferrer" />}>New repository on {item.account}<ExternalLink aria-hidden /></Button>)}
       <span>{PRODUCT_NAME} adds a first commit to an empty repository.</span>
     </Section>}
+    {!ready && current.length === 0 && builtInGitSection}
     {feedback}
   </Card>;
 }
@@ -224,7 +303,7 @@ function Section({ className = "grid gap-1", children }: { className?: string; c
 }
 
 function Card({ title, description, status, busy = false, children }: { title: string; description?: ReactNode; status?: ReactNode; busy?: boolean; children?: ReactNode }) {
-  return <section data-chief-github-card aria-label="GitHub" aria-busy={busy} className="mt-2 w-full overflow-hidden rounded-lg border border-border bg-card text-foreground">
+  return <section data-chief-github-card aria-label="Source" aria-busy={busy} className="mt-2 w-full overflow-hidden rounded-lg border border-border bg-card text-foreground">
     <div className="flex items-center gap-3 px-3.5 py-3">
       <FolderGit2 className="size-5 shrink-0 text-muted-foreground" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">

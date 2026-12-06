@@ -508,8 +508,13 @@ fn activity(tool: &str) -> String {
         "write_file" | "edit_file" => "drafting documents".into(),
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" => "checking team memory".into(),
-        "research_list" => "looking through earlier research".into(),
-        "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "research_list" => "checking your project's repositories".into(),
+        "research_search" => "searching your project's code".into(),
+        "research_read" => "reading your project's code".into(),
+        "research_fetch" => "reading a registered source".into(),
+        "source_readiness" | "source_repositories_list" | "source_repositories_select" => {
+            "checking your project's repositories".into()
+        }
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),
         "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
         "repositories_list" | "repository_checkout" => "looking at your code".into(),

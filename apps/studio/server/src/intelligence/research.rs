@@ -195,6 +195,12 @@ pub async fn execute(
                 Err(error) => return Err(error),
             }
         }
+        if result.is_empty() {
+            return Ok(json!({
+                "sources": result,
+                "nextStep": "No repository or research source is connected to this project yet. Call source_readiness so the Source card appears in chat and the person can connect a GitHub repository or create a Built-in Git repository."
+            }));
+        }
         return Ok(json!({"sources":result}));
     }
     let id = argument(&args, "sourceId", 128)?;
