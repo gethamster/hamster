@@ -1,7 +1,8 @@
 import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
-import { Fragment,useEffect,useRef,useState } from "react";
+import { Fragment,useCallback,useEffect,useRef,useState } from "react";
+import { createPortal } from "react-dom";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
 import { InlineCard } from "./chief/InlineCard";
@@ -59,6 +60,19 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
   const latestCard=useRef<PlacedCard|null>(null);
+  // The inline card renders into this one element, from one fixed place in the React tree, and the
+  // anchor where it shows adopts the element. Its anchor moves (after the message, into Chief's
+  // reply when its text lands, the early slot), but the card never remounts, so its state stays.
+  // Moving the element drops focus, so the field the person was in is focused again in the new anchor.
+  const [cardHost]=useState(()=>document.createElement("div"));
+  const cardFocus=useRef<HTMLElement|null>(null);
+  const adoptCard=useCallback((anchor:HTMLDivElement|null)=>{
+    // React detaches the old anchor's ref before it removes the anchor, while focus is still inside.
+    if(!anchor){if(document.activeElement instanceof HTMLElement&&cardHost.contains(document.activeElement))cardFocus.current=document.activeElement;return;}
+    anchor.appendChild(cardHost);
+    const focused=cardFocus.current;cardFocus.current=null;
+    if(focused&&cardHost.contains(focused)&&(!document.activeElement||document.activeElement===document.body))focused.focus({preventScroll:true});
+  },[cardHost]);
   const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
@@ -481,7 +495,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     if(cardView?.slot!=="placed")return null;
     const card=cardView.card;
     if(place==="reply"?card.assistantId!==id:card.assistantId!==undefined||card.precedingId!==id)return null;
-    return <InlineCard key={card.revision} orgId={orgId} projectId={projectId} card={card} revision={card.revision}/>;
+    return <div ref={adoptCard}/>;
   }
   const empty=messages.length===0&&!hasThreadReferences&&!cardView&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
@@ -523,8 +537,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {(outbox||admissions.length>0)&&<ChatTimestamp at={new Date().toISOString()} previousAt={messages.length?messages.at(-1)!.at??null:undefined}/>}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.result?.code==="workspace_waiting"&&item.state==="pending"?<p role="status">Your message is saved. {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
-          {/* The early card's one place for the whole turn: it never moves between parents, so Chief's reply above it never remounts it. */}
-          {cardView?.slot==="early"&&<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision}/>}
+          {cardView?.slot==="early"&&<div ref={adoptCard}/>}
+          {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
+          {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
