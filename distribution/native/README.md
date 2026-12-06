@@ -38,3 +38,18 @@ from an untrusted receipt. The importer verifies the accepted source commit,
 platform, required check evidence, and artifact bytes, then writes the normal
 component provenance consumed by `native-host-amd64.py assemble`. It performs
 no build. Packaging retries use the same receipt and retained artifacts.
+
+Local OpenShell components also carry `runtime-images/images.json` and the two
+retained sandbox/supervisor OCI archives. The controller stages their exact
+successful build outputs using `openshell-runtime-images.json`; the importer’s
+`--runtime-images` input verifies those archives before recording complete payload
+provenance. The signed component includes the image bytes, so installation needs
+no private registry login. Local preparation checks the platform and pinned image
+references, loads the archives into Docker, and configures the gateway with their
+measured local image identities.
+
+The local owner initializer resumes the explicit P384 sandbox-key migration
+before the owner starts. It preserves sandbox IDs and workspace storage, retains
+stopped sandboxes as stopped, and records completed rotations before restarting
+previously running work. Retired gateway signing material remains offline; new
+local gateway signers use P384 and new identity installations use RSA4096.

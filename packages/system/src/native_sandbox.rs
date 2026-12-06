@@ -8,6 +8,9 @@
 //! The installation enrolls its own workspace with a generated local provisioner
 //! credential, so no Google identity or developer sign-in is involved.
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) mod crypto;
+mod crypto_sessions;
+mod runtime_images;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -26,8 +29,8 @@ const GATEWAY_NAME: &str = "system-local";
 
 // The sandbox images qualified with the pinned OpenShell (see `dev/gateway.rs`).
 const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
-const RUNTIME_IMAGE: &str = "ghcr.io/nvidia/openshell/sandbox@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63";
-const SUPERVISOR_IMAGE: &str = "ghcr.io/nvidia/openshell/supervisor@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b";
+const RUNTIME_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-sandbox@sha256:86159446aadd2f49b189f75d51b366487829da39ffdae38595b9be1330e2f59f";
+const SUPERVISOR_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-supervisor@sha256:1f272456384169f04546a785814d8e0331dcc42fa21531eb537bb6f4a0e124cf";
 
 const THREAD_POLICY: &str =
     include_str!("../../../apps/studio/server/examples/thread-minion/policy.yaml");
@@ -90,13 +93,14 @@ fn options(args: &[String]) -> Result<Options> {
     })
 }
 
-/// `system sandbox <prepare|enroll> ...`
+/// `system sandbox <prepare|enroll|migrate-keys> ...`
 pub fn run(args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
         Some("prepare") => prepare(&options(&args[1..])?),
         Some("enroll") => enroll(&options(&args[1..])?),
+        Some("migrate-keys") => crypto_sessions::migrate(&options(&args[1..])?),
         _ => bail!(
-            "usage: system sandbox <prepare|enroll> --state DIR --gateway-port N --access-port N --studio-port N"
+            "usage: system sandbox <prepare|enroll|migrate-keys> --state DIR --gateway-port N --access-port N --studio-port N"
         ),
     }
 }
@@ -226,27 +230,21 @@ fn gateway_version_text(gateway: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the pinned `SUPERVISOR_IMAGE` loads P384 sandbox SSH host keys. The
-/// published upstream supervisor accepts only Ed25519 and exits with "sandbox SSH host
-/// key must be an unencrypted Ed25519 key" otherwise. Set this only with a pin that
-/// accepts P384.
-const SUPERVISOR_ACCEPTS_P384_HOST_KEYS: bool = false;
-
-/// Managed OpenShell gained explicit P384 host-key selection in system.16; without the
-/// setting it creates Ed25519 identities. Select P384 only when the supervisor loads it.
-fn gateway_host_key_setting(text: &str) -> &'static str {
-    let supported = SUPERVISOR_ACCEPTS_P384_HOST_KEYS && text
+/// Require the managed release that enforces P384 SSH and ES384 signing.
+/// Unknown or older gateways must be upgraded before generating local identities.
+fn gateway_host_key_setting(text: &str) -> Result<&'static str> {
+    let supported = text
         .split_whitespace()
         .nth(1)
         .and_then(|version| version.split_once("-system."))
         .and_then(|(_, revision)| revision.parse::<u64>().ok())
         .zip(gateway_version(text))
-        .is_some_and(|(revision, version)| (version, revision) >= ((0, 1, 11), 16));
-    if supported {
-        "ssh_host_key_algorithm = \"p384\"\n"
-    } else {
-        ""
-    }
+        .is_some_and(|(revision, version)| (version, revision) >= ((0, 1, 11), 17));
+    ensure!(
+        supported,
+        "local sandbox requires managed OpenShell 0.1.11-system.17 or newer"
+    );
+    Ok("ssh_host_key_algorithm = \"p384\"\n")
 }
 
 /// `openshell-gateway 0.1.6-system.6` -> (0, 1, 6).
@@ -446,6 +444,7 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
+    crypto::refresh_signer(tls)?;
     let operator = tls.join("operator");
     if operator.join("tls.crt").is_file() {
         return Ok(());
@@ -514,6 +513,7 @@ fn prepare(options: &Options) -> Result<Value> {
     // From OpenShell 0.1.11 the gateway starts the Docker compute driver as a separate
     // program from its own directory; earlier gateways (the Mac's 0.1.6) run it inside.
     let gateway_version_text = gateway_version_text(&gateway);
+    let host_key_setting = gateway_host_key_setting(&gateway_version_text)?;
     ensure!(
         gateway_version(&gateway_version_text).is_some_and(|version| version < (0, 1, 11))
             || gateway.with_file_name("openshell-driver-docker").is_file(),
@@ -525,6 +525,7 @@ fn prepare(options: &Options) -> Result<Value> {
         options.images.as_deref().context("--images is required")?,
         options.access.as_deref().is_some_and(access_loads_images),
     )?;
+    let (runtime_image, supervisor_image) = runtime_images::load(&cli, openshell)?;
     let tls = root.join("tls");
     pki(&gateway, &tls)?;
 
@@ -572,12 +573,12 @@ sandbox_label = "{GATEWAY_NAME}-{port}"
 supervisor_network_mode = "{mode}"
 grpc_endpoint = "https://{gateway_host}:{port}"
 default_image = "{DEFAULT_IMAGE}"
-sandbox_runtime_image = "{RUNTIME_IMAGE}"
-supervisor_image = "{SUPERVISOR_IMAGE}"
+sandbox_runtime_image = "{runtime_image}"
+supervisor_image = "{supervisor_image}"
 enable_bind_mounts = false
 "#,
         port = options.gateway_port,
-        host_key_setting = gateway_host_key_setting(&gateway_version_text),
+        host_key_setting = host_key_setting,
         mode = NETWORKING.supervisor_mode,
         gateway_host = NETWORKING.gateway_host,
         access = options.access_port,
@@ -722,19 +723,21 @@ mod gateway_tests {
     use super::{gateway_host_key_setting, gateway_version, openssl, pki};
 
     #[test]
-    fn gateway_host_keys_stay_ed25519_for_the_pinned_upstream_supervisor() {
+    fn gateway_requires_the_strong_managed_release() {
+        for version in ["0.1.11-system.17", "0.1.12-system.1"] {
+            let setting =
+                gateway_host_key_setting(&format!("openshell-gateway {version}\n")).unwrap();
+            let parsed: toml::Value = setting.parse().unwrap();
+            assert_eq!(parsed["ssh_host_key_algorithm"].as_str(), Some("p384"));
+        }
         for version in [
             "0.1.6-system.6",
             "0.1.11-system.15",
             "0.1.11-system.16",
-            "0.1.11-system.17",
-            "0.1.12-system.1",
+            "0.1.11",
             "garbage",
         ] {
-            assert_eq!(
-                gateway_host_key_setting(&format!("openshell-gateway {version}\n")),
-                ""
-            );
+            assert!(gateway_host_key_setting(&format!("openshell-gateway {version}\n")).is_err());
         }
     }
 
