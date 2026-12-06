@@ -93,3 +93,52 @@ an empty body and returns 202 with the same status schema after scheduling the
 existing scoped job. The
 worker inspects remote refs before retrying a publication. This operation never
 builds an artifact, starts a Run, or authorizes deployment.
+
+## Thread holds and release check results
+
+A member places a hold from the thread it affects, so the people on that thread see
+who holds what and why. These shapes are the interfaces between Studio, Releases and
+the release controllers (`studio-release-holds`, `releases-release-holds` and
+`releases-check-results` in [`../interfaces.json`](../interfaces.json)). Each is at
+level 1.
+
+- **The hold record** (`release-hold.schema.json`). Studio owns it. A hold names one
+  target that the thread's project owns: a `track` (promotion into it waits), a
+  `release` (that build goes no further) or a `rollout` (installs that follow a track
+  on one deployment target, or one `install`, keep what they run). It carries the
+  holder, the reason, the thread, its `cause` and `expires_at`.
+- **The controller read** (`release-holds-read.schema.json`). Studio serves the
+  project's holds in force at `GET /internal/managed-releases/{tenant}/{project}/holds`.
+  It authenticates the caller with the managed Releases credential of that project,
+  as for `execution`, so only the Studio that owns the project's Releases scope can
+  hold its tracks. Releases relays the same body unchanged to controllers and
+  followers at `GET /v1/managed/{tenant}/{project}/holds`. A controller takes holds
+  only from this read, never from a request body or a file on a host. A lifted,
+  resolved or expired hold is absent from the read.
+- **A failed read.** A controller keeps the holds of its last successful read in
+  force until each one's own `expires_at`. With no earlier read it acts as it does
+  today. A failed read never stops builds that no hold names.
+- **The install control document.** For installs that read the hosted control
+  document, its writer copies the owning Studio's `rollout` holds for that install
+  into an optional `holds` array of these records. The updater pauses while one is in
+  force. Standing release policy, such as general-release-only hosts, is not a hold
+  and keeps its own settings.
+- **The release check result** (`release-check-result.schema.json`). One record per
+  build and deployment target, kept on the Releases build and returned with the build
+  read. A second run on the same build and target updates the record and raises
+  `runs`. It never adds a second verdict.
+
+### When a hold ends
+
+A hold ends when its `cause` resolves: the thread closes (`thread`), or that check
+passes on that build and deployment target (`check`). The thread's owner or a project
+admin can lift it at once, and its holder can renew it with a reason. `expires_at` is
+only a backstop for a hold nobody remembers. Studio bounds it with named settings: a
+default of 4 hours and a maximum of 24 hours.
+
+### Cutover from file-made holds
+
+When a controller starts to read Hamster holds, it imports each hold made by editing
+a file as a Hamster hold on the thread, with the file's reason and a fresh expiry, or
+reports it and leaves it in force until its holder moves it. It drops nothing
+silently.

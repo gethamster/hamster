@@ -22,6 +22,7 @@ use uuid::Uuid;
 mod action_secrets;
 mod artifacts;
 mod build_secrets;
+mod holds;
 pub(crate) mod client;
 mod mutations;
 pub(crate) mod source_credentials;
@@ -34,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/internal/managed-releases/{tenant}/{project}/action-secrets", axum::routing::post(action_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/build-secrets", axum::routing::post(build_secrets::lease))
         .route("/internal/managed-releases/{tenant}/{project}/source-credential", axum::routing::post(source_credentials::lease))
+        .route("/internal/managed-releases/{tenant}/{project}/holds", get(holds::read))
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/releases",
             get(overview).put(mutations::save),

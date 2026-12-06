@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/release-check-result.schema.json",
+  "title": "Release check result on a Releases build v1",
+  "description": "One record per build and deployment target, kept on the Releases build. A later run on the same build and target replaces it and raises runs: a rerun, never a second verdict.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tenant_id",
+    "project_id",
+    "build_id",
+    "deployment_target",
+    "status",
+    "step",
+    "runs",
+    "checker",
+    "updated_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "build_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "deployment_target": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "enum": ["running", "passed", "failed", "held"]
+    },
+    "step": {
+      "description": "The failing or holding step; null while running or once passed.",
+      "type": ["string", "null"],
+      "maxLength": 480
+    },
+    "runs": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "checker": {
+      "description": "The check that wrote it, for example a release check host; not a credential.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

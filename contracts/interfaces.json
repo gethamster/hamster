@@ -45,6 +45,22 @@
       "serves": {"min": 1, "max": 2},
       "consumers": {}
     },
+    "studio-release-holds": {
+      "summary": "Trusted release controllers read a project's active thread holds from the Studio that owns it at GET /internal/managed-releases/{tenant}/{project}/holds with the managed Releases credential, never from a request body. Level 1 is contracts/v1/release-holds-read.schema.json: a track, build or rollout the project owns, holder, reason, thread, cause and backstop expiry.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "releases-release-holds": {
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "provider": "releases",
+      "consumers": {}
+    },
+    "releases-check-results": {
+      "summary": "A release check writes one result per build and deployment target onto the Releases build, and the build read returns it; a second run on that build and target updates it as a rerun, never a second verdict. Level 1 is contracts/v1/release-check-result.schema.json; Studio ends a hold caused by that check when it passes.",
+      "provider": "releases",
+      "consumers": {}
+    },
     "agent-harness": {
       "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
       "provider": "agent",
