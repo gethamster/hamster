@@ -474,7 +474,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   // One inline card at most: Chief's latest card result, or the early card's single slot.
   const cardView=inlineCardView(earlyCard,inlineCard);
-  // The early card answers the message on its own until Chief replies: no progress or workspace line under it.
+  // The early card answers the message on its own until Chief replies: no progress line, and no
+  // line saying Chief's workspace is still starting, under it. Other errors still show.
   const cardQuiet=earlyCardQuiet(earlyCard,messages);
   function placedCard(place:"reply"|"after",id:string|null){
     if(cardView?.slot!=="placed")return null;
@@ -534,7 +535,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
-          {intelligence.error&&!cardQuiet&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
         {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
           ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>
