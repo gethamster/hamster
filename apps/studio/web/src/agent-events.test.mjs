@@ -598,3 +598,25 @@ test("tool events surface readable per-tool progress labels matching MCP phrases
   events.push({type:"action.result",data:{turnId:"turn:opaque",result:{toolName:"decisions_list"}}});
   assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
 });
+
+test("a card that comes before Chief's reply text moves into the reply as the turn streams, with one key throughout",()=>{
+  const at=(id,type,data)=>({type,meta:{id},data:{turnId:"turn",...data}});
+  const source=(id,toolName)=>at(id,"action.result",{result:{toolName,output:{projectId:"proj-1",card:{kind:"github",projectId:"proj-1"}}}});
+  const turn=[
+    at("asked","message.received",{message:"create a github repo"}),
+    source("source","source_repositories_new"),
+    at("reply","message.appended",{messageDelta:"Use the GitHub card below."}),
+    source("again","source_repositories_list"),
+  ];
+  // Replay the turn event by event, as the stream delivers it.
+  const views=turn.map((_,index)=>inlineCardView(null,projectAgentConversation(turn.slice(0,index+1)).inlineCard)).slice(1);
+  // The card's anchor moves: after the person's message, then into Chief's reply once its text lands.
+  assert.equal(views[0].card.assistantId,undefined);
+  assert.equal(views[0].card.precedingId,"asked:user");
+  assert.equal(views[1].card.assistantId,":turn:assistant:0");
+  // A later Source result bumps `revision`, which reads again in place.
+  assert.deepEqual(views.map(view=>view.revision),[1,1,2]);
+  // The web app renders the card at one place, keyed by kind only (`SystemConversation`), so
+  // neither the moving anchor nor a new revision remounts it.
+  assert.deepEqual(new Set(views.map(view=>view.card.kind)),new Set(["github"]));
+});
