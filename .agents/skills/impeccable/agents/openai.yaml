@@ -1,0 +1,6 @@
+interface:
+  display_name: "Impeccable"
+  short_description: "Critique, audit and polish a frontend under the Studio design contract"
+  default_prompt: "Use Impeccable to critique, audit, or polish this screen."
+policy:
+  allow_implicit_invocation: true

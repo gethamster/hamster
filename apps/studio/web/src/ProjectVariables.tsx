@@ -133,7 +133,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <SettingsActions busy={busy} submitLabel={secret ? 'Save secret' : 'Save variable'} onCancel={() => { setForm(null); setError(''); }} />
     </form>}
     {!records && !error && <LoadingPulse label="Loading…" />}
-    {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
+    {records?.length === 0 && !form && <SettingsStatus label="No variables or secrets configured" />}
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
@@ -144,7 +144,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
             aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
           onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
-        {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
+        {record.kind === 'variable' && <code className="font-mono text-xs text-muted-foreground wrap-anywhere whitespace-pre-wrap">{record.value}</code>}
       </DetailRow>)}</DividedList>}
     </SettingsSection>
   </div>;

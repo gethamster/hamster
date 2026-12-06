@@ -35,3 +35,7 @@ through the shadcn token names in `src/index.css` (`:root` and `.dark`), so ligh
    the shared `Table`, and it is automatic: no page-by-page sticky CSS (decision `6470e3f4`).
 
 Check a changed screen in light, dark and at 390px, as the thread page's evidence does.
+
+For a design pass on a screen (critique, audit, polish, layout and the rest), use the vendored
+[impeccable](../../../.agents/skills/impeccable/SKILL.md) skill. This contract and interface-design win
+where it disagrees.
