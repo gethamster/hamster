@@ -152,6 +152,7 @@ fn bundle(node_id: Option<&str>) -> Arc<CompiledRuntimeAgentBundle> {
         }
         .into(),
         source_id: None,
+        session_usage_limit: None,
         subagent_registry: Default::default(),
         tool_registry: Default::default(),
         turn_agent: runtime::RuntimeTurnAgent {
