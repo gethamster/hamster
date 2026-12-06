@@ -356,6 +356,7 @@ fn effect(operation: &str) -> Effect {
         | "signals.metrics"
         | "signals.series"
         | "signals.errors"
+        | "signals.error"
         | "signals.inference"
         | "signals.issue"
         | "signals.issues"
@@ -2133,6 +2134,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "signals.errors",
             json!({"start":"a","end":"b","service":"api"}),
         ),
+        (
+            Verb::Read,
+            format!("signals/errors/{D}"),
+            None,
+            "signals.error",
+            json!({"errorId":D}),
+        ),
         (Verb::Read, "signals/inference".into(), None, "signals.inference", json!({})),
         (Verb::Read, "signals/issues".into(), None, "signals.issues", json!({})),
         (
@@ -2976,13 +2984,17 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             "pool timed out at 10.0.0.4"
         ))),
     );
-    assert_eq!(
-        internal["structuredContent"]["error"]["message"],
-        concat!(
+    let internal_msg = internal["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        internal_msg.starts_with(concat!(
             studio_core::product_name!(),
-            " could not complete this request."
-        )
+            " could not complete this request. (Error "
+        )) && internal_msg.ends_with(')'),
+        "unexpected internal error message: {internal_msg}"
     );
+    assert!(!internal_msg.contains("10.0.0.4"));
     let missing = outcome(&list, Err(AppError::NotFound));
     assert_eq!(missing["structuredContent"]["error"]["status"], 404);
     assert_eq!(missing["structuredContent"]["error"]["retryable"], false);

@@ -303,7 +303,21 @@ pub(crate) async fn end(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    tracing::warn!(%conversation, reason, "harness session generation ended");
+    if reason == SESSION_MISSING {
+        let error_id = Uuid::new_v4().to_string();
+        tracing::warn!(%conversation, reason, %error_id, "harness session generation ended");
+        crate::failure_records::record_for_conversation(
+            pool,
+            conversation,
+            &error_id,
+            SESSION_MISSING,
+            Some("conversation_transcript"),
+            "The agent harness session was not found on the runtime and was closed so a new session can start.",
+        )
+        .await;
+    } else {
+        tracing::warn!(%conversation, reason, "harness session generation ended");
+    }
     Ok(())
 }
 
@@ -483,6 +497,7 @@ async fn store(
     }
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
+    persist_failed_turns(pool, conversation, start, events, &inserted).await;
     if copied > 0
         && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
             .await
@@ -527,6 +542,46 @@ fn log_failed_turns(
             error_id = failure.error_id.as_deref().unwrap_or_default(),
             "agent turn failed"
         );
+    }
+}
+
+/// Persists one compact, redacted failure record per newly stored `turn.failed` or
+/// `session.failed` event that carries an `error_id`, keyed by that `error_id`. Uses only
+/// Studio's typed [`TurnFailure::sentence`] (never raw upstream `data.message`).
+async fn persist_failed_turns(
+    pool: &PgPool,
+    conversation: Uuid,
+    start: i64,
+    events: &[Value],
+    inserted: &[i64],
+) {
+    for &index in inserted {
+        let Some(event) = usize::try_from(index - start)
+            .ok()
+            .and_then(|offset| events.get(offset))
+        else {
+            continue;
+        };
+        let Some(failure) = studio_core::turn_failure::TurnFailure::from_event(event) else {
+            continue;
+        };
+        let Some(error_id) = failure.error_id.as_deref() else {
+            continue;
+        };
+        let component = if event["type"].as_str() == Some("session.failed") {
+            Some("session")
+        } else {
+            None
+        };
+        crate::failure_records::record_for_conversation(
+            pool,
+            conversation,
+            error_id,
+            &failure.code,
+            component,
+            &failure.sentence(),
+        )
+        .await;
     }
 }
 

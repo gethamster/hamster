@@ -810,7 +810,7 @@ impl SystemMcp {
                 ]
                 .contains(&call.operation()) =>
             {
-                tools::outcome(&call, self.changes(&call, access).await?)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.changes(&call, access).await?).await
             }
             Ok(tools::Resolved::Call(call))
                 if variables::OPERATIONS.contains(&call.operation()) =>
@@ -818,20 +818,20 @@ impl SystemMcp {
                 self.variables(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.delivery(&call, access).await?)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.delivery(&call, access).await?).await
             }
             Ok(tools::Resolved::Call(call)) if media::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.media(&call, access).await?)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.media(&call, access).await?).await
             }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
-                tools::outcome(&call, self.signals(&call, access).await?)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.signals(&call, access).await?).await
             }
             Ok(tools::Resolved::Call(call))
                 if setup::OPERATIONS.contains(&call.operation())
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
-                tools::outcome(&call, self.setup(&call, access).await?)
+                tools::outcome_recorded(&self.state.pool, &access.grant, &call, self.setup(&call, access).await?).await
             }
             Ok(tools::Resolved::Call(call)) => {
                 let outcome = self.perform(&call, access, context, None).await?;
@@ -839,7 +839,7 @@ impl SystemMcp {
                     return Ok(refused);
                 }
                 let outcome = self.with_listed_media(&call, access, outcome).await;
-                let result = tools::outcome(&call, outcome);
+                let result = tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await;
                 let result = self.with_walkthrough(&call, access, result).await;
                 self.with_delivery_offer(&call, access, result).await
             }

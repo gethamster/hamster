@@ -5350,6 +5350,30 @@ ALTER TABLE ONLY public.source_submissions ALTER COLUMN source_branch SET (pg_at
 ALTER TABLE ONLY public.source_submissions ALTER COLUMN description SET (pg_attver=39071368);
 
 --
+-- Name: studio_failure_records; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.studio_failure_records (
+    error_id text NOT NULL,
+    org_id uuid,
+    project_id uuid,
+    conversation_id uuid,
+    thread_id uuid,
+    error_code text NOT NULL,
+    component text NOT NULL,
+    sanitized_reason text NOT NULL,
+    release_sha text,
+    version text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT studio_failure_records_component_check CHECK (((char_length(component) >= 1) AND (char_length(component) <= 64))),
+    CONSTRAINT studio_failure_records_error_code_check CHECK (((char_length(error_code) >= 1) AND (char_length(error_code) <= 128))),
+    CONSTRAINT studio_failure_records_error_id_check CHECK (((char_length(error_id) >= 1) AND (char_length(error_id) <= 128))),
+    CONSTRAINT studio_failure_records_release_sha_check CHECK (((release_sha IS NULL) OR ((char_length(release_sha) >= 1) AND (char_length(release_sha) <= 128)))),
+    CONSTRAINT studio_failure_records_sanitized_reason_check CHECK (((char_length(sanitized_reason) >= 1) AND (char_length(sanitized_reason) <= 512))),
+    CONSTRAINT studio_failure_records_version_check CHECK (((char_length(version) >= 1) AND (char_length(version) <= 64)))
+);
+
+--
 -- Name: team_code_checkpoint_parts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -8770,6 +8794,13 @@ ALTER TABLE public.source_submissions
     ADD CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text, 'rejected'::text]))) NOT VALID;
 
 --
+-- Name: studio_failure_records studio_failure_records_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.studio_failure_records
+    ADD CONSTRAINT studio_failure_records_pkey PRIMARY KEY (error_id);
+
+--
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9997,6 +10028,12 @@ CREATE INDEX source_submissions_project_idx ON public.source_submissions USING b
 --
 
 CREATE INDEX source_submissions_thread_idx ON public.source_submissions USING btree (thread_id, repository_id, created_at);
+
+--
+-- Name: studio_failure_records_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX studio_failure_records_created_at_idx ON public.studio_failure_records USING btree (created_at DESC);
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
