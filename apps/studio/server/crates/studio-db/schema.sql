@@ -7191,7 +7191,7 @@ ALTER TABLE ONLY public.chat_decision_providers
 --
 
 ALTER TABLE public.chat_decisions
-    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text, 'project_routing'::text]))) NOT VALID;
+    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text, 'project_routing'::text, 'feedback'::text]))) NOT VALID;
 
 --
 -- Name: chat_decisions chat_decisions_outcome_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
