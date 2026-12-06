@@ -213,6 +213,13 @@ pub(crate) async fn record(pool: &PgPool, entry: NewFailureRecord<'_>) -> AppRes
     let release_sha = crate::platform_telemetry::source_revision();
     let version = env!("CARGO_PKG_VERSION");
 
+    crate::platform_telemetry::record_failure(
+        entry.error_id,
+        &component,
+        &error_code,
+        &sanitized_reason,
+    );
+
     sqlx::query(
         "INSERT INTO studio_failure_records \
          (error_id, org_id, project_id, conversation_id, thread_id, error_code, component, sanitized_reason, release_sha, version) \

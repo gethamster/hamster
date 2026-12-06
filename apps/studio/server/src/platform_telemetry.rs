@@ -34,6 +34,7 @@ pub(crate) fn source_revision() -> Option<String> {
 #[derive(Default)]
 struct Capture {
     release: Option<(String, String)>,
+    managed_key: bool,
     windows: BTreeMap<DateTime<Utc>, Window>,
     sealed_before: Option<DateTime<Utc>>,
 }
@@ -57,6 +58,7 @@ impl Capture {
 
 static CAPTURE: Mutex<Capture> = Mutex::new(Capture {
     release: None,
+    managed_key: false,
     windows: BTreeMap::new(),
     sealed_before: None,
 });
@@ -104,6 +106,46 @@ pub(crate) fn record_error(
 
 pub(crate) fn sanitize_error(message: &str, limit: usize) -> String {
     capture::sanitized(message, limit)
+}
+
+fn is_valid_signals_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=128).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn record_failure(error_id: &str, component: &str, error_code: &str, reason: &str) {
+    if !is_valid_signals_id(error_id) {
+        tracing::debug!(
+            error_id,
+            "skipping platform telemetry failure record with invalid error_id"
+        );
+        return;
+    }
+    let component = capture::identifier(component, 64);
+    if !component
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        tracing::debug!(
+            component = %component,
+            "skipping platform telemetry failure record with invalid component"
+        );
+        return;
+    }
+    let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
+    if !capture.managed_key {
+        return;
+    }
+    let error = capture::failure_error_record(error_id, &component, error_code, reason);
+    let start = minute_at(error.first_seen);
+    if let Some(window) = capture.window(start) {
+        window.error(error);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,10 +326,13 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
             return None;
         }
     };
-    if preference.enabled {
+    {
         let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
-        capture.release = Some(configured_release());
-        capture.window(minute());
+        capture.managed_key = settings.managed_key.is_some();
+        if preference.enabled {
+            capture.release = Some(configured_release());
+            capture.window(minute());
+        }
     }
     let client = Client::builder()
         .no_proxy()
@@ -342,7 +387,10 @@ async fn run(
     loop {
         let preference = settings.preference()?;
         if last_preference.as_ref() != Some(&preference) {
-            *CAPTURE.lock().expect("platform telemetry capture lock") = Capture::default();
+            *CAPTURE.lock().expect("platform telemetry capture lock") = Capture {
+                managed_key: settings.managed_key.is_some(),
+                ..Capture::default()
+            };
             if !preference.enabled {
                 sqlx::query("DELETE FROM platform_telemetry_windows")
                     .execute(&mut connection)
