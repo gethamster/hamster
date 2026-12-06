@@ -970,8 +970,9 @@ pub async fn authorize(
         .timeout(Duration::from_secs(5));
     match &binding.studio_ca_pem {
         Some(certificate) => {
-            client = client
-                .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?);
+            for root in crate::studio_trust::certificates(certificate)? {
+                client = client.add_root_certificate(root);
+            }
         }
         // Enrollment admits a missing pin only for a local loopback Studio.
         None => ensure!(

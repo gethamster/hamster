@@ -307,7 +307,7 @@ impl Identity {
         principal: &system_identity::Principal,
     ) -> Result<Presented, IdentityRefusal> {
         let (registration, binding) = store
-            .registration_for(&principal)
+            .registration_for(principal)
             .map_err(|_| {
                 identity_refusal(
                     "registration_lookup_failed",
@@ -322,14 +322,21 @@ impl Identity {
                     "invalid_identity",
                 )
             })?;
-        let key =
-            serde_json::to_string(&(&registration, &binding.team_namespace)).map_err(|_| {
-                identity_refusal(
-                    "registration_serialization_failed",
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "identity_unavailable",
-                )
-            })?;
+        let key = serde_json::to_string(&(
+            &registration,
+            &binding.team_namespace,
+            binding
+                .studio_ca_pem
+                .as_deref()
+                .map(crate::studio_trust::fingerprint),
+        ))
+        .map_err(|_| {
+            identity_refusal(
+                "registration_serialization_failed",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            )
+        })?;
         let authority = {
             let mut authorities = self.authorities.lock().await;
             if authorities.len() >= 1000 {
@@ -942,6 +949,40 @@ mod issuer_transport_tests {
             .err()
             .expect("token must be refused");
         assert_eq!(refused.reason, "invalid_token");
+    }
+
+    #[tokio::test]
+    async fn changed_studio_trust_builds_a_fresh_cached_authority() {
+        let f = fixture().await;
+        let token = mint(&f.state, "tenant:tenant-a");
+        f.app
+            .identity
+            .authenticate_token(&f.app.store, &token)
+            .await
+            .unwrap_or_else(|refusal| panic!("refused: {}", refusal.reason));
+        let cached = f.app.identity.authorities.lock().await.len();
+        let binding = f
+            .app
+            .store
+            .binding("tenant-a")
+            .expect("binding")
+            .expect("tenant");
+        let old = binding.studio_ca_pem.expect("trust");
+        let overlap = format!("{old}\n{old}");
+        {
+            let _guard = f.app.store.mutation.lock().await;
+            f.app
+                .store
+                .replace_studio_trust("tenant-a", &crate::studio_trust::fingerprint(&old), overlap)
+                .expect("stored trust")
+                .expect("matching fingerprint");
+        }
+        f.app
+            .identity
+            .authenticate_token(&f.app.store, &token)
+            .await
+            .unwrap_or_else(|refusal| panic!("refused: {}", refusal.reason));
+        assert_eq!(f.app.identity.authorities.lock().await.len(), cached + 1);
     }
 
     /// The fixture's identity with a policy identity file that names `origin` as its

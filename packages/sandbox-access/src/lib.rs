@@ -27,6 +27,7 @@ mod source_credentials;
 pub mod start_image;
 pub mod store;
 mod stream_token;
+mod studio_trust;
 mod templates;
 mod thread_image;
 
@@ -190,6 +191,10 @@ pub fn router(app: App) -> Router {
                 .get(snapshot::read),
         )
         .route("/v1/tenants/{tenant}/workspace/idle", get(provision::idle))
+        .route(
+            "/v1/tenants/{tenant}/workspace/studio-trust",
+            put(studio_trust::replace),
+        )
         .route(
             "/v1/tenants/{tenant}/workspace/owner-images",
             put(owner_workloads::assign),

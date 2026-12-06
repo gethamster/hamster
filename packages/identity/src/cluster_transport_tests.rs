@@ -23,11 +23,15 @@ struct Pki {
 }
 
 fn pki(names: &[&str]) -> Pki {
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    pki_algorithm(names, &rcgen::PKCS_ECDSA_P256_SHA256)
+}
+
+fn pki_algorithm(names: &[&str], algorithm: &'static rcgen::SignatureAlgorithm) -> Pki {
+    let ca_key = rcgen::KeyPair::generate_for(algorithm).unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
-    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_key = rcgen::KeyPair::generate_for(algorithm).unwrap();
     let leaf =
         rcgen::CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
             .unwrap()
@@ -38,6 +42,71 @@ fn pki(names: &[&str]) -> Pki {
         leaf_der: leaf.der().clone(),
         leaf_key: leaf_key.serialize_der(),
     }
+}
+
+/// Both generations must work while a private issuer changes its serving key.
+#[tokio::test]
+async fn cluster_origin_trust_bundle_accepts_old_and_p384_roots() {
+    let backend = MockServer::start().await;
+    public_request("GET", "/.well-known/openid-configuration")
+        .respond_with(ResponseTemplate::new(200).set_body_json(discovery()))
+        .expect(2)
+        .mount(&backend)
+        .await;
+    public_request("GET", "/keys")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys":[]})))
+        .expect(2)
+        .mount(&backend)
+        .await;
+    let old = pki(&[SERVICE]);
+    let new = pki_algorithm(&[SERVICE], &rcgen::PKCS_ECDSA_P384_SHA384);
+    let bundle = format!("{}\n{}", old.ca_pem, new.ca_pem);
+    for served in [&old, &new] {
+        let front = tls_front(served, *backend.address()).await;
+        let authority = Authority::new(ISSUER, None)
+            .unwrap()
+            .with_resolved_transport_origin(
+                &format!("https://{SERVICE}:{}", front.port()),
+                Some(bundle.as_bytes()),
+                Some(front),
+            )
+            .unwrap();
+        assert_eq!(
+            authority.verify("not-a-token", "system", 60).await.err(),
+            Some(Error::InvalidToken)
+        );
+    }
+    let retired = tls_front(&old, *backend.address()).await;
+    let new_only = Authority::new(ISSUER, None)
+        .unwrap()
+        .with_resolved_transport_origin(
+            &format!("https://{SERVICE}:{}", retired.port()),
+            Some(new.ca_pem.as_bytes()),
+            Some(retired),
+        )
+        .unwrap();
+    assert_eq!(
+        new_only.verify("not-a-token", "system", 60).await.err(),
+        Some(Error::InvalidTrust)
+    );
+    let wrong_name = pki_algorithm(
+        &["other.team-test.svc.cluster.local"],
+        &rcgen::PKCS_ECDSA_P384_SHA384,
+    );
+    let front = tls_front(&wrong_name, *backend.address()).await;
+    let authority = Authority::new(ISSUER, None)
+        .unwrap()
+        .with_resolved_transport_origin(
+            &format!("https://{SERVICE}:{}", front.port()),
+            Some(wrong_name.ca_pem.as_bytes()),
+            Some(front),
+        )
+        .unwrap();
+    assert_eq!(
+        authority.verify("not-a-token", "system", 60).await.err(),
+        Some(Error::InvalidTrust)
+    );
+    backend.verify().await;
 }
 
 /// A TLS listener with `pki`'s leaf that forwards each connection to `backend`, as the
