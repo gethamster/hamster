@@ -6,7 +6,6 @@ use p384::ecdsa::signature::Signer;
 use ring::{
     hkdf,
     rand::{SecureRandom, SystemRandom},
-    signature::{Ed25519KeyPair, KeyPair},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -22,12 +21,7 @@ const CLOCK_SKEW: u64 = 5;
 /// Directional key material. Never send a session-signing key to its receiver.
 pub struct SigningKey {
     encoded: String,
-    pair: SigningPair,
-}
-
-enum SigningPair {
-    P384(p384::ecdsa::SigningKey),
-    Legacy(Ed25519KeyPair),
+    pair: p384::ecdsa::SigningKey,
 }
 
 struct SeedLength;
@@ -57,43 +51,20 @@ impl SigningKey {
     /// # Errors
     /// Rejects short private material, an invalid direction or invalid scalars.
     pub fn derive_p384(secret: &str, direction: &str) -> Result<Self, Error> {
-        if secret.starts_with(P384_KEY_PREFIX) {
-            Self::derive(secret, direction)
-        } else {
-            Self::derive(&format!("{P384_KEY_PREFIX}{secret}"), direction)
-        }
+        Self::derive(secret, direction)
     }
 
-    /// Derive one direction's key from private installation or generation material.
-    /// A `p384:` root selects P-384; unversioned roots retain their existing Ed25519 keys
-    /// until the provisioner rotates that generation.
+    /// Derive a P-384 key from private installation or generation material.
+    /// An optional `p384:` tag selects the same derivation without changing the root.
     ///
     /// # Errors
-    /// Rejects short private material or an empty direction.
+    /// Rejects short private material or an invalid direction.
     pub fn derive(secret: &str, direction: &str) -> Result<Self, Error> {
+        let secret = secret.strip_prefix(P384_KEY_PREFIX).unwrap_or(secret);
         if secret.len() < 32 || direction.is_empty() || direction.len() > 128 {
             return Err(Error::InvalidTrust);
         }
-        let Some(secret) = secret.strip_prefix(P384_KEY_PREFIX) else {
-            let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"system-session-proof:v1");
-            let prk = salt.extract(secret.as_bytes());
-            let info = [direction.as_bytes()];
-            struct LegacySeedLength;
-            impl hkdf::KeyType for LegacySeedLength {
-                fn len(&self) -> usize {
-                    32
-                }
-            }
-            let mut seed = [0; 32];
-            prk.expand(&info, LegacySeedLength)
-                .map_err(|_| Error::InvalidTrust)?
-                .fill(&mut seed)
-                .map_err(|_| Error::InvalidTrust)?;
-            return Self::from_encoded(&URL_SAFE_NO_PAD.encode(seed));
-        };
-        if secret.len() < 32 {
-            return Err(Error::InvalidTrust);
-        }
+
         let salt = hkdf::Salt::new(hkdf::HKDF_SHA384, b"system-session-proof:p384:v2");
         let prk = salt.extract(secret.as_bytes());
         let info = [direction.as_bytes()];
@@ -109,39 +80,25 @@ impl SigningKey {
         let pair = p384::ecdsa::SigningKey::from_slice(seed).map_err(|_| Error::InvalidTrust)?;
         Ok(Self {
             encoded: format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(seed)),
-            pair: SigningPair::P384(pair),
+            pair,
         })
     }
 
     /// Read a scoped signing key provided over the authenticated provisioning path.
-    /// New keys use a tagged P-384 scalar; legacy seeds remain readable during rotation.
+    /// Only tagged P-384 scalars are accepted.
     ///
     /// # Errors
     /// Rejects malformed or incorrectly sized keys.
     pub fn from_encoded(encoded: &str) -> Result<Self, Error> {
-        if let Some(seed) = encoded.strip_prefix(P384_KEY_PREFIX) {
-            if seed.len() != 64 {
-                return Err(Error::InvalidTrust);
-            }
-            return Self::from_p384_bytes(
-                &URL_SAFE_NO_PAD
-                    .decode(seed)
-                    .map_err(|_| Error::InvalidTrust)?,
-            );
-        }
-        if encoded.len() != 43 {
-            return Err(Error::InvalidTrust);
-        }
-        let seed: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(encoded)
-            .map_err(|_| Error::InvalidTrust)?
-            .try_into()
-            .map_err(|_| Error::InvalidTrust)?;
-        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| Error::InvalidTrust)?;
-        Ok(Self {
-            encoded: encoded.into(),
-            pair: SigningPair::Legacy(pair),
-        })
+        let seed = encoded
+            .strip_prefix(P384_KEY_PREFIX)
+            .filter(|seed| seed.len() == 64)
+            .ok_or(Error::InvalidTrust)?;
+        Self::from_p384_bytes(
+            &URL_SAFE_NO_PAD
+                .decode(seed)
+                .map_err(|_| Error::InvalidTrust)?,
+        )
     }
 
     /// Export only to the principal that signs in this direction.
@@ -151,13 +108,10 @@ impl SigningKey {
 
     /// Public verification key safe to distribute to this direction's receiver.
     pub fn public_key(&self) -> String {
-        match &self.pair {
-            SigningPair::P384(pair) => format!(
-                "{P384_KEY_PREFIX}{}",
-                URL_SAFE_NO_PAD.encode(pair.verifying_key().to_encoded_point(false).as_bytes())
-            ),
-            SigningPair::Legacy(pair) => URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
-        }
+        format!(
+            "{P384_KEY_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(self.pair.verifying_key().to_encoded_point(false).as_bytes())
+        )
     }
 
     /// Sign session context with a canonical principal and an exact audience.
@@ -188,31 +142,20 @@ impl SigningKey {
             jti: URL_SAFE_NO_PAD.encode(nonce),
             context,
         };
-        let header = URL_SAFE_NO_PAD.encode(match self.pair {
-            SigningPair::P384(_) => br#"{"alg":"ES384","typ":"system-session+jwt"}"#.as_slice(),
-            SigningPair::Legacy(_) => br#"{"alg":"EdDSA","typ":"system-session+jwt"}"#.as_slice(),
-        });
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES384","typ":"system-session+jwt"}"#);
         let payload =
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).map_err(|_| Error::InvalidToken)?);
         let message = format!("{header}.{payload}");
-        let signature = match &self.pair {
-            SigningPair::P384(pair) => {
-                let signature: p384::ecdsa::Signature = pair.sign(message.as_bytes());
-                URL_SAFE_NO_PAD.encode(signature.to_bytes())
-            }
-            SigningPair::Legacy(pair) => {
-                URL_SAFE_NO_PAD.encode(pair.sign(message.as_bytes()).as_ref())
-            }
-        };
+        let signature: p384::ecdsa::Signature = self.pair.sign(message.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(signature.to_bytes());
         Ok(format!("{message}.{signature}"))
     }
 }
 
 /// Verify a session proof against pinned public material and a canonical signer.
 /// The resource owner must still enforce the context's current grant and generation.
-/// Raw base64url 32-byte keys select EdDSA. A `p384:` prefix followed by a
-/// base64url uncompressed SEC1 public point selects ES384; signature verification
-/// validates that the point lies on P-384. Neither format permits other algorithms.
+/// Only a `p384:` tagged uncompressed SEC1 public point and ES384 are accepted;
+/// signature verification validates that the point lies on P-384.
 ///
 /// # Errors
 /// Rejects wrong keys, principals, audiences, token types, clocks or lifetimes.
@@ -227,11 +170,7 @@ pub fn verify<T: DeserializeOwned>(
         return Err(Error::InvalidToken);
     }
     let header = jsonwebtoken::decode_header(token).map_err(|_| Error::InvalidToken)?;
-    let algorithm = if public_key.starts_with(P384_KEY_PREFIX) {
-        jsonwebtoken::Algorithm::ES384
-    } else {
-        jsonwebtoken::Algorithm::EdDSA
-    };
+    let algorithm = jsonwebtoken::Algorithm::ES384;
     if header.alg != algorithm || header.typ.as_deref() != Some(TYPE) {
         return Err(Error::InvalidToken);
     }
@@ -273,26 +212,25 @@ fn verification_key(encoded: &str) -> Result<jsonwebtoken::DecodingKey, Error> {
         }
         return Ok(jsonwebtoken::DecodingKey::from_ec_der(&public));
     }
-    let public: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| Error::InvalidTrust)?
-        .try_into()
-        .map_err(|_| Error::InvalidTrust)?;
-    Ok(jsonwebtoken::DecodingKey::from_ed_der(&public))
+    Err(Error::InvalidTrust)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
     #[test]
     fn p384_proofs_preserve_the_root_and_reject_legacy_signatures() {
         let root = "a".repeat(64);
         let original = root.clone();
         let current = SigningKey::derive_p384(&root, "agent-to-system").unwrap();
         let tagged = SigningKey::derive(&format!("p384:{root}"), "agent-to-system").unwrap();
-        let legacy = SigningKey::derive(&root, "agent-to-system").unwrap();
+        let untagged = SigningKey::derive(&root, "agent-to-system").unwrap();
+        let legacy = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let legacy_public = URL_SAFE_NO_PAD.encode(legacy.public_key().as_ref());
         assert_eq!(root, original);
         assert_eq!(current.public_key(), tagged.public_key());
+        assert_eq!(current.public_key(), untagged.public_key());
         assert_eq!(
             current.encoded_seed(),
             "p384:NQ9mMs0w2psxf34Bd9Jr9yYApOGFzxBcnARUQzK9lIRHttiXkPIFX47-U3icPbly"
@@ -301,17 +239,19 @@ mod tests {
         let modern = current
             .sign(&principal, "callback", "context", 100)
             .unwrap();
-        let old = legacy.sign(&principal, "callback", "context", 100).unwrap();
+        let old = legacy_token(&legacy);
         assert!(
             verify::<String>(&modern, &current.public_key(), &principal, "callback", 101).is_ok()
         );
         assert!(
-            verify::<String>(&old, &current.public_key(), &principal, "callback", 101).is_err()
+            verify::<serde_json::Value>(&old, &current.public_key(), &principal, "callback", 101)
+                .is_err()
         );
+        assert!(verify::<String>(&modern, &legacy_public, &principal, "callback", 101).is_err());
         assert!(
-            verify::<String>(&modern, &legacy.public_key(), &principal, "callback", 101).is_err()
+            verify::<serde_json::Value>(&old, &legacy_public, &principal, "callback", 101).is_err()
         );
-        assert!(verify::<String>(&old, &legacy.public_key(), &principal, "callback", 101).is_ok());
+        assert!(SigningKey::from_encoded(&URL_SAFE_NO_PAD.encode([7; 32])).is_err());
     }
 
     #[test]
@@ -369,11 +309,41 @@ mod tests {
     }
 
     #[test]
-    fn unrotated_roots_preserve_existing_key_identity() {
+    fn both_directional_keys_sign_only_for_their_pinned_receivers() {
+        let principal = Principal::new("https://identity.example", "service-1").unwrap();
+        let root = "a".repeat(64);
+        for (direction, opposite, audience) in [
+            ("system-to-agent", "agent-to-system", "agent"),
+            ("agent-to-system", "system-to-agent", "studio-broker"),
+        ] {
+            let signer = SigningKey::derive_p384(&root, direction).unwrap();
+            let other = SigningKey::derive_p384(&root, opposite).unwrap();
+            let context = serde_json::json!({"generation": 3, "direction": direction});
+            let token = signer.sign(&principal, audience, &context, 100).unwrap();
+            assert_eq!(
+                verify::<serde_json::Value>(
+                    &token,
+                    &signer.public_key(),
+                    &principal,
+                    audience,
+                    101
+                )
+                .unwrap(),
+                context
+            );
+            assert!(
+                verify::<serde_json::Value>(&token, &other.public_key(), &principal, audience, 101)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn unversioned_roots_use_p384_without_changing_root_material() {
         let key = SigningKey::derive(&"a".repeat(64), "agent-to-system").unwrap();
         assert_eq!(
             key.encoded_seed(),
-            "HsdYH01bxIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs"
+            "p384:NQ9mMs0w2psxf34Bd9Jr9yYApOGFzxBcnARUQzK9lIRHttiXkPIFX47-U3icPbly"
         );
         assert!(SigningKey::derive("p384:short", "agent-to-system").is_err());
     }
@@ -389,6 +359,16 @@ mod tests {
         ] {
             assert!(SigningKey::from_encoded(&key).is_err());
         }
+    }
+
+    fn legacy_token(pair: &Ed25519KeyPair) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"system-session+jwt"}"#);
+        let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&p384_claims()).unwrap());
+        let message = format!("{header}.{claims}");
+        format!(
+            "{message}.{}",
+            URL_SAFE_NO_PAD.encode(pair.sign(message.as_bytes()).as_ref())
+        )
     }
 
     fn p384_fixture() -> (String, jsonwebtoken::EncodingKey) {
@@ -500,29 +480,27 @@ mod tests {
         let claims = p384_claims();
         let token = p384_token(&key, &claims);
         let (other, _) = p384_fixture();
-        let legacy =
-            SigningKey::from_encoded("HsdYH01bxIw5q9Rau3RjCWUtQLT-v-UZEb7B3AW0xRs").unwrap();
+        let legacy = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let legacy_public = URL_SAFE_NO_PAD.encode(legacy.public_key().as_ref());
         let mut off_curve = [0; 97];
         off_curve[0] = 4;
         let malformed = [
             other,
             public.trim_start_matches(P384_KEY_PREFIX).to_owned(),
-            format!("{P384_KEY_PREFIX}{}", legacy.public_key()),
+            format!("{P384_KEY_PREFIX}{}", legacy_public.clone()),
             format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode([2; 49])),
             format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode([2; 97])),
             format!("{P384_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(off_curve)),
             "p384:not-base64".into(),
             "unknown:key".into(),
-            legacy.public_key(),
+            legacy_public.clone(),
         ];
         for key in malformed {
             assert!(
                 verify::<serde_json::Value>(&token, &key, &principal, "callback", 101).is_err()
             );
         }
-        let old_token = legacy
-            .sign(&principal, "callback", claims["context"].clone(), 100)
-            .unwrap();
+        let old_token = legacy_token(&legacy);
         assert!(
             verify::<serde_json::Value>(&old_token, &public, &principal, "callback", 101).is_err()
         );

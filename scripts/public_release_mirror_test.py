@@ -606,7 +606,7 @@ class InstallerBootstrapTests(unittest.TestCase):
 
 
 class InstallerSignatureTests(unittest.TestCase):
-    def test_installer_verifies_both_curves_and_rejects_malformed_trust(self):
+    def test_installer_accepts_only_p384_and_rejects_legacy_signatures_and_trust(self):
         script = (ROOT / 'distribution/install.sh').read_text()
         block = next(part.split('\nPYTHON', 1)[0] for part in script.split("<<'PYTHON'\n")[1:]
                      if "pattern = re.compile" in part)
@@ -623,19 +623,23 @@ class InstallerSignatureTests(unittest.TestCase):
                 subprocess.run(['openssl', 'dgst', '-' + digest, '-sign', str(key), '-out', str(signature), str(payload)], check=True, capture_output=True)
                 signatures.append(signature.read_bytes())
                 keys.append(pem.read_bytes())
-            public.write_bytes(b''.join(keys))
-            for signature in signatures:
-                (root / 'tracks.json.sig').write_bytes(signature)
-                with mock.patch.object(sys, 'argv', ['verify', str(root)]):
-                    exec(block, {})
-            public.write_bytes(keys[0])
+            public.write_bytes(keys[1])
+            (root / 'tracks.json.sig').write_bytes(signatures[1])
+            with mock.patch.object(sys, 'argv', ['verify', str(root)]):
+                exec(block, {})
+            (root / 'tracks.json.sig').write_bytes(signatures[0])
             with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
                 exec(block, {})
+            for legacy_trust in (keys[0], b''.join(keys)):
+                public.write_bytes(legacy_trust)
+                with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
+                    exec(block, {})
             (root / 'tracks.json.sig').write_bytes(signatures[0])
             public.write_bytes(keys[0] + b'not a public key')
             with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
                 exec(block, {})
-            public.write_bytes(b''.join(keys))
+            public.write_bytes(keys[1])
+            (root / 'tracks.json.sig').write_bytes(signatures[1])
             payload.write_bytes(b'tampered')
             with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
                 exec(block, {})

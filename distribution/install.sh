@@ -118,10 +118,6 @@ trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'
 -----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERsYMj6/Bh1zCVPhU84Lb9dW35Ebx
-ty1GYO6VQtI3cIWmtyZl60uJg4+CjS9GfbIr/eoXty/u07H6Sz4rHM/NOQ==
------END PUBLIC KEY-----
------BEGIN PUBLIC KEY-----
 MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEl/murSjWmc69D0gjbLdQ1xdZXcwREIQo
 30RYHSWujxyMDrc3Ya4YnysWqqb3iS9Ceah9GlFDuilwj6pPiwTffQEBf13ayJDL
 4blPPa4HyGdKbxD3ukP4/4DCyhZ3n+Oh
@@ -177,9 +173,7 @@ for index, block in enumerate(blocks):
                             capture_output=True)
     if result.returncode:
         raise SystemExit('install: invalid release trust key')
-    if b'ASN1 OID: prime256v1' in result.stdout:
-        keys.append((path, 'sha256', 72))
-    elif b'ASN1 OID: secp384r1' in result.stdout:
+    if b'ASN1 OID: secp384r1' in result.stdout:
         keys.append((path, 'sha384', 104))
     else:
         raise SystemExit('install: unsupported release trust key')

@@ -332,7 +332,7 @@ fn adopt(
         source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)?,
         "signed baseline release is unavailable"
     );
-    let manifest = super::verify_envelope(&envelope, public_key)?;
+    let manifest = super::verify::verify_active_envelope(&envelope, public_key)?;
     ensure!(
         manifest.release_id == *release && manifest.platform == platform(),
         "baseline identity or platform does not match this installation"
@@ -358,7 +358,7 @@ fn adopt_verified(
         .version
         .as_ref()
         .context("baseline release required")?;
-    let manifest = super::verify_envelope(envelope, public_key)?;
+    let manifest = super::verify::verify_active_envelope(envelope, public_key)?;
     ensure!(
         manifest.release_id == *release && manifest.platform == platform(),
         "baseline identity or platform does not match this installation"
@@ -432,7 +432,7 @@ pub(crate) fn register_install(
     }
     let envelope = private_read(&envelope_path)?;
     let catalog = private_read(&catalog_path)?;
-    let manifest = super::verify_envelope(&envelope, PUBLIC_KEY)?;
+    let manifest = super::verify::verify_active_envelope(&envelope, PUBLIC_KEY)?;
     let source: Box<dyn Storage> = match &input.source {
         crate::install::ReleaseSource::Directory(root) => {
             Box::new(super::portable_install::DirectoryStorage::new(root)?)

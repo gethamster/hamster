@@ -27,16 +27,18 @@ impl IdentityFixture {
 
     async fn serve(lifetime: Option<u64>) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let public = URL_SAFE_NO_PAD.encode(pair.public_key_raw());
-        let key = jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes()).unwrap();
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let point = pair.public_key_raw();
+        let x = URL_SAFE_NO_PAD.encode(&point[1..49]);
+        let y = URL_SAFE_NO_PAD.encode(&point[49..]);
+        let key = jsonwebtoken::EncodingKey::from_ec_pem(pair.serialize_pem().as_bytes()).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
         header.kid = Some("fixture".into());
         let mint = {
             let issuer = issuer.clone();
@@ -46,7 +48,7 @@ impl IdentityFixture {
         };
         let token = mint(now, lifetime.unwrap_or(300), "fixture".into());
         let metadata = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),"token_endpoint":format!("{issuer}/token"),"introspection_endpoint":format!("{issuer}/introspect")});
-        let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"fixture","x":public}]});
+        let keys = json!({"keys":[{"kty":"EC","crv":"P-384","alg":"ES384","use":"sig","kid":"fixture","x":x,"y":y}]});
         let endpoint_token = token.clone();
         let app = axum::Router::new()
             .route(

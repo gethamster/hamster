@@ -10,14 +10,7 @@ use serde_json::json;
 mod rsa_tokens;
 
 pub(super) fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
-    let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("test key");
-    let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).expect("test key pair");
-    let key = jsonwebtoken::EncodingKey::from_ed_der(der.as_ref());
-    let keys = serde_json::from_value(json!({"keys":[{
-        "kty":"OKP", "crv":"Ed25519", "alg":"EdDSA", "use":"sig", "kid":"test",
-        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
-    }]}))
-    .expect("test public keys");
+    let (key, keys) = ec_fixture(Algorithm::ES384);
     (
         key,
         keys,
@@ -27,7 +20,7 @@ pub(super) fn fixture() -> (jsonwebtoken::EncodingKey, JwkSet, Value) {
 }
 
 pub(super) fn token(key: &jsonwebtoken::EncodingKey, claims: &Value) -> String {
-    let mut header = jsonwebtoken::Header::new(Algorithm::EdDSA);
+    let mut header = jsonwebtoken::Header::new(Algorithm::ES384);
     header.kid = Some("test".into());
     jsonwebtoken::encode(&header, claims, key).expect("test signature")
 }
@@ -143,8 +136,19 @@ fn ec_fixture(algorithm: Algorithm) -> (jsonwebtoken::EncodingKey, JwkSet) {
 }
 
 #[test]
-fn verifies_p384_and_preserves_ed25519_during_key_rotation() {
-    let (old_key, old_keys, claims) = fixture();
+fn verifies_p384_and_rejects_retired_ed25519_keys() {
+    let (_, _, claims) = fixture();
+    let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+    let old_key = jsonwebtoken::EncodingKey::from_ed_der(der.as_ref());
+    let old_keys: JwkSet = serde_json::from_value(json!({"keys":[{
+        "kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"test",
+        "x":URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
+    }]}))
+    .unwrap();
+    let mut old_header = jsonwebtoken::Header::new(Algorithm::EdDSA);
+    old_header.kid = Some("test".into());
+    let old_token = jsonwebtoken::encode(&old_header, &claims, &old_key).unwrap();
     let (new_key, new_keys) = ec_fixture(Algorithm::ES384);
     let mut header = jsonwebtoken::Header::new(Algorithm::ES384);
     header.kid = Some("new-key".into());
@@ -161,7 +165,8 @@ fn verifies_p384_and_preserves_ed25519_during_key_rotation() {
             },
         ],
     };
-    assert!(verify(&token(&old_key, &claims), &keys, &TRUST, 1001).is_ok());
+    assert!(verify(&old_token, &keys, &TRUST, 1001).is_err());
+    assert!(verification_key(&old_keys, "test", Algorithm::EdDSA).is_ok());
     assert!(verify(&new_token, &keys, &TRUST, 1001).is_ok());
     assert!(verify(&new_token, &old_keys, &TRUST, 1001).is_err());
 }

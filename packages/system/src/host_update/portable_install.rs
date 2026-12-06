@@ -6,7 +6,6 @@ use super::{
     source::Storage,
     stage,
     state::State,
-    verify::verify_envelope,
 };
 use crate::native_profile::paths;
 use anyhow::{Context, Result, ensure};
@@ -126,7 +125,7 @@ pub(super) fn verified(
     public_key: &str,
     platform: &str,
 ) -> Result<ReleaseManifest> {
-    let release = verify_envelope(envelope, public_key)?;
+    let release = super::verify::verify_active_envelope(envelope, public_key)?;
     ensure!(
         release.platform == platform && (platform != "darwin-arm64" || release.image.is_none()),
         "signed installation does not target this host platform"
