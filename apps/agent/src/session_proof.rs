@@ -53,7 +53,7 @@ pub(crate) fn receiver() -> Result<(String, Principal)> {
 
 #[cfg(test)]
 pub(crate) fn decode_callback(token: &str, secret: &str) -> serde_json::Value {
-    let key = SigningKey::derive(secret, "agent-to-system").unwrap();
+    let key = SigningKey::derive_p384(secret, "agent-to-system").unwrap();
     let (_, principal) = sender().unwrap();
     system_identity::proof::verify(
         token,
@@ -70,8 +70,8 @@ pub(crate) fn decode_callback(token: &str, secret: &str) -> serde_json::Value {
 
 #[cfg(test)]
 pub(crate) fn test_environment(secret: &str) -> Vec<(&'static str, String)> {
-    let system = SigningKey::derive(secret, "system-to-agent").unwrap();
-    let callback = SigningKey::derive(secret, "agent-to-system").unwrap();
+    let system = SigningKey::derive_p384(secret, "system-to-agent").unwrap();
+    let callback = SigningKey::derive_p384(secret, "agent-to-system").unwrap();
     vec![
         ("SYSTEM_SESSION_VERIFY_KEY", system.public_key()),
         ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),

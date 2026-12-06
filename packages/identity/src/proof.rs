@@ -49,6 +49,21 @@ struct Claims<T> {
 }
 
 impl SigningKey {
+    /// Derive a P-384 proof key without changing the retained symmetric root.
+    ///
+    /// The tag selects only this derivation domain. Callers keep the original
+    /// root for encryption and other independently derived credentials.
+    ///
+    /// # Errors
+    /// Rejects short private material, an invalid direction or invalid scalars.
+    pub fn derive_p384(secret: &str, direction: &str) -> Result<Self, Error> {
+        if secret.starts_with(P384_KEY_PREFIX) {
+            Self::derive(secret, direction)
+        } else {
+            Self::derive(&format!("{P384_KEY_PREFIX}{secret}"), direction)
+        }
+    }
+
     /// Derive one direction's key from private installation or generation material.
     /// A `p384:` root selects P-384; unversioned roots retain their existing Ed25519 keys
     /// until the provisioner rotates that generation.
@@ -269,6 +284,36 @@ fn verification_key(encoded: &str) -> Result<jsonwebtoken::DecodingKey, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn p384_proofs_preserve_the_root_and_reject_legacy_signatures() {
+        let root = "a".repeat(64);
+        let original = root.clone();
+        let current = SigningKey::derive_p384(&root, "agent-to-system").unwrap();
+        let tagged = SigningKey::derive(&format!("p384:{root}"), "agent-to-system").unwrap();
+        let legacy = SigningKey::derive(&root, "agent-to-system").unwrap();
+        assert_eq!(root, original);
+        assert_eq!(current.public_key(), tagged.public_key());
+        assert_eq!(
+            current.encoded_seed(),
+            "p384:NQ9mMs0w2psxf34Bd9Jr9yYApOGFzxBcnARUQzK9lIRHttiXkPIFX47-U3icPbly"
+        );
+        let principal = Principal::new("https://identity.example", "agent-1").unwrap();
+        let modern = current
+            .sign(&principal, "callback", "context", 100)
+            .unwrap();
+        let old = legacy.sign(&principal, "callback", "context", 100).unwrap();
+        assert!(
+            verify::<String>(&modern, &current.public_key(), &principal, "callback", 101).is_ok()
+        );
+        assert!(
+            verify::<String>(&old, &current.public_key(), &principal, "callback", 101).is_err()
+        );
+        assert!(
+            verify::<String>(&modern, &legacy.public_key(), &principal, "callback", 101).is_err()
+        );
+        assert!(verify::<String>(&old, &legacy.public_key(), &principal, "callback", 101).is_ok());
+    }
+
     #[test]
     fn directional_proofs_pin_principals_audiences_and_lifetime() {
         let principal = Principal::new("https://identity.example", "agent-1").unwrap();

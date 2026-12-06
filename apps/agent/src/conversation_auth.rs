@@ -285,7 +285,8 @@ mod tests {
         grants: &str,
         now: u64,
     ) -> Result<SessionAuthContext, AuthError> {
-        let key = system_identity::proof::SigningKey::derive(secret, "system-to-agent").unwrap();
+        let key =
+            system_identity::proof::SigningKey::derive_p384(secret, "system-to-agent").unwrap();
         verify_key(
             token,
             &key.public_key(),
@@ -296,7 +297,7 @@ mod tests {
         )
     }
     fn token(claims: &serde_json::Value, secret: &str) -> String {
-        system_identity::proof::SigningKey::derive(secret, "system-to-agent")
+        system_identity::proof::SigningKey::derive_p384(secret, "system-to-agent")
             .unwrap()
             .sign(
                 &principal(),

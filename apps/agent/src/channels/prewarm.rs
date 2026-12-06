@@ -135,7 +135,7 @@ fn sign_as(
     at: u64,
     principal: &system_identity::Principal,
 ) -> anyhow::Result<String> {
-    let signer = system_identity::proof::SigningKey::derive(key, "native-prewarm")?;
+    let signer = system_identity::proof::SigningKey::derive_p384(key, "native-prewarm")?;
     Ok(signer.sign(
         principal,
         "native-prewarm",
@@ -158,7 +158,7 @@ fn verify_as(
     principal: &system_identity::Principal,
 ) -> anyhow::Result<PrewarmRequest> {
     ensure!(body.len() <= MAX_BODY, "Prewarm body exceeds bound");
-    let signer = system_identity::proof::SigningKey::derive(key, "native-prewarm")?;
+    let signer = system_identity::proof::SigningKey::derive_p384(key, "native-prewarm")?;
     let claims: Claims = system_identity::proof::verify(
         token,
         &signer.public_key(),

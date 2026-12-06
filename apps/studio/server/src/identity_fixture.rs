@@ -146,7 +146,7 @@ pub(crate) fn runtime_bearer() -> String {
 }
 
 pub(crate) fn session_context(token: &str, secret: &str) -> serde_json::Value {
-    let key = system_identity::proof::SigningKey::derive(secret, "system-to-agent").unwrap();
+    let key = system_identity::proof::SigningKey::derive_p384(secret, "system-to-agent").unwrap();
     system_identity::proof::verify(
         token,
         &key.public_key(),
@@ -185,7 +185,7 @@ pub(crate) fn proof_as(
     } else {
         "agent-to-system"
     };
-    let key = system_identity::proof::SigningKey::derive(
+    let key = system_identity::proof::SigningKey::derive_p384(
         std::str::from_utf8(secret).map_err(|_| system_identity::Error::InvalidTrust)?,
         direction,
     )?;

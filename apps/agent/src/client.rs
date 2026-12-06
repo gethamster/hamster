@@ -357,9 +357,7 @@ struct Assertion<'a> {
 impl StudioClient {
     /// Stable scope key for coalescing metadata-only telemetry spans belonging to
     /// the exact same authenticated conversation, actor, session, and grant.
-    pub(crate) fn telemetry_scope_key(
-        &self,
-    ) -> (String, String, String, String, Option<String>) {
+    pub(crate) fn telemetry_scope_key(&self) -> (String, String, String, String, Option<String>) {
         (
             self.organization.clone(),
             self.conversation.clone(),
@@ -1317,7 +1315,8 @@ mod runtime_affinity_tests {
     fn broker_owner_claims_are_signed_and_independent_of_model_arguments() {
         let owner = listener("http://localhost:17511", "package-a");
         let key = "synthetic-signature-fixture-only-not-a-runtime-secret";
-        let signer = system_identity::proof::SigningKey::derive(key, "agent-to-system").unwrap();
+        let signer =
+            system_identity::proof::SigningKey::derive_p384(key, "agent-to-system").unwrap();
         let principal =
             system_identity::Principal::new("https://identity.example", "runtime").unwrap();
         let token = signer
