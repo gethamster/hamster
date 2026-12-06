@@ -2,6 +2,7 @@
 //! Each organization uses its own internal Slack app, made from the manifest below.
 pub mod api;
 pub mod files;
+pub mod markdown;
 pub mod verify;
 
 use super::{AppAddress, Connected, Created, Credentials, Inbound, Message, SharedFile};

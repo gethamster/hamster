@@ -323,9 +323,7 @@ fn set_markdown(
     if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
         options.markdown_text = Some(text.into_owned());
     } else {
-        options.text = Some(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-            &text,
-        )));
+        options.text = Some(bounded(&super::markdown::gfm_to_slack_mrkdwn(&text)));
     }
 }
 
@@ -379,7 +377,7 @@ pub(crate) fn plain(text: &str) -> String {
 
 /// Slack's section text holds at most 3000 characters.
 pub(crate) fn bounded_section(text: &str) -> String {
-    let text = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text);
+    let text = super::markdown::gfm_to_slack_mrkdwn(text);
     if text.chars().count() <= 3000 {
         return text;
     }
@@ -440,18 +438,14 @@ fn post_body(
         if mrkdwn_text {
             body.insert(
                 "text".to_owned(),
-                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-                    &text
-                ))),
+                json!(bounded(&super::markdown::gfm_to_slack_mrkdwn(&text))),
             );
         } else if adam_channel_slack::limits::js_length(&text) <= MARKDOWN_TEXT_MAX {
             body.insert("markdown_text".to_owned(), json!(text.as_ref()));
         } else {
             body.insert(
                 "text".to_owned(),
-                json!(bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(
-                    &text
-                ))),
+                json!(bounded(&super::markdown::gfm_to_slack_mrkdwn(&text))),
             );
         }
     } else {
@@ -650,12 +644,24 @@ pub(crate) async fn post_in_thread_raw_mrkdwn(
     thread_ts: &str,
     text: &str,
 ) -> AppResult<()> {
+    post_in_thread_raw_mrkdwn_ts(token, channel, thread_ts, text)
+        .await
+        .map(drop)
+}
+
+/// Like [`post_in_thread_raw_mrkdwn`], returning the posted message's `ts`.
+pub(crate) async fn post_in_thread_raw_mrkdwn_ts(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+) -> AppResult<String> {
     let sent = send_raw_mrkdwn(token, channel, Some(thread_ts), text).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
-        return Ok(());
+        return Ok(sent.ts);
     }
     if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
-        return Ok(());
+        return Ok(sent.ts);
     }
     if let Err(error) = call(
         token,
@@ -740,7 +746,7 @@ fn update_body(channel: &str, ts: &str, text: &str, mut blocks: Vec<Value>) -> V
                 "unfurl_media": false,
             })
         } else {
-            let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&text));
+            let text = bounded(&super::markdown::gfm_to_slack_mrkdwn(&text));
             json!({
                 "channel": channel,
                 "ts": ts,
