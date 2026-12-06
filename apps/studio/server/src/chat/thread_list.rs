@@ -11106,7 +11106,7 @@ pub(super) mod tests {
                                                 "is_archived": false,
                                                 "is_mpim": false,
                                                 "is_member": true,
-                                                "is_ext_shared": false
+                                                "is_ext_shared": ch == "CCONNECT" || ch == "CEXTERNAL"
                                             }
                                         })),
                                     )
@@ -11115,7 +11115,11 @@ pub(super) mod tests {
                                     StatusCode::OK,
                                     Json(json!({
                                         "ok": true,
-                                        "members": ["UOWNER"],
+                                        "members": if fields.get("channel").map(String::as_str) == Some("CEXTERNAL") {
+                                            json!(["UOWNER", "UEXTERNAL"])
+                                        } else {
+                                            json!(["UOWNER"])
+                                        },
                                         "response_metadata": { "next_cursor": "" }
                                     })),
                                 ),
@@ -11337,6 +11341,66 @@ pub(super) mod tests {
                 .to_string();
                 project(&state, &slack_echo).await?;
                 assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
+
+                // 1b. The origin conversation sees the content whoever is in it: one of our own
+                //     private channels, a channel shared with another organization (Slack
+                //     Connect), and a shared channel with an unlinked outside member all get the
+                //     same full post for the same activity.
+                let mut posted = Vec::new();
+                for (channel, ts) in [
+                    ("CPRIVATE", "1800.0001"),
+                    ("CCONNECT", "1800.0002"),
+                    ("CEXTERNAL", "1800.0003"),
+                ] {
+                    let thread = insert_thread(pool.clone(), "Shared channel thread").await?;
+                    sqlx::query(
+                        "INSERT INTO intelligence_channel_threads \
+                         (org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,origin_channel,origin_thread) \
+                         VALUES($1,$2,'TDEDUP',$5,$3,$4,ARRAY[$4],$6,$7)",
+                    )
+                    .bind(org)
+                    .bind(install_id)
+                    .bind(thread)
+                    .bind(owner)
+                    .bind(format!("{channel}:{ts}"))
+                    .bind(channel)
+                    .bind(ts)
+                    .execute(&pool)
+                    .await?;
+                    let change = json!({
+                        "name": "thread.activity",
+                        "data": {
+                            "threadId": thread.to_string(),
+                            "entryId": Uuid::new_v4().to_string(),
+                            "change": "change",
+                            "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                            "line": "Edwin Chow raised the change Update the empty state",
+                            "about": { "id": Uuid::new_v4().to_string(), "title": "Update the empty state" }
+                        }
+                    })
+                    .to_string();
+                    project(&state, &change).await?;
+                    let log = calls.lock().unwrap();
+                    let in_origin: Vec<_> = log
+                        .iter()
+                        .filter(|(_, f)| f.get("channel").map(String::as_str) == Some(channel))
+                        .collect();
+                    assert_eq!(in_origin.len(), 1, "expected 1 reply in {channel}: {log:?}");
+                    let post = &in_origin[0].1;
+                    assert_eq!(post.get("thread_ts").map(String::as_str), Some(ts));
+                    posted.push((
+                        post.get("text").map(|t| t.replace(&thread.to_string(), "<thread>")),
+                        post.get("blocks").map(|b| b.replace(&thread.to_string(), "<thread>")),
+                    ));
+                }
+                assert_eq!(posted[0], posted[1], "a shared channel gets what our own channel gets");
+                assert_eq!(posted[0], posted[2], "an unlinked outside member changes nothing");
+                assert!(
+                    format!("{:?}", posted[2]).contains("Update the empty state"),
+                    "the origin conversation sees the change's content, not the one-line form: {:?}",
+                    posted[2]
+                );
+                calls.lock().unwrap().clear();
 
                 // 2. In-flight delegation from CSYNC before remember_deliveries commits.
                 let t_inflight = insert_thread(pool.clone(), "In-flight CSYNC thread").await?;

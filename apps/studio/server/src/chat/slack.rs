@@ -346,8 +346,8 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
 }
 
 /// The members of a private channel or group DM, app included, or `None` when anyone in the
-/// workspace can read it (a public channel), it is shared with another organization, or it
-/// has more than `max` members. Needs `channels:read`, `groups:read` and `mpim:read`.
+/// workspace can read it (a public channel) or it has more than `max` members. A private
+/// channel shared with another organization lists that organization's members too. Needs `channels:read`, `groups:read` and `mpim:read`.
 pub(crate) async fn private_members(
     token: &str,
     conversation: &str,
@@ -447,31 +447,30 @@ pub(crate) fn in_this_workspace(channel: &Value) -> bool {
         && !flag("is_pending_ext_shared")
 }
 
-/// Whether only the conversation's members can read it: a private channel or a group DM,
-/// not shared with another organization.
+/// Whether only the conversation's members can read it: a private channel or a group DM. A
+/// channel shared with another organization (Slack Connect) counts the same: Slack lists the
+/// other organization's members too, and each must pass the per-person check.
 fn closed_audience(channel: &Value) -> bool {
     let flag = |name: &str| channel[name] == json!(true);
-    (flag("is_private") || flag("is_mpim"))
-        && !flag("is_shared")
-        && !flag("is_ext_shared")
-        && !flag("is_org_shared")
-        && !flag("is_pending_ext_shared")
+    flag("is_private") || flag("is_mpim")
 }
 
 /// Whether `conversation` is shared with another workspace or organization (Slack Connect), by
-/// one `conversations.info` call. Fails closed: an error answers `true`.
-pub(crate) async fn shared_outside(token: &str, conversation: &str) -> bool {
+/// one `conversations.info` call. `None` when Slack could not say.
+pub(crate) async fn shared_with_others(token: &str, conversation: &str) -> Option<bool> {
     match api::call(token, "conversations.info", json!({ "channel": conversation })).await {
         Ok(info) => {
             let flag = |name: &str| info["channel"][name] == json!(true);
-            flag("is_shared")
-                || flag("is_ext_shared")
-                || flag("is_org_shared")
-                || flag("is_pending_ext_shared")
+            Some(
+                flag("is_shared")
+                    || flag("is_ext_shared")
+                    || flag("is_org_shared")
+                    || flag("is_pending_ext_shared"),
+            )
         }
         Err(error) => {
-            tracing::info!(%error, "conversation sharing unknown: treated as shared");
-            true
+            tracing::info!(%error, "conversation sharing unknown");
+            None
         }
     }
 }
@@ -2105,12 +2104,13 @@ mod tests {
         );
         assert!(!closed_audience(&json!({})), "unknown");
         assert!(
-            !closed_audience(&json!({"is_private": true, "is_ext_shared": true})),
-            "Slack Connect"
+            closed_audience(&json!({"is_private": true, "is_ext_shared": true})),
+            "a private Slack Connect channel, like any private channel"
         );
-        assert!(!closed_audience(
-            &json!({"is_private": true, "is_shared": true})
-        ));
+        assert!(
+            !closed_audience(&json!({"is_private": false, "is_ext_shared": true})),
+            "a public Slack Connect channel, like any public channel"
+        );
     }
 
     #[test]
