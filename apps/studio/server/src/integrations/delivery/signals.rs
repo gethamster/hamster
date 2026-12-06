@@ -11,6 +11,11 @@ pub async fn inspect_signals(
         return Err(AppError::Forbidden);
     }
     let clients = Clients::configured(scope.org)?.within_signals_project(scope.project);
+    if clients.uses_private_signals(&scope.backend_project, &scope.tenant)?
+        && !crate::chat::audience::execution_context_allows_platform(state, context).await
+    {
+        return Err(AppError::NotFound);
+    }
     let mut audience = context.audience.clone();
     audience.push(context.actor_id);
     audience.sort_unstable();

@@ -1469,19 +1469,22 @@ pub(crate) async fn narrow(
     let creation = crate::integrations::external_agents::ask_creation_operation(project, key)?;
     let readers =
         super::audience::readers(state, install, grant.org_id, project, conversation).await?;
-    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,updated_at=now()")
+    let external = super::audience::conversation_is_external(install, conversation).await;
+    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external) VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,external=excluded.external,updated_at=now()")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(&creation)
         .bind(&readers)
+        .bind(external)
         .execute(&state.pool)
         .await?;
     Ok(())
 }
 
-/// Whether the shared `conversation`'s audience is no longer the one the ask `earlier` keeps
-/// its reads to, so its session may hold what the audience now may not read. An ask with no
-/// audience on record (one from before the check) counts as moved. A direct message never moves.
+/// Whether the shared `conversation`'s audience or external-sharing state is no longer the one
+/// the ask `earlier` keeps its reads to, so its session may hold what the audience now may not
+/// read. An ask with no audience on record (one from before the check) counts as moved. A direct
+/// message never moves.
 async fn audience_moved(
     state: &AppState,
     install: &Install,
@@ -1493,12 +1496,13 @@ async fn audience_moved(
     if install.provider.private_conversation(conversation) {
         return Ok(false);
     }
-    let kept: Option<Vec<Uuid>> = sqlx::query_scalar("SELECT a.audience FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
+    let kept: Option<(Vec<Uuid>, bool)> = sqlx::query_as("SELECT a.audience, a.external FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
         .bind(earlier)
         .fetch_optional(&state.pool)
         .await?;
     let now = super::audience::readers(state, install, grant.org_id, project, conversation).await?;
-    Ok(kept.as_ref() != Some(&now))
+    let external = super::audience::conversation_is_external(install, conversation).await;
+    Ok(kept.as_ref() != Some(&(now, external)))
 }
 
 async fn join(
@@ -2094,7 +2098,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
     };
     match result["status"].as_str() {
         Some("completed") => {
-            remember_deliveries(state, &ask, link, &result).await?;
+            remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!("{}{}", answer(&result), media.text);
             ask.post_once_with(
@@ -2109,7 +2113,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             .await?
         }
         Some("failed") => {
-            remember_deliveries(state, &ask, link, &result).await?;
+            remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!("{}{}", failed_ask(&result["error"]), media.text);
             ask.post_once_with(
@@ -2436,6 +2440,7 @@ fn answer(result: &Value) -> String {
 /// The phase already on the thread is the baseline: the answer itself says it started.
 async fn remember_deliveries(
     state: &AppState,
+    install: &Install,
     ask: &Ask,
     link: Uuid,
     result: &Value,
@@ -2443,6 +2448,10 @@ async fn remember_deliveries(
     let Some(threads) = result["startedThreads"].as_array() else {
         return Ok(());
     };
+    if threads.is_empty() {
+        return Ok(());
+    }
+    let external = super::audience::conversation_is_external(install, &ask.conversation).await;
     for thread in threads {
         let Some(delivery) = thread["threadId"]
             .as_str()
@@ -2464,7 +2473,7 @@ async fn remember_deliveries(
         // The install id is the channel connection. The member who asked is the audience
         // this row records; a missing resource is not an origin yet, so the answer still posts.
         sqlx::query(
-            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3,$7 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
         )
         .bind(ask.install)
         .bind(&ask.conversation)
@@ -2472,6 +2481,7 @@ async fn remember_deliveries(
         .bind(delivery)
         .bind(noticed.as_deref())
         .bind(link)
+        .bind(external)
         .execute(&state.pool)
         .await?;
         let starter = sqlx::query(
@@ -3393,5 +3403,205 @@ pub(in crate::chat) mod tests {
         }
         server.abort();
         result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_narrow_audience_moved_and_remember_deliveries_track_external()
+    -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Path, routing::post};
+        use serde_json::json;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        const CHILD: &str = "STUDIO_CHAT_WORKER_EXTERNAL_TEST_CHILD";
+        let test_name = "chat::worker::tests::postgres_narrow_audience_moved_and_remember_deliveries_track_external";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let became_shared = Arc::new(AtomicBool::new(false));
+        let shared_flag = became_shared.clone();
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let shared_flag = shared_flag.clone();
+                async move {
+                    match method.as_str() {
+                        "conversations.info" => {
+                            if body.contains("C_INTERNAL") {
+                                let ext = shared_flag.load(Ordering::SeqCst);
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "C_INTERNAL",
+                                        "is_private": true,
+                                        "is_shared": ext,
+                                        "is_ext_shared": ext,
+                                        "is_org_shared": false,
+                                        "is_pending_ext_shared": false
+                                    }
+                                }))
+                            } else if body.contains("C_EXTERNAL") {
+                                Json(json!({
+                                    "ok": true,
+                                    "channel": {
+                                        "id": "C_EXTERNAL",
+                                        "is_private": true,
+                                        "is_ext_shared": true
+                                    }
+                                }))
+                            } else {
+                                Json(json!({"ok": false, "error": "channel_not_found"}))
+                            }
+                        }
+                        "conversations.members" => Json(json!({
+                            "ok": true,
+                            "members": ["UAPP", "U1"]
+                        })),
+                        _ => Json(json!({"ok": true})),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let slack_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        }
+
+        let res = studio_db::test_util::isolated("chat_worker_external", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Worker owner").await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',1)")
+                .bind(install_id).bind(owner.org_id).execute(&pool).await?;
+            let link_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+                .bind(link_id).bind(install_id).bind(owner.actor_id).bind(owner.id).execute(&pool).await?;
+
+            let install = crate::chat::Install {
+                id: install_id,
+                provider: crate::chat::Provider::Slack,
+                app_user_id: "UAPP".into(),
+                token: "xoxb-test".into(),
+                project_id: Some(owner.project_id),
+                app_version: 0,
+            };
+
+            // 1. narrow() writes external = false for an internal private channel
+            super::narrow(&state, &install, &owner, "C_INTERNAL", "ask-int", owner.project_id).await?;
+            let creation_int = crate::integrations::external_agents::ask_creation_operation(owner.project_id, "ask-int")?;
+            let ext_int: bool = sqlx::query_scalar(
+                "SELECT external FROM chat_ask_audiences WHERE org_id=$1 AND actor_id=$2 AND creation_operation=$3",
+            )
+            .bind(owner.org_id).bind(owner.actor_id).bind(&creation_int).fetch_one(&pool).await?;
+            assert!(!ext_int, "plain private channel ask must record external = false");
+
+            // 2. narrow() writes external = true for Slack Connect channel and API error
+            super::narrow(&state, &install, &owner, "C_EXTERNAL", "ask-ext", owner.project_id).await?;
+            let creation_ext = crate::integrations::external_agents::ask_creation_operation(owner.project_id, "ask-ext")?;
+            let ext_ext: bool = sqlx::query_scalar(
+                "SELECT external FROM chat_ask_audiences WHERE org_id=$1 AND actor_id=$2 AND creation_operation=$3",
+            )
+            .bind(owner.org_id).bind(owner.actor_id).bind(&creation_ext).fetch_one(&pool).await?;
+            assert!(ext_ext, "Slack Connect channel ask must record external = true");
+
+            super::narrow(&state, &install, &owner, "C_ERROR", "ask-err", owner.project_id).await?;
+            let creation_err = crate::integrations::external_agents::ask_creation_operation(owner.project_id, "ask-err")?;
+            let ext_err: bool = sqlx::query_scalar(
+                "SELECT external FROM chat_ask_audiences WHERE org_id=$1 AND actor_id=$2 AND creation_operation=$3",
+            )
+            .bind(owner.org_id).bind(owner.actor_id).bind(&creation_err).fetch_one(&pool).await?;
+            assert!(ext_err, "Slack API error must fail closed to external = true");
+
+            // 3. audience_moved() detects external flipping from false to true even with identical audience
+            let conv_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                .bind(conv_id).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).bind(&creation_int).execute(&pool).await?;
+            assert!(
+                !super::audience_moved(&state, &install, &owner, "C_INTERNAL", conv_id, owner.project_id).await?,
+                "unchanged audience and external=false should not move"
+            );
+            became_shared.store(true, Ordering::SeqCst);
+            assert!(
+                super::audience_moved(&state, &install, &owner, "C_INTERNAL", conv_id, owner.project_id).await?,
+                "flipping external from false to true must count as moved to restart session"
+            );
+
+            // 4. remember_deliveries() writes external from shared_with_others into intelligence_channel_threads
+            became_shared.store(false, Ordering::SeqCst);
+            let thread_int = Uuid::new_v4();
+            let thread_ext = Uuid::new_v4();
+            for t in [thread_int, thread_ext] {
+                sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+                    .bind(t).bind(owner.org_id).bind(owner.project_id).bind(owner.actor_id).execute(&pool).await?;
+                sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'T','B','delivery')")
+                    .bind(t).execute(&pool).await?;
+            }
+            let ask_int = super::Ask {
+                install: install_id,
+                conversation: "C_INTERNAL".into(),
+                thread: "100.1".into(),
+                state: "working",
+            };
+            super::remember_deliveries(
+                &state,
+                &install,
+                &ask_int,
+                link_id,
+                &json!({"startedThreads": [{"threadId": thread_int}]}),
+            )
+            .await?;
+            let saved_int: bool = sqlx::query_scalar(
+                "SELECT external FROM intelligence_channel_threads WHERE resource_id=$1",
+            )
+            .bind(thread_int).fetch_one(&pool).await?;
+            assert!(!saved_int, "internal Slack delivery origin must record external = false");
+
+            let ask_ext = super::Ask {
+                install: install_id,
+                conversation: "C_EXTERNAL".into(),
+                thread: "200.1".into(),
+                state: "working",
+            };
+            super::remember_deliveries(
+                &state,
+                &install,
+                &ask_ext,
+                link_id,
+                &json!({"startedThreads": [{"threadId": thread_ext}]}),
+            )
+            .await?;
+            let saved_ext: bool = sqlx::query_scalar(
+                "SELECT external FROM intelligence_channel_threads WHERE resource_id=$1",
+            )
+            .bind(thread_ext).fetch_one(&pool).await?;
+            assert!(saved_ext, "external Slack Connect delivery origin must record external = true");
+
+            Ok(())
+        })
+        .await;
+        server.abort();
+        res
     }
 }

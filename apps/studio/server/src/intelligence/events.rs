@@ -337,7 +337,7 @@ pub async fn admit_channel_in_tx(
             "Channel audience or thread key exceeds its bounds.".into(),
         ));
     }
-    sqlx::query("INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING").bind(org).bind(connection).bind(workspace).bind(thread_key).bind(target).bind(actor).bind(&audience).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,external) VALUES($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT DO NOTHING").bind(org).bind(connection).bind(workspace).bind(thread_key).bind(target).bind(actor).bind(&audience).execute(&mut *conn).await?;
     let row=sqlx::query("SELECT * FROM intelligence_channel_threads WHERE org_id=$1 AND connection_id=$2 AND provider_workspace=$3 AND thread_key=$4 FOR UPDATE").bind(org).bind(connection).bind(workspace).bind(thread_key).fetch_one(&mut *conn).await?;
     if row.get::<Uuid, _>("resource_id") != target
         || row.get::<Vec<Uuid>, _>("audience") != audience
