@@ -991,6 +991,7 @@ pub(crate) struct ParentMeta {
     pub state: Option<String>,
     pub waiting_on: Option<String>,
     pub closed: bool,
+    pub done: bool,
     pub change: Option<String>,
 }
 
@@ -2227,6 +2228,7 @@ pub(crate) async fn load_thread_snapshot(
 ) -> AppResult<Option<ThreadSnapshot>> {
     let Some(record) = sqlx::query(
         "SELECT r.org_id, r.project_id, t.title, t.phase, \
+                r.data->'backend'->'summary'->>'status' AS execution_status, \
                 p.name AS project_name, \
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
@@ -2250,11 +2252,19 @@ pub(crate) async fn load_thread_snapshot(
     let project_id: Uuid = record.get("project_id");
     let title: String = record.get("title");
     let phase: String = record.get("phase");
+    let execution_status: Option<String> = record.get("execution_status");
     let project_name: Option<String> = record.get("project_name");
     let multi_project: bool = record.get("multi_project");
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
+    let done = crate::team_work::status::is_thread_done(
+        pool,
+        thread_id,
+        &phase,
+        execution_status.as_deref(),
+    )
+    .await?;
     let waiting_on = load_waiting_on(
         pool,
         thread_id,
@@ -2270,6 +2280,7 @@ pub(crate) async fn load_thread_snapshot(
         state: work_state,
         waiting_on,
         closed,
+        done,
         change: None,
     };
     let effective_phase = if closed { "closed".to_owned() } else { phase };
@@ -2355,6 +2366,7 @@ pub(crate) async fn project_with_cache(
     };
     let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
+                r.data->'backend'->'summary'->>'status' AS execution_status, \
                 p.name AS project_name, \
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
@@ -2384,6 +2396,7 @@ pub(crate) async fn project_with_cache(
     };
     let title: String = record.get("title");
     let phase: String = record.get("phase");
+    let execution_status: Option<String> = record.get("execution_status");
     let org: Uuid = record.get("org_id");
     let project_id: Option<Uuid> = record.get("project_id");
     let project_name: Option<String> = record.get("project_name");
@@ -2392,6 +2405,13 @@ pub(crate) async fn project_with_cache(
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
     let rejoined: bool = record.get("rejoined");
+    let done = crate::team_work::status::is_thread_done(
+        &state.pool,
+        thread_id,
+        &phase,
+        execution_status.as_deref(),
+    )
+    .await?;
     let event_change = (name == "thread.updated")
         .then(|| data["change"].as_str().map(str::to_owned))
         .flatten();
@@ -2399,9 +2419,10 @@ pub(crate) async fn project_with_cache(
         .then(|| data["state"].as_str().map(str::to_owned))
         .flatten()
         .or(work_state.clone());
-    // A live local-session join newer than completed team_work reopens the thread to Working
-    // across subsequent comments, media, and renames until its raised change settles.
-    let event_state = if rejoined
+    // A live local-session join newer than completed team_work (or a more_coming / open-change
+    // hold that keeps status::derive out of Done) reopens the thread to Working across subsequent
+    // comments, media, and renames until its raised change settles.
+    let event_state = if (rejoined || (work_state.as_deref() == Some("completed") && !done))
         && raw_event_state.as_deref() == Some("completed")
         && !matches!(event_change.as_deref(), Some("completed" | "merged"))
     {
@@ -2423,6 +2444,7 @@ pub(crate) async fn project_with_cache(
         state: event_state,
         waiting_on,
         closed: is_closed || phase == "closed",
+        done,
         change: event_change,
     };
     let public_origin = super::public_origin(state);
@@ -13000,6 +13022,426 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             match prev_s3_sec {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
                 None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn sandbox_free_merged_thread_stays_done_across_activity_and_unfurl() -> anyhow::Result<()>
+    {
+        use axum::{Json, Router, http::Uri};
+        use std::sync::{Arc, Mutex};
+
+        type SlackCallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let calls: SlackCallLog = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let next_ts = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+
+        let app = Router::new().fallback(move |uri: Uri, body: String| {
+            let recorded = recorded.clone();
+            let next_ts = next_ts.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let mut fields: HashMap<String, String> =
+                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
+                        map.into_iter()
+                            .map(|(k, v)| {
+                                (
+                                    k,
+                                    v.as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_string()),
+                                )
+                            })
+                            .collect()
+                    } else {
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect()
+                    };
+                let channel = fields
+                    .get("channel")
+                    .cloned()
+                    .unwrap_or_else(|| "CSYNC".into());
+                fields.entry("channel".into()).or_insert(channel.clone());
+                if method == "conversations.info" {
+                    return Json(json!({
+                        "ok": true,
+                        "channel": { "id": channel, "is_private": true }
+                    }));
+                }
+                if method == "conversations.history" {
+                    return Json(json!({ "ok": true, "messages": [] }));
+                }
+                recorded.lock().unwrap().push((method, fields));
+                let n = next_ts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Json(json!({"ok": true, "channel": channel, "ts": format!("1700.000{n}")}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = std::env::temp_dir()
+            .join(format!("slack-done-after-merge-{}", Uuid::new_v4()))
+            .join("gcloud");
+        std::fs::create_dir_all(cli.parent().unwrap())?;
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nif [ \"$1\" = secrets ] && [ \"$2\" = versions ] && [ \"$3\" = access ]; then printf 'xoxb-done-test'; exit 0; fi\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+
+        let result = studio_db::test_util::isolated("slack_done_after_merge", |pool| {
+            let calls = calls.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                let project_id = Uuid::new_v4();
+                let install_id = Uuid::new_v4();
+                let repo_id = Uuid::new_v4();
+
+                sqlx::query(
+                    "INSERT INTO users(id,email,name) VALUES($1,'owner@done.test','Edwin Chow')",
+                )
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                    .bind(project_id)
+                    .bind(org)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                     VALUES($1,$2,$1,$2,'project','{}',$3)",
+                )
+                .bind(project_id)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','TDONE','UBOT',$3,9,$4,'CSYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) \
+                     VALUES($1,'done-test','our-git','token','done','organization',$2,'done','done','done','active')",
+                )
+                .bind(repo_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) \
+                     VALUES($1,$2,'gethamster/oss-system','main',true)",
+                )
+                .bind(repo_id)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+
+                let insert_thread = |pool: PgPool, title: &'static str| async move {
+                    let tid = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) \
+                         VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                    )
+                    .bind(tid)
+                    .bind(org)
+                    .bind(project_id)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,$2,$2,'discovery')",
+                    )
+                    .bind(tid)
+                    .bind(title)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(tid)
+                };
+
+                // (a) Sandbox-free thread with a merged change: parent card becomes Done and
+                //     stays Done across subsequent thread.activity events and link unfurls.
+                let t_merged = insert_thread(pool.clone(), "Sandbox-free merged thread").await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/fix',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_merged)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let merged_event = json!({
+                    "eventId": "evt-merged-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_merged.to_string(),
+                        "title": "Sandbox-free merged thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &merged_event).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1, "expected initial Done parent card post: {log:?}");
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Done")),
+                        "initial card must show Done: {:?}",
+                        log[0].1
+                    );
+                }
+
+                // Follow-up comment (thread.activity) must NOT revert parent card to Working.
+                calls.lock().unwrap().clear();
+                let followup_comment = json!({
+                    "eventId": "evt-comment-2",
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_merged.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "comment",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Verified after merge."
+                    }
+                })
+                .to_string();
+                project(&state, &followup_comment).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let updates: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "chat.update")
+                        .collect();
+                    assert!(
+                        updates.is_empty(),
+                        "follow-up thread.activity must not revert Done parent card to Working: {updates:?}"
+                    );
+                    assert_eq!(
+                        log.len(),
+                        1,
+                        "expected only the threaded comment reply, no parent edit: {log:?}"
+                    );
+                    assert_eq!(log[0].0, "chat.postMessage");
+                    assert!(log[0].1.contains_key("thread_ts"));
+                }
+
+                // Link unfurl snapshot must also resolve to Done.
+                let snap = load_thread_snapshot(&pool, t_merged)
+                    .await?
+                    .expect("merged thread snapshot");
+                assert_eq!(
+                    crate::chat::thread_card::ThreadCardState::resolve(
+                        &snap.effective_phase,
+                        &snap.meta
+                    ),
+                    crate::chat::thread_card::ThreadCardState::Done,
+                    "link unfurl of merged sandbox-free thread must show Done"
+                );
+
+                // (b) Multi-change sandbox-free thread: one merged, one still pending -> stays Working.
+                calls.lock().unwrap().clear();
+                let t_multi = insert_thread(pool.clone(), "Multi-change thread").await?;
+                let sub_b = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/part-1',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_multi)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch) \
+                     VALUES($1,$2,$3,$4,'aaa','eee','fff','pending',$5,'edwin/part-2')",
+                )
+                .bind(sub_b)
+                .bind(project_id)
+                .bind(t_multi)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let first_merge = json!({
+                    "eventId": "evt-multi-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_multi.to_string(),
+                        "title": "Multi-change thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &first_merge).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Working")),
+                        "thread with one merged and one pending change must stay Working: {:?}",
+                        log[0].1
+                    );
+                }
+
+                // Once the second change merges, a thread.activity event updates the card to Done
+                // even without a thread.updated(change=merged) event.
+                calls.lock().unwrap().clear();
+                sqlx::query(
+                    "UPDATE source_submissions SET state='merged',approved_by=$2,approved_at=now(),merge_sha='ggg',updated_at=now() WHERE id=$1",
+                )
+                .bind(sub_b)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                let second_merge_activity = json!({
+                    "eventId": "evt-multi-2",
+                    "name": "thread.activity",
+                    "data": {
+                        "threadId": t_multi.to_string(),
+                        "entryId": Uuid::new_v4().to_string(),
+                        "change": "change",
+                        "by": { "id": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow merged part 2",
+                        "about": { "id": sub_b.to_string(), "title": "Part 2" }
+                    }
+                })
+                .to_string();
+                project(&state, &second_merge_activity).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let update = log
+                        .iter()
+                        .find(|(m, _)| m == "chat.update")
+                        .expect("parent card must update to Done once all changes merge");
+                    assert!(
+                        update
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Done")),
+                        "parent card must read Done after all changes merge: {:?}",
+                        update.1
+                    );
+                }
+
+                // (c) "More coming:" close-out keeps a merged sandbox-free thread in Working.
+                calls.lock().unwrap().clear();
+                let t_more = insert_thread(pool.clone(), "More coming thread").await?;
+                sqlx::query(
+                    "INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,approved_by,approved_at,merge_sha) \
+                     VALUES($1,$2,$3,$4,'aaa','bbb','ccc','merged',$5,'edwin/part-1',$5,now(),'ddd')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(t_more)
+                .bind(repo_id)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,'more_coming','follow-up PR next')",
+                )
+                .bind(t_more)
+                .execute(&pool)
+                .await?;
+
+                let more_merged = json!({
+                    "eventId": "evt-more-1",
+                    "name": "thread.updated",
+                    "data": {
+                        "threadId": t_more.to_string(),
+                        "title": "More coming thread",
+                        "change": "merged"
+                    }
+                })
+                .to_string();
+                project(&state, &more_merged).await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert_eq!(log.len(), 1);
+                    assert!(
+                        log[0]
+                            .1
+                            .get("text")
+                            .is_some_and(|t| t.contains("Working")),
+                        "thread with more_coming close-out must stay Working: {:?}",
+                        log[0].1
+                    );
+                }
+                let more_snap = load_thread_snapshot(&pool, t_more)
+                    .await?
+                    .expect("more_coming thread snapshot");
+                assert_eq!(
+                    crate::chat::thread_card::ThreadCardState::resolve(
+                        &more_snap.effective_phase,
+                        &more_snap.meta
+                    ),
+                    crate::chat::thread_card::ThreadCardState::Working,
+                    "unfurl of more_coming thread must stay Working"
+                );
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
             }
         }
         result

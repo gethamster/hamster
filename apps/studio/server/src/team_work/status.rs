@@ -304,6 +304,10 @@ struct Stored {
 }
 
 async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
+    load_from_pool(&state.pool, ids).await
+}
+
+async fn load_from_pool(pool: &sqlx::PgPool, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
     let rows = sqlx::query(&format!(
         "SELECT r.id,COALESCE(w.actor_id,r.creator_id) AS starter,GREATEST(r.updated_at,COALESCE(w.updated_at,r.updated_at),COALESCE((SELECT max(e.created_at) FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({})),r.updated_at)) AS last_activity, \
          (w.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM workspace_messages m WHERE m.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_artifacts a WHERE a.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_discussions d WHERE d.thread_id=r.id)) AS has_activity, \
@@ -320,7 +324,7 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
         open_work = super::attention::open_work("r.id"),
     ))
     .bind(ids)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await
     .inspect_err(|error| tracing::warn!(%error, "Thread status facts could not be read"))
     .unwrap_or_default();
@@ -440,6 +444,50 @@ async fn unraised_for(
         return HashMap::new();
     }
     crate::source::changes::unraised(&state.pool, &threads).await
+}
+
+/// Whether a thread's settled status is `done`, derived through the same attention and `derive`
+/// rules as the Threads list and thread detail (without viewer-specific names, titles, or Git
+/// checks, which never change whether `status.key == "done"`).
+pub(crate) async fn is_thread_done(
+    pool: &sqlx::PgPool,
+    thread_id: Uuid,
+    phase: &str,
+    execution: Option<&str>,
+) -> crate::error::AppResult<bool> {
+    let (mut attentions, _) = {
+        let mut conn = pool.acquire().await?;
+        super::attention::projections_in_tx(&mut conn, &[thread_id], Uuid::nil()).await?
+    };
+    let attention = crate::workspace::thread_attention(
+        attentions.remove(&thread_id),
+        phase,
+        execution,
+        true,
+        false,
+    );
+    let Some(stored) = load_from_pool(pool, &[thread_id]).await.remove(&thread_id) else {
+        return Ok(false);
+    };
+    let names = HashMap::new();
+    let titles = HashMap::new();
+    let facts = Facts {
+        viewer: Uuid::nil(),
+        starter: stored.starter,
+        last_activity: stored.last_activity,
+        now: Utc::now(),
+        has_activity: stored.has_activity,
+        names: &names,
+        unraised: None,
+        more_coming: stored.more_coming.as_deref(),
+        nudged: stored.nudged,
+        idle_notified: stored.idle_notified,
+        closure: stored.closure.as_ref(),
+        stopped: stored.stopped,
+        rejoined: stored.rejoined,
+        titles: &titles,
+    };
+    Ok(derive(&attention, &facts)["key"] == "done")
 }
 
 /// One thread's attention, from the detail: adds its `status`.
