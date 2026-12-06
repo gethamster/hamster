@@ -47,6 +47,12 @@ pub(crate) struct Harness {
     pub live_reads: Arc<AtomicUsize>,
     /// Bounded (catch-up) reads served.
     pub bounded_reads: Arc<AtomicUsize>,
+    /// Hold the next message request open, like an agent still starting, until `release`.
+    pub hold_next: Arc<AtomicBool>,
+    /// Signalled when a held message request arrives.
+    pub held: Arc<tokio::sync::Notify>,
+    /// Lets a held message request continue.
+    pub release: Arc<tokio::sync::Notify>,
 }
 
 impl Harness {
@@ -131,6 +137,10 @@ async fn message(
 ) -> Response {
     if !revision_matches(&harness, &headers) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if harness.hold_next.swap(false, Ordering::SeqCst) {
+        harness.held.notify_one();
+        harness.release.notified().await;
     }
     if harness.ended.lock().unwrap().contains(&session) {
         return (
