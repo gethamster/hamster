@@ -623,6 +623,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "workspace.read_document",
         "signals.inspect",
         "signals.investigate",
+        "signals.lookup_error",
         "goals.list",
         "goals.get",
         "organization.list",
@@ -1053,6 +1054,9 @@ pub async fn execute(
         "workspace" => workspace::execute(state, context, capability, args).await,
         "signals" if capability == "signals.investigate" => {
             crate::telemetry_investigation::execute(state, context, args).await
+        }
+        "signals" if capability == "signals.lookup_error" => {
+            crate::failure_records::lookup_for_intelligence(state, context, args).await
         }
         "signals" if capability == "signals.inspect" => {
             #[derive(Deserialize)]

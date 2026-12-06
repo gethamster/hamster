@@ -27,6 +27,23 @@ pub(super) fn trusted_subset(current: &str, authority: &str) -> Result<bool> {
     Ok(current.iter().all(|key| authority.contains(key)))
 }
 
+/// The first key of a trust bundle, exactly as written, with its line ending.
+///
+/// Releases before key rotation compiled a single-key file; the rotation bundle starts
+/// with that same text, so this is the anchor their bootstrap CLIs compare byte for byte.
+pub(super) fn first_trust_key(pem: &str) -> Result<&str> {
+    use anyhow::{Context, ensure};
+    const END: &str = "-----END PUBLIC KEY-----";
+    let end = pem.find(END).context("release trust key bundle is empty")? + END.len();
+    let end = end + usize::from(pem[end..].starts_with('\n'));
+    let first = &pem[..end];
+    ensure!(
+        trusted_keys(first)?.len() == 1,
+        "invalid release trust key bundle"
+    );
+    Ok(first)
+}
+
 fn trusted_keys(pem: &str) -> Result<Vec<TrustedKey>> {
     use anyhow::{Context, ensure};
     use p256::pkcs8::DecodePublicKey as _;
@@ -223,5 +240,20 @@ mod tests {
             !trusted_subset(&format!("{general}{standalone}"), general)
                 .expect("valid mixed authority bundle")
         );
+    }
+
+    #[test]
+    fn first_trust_key_is_the_anchor_that_pre_rotation_bootstraps_compare() {
+        use sha2::{Digest, Sha256};
+        let general = include_str!("../../../../distribution/native/release-public-key.pem");
+        let anchor = first_trust_key(general).expect("compiled trust bundle");
+        // SHA-256 of release-public-key.pem as compiled before P-384 rotation began.
+        assert_eq!(
+            format!("{:x}", Sha256::digest(anchor)),
+            "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0"
+        );
+        assert!(trusted_subset(anchor, general).expect("anchor is in the bundle"));
+        assert!(first_trust_key("").is_err());
+        assert!(first_trust_key("-----END PUBLIC KEY-----\n").is_err());
     }
 }

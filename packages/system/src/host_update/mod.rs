@@ -13,6 +13,7 @@ mod portable_install;
 mod portable_launcher;
 mod portable_poller;
 mod portable_source;
+mod portable_trust;
 mod settings;
 mod source;
 mod stage;

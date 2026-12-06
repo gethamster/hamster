@@ -236,6 +236,12 @@ pub struct SignalsInspect {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalsLookupError {
+    pub error_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignalsInvestigation {
     pub operation_id: String,
     pub action: SignalsInvestigationAction,

@@ -85,6 +85,7 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "research.read"
                 | "workspace.orient"
                 | "signals.inspect"
+                | "signals.lookup_error"
                 | "workspace.context"
                 | "collaboration.decisions"
                 | "collaboration.feature"
@@ -743,6 +744,13 @@ fn native_tool_definitions(
         "signals.inspect",
         Signals,
         "Read actual Signals findings and resolution receipts for the exact authorized thread. Inspection grants no repair or release authority. To repair, propose explicit work.feedback against the existing Run with its exact current commit and findingIds."
+    );
+    tool!(
+        SignalsLookupError,
+        "signals_lookup_error",
+        "signals.lookup_error",
+        Signals,
+        "Look up a compact, redacted structured failure record on this Hamster instance by its user-visible error ID (from \"(Error <id>)\"). Read-only and scoped to your organization and project read permissions; returns not found if unknown or outside your access."
     );
 
     tool!(
