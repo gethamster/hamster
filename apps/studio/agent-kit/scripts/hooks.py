@@ -920,7 +920,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     entry = load_instances(home).get(norm)
     installed_version = installed_clients(home).get(client)
     lines = []
-    if installed_version and entry is not None:
+    if installed_version and entry is not None and ("repositories" in entry or entry.get("refreshedAt")):
         lines.append(f"hamster-oss agent-kit {installed_version} active ({norm}).")
     lines += [
         f"Hamster instance '{instance_name(url)}' is configured for this session "

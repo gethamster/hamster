@@ -75,18 +75,23 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
     }
     out["folder"] = json!(format!("{HOME}/{}", kit.version));
     out["steps"] = steps;
-    out["guidance"] = json!(
+    out["guidance"] = json!(format!(
         "Run one step at a time and tell the person what each step does in plain words. \
          Ask the person once before anything is written, and write nothing before a yes; once \
          they agree, run the steps without asking to confirm again. \
-         Use install on a machine without the kit, update when the kit is older than version, \
-         uninstall to remove it, and doctor to check it. Never show internal check names, raw \
-         JSON fields, or script flags to the person (such as doctor, ok: false, \
-         client_setup.plugin: false, or hooks.py flags); translate any remaining action into \
-         plain English (for example, \"Start a new Claude Code session to load the plugin and \
-         sign in via /mcp.\"). When one step fails, say what failed in plain English and the \
-         one thing the person can do, then stop for that client."
-    );
+         Use install on a machine without the kit, update when the kit is older than {version}, \
+         uninstall to remove it, and doctor to check it. If kit {version} is already installed \
+         (for example from /connect.md in Session 1), do not reinstall it or ask for another \
+         restart: run only the authenticated finish steps (save the repository list with \
+         read source and hooks.py repos, record hooks.py signed-in, run git ls-remote when a \
+         repository has a cloneUrl, and offer updates if read updates returns a suggestion). \
+         Never show internal check names, raw JSON fields, or script flags to the person (such as \
+         doctor, ok: false, client_setup.plugin: false, or hooks.py flags); translate any \
+         remaining action into plain English (for example, \"Start a new Claude Code session to \
+         load the plugin and sign in via /mcp.\"). When one step fails, say what failed in plain \
+         English and the one thing the person can do, then stop for that client.",
+        version = kit.version
+    ));
     out
 }
 
@@ -120,13 +125,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let mcp_url = &kit.instance.mcp_url;
     let server = server_name(&kit.instance.name);
     let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
-    // One standard-library command: no curl, shasum or deletes, which some clients' approval
-    // checks refuse (Codex refused `rm -rf`).
-    let fetch = format!(
-        "python3 -c \"import hashlib,io,os,sys,tarfile,urllib.request as r; d=r.urlopen(r.Request(sys.argv[1],headers={{'User-Agent':'hamster-oss-agent-kit'}})).read(); sys.exit('The download does not match the kit this instance serves.') if hashlib.sha256(d).hexdigest()!=sys.argv[2] else 0; t=os.path.expanduser(sys.argv[3]); os.makedirs(t,exist_ok=True); k={{'filter':'data'}} if hasattr(tarfile,'data_filter') else {{}}; tarfile.open(fileobj=io.BytesIO(d)).extractall(t,**k)\" '{url}' {sha} '{folder}'",
-        url = kit.bundle_url(),
-        sha = kit.sha256,
-    );
+    let fetch = studio_core::agent_connect::kit_fetch_command(&kit.bundle_url(), &kit.sha256, &folder);
     let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
     let writes = match flag {
         "codex" => format!(
