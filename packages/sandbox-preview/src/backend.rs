@@ -17,8 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "backend_tls_tests.rs"]
+mod tls_tests;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Organization {
@@ -108,13 +112,49 @@ impl LiveBackend {
     }
 
     pub(super) async fn channel(&self) -> Result<Channel> {
-        Endpoint::from_shared(self.access.clone())
+        let uri = self
+            .access
+            .parse::<http::Uri>()
+            .map_err(|_| Error::unavailable())?;
+        let url = url::Url::parse(&self.access).map_err(|_| Error::unavailable())?;
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+            return Err(Error::unavailable());
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(Error::unavailable)?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        let port = url.port_or_known_default().ok_or_else(Error::unavailable)?;
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
+            .map_err(|_| Error::unavailable())?;
+        let mut tls = system_identity::private_tls::client_config(self.ca.as_bytes())
+            .map_err(|_| Error::unavailable())?;
+        tls.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(tls));
+        // Tonic must not add TLS around the already-encrypted connector stream.
+        // The HTTP transport address is internal only; requests retain HTTPS origin.
+        let transport = format!("http://{}", uri.authority().ok_or_else(Error::unavailable)?);
+        Endpoint::from_shared(transport)
             .map_err(|_| Error::unavailable())?
+            .origin(uri)
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(5))
-            .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&self.ca)))
-            .map_err(|_| Error::unavailable())?
-            .connect()
+            .connect_with_connector(tower::service_fn(move |_: http::Uri| {
+                let (connector, host, name) = (connector.clone(), host.clone(), name.clone());
+                async move {
+                    let socket = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+                    socket.set_nodelay(true)?;
+                    let stream = connector.connect(name, socket).await?;
+                    if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
+                        return Err(std::io::Error::other(
+                            "private peer did not negotiate HTTP/2",
+                        ));
+                    }
+                    Ok(hyper_util::rt::TokioIo::new(stream))
+                }
+            }))
             .await
             .map_err(|_| Error::unavailable())
     }

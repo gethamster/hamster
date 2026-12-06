@@ -25,6 +25,9 @@ pub use service::{
 /// Directional Ed25519 session proofs, separate from Zitadel access tokens.
 pub mod proof;
 
+/// TLS policy for enrolled private service peers, independent of public clients.
+pub mod private_tls;
+
 /// The Studio tool capabilities a thread minion's runtime calls outside any model turn:
 /// re-declaring the previews it restored after a wake, and the idle suspension with its
 /// code checkpoint. Studio admits these, and only these, on a generation's binding
