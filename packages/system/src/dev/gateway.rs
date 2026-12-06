@@ -63,7 +63,7 @@ pub fn ensure_pki(layout: &Layout) -> Result<()> {
     run(&[
         "ecparam",
         "-name",
-        "prime256v1",
+        "secp384r1",
         "-genkey",
         "-noout",
         "-out",
@@ -72,6 +72,7 @@ pub fn ensure_pki(layout: &Layout) -> Result<()> {
     run(&[
         "req",
         "-new",
+        "-sha384",
         "-key",
         &key,
         "-subj",
@@ -92,13 +93,92 @@ pub fn ensure_pki(layout: &Layout) -> Result<()> {
         &format!("0x{}", uuid::Uuid::new_v4().simple()),
         "-days",
         "365",
-        "-sha256",
+        "-sha384",
         "-extfile",
         &extensions.to_string_lossy(),
         "-out",
         &operator.join("tls.crt").to_string_lossy(),
     ])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod pki_tests {
+    use super::{Layout, ensure_pki};
+    use std::{fs, process::Command};
+
+    #[test]
+    fn operator_certificate_uses_p384_and_retains_existing_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            system: directory.path().join("source"),
+            adam_override: None,
+            state: directory.path().to_path_buf(),
+            openshell: directory.path().join("unused-openshell"),
+            openshell_gateway: directory.path().join("unused-gateway"),
+        };
+        let tls = layout.path("tls");
+        fs::create_dir(&tls).unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("openssl").args(args).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let ca_key = tls.join("ca.key");
+        let ca_cert = tls.join("ca.crt");
+        run(&[
+            "req",
+            "-new",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-384",
+            "-nodes",
+            "-sha384",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=Local PKI test CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            ca_key.to_str().unwrap(),
+            "-out",
+            ca_cert.to_str().unwrap(),
+        ]);
+        let retained_ca = fs::read(&ca_cert).unwrap();
+        let retained_ca_key = fs::read(&ca_key).unwrap();
+        ensure_pki(&layout).unwrap();
+        let key = tls.join("operator/tls.key");
+        let cert = tls.join("operator/tls.crt");
+        assert!(
+            run(&["pkey", "-in", key.to_str().unwrap(), "-text", "-noout"]).contains("secp384r1")
+        );
+        assert!(
+            run(&["x509", "-in", cert.to_str().unwrap(), "-text", "-noout"])
+                .contains("ecdsa-with-SHA384")
+        );
+        run(&[
+            "verify",
+            "-purpose",
+            "sslclient",
+            "-CAfile",
+            ca_cert.to_str().unwrap(),
+            cert.to_str().unwrap(),
+        ]);
+        let retained_key = fs::read(&key).unwrap();
+        let retained_cert = fs::read(&cert).unwrap();
+        ensure_pki(&layout).unwrap();
+        assert_eq!(fs::read(key).unwrap(), retained_key);
+        assert_eq!(fs::read(cert).unwrap(), retained_cert);
+        assert_eq!(fs::read(ca_key).unwrap(), retained_ca_key);
+        assert_eq!(fs::read(ca_cert).unwrap(), retained_ca);
+    }
 }
 
 pub fn write_config(layout: &Layout) -> Result<()> {
