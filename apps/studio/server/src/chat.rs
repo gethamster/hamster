@@ -610,7 +610,7 @@ impl Provider {
     /// Markdown as the provider's own markup, for a reply that is sent as plain text.
     fn markup(self, text: &str) -> String {
         match self {
-            Provider::Slack => adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text),
+            Provider::Slack => slack::markdown::gfm_to_slack_mrkdwn(text),
         }
     }
 

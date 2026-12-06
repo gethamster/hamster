@@ -220,17 +220,52 @@ async fn post_full(
             let mut other = list::slack_member_urls(&public, &other);
             // Videos go as links here: uploading them is the sync channel's job.
             other.push_str(&list::video_fallback_links(&public, &videos));
-            let text = media_text(data, images.len(), &other);
-            let fallback = list::fallback_reply_text(&public, &text, &images, "");
-            list::post_reply(
-                install,
-                &origin.channel,
-                &origin.thread,
-                &text,
-                &fallback,
-                &images,
-            )
-            .await?;
+            if let Some(body) = data["body"]
+                .as_str()
+                .map(str::trim)
+                .filter(|body| !body.is_empty())
+            {
+                let name = actor_name(data);
+                let header = if images.is_empty() {
+                    format!("{name} shared media on the thread")
+                } else {
+                    list::grouped_image_header(&name, images.len())
+                };
+                let rendered = super::slack::markdown::format_comment_for_slack(
+                    Some(&header),
+                    body,
+                    &images,
+                    &other,
+                );
+                let fallback_media = list::fallback_reply_text(&public, "", &images, "");
+                let mut fallback = rendered.fallback_mrkdwn.clone();
+                if !fallback_media.is_empty() {
+                    fallback.push_str(&super::slack::markdown::gfm_to_slack_mrkdwn(
+                        &fallback_media,
+                    ));
+                }
+                list::post_formatted_reply(
+                    install,
+                    &origin.channel,
+                    &origin.thread,
+                    &rendered.fallback_mrkdwn,
+                    &fallback,
+                    rendered.blocks.as_deref().unwrap_or(&[]),
+                )
+                .await?;
+            } else {
+                let text = media_text(data, images.len(), &other);
+                let fallback = list::fallback_reply_text(&public, &text, &images, "");
+                list::post_reply(
+                    install,
+                    &origin.channel,
+                    &origin.thread,
+                    &text,
+                    &fallback,
+                    &images,
+                )
+                .await?;
+            }
             Ok(())
         }
         Item::Change | Item::Proposal => {

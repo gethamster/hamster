@@ -2508,10 +2508,15 @@ pub(crate) fn is_permanent_list_error(error: &AppError) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum ReplyKind {
     RawMrkdwn,
     Standard,
+    /// Pre-formatted Slack comment reply with optional Block Kit blocks (e.g. native `table`
+    /// block + sections + images) and a pre-formatted Slack `mrkdwn` fallback.
+    Formatted {
+        blocks: Vec<Value>,
+    },
     GroupedImages {
         actor_key: String,
         actor_name: String,
@@ -2590,6 +2595,42 @@ fn build_activity_reply_with_videos(
         });
     }
     let video_only = is_video_only_upload(&event["data"], &images, &videos, other);
+    if let Some(body) = event["data"]["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+    {
+        let attribution = event["data"]["line"]
+            .as_str()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| strip_inline_image_caption(line, &images));
+        let rendered = super::slack::markdown::format_comment_for_slack(
+            attribution.as_deref(),
+            body,
+            &images,
+            other,
+        );
+        let fallback_media_links = fallback_reply_text(public, "", &images, "");
+        let mut fallback_text = rendered.fallback_mrkdwn.clone();
+        if !fallback_media_links.is_empty() {
+            fallback_text.push_str(&super::slack::markdown::gfm_to_slack_mrkdwn(
+                &fallback_media_links,
+            ));
+        }
+        return Some(Reply {
+            text: rendered.fallback_mrkdwn,
+            fallback_text,
+            images,
+            videos,
+            actor_name,
+            video_only,
+            key: activity_key(event),
+            kind: ReplyKind::Formatted {
+                blocks: rendered.blocks.unwrap_or_default(),
+            },
+        });
+    }
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
@@ -2881,8 +2922,12 @@ async fn show_in_list_with_cache(
                     return Ok(());
                 }
             }
-            ReplyKind::RawMrkdwn | ReplyKind::Standard => {
+            ReplyKind::RawMrkdwn | ReplyKind::Standard | ReplyKind::Formatted { .. } => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
+                let formatted_blocks = match &reply.kind {
+                    ReplyKind::Formatted { blocks } => Some(blocks.as_slice()),
+                    _ => None,
+                };
                 if !(reply.video_only && !reply.videos.is_empty()) {
                     let send: AppResult<Option<String>> = if raw_mrkdwn {
                         super::slack::api::post_in_thread_raw_mrkdwn(
@@ -2893,6 +2938,17 @@ async fn show_in_list_with_cache(
                         )
                         .await
                         .map(|()| None)
+                    } else if let Some(blocks) = formatted_blocks {
+                        post_formatted_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                            &reply.fallback_text,
+                            blocks,
+                        )
+                        .await
+                        .map(Some)
                     } else {
                         post_reply(
                             install,
@@ -2928,6 +2984,18 @@ async fn show_in_list_with_cache(
                                     )
                                     .await?;
                                     None
+                                } else if let Some(blocks) = formatted_blocks {
+                                    Some(
+                                        post_formatted_reply(
+                                            install,
+                                            list_channel,
+                                            &parent_ts,
+                                            &reply.text,
+                                            &reply.fallback_text,
+                                            blocks,
+                                        )
+                                        .await?,
+                                    )
                                 } else {
                                     Some(
                                         post_reply(
@@ -3662,6 +3730,42 @@ async fn post_grouped_image_reply(
     )
     .await?;
     Ok((ts, false))
+}
+
+/// Posts a pre-formatted Slack comment reply (optional Block Kit `blocks` including native
+/// `table` and/or `image` blocks, with a pre-formatted Slack `mrkdwn` fallback).
+pub(crate) async fn post_formatted_reply(
+    install: &super::Install,
+    channel: &str,
+    parent_ts: &str,
+    text: &str,
+    fallback_text: &str,
+    blocks: &[Value],
+) -> AppResult<String> {
+    if !blocks.is_empty() {
+        match super::slack::api::post_in_thread_mrkdwn(
+            &install.token,
+            channel,
+            parent_ts,
+            text,
+            blocks.to_vec(),
+        )
+        .await
+        {
+            Ok(ts) => return Ok(ts),
+            Err(error) if super::slack::refused_blocks(&error) => {
+                tracing::warn!(%error, "thread list formatted blocks refused; falling back to mrkdwn");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    super::slack::api::post_in_thread_raw_mrkdwn_ts(
+        &install.token,
+        channel,
+        parent_ts,
+        fallback_text,
+    )
+    .await
 }
 
 pub(crate) async fn post_reply(
@@ -8562,6 +8666,61 @@ pub(super) mod tests {
         assert!(!reply.video_only);
         assert_eq!(reply.videos.len(), 1);
         assert!(reply.text.contains("Here is the repro recording"));
+    }
+
+    #[test]
+    fn thread_comment_with_gfm_table_backtick_links_and_bold_code_builds_native_table_reply() {
+        let origin = "https://foundry.tryhamster.dev";
+        let comment_body = "\
+Phase 4 Wave 2 landed in [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) — cold-start latency dropped **`48.2`** / `37.5` ms (**`-86%` / `-89%`**).
+
+| Metric | Before | After | Delta | Target | Status |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| P50 cold start | `340ms` | **`48.2`** | **`-86%`** | `<100ms` | Pass |
+| P99 cold start | `350ms` | `37.5` | **`-89%`** | `<100ms` | Pass |
+
+See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for details.";
+        let event = json!({
+            "eventId": "evt-md-table-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "entry-md-table-1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow commented on the thread",
+                "body": comment_body,
+                "media": []
+            }
+        });
+        let reply = build_activity_reply(&event, origin, None, Vec::new(), "")
+            .expect("comment reply with GFM table");
+        let ReplyKind::Formatted { blocks } = &reply.kind else {
+            panic!("expected ReplyKind::Formatted, got {:?}", reply.kind);
+        };
+        assert_eq!(blocks.len(), 3, "section + native table + trailing section");
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[1]["type"], "table");
+        assert_eq!(blocks[2]["type"], "section");
+        assert!(
+            blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("<https://foundry.tryhamster.dev/changes/e091ebce|submission:e091ebce>")
+        );
+        assert!(
+            !blocks[0]["text"]["text"].as_str().unwrap().contains("**"),
+            "no stray ** around inline code"
+        );
+        assert!(
+            !reply.fallback_text.contains("| Metric |"),
+            "fallback uses bulleted rows, never raw pipe table"
+        );
+        assert!(
+            reply
+                .fallback_text
+                .contains("• *P50 cold start* — Before: `340ms` · After: `48.2` · Delta: `-86%`")
+        );
     }
 
     #[test]
