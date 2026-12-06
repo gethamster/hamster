@@ -223,20 +223,34 @@ pub(crate) fn origin_note(
     }
 }
 
-/// Each person's label in the shared history: a linked member's name from their Supabuild
+/// Each person's label in the shared history: a linked member's name from their Hamster
 /// identity, never from message text; anyone else by their chat name, marked "(not linked)".
 async fn names(
     state: &AppState,
     install: &Install,
     turns: &[Turn],
 ) -> std::collections::HashMap<String, String> {
-    let mut people: Vec<String> = turns
+    let people: Vec<String> = turns
         .iter()
         .filter(|t| !t.bot)
         .map(|t| t.user.clone())
         .collect();
+    resolve_names(state, install, &people).await
+}
+
+/// Resolves chat user IDs to display labels: linked Hamster members get their account name,
+/// and unlinked or external speakers get their chat name marked "(not linked)".
+pub(crate) async fn resolve_names(
+    state: &AppState,
+    install: &Install,
+    user_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut people: Vec<String> = user_ids.to_vec();
     people.sort_unstable();
     people.dedup();
+    if people.is_empty() {
+        return std::collections::HashMap::new();
+    }
     let mut names: std::collections::HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
         "SELECT l.external_user_id,u.name FROM chat_links l JOIN users u ON u.id=l.actor_id WHERE l.install_id=$1 AND l.revoked_at IS NULL AND l.external_user_id=ANY($2)",
     )
@@ -255,16 +269,14 @@ async fn names(
         .filter(|user| !names.contains_key(user))
         .collect();
     for user in unlinked {
-        {
-            let chat_name = install
-                .provider
-                .user_name(install, &user)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Someone".into());
-            names.insert(user, format!("{chat_name} (not linked)"));
-        }
+        let chat_name = install
+            .provider
+            .user_name(install, &user)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Someone".into());
+        names.insert(user, format!("{chat_name} (not linked)"));
     }
     names
 }
@@ -634,6 +646,44 @@ pub(crate) async fn thread_turns(install: &Install, message: &Message) -> Vec<Tu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every reply check records its judgement under its own kind, which the database must
+    /// allow: a refused kind fails the reply instead of recording it.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL"]
+    async fn postgres_every_reply_check_kind_is_recorded() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_reply_check_kinds", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+            let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+            tx.commit().await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','token-ref',9)")
+                .bind(install)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            for check in [Check::Addressee, Check::Feedback] {
+                sqlx::query(
+                    "INSERT INTO chat_decisions(id,install_id,conversation_id,thread_id,last_event_id,kind,outcome,should_engage) \
+                     VALUES($1,$2,'C1','1.1',$3,$4,'failed',false)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install)
+                .bind(check.event_key("ev-1"))
+                .bind(check.kind())
+                .execute(&pool)
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+    }
 
     fn turn(user: &str, text: &str) -> Turn {
         Turn {

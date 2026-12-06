@@ -662,7 +662,7 @@ send it again as `cursor` with the same filters. A project has Signals when its 
 connection has them or, with no connection, when this instance has Signals of its own; a
 person still adds each application, and gets its token, in {productName} Settings > Telemetry.
 A project without Signals refuses every path here and under `incidents` with
-`not_configured`, except `signals/suggestions`.
+`not_configured`, except `signals/suggestions` and `signals/errors/<errorId>`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -672,6 +672,7 @@ A project without Signals refuses every path here and under `incidents` with
 | read | `signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]` | none | Metrics reported in the window, each with `name`, `type`, `unit` and `description`. |
 | read | `signals/metrics/series?name=<metric>&type=<type>&start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&unit=<unit>][&service=<service>][&aggregation=<aggregation>][&attribute=<name>][&attribute_value=<value>][&group_by=<attribute>]` | none | One metric over the window as `series` of `points`, with `step_seconds` and the `attributes` to filter or group by. Take `name`, `type` and `unit` from `signals/metrics`. `aggregation` is `avg` or `sum` for a gauge, `sum` or `rate` for a sum, and `p50`, `p95` or `p99` for a histogram or summary. |
 | read | `signals/errors?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&service=<service>][&operation=<operation>][&fingerprint=<fingerprint>][&cohort=<cohort>][&track=<track>][&code=<code>][&cursor=<cursor>]` | none | Errors in the window, grouped as Signals reports them. |
+| read | `signals/errors/<errorId>` | none | One redacted failure record for a user-visible `(Error <id>)` on this {productName} instance: `errorId`, `errorCode`, `component`, `sanitizedReason`, `releaseSha`, `version`, `projectId`, `conversationId`, `threadId` and `createdAt`. Scoped to your organization and project read permissions; returns `not_found` if unknown or outside your access. |
 | read | `signals/inference` | none | Model inference calls from the last 30 minutes as `items`, newest first, each with `model`, `provider`, `outcome` and its timings. |
 | read | `signals/issues` | none | Issues Signals found in the project's telemetry as `items`, each with its `id`, `kind`, `service`, `scope`, `environment` and `last_seen_at`, and the `model` and `provider` for an inference issue. |
 | read | `signals/issues/<issueId>` | none | One issue: `issue`, its `finding`, `occurrences`, `incidents`, `investigations` and `resolutions`. An incident names its issue as `issue_id`. |

@@ -75,6 +75,20 @@ checksums, byte sizes, recorded source commits, and compatibility policy. A
 Linux tenant release may also name a qualified VM image. A release for another
 platform is rejected before artifact staging or service changes.
 
+During signing-key rotation a local installation's anchor file
+(`updates/bootstrap/<baseline>/release-public-key.pem`) never changes. Bootstrap
+CLIs from before rotation compare it byte for byte with their compiled key before
+they dispatch a command, so they keep working after an update. A newer helper
+records its added keys in `release-trust-extension.pem` beside the anchor. It
+writes that file only when the bundle contains every anchor key, the installed
+selection verifies with the current keys, and the running helper is the launcher
+staged from that selection. Every reader refuses an extension file that omits an
+anchor key. If an anchor holds a bundle (written by the first rotation release),
+the next helper restores the single original key and moves the bundle to the
+extension file. It refuses an anchor that carries a key it does not know. Until
+bootstrap CLIs are refreshed, releases must stay signed with the original P-256
+key, because pre-rotation bootstraps verify the selection with only that key.
+
 The Mac adapter accepts immutable assets from
 `https://github.com/gethamster/system/releases/download/RELEASE_TAG/ASSET_NAME`.
 Each scope has its own signed `system-update-SCOPE-darwin-arm64.json` envelope.

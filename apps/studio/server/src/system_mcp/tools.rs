@@ -1082,6 +1082,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "signals.error",
+            object(
+                json!({"errorId":{"type":"string","minLength":1,"maxLength":128}}),
+                &["errorId"],
+            ),
+        ),
+        (
             "messages.list",
             object(
                 json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"q":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
@@ -1395,21 +1402,42 @@ pub fn ontology(knowledge: Option<&Value>, managed: bool) -> Value {
     })
 }
 
+/// A Studio error as the status its endpoint returns, the message a client may see, and any
+/// internal 500 failure metadata for redacted server-side persistence.
+pub(super) fn failure_with_record(
+    error: AppError,
+) -> (u16, String, Option<studio_core::error::FailedResponse>) {
+    let message = error.to_string();
+    // Converting logs internal failures and gives the same status as the endpoint.
+    let response = error.into_response();
+    let status = response.status().as_u16();
+    let failed = response
+        .extensions()
+        .get::<studio_core::error::FailedResponse>()
+        .cloned();
+    let message = match status {
+        501 | 503 => message,
+        500.. => match &failed {
+            Some(record) => format!(
+                "{} could not complete this request. (Error {})",
+                studio_core::product_name!(),
+                record.error_id
+            ),
+            None => concat!(
+                studio_core::product_name!(),
+                " could not complete this request."
+            )
+            .into(),
+        },
+        _ => message,
+    };
+    (status, message, failed)
+}
+
 /// A Studio error as the status its endpoint returns and the message a client may see:
 /// internal failures are masked.
 pub(super) fn failure(error: AppError) -> (u16, String) {
-    let message = error.to_string();
-    // Converting logs internal failures and gives the same status as the endpoint.
-    let status = error.into_response().status().as_u16();
-    let message = match status {
-        501 | 503 => message,
-        500.. => concat!(
-            studio_core::product_name!(),
-            " could not complete this request."
-        )
-        .into(),
-        _ => message,
-    };
+    let (status, message, _) = failure_with_record(error);
     (status, message)
 }
 
@@ -2209,6 +2237,49 @@ pub fn outcome(call: &Call, outcome: Result<Value, AppError>) -> Value {
     match settle(call, outcome) {
         Ok(body) => result(body, false),
         Err(refusal) => result(refusal, true),
+    }
+}
+
+/// Like [`outcome`], and persists any internal 500 failure record keyed by its emitted
+/// `error_id` under the caller's organization and project scope.
+pub async fn outcome_recorded(
+    pool: &sqlx::PgPool,
+    grant: &crate::agent_access::Grant,
+    call: &Call,
+    outcome: Result<Value, AppError>,
+) -> Value {
+    match outcome {
+        Ok(body) => self::outcome(call, Ok(body)),
+        Err(error) => {
+            let own = match &error {
+                AppError::ConflictWithRecovery { recovery, .. }
+                | AppError::NotFoundWithRecovery { recovery, .. } => Some(recovery.clone()),
+                AppError::AnswerSessionEnded => Some(ANSWER_SESSION_ENDED.into()),
+                _ => None,
+            };
+            let (status, message, failed) = failure_with_record(error);
+            if let Some(failed) = failed {
+                crate::failure_records::record_best_effort(
+                    pool,
+                    crate::failure_records::NewFailureRecord {
+                        error_id: &failed.error_id,
+                        org_id: Some(grant.org_id),
+                        project_id: Some(grant.project_id),
+                        conversation_id: None,
+                        thread_id: None,
+                        error_code: failed.error_code,
+                        component: "system_mcp",
+                        reason: &failed.raw_reason,
+                    },
+                )
+                .await;
+            }
+            let refusal = match own {
+                Some(recovery) => self::error(code(status), status, &message, &recovery),
+                None => refusal(call.route, status, &message),
+            };
+            result(refusal, true)
+        }
     }
 }
 

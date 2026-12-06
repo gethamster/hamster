@@ -1746,19 +1746,20 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     let (stripped, mentions_bot) = strip_bot_mention(raw, bot_user);
     let direct = kind == "message" && e["channel_type"] == "im";
     let mention = kind == "app_mention" || (direct && mentions_bot);
+    let ts = e["ts"].as_str()?;
     let thread_ts = e["thread_ts"].as_str();
-    let threaded_reply = kind == "message" && !direct && thread_ts.is_some() && !mentions_bot;
+    let in_thread = thread_ts.is_some_and(|t| t != ts);
+    let threaded_reply = kind == "message" && !direct && in_thread && !mentions_bot;
     if !(direct || mention || threaded_reply) {
         return None;
     }
-    let ts = e["ts"].as_str()?;
     let mentions_other = stripped.contains("<@");
     Some(Message {
         mentions_other,
         user: user.to_owned(),
         conversation: e["channel"].as_str()?.to_owned(),
         thread: thread_ts.unwrap_or(ts).to_owned(),
-        in_thread: thread_ts.is_some(),
+        in_thread,
         text: unescape(&stripped).trim().to_owned(),
         direct,
         mention,
@@ -1767,7 +1768,7 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
 }
 
 /// File ids on a Slack event. At most ten, in order, with empty and repeated ids left out.
-fn shared_files(event: &Value) -> Vec<SharedFile> {
+pub(crate) fn shared_files(event: &Value) -> Vec<SharedFile> {
     let Some(files) = event["files"].as_array() else {
         return Vec::new();
     };
@@ -1828,7 +1829,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
             user: user.to_owned(),
             conversation: e["channel"].as_str()?.to_owned(),
             thread: thread_ts.unwrap_or(ts).to_owned(),
-            in_thread: thread_ts.is_some(),
+            in_thread: thread_ts.is_some_and(|t| t != ts),
             text: unescape(raw).trim().to_owned(),
             direct: false,
             mention: false,
@@ -1849,7 +1850,7 @@ pub(crate) fn strip_footer(raw: &str) -> &str {
 }
 
 /// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
 }
 
@@ -1953,7 +1954,19 @@ mod tests {
                 && dm_labeled_mention.text == "check this too"
         );
         let mention = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.2","text":"<@UBOT> what is X?"})).unwrap();
-        assert!(mention.mention && mention.text == "what is X?");
+        assert!(mention.mention && !mention.in_thread && mention.text == "what is X?");
+        let mention_root_thread = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.3","thread_ts":"2.3","text":"<@UBOT> what happened here?"})).unwrap();
+        assert!(
+            mention_root_thread.mention
+                && !mention_root_thread.in_thread
+                && mention_root_thread.thread == "2.3"
+        );
+        let mention_in_thread = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.4","thread_ts":"2.2","text":"<@UBOT> follow up"})).unwrap();
+        assert!(
+            mention_in_thread.mention
+                && mention_in_thread.in_thread
+                && mention_in_thread.thread == "2.2"
+        );
         let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
         assert_eq!(quoted.text, "> a & b <3");
         let reply = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.3","thread_ts":"2.2","text":"more"})).unwrap();
