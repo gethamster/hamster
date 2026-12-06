@@ -222,7 +222,10 @@ mod tests {
             ("connect github", Intent::Clear),
             ("Connect my GitHub repo", Intent::Clear),
             ("let's hook up our repo", Intent::Clear),
-            ("can you set up the repository for this project?", Intent::Clear),
+            (
+                "can you set up the repository for this project?",
+                Intent::Clear,
+            ),
             ("please add the acme/web repository", Intent::Clear),
             ("install the GitHub app", Intent::Clear),
             ("connect our code", Intent::Clear),
@@ -233,7 +236,10 @@ mod tests {
             // The verb and the noun sit in different sentences.
             ("Connect me with Max. The repo is fine.", Intent::Unclear),
             // Too many words between the verb and the noun.
-            ("add a note about the release plan for our codebase", Intent::Unclear),
+            (
+                "add a note about the release plan for our codebase",
+                Intent::Unclear,
+            ),
             ("summarize yesterday's decisions", Intent::None),
             // Words that only contain a noun or a verb.
             ("decode the digit address", Intent::None),
@@ -249,7 +255,12 @@ mod tests {
         assert!(within_limit(limit, async { Ok(0.9) }).await);
         assert!(within_limit(limit, async { Ok(DECISION_THRESHOLD) }).await);
         assert!(!within_limit(limit, async { Ok(0.74) }).await);
-        assert!(!within_limit(limit, async { Err("not_configured: no broker authority".into()) }).await);
+        assert!(
+            !within_limit(limit, async {
+                Err("not_configured: no broker authority".into())
+            })
+            .await
+        );
         // A decision that answers yes after the limit is no.
         let late = async {
             tokio::time::sleep(Duration::from_secs(2)).await;
