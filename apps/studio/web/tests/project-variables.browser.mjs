@@ -113,7 +113,7 @@ async function capture(name){
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
-  await page.getByText('No variables configured').waitFor();
+  await page.getByText('No variables or secrets configured').waitFor();
   await capture('variables-empty');
   assert.equal(await page.getByRole('heading',{name:'Thread environments',exact:true}).count(),0);
   assert.equal(await page.getByLabel('Variable environment',{exact:true}).count(),0);
@@ -176,7 +176,7 @@ try{
   assert.equal(await confirm.getByRole('button',{name:'Cancel',exact:true}).evaluate(element=>element===document.activeElement),true);
   assert.equal(records['project-1'].length,1);
   await confirm.getByRole('button',{name:'Delete',exact:true}).click();
-  await page.getByText('No variables configured').waitFor();
+  await page.getByText('No variables or secrets configured').waitFor();
   assert.equal(await page.getByText('API_ORIGIN',{exact:true}).count(),0);
   assert.equal(await page.getByText('Variable deleted.',{exact:true}).count(),0,'the row leaving the list is the confirmation');
   assert.equal(records['project-1'].length,0);

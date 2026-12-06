@@ -310,11 +310,11 @@ try {
   // Switching project keeps the page, and the link names the project.
   await project.getByRole('button', { name: 'Variables and secrets', exact: true }).click();
   await choose(switcher, 'Second project');
-  await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
   await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/variables'));
   await page.reload();
-  await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
   assert.equal(await project.getByRole('button', { name: 'Variables and secrets', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'Second project');
   // Choosing a project from another page opens that project's first page.
@@ -337,7 +337,7 @@ try {
   assert.equal(options.filter(label => label === 'Inference').length, 2);
   for (const group of ['Personal', 'Instance', 'Project', 'Organization']) await page.getByRole('group', { name: group, exact: true }).waitFor();
   await page.getByRole('option', { name: 'Variables and secrets', exact: true }).click();
-  await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
   assert.equal(await pages.textContent(), 'Project · Variables and secrets');
   await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');
@@ -563,12 +563,12 @@ try {
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-3/variables`);
   await switcher.filter({ hasText: 'Third project' }).waitFor();
   await read;
-  await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
   read = variablesRead('org-1', 'project-1');
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-1/variables`);
   await switcher.filter({ hasText: 'First project' }).waitFor();
   await read;
-  await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.getByText('No variables or secrets configured', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Project section switcher, scoped links, selected-project Access, member and owner pages, empty state and narrow layout passed.');
 } finally {
