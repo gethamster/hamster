@@ -567,6 +567,41 @@ class MirrorPlanTests(unittest.TestCase):
                 exec(blocks[-1], {})
 
 
+class InstallerBootstrapTests(unittest.TestCase):
+    def select(self, target, digest, track="general-release"):
+        script = (ROOT / "distribution/install.sh").read_text()
+        block = next(part.split("\nPYTHON", 1)[0] for part in script.split("<<'PYTHON'\n")[1:]
+                     if 'catalog, track, target, platform, origin' in part)
+        selected = {"uri": mirror.PUBLIC_ORIGIN + "/releases/old/helper.tar.gz",
+                    "bytes": 123, "sha256": digest}
+        with tempfile.TemporaryDirectory() as temporary:
+            catalog = Path(temporary) / "tracks.json"
+            catalog.write_text(json.dumps({"tracks": {track: {"components": {
+                "system-helper": {"artifacts": {target: selected}}}}}}))
+            output = io.StringIO()
+            with mock.patch.object(sys, "argv", ["select", str(catalog), track, target,
+                                                  "test-platform", mirror.PUBLIC_ORIGIN]), contextlib.redirect_stdout(output):
+                exec(block, {})
+            return output.getvalue().splitlines()
+
+    def test_historical_readers_bootstrap_with_fixed_p384_reader_without_preview(self):
+        for target, old, fixed in [
+            ("local-linux-x86_64", "35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8",
+             "d671e185b823e534b69207d07ab45663d936b565e9044161e3f52ab206e190ff"),
+            ("local-darwin-arm64", "f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8",
+             "1e3c540b0a81e74571f3af37785a7e60e2b39c1b0173810604f7ef196903a8aa")]:
+            for track in ("general-release", "early-release"):
+                with self.subTest(target=target, track=track):
+                    result = self.select(target, old, track)
+                    self.assertEqual(result[1], fixed)
+                    self.assertIn("/b760f73299fa8c0ed1a5b7a3bfb8500061b3caa6/", result[0])
+
+    def test_other_signed_helpers_keep_their_exact_track_selection(self):
+        for target in ("local-linux-x86_64", "local-darwin-arm64", "local-linux-arm64"):
+            result = self.select(target, "a" * 64)
+            self.assertEqual(result[:3], [mirror.PUBLIC_ORIGIN + "/releases/old/helper.tar.gz", "a" * 64, "123"])
+
+
 class InstallerSignatureTests(unittest.TestCase):
     def test_installer_verifies_both_curves_and_rejects_malformed_trust(self):
         script = (ROOT / 'distribution/install.sh').read_text()
