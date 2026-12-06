@@ -256,8 +256,10 @@ export function ChiefGitHubCard({
   // A chosen repository that gets no GitHub access is not connected: the person sees why and can choose again.
   const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0 && !current.some(r => r.waiting);
   // The repository the person named to Chief, once GitHub shares it with the app: chosen in the picker, ready to save.
-  const fresh = named && choices.find(r => !current.some(item => item.id === r.id)
-    && r.fullName.toLowerCase() === `${named.owner ?? r.fullName.split("/")[0]}/${named.name}`.toLowerCase());
+  // Only from the account of the repositories already chosen: a project's repositories come from one account.
+  const fresh = named?.name ? choices.find(r => !current.some(item => item.id === r.id)
+    && current.every(item => item.installationId === r.installationId)
+    && r.fullName.toLowerCase() === `${named.owner ?? r.fullName.split("/")[0]}/${named.name}`.toLowerCase()) : undefined;
   const picker = picking || !!fresh || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
   const warnings = [
     ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
@@ -338,7 +340,7 @@ export function ChiefGitHubCard({
       <span>{named ? "New repository:" : "Starting fresh?"}</span>
       {newRepositoryAccounts.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
         render={<a href={newRepositoryUrl(item.newRepositoryUrl!, named?.name)} target="_blank" rel="noopener noreferrer" />}>
-        {named ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
+        {named?.name ? `Create ${named.name} on ${item.account}` : `New repository on ${item.account}`}<ExternalLink aria-hidden /></Button>)}
       <span>{named && "Create it on GitHub, then choose it here. "}{PRODUCT_NAME} adds a first commit to an empty repository.</span>
     </Section>}
     {!ready && current.length === 0 && builtInGitSection}

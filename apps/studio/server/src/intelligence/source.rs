@@ -61,8 +61,28 @@ pub async fn execute(
         "source.repositories.new" => {
             private(state, ctx).await?;
             let name = new_name(input.name.as_deref())?;
-            let listed = read(shared::LIST_OPERATION).await?;
-            return Ok(new_repository(&listed, member.project_id, name, input.owner.as_deref()));
+            let mut source = read(shared::READINESS_OPERATION).await?;
+            // As listing and choosing: only a member who manages the project's repositories.
+            if source["canConfigure"] != true {
+                return Err(AppError::Forbidden);
+            }
+            // Only a GitHub project with a usable app has accounts to list. Otherwise, or while
+            // GitHub cannot be reached, readiness says what to do, Built-in Git included.
+            let listable = source["provider"] == "github"
+                && source["appConfigured"] == true
+                && source["githubUnavailable"] != true;
+            if listable {
+                match read(shared::LIST_OPERATION).await {
+                    Ok(Value::Object(listed)) => {
+                        for (key, value) in listed {
+                            source[key] = value;
+                        }
+                    }
+                    Ok(_) | Err(AppError::Unavailable(_)) => {}
+                    Err(error) => return Err(reach(error)),
+                }
+            }
+            return Ok(new_repository(&source, member.project_id, name, input.owner.as_deref()));
         }
         _ => return Err(AppError::Invalid("Unknown source capability.".into())),
     };
@@ -120,10 +140,8 @@ fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Opti
         ));
     }
     result["projectId"] = json!(project);
-    result["card"] = json!({"kind": "github", "projectId": project});
-    if let Some(name) = name {
-        result["card"]["newRepository"] = json!({"name": name, "owner": owner});
-    }
+    // The card offers a new repository even unnamed, on a project that already has repositories.
+    result["card"] = json!({"kind": "github", "projectId": project, "newRepository": {"name": name, "owner": owner}});
     result
 }
 
@@ -339,7 +357,7 @@ mod tests {
         let unnamed = new_repository(&source, project, None, Some("stranger"));
         assert_eq!(unnamed["newRepository"].as_array().map(Vec::len), Some(2));
         assert_eq!(unnamed["newRepository"][0]["createUrl"], "https://github.com/new?owner=acme&visibility=private");
-        assert!(unnamed["card"].get("newRepository").is_none());
+        assert_eq!(unnamed["card"]["newRepository"], json!({"name": null, "owner": "stranger"}));
         for bad in ["..", "has space", "a/b", "x&y=1"] {
             assert!(matches!(new_name(Some(bad)), Err(AppError::Invalid(_))), "{bad}");
         }
@@ -367,6 +385,18 @@ mod tests {
             assert!(!step.contains("#settings") && !step.contains("Studio"), "{step}");
             assert!(!step.contains("go to Settings") && !step.contains("in Settings"), "{step}");
         }
+    }
+
+    /// Edwin's live test: GitHub connected and linked, nothing chosen yet.
+    #[test]
+    fn connected_github_with_nothing_chosen_never_asks_to_connect() {
+        let step = next_step(&json!({
+            "provider": "github", "sourceReady": false, "appConfigured": true, "githubConnected": true,
+            "githubMemberAuthorized": true, "mustConnectGitHub": false, "canConfigure": true,
+            "sourceMissing": ["Choose the repositories available to this project."],
+        }));
+        assert!(step.starts_with("GitHub is connected") && step.contains("source_repositories_new"), "{step}");
+        assert!(!step.contains("connects their own") && !step.contains("installs the GitHub app"), "{step}");
     }
 
     #[test]
@@ -453,6 +483,12 @@ mod tests {
             // list then stops at GitHub itself.
             let listed = execute(&state, &turn, "source.repositories.list", json!({})).await;
             assert!(matches!(listed, Ok(_) | Err(AppError::Unavailable(_))), "{listed:?}");
+            // A new repository never dead-ends: without a GitHub App here, readiness answers.
+            let new = execute(&state, &turn, "source.repositories.new", json!({"name": "web"})).await?;
+            assert_eq!(new["card"], json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": null}}));
+            assert_eq!(new["provider"], "github");
+            assert!(new["nextStep"].as_str().is_some_and(|step| !step.is_empty()), "{new}");
+            eprintln!("source.repositories.new without a GitHub App: {new}");
 
             let elsewhere = execute(&state, &own, "source.readiness", json!({"projectId": Uuid::new_v4()})).await;
             assert!(matches!(elsewhere, Err(AppError::Forbidden | AppError::NotFound)), "{elsewhere:?}");

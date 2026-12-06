@@ -178,8 +178,8 @@ function modelReference(value:unknown):AgentModel|undefined {
 /** A card a tool result asks the web app to draw inline, as the person viewing it. `kind` picks
  * the component (`chief/InlineCard.tsx`); a new kind plugs into the same slot. */
 export type InlineCardKind="github";
-/** The new GitHub repository the person named to Chief (`source_repositories_new`): the card opens GitHub's new-repository page with it filled in. */
-export type NewGitHubRepository={name:string;owner?:string};
+/** A new GitHub repository the person asked Chief for (`source_repositories_new`): the card offers GitHub's new-repository page, with the name filled in when they gave one. */
+export type NewGitHubRepository={name?:string;owner?:string};
 export type InlineCard={kind:InlineCardKind;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean;newRepository?:NewGitHubRepository};
 /** Where the latest card goes: in the reply `assistantId`, else after the message `precedingId`
  * (null: first). `revision` counts card results, so a new one reads again. */
@@ -191,8 +191,9 @@ const LEGACY_CARD_TOOLS=new Map<string,InlineCardKind>([["source_readiness","git
 const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
 const optionalBool=(value:unknown)=>typeof value==="boolean"?value:undefined;
 const newRepositoryOf=(value:any):NewGitHubRepository|undefined=>{
-  const name=nonEmpty(value?.name),owner=nonEmpty(value?.owner);
-  return name?{name,...(owner?{owner}:{})}:undefined;
+  if(!value||typeof value!=="object")return undefined;
+  const name=nonEmpty(value.name),owner=nonEmpty(value.owner);
+  return {...(name?{name}:{}),...(owner?{owner}:{})};
 };
 /** The card a tool result declares in `output.card`, else the one its tool drew before. */
 export function inlineCardOf(result:any):InlineCard|null {

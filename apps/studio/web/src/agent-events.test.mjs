@@ -534,11 +534,12 @@ test("Chief's latest card result places the one inline card, in its reply or aft
   assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"github",projectId:"proj-3"}})]).inlineCard?.projectId,"proj-3");
   assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"toString"}})]).inlineCard,null);
   assert.equal(projectAgentConversation([result("toString",{})]).inlineCard,null);
-  // The repository name the person gave Chief rides on the card; without a name nothing does.
+  // A new-repository ask rides on the card, with the name when the person gave one.
   const named=result("source_repositories_new",{projectId:"proj-1",card:{kind:"github",projectId:"proj-1",newRepository:{owner:"acme",name:"web"}}});
   assert.deepEqual(projectAgentConversation([named]).inlineCard?.newRepository,{owner:"acme",name:"web"});
   const unnamed=result("source_repositories_new",{card:{kind:"github",projectId:"proj-1",newRepository:{owner:"acme"}}});
-  assert.equal(projectAgentConversation([unnamed]).inlineCard?.newRepository,undefined);
+  assert.deepEqual(projectAgentConversation([unnamed]).inlineCard?.newRepository,{owner:"acme"});
+  assert.equal(projectAgentConversation([result("source_repositories_new",{card:{kind:"github",projectId:"proj-1"}})]).inlineCard?.newRepository,undefined);
   assert.deepEqual(inlineCardView({kind:"github",projectId:"proj-1",baseRevision:0},projectAgentConversation([named]).inlineCard).card.newRepository,{owner:"acme",name:"web"});
 });
 
