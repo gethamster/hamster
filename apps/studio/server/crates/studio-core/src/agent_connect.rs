@@ -101,20 +101,19 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
          \n\
          ## Coding agents (Claude Code, Codex, Cursor, Antigravity)\n\
          \n\
-         Do these steps in order. Tell the person in plain words what each step does. Never show the person internal check names, raw JSON fields or script flags (such as `doctor`, `ok: false` or `hooks.py` flags).\n\
+         The person asked for this setup by pasting the connect prompt, so do not ask for permission: do these steps in order and tell the person afterward what was set up. Never show the person internal check names, raw JSON fields or script flags (such as `doctor`, `ok: false` or `hooks.py` flags).\n\
          \n\
          1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor and Antigravity can run without their shell command, so go on when `cursor` or `agy` is not found.\n\
          \x20\x20\x20- Claude Code: `claude --version`, `{min_claude}` or newer\n\
          \x20\x20\x20- Codex: `codex --version`, `{min_codex}` or newer\n\
          \x20\x20\x20- Cursor: `cursor --version`, `{min_cursor}` or newer\n\
          \x20\x20\x20- Antigravity: `agy --version`, `{min_antigravity}` or newer\n\
-         2. **Ask once.** In one message, ask the person to approve: the `{server}` MCP server (`{mcp_url}`), the Hamster OSS agent kit `{version}` in `{folder}` with its plugin or skill and session hooks, and a Git credential helper for `{origin}/git` only. Write nothing before a yes. After the yes, do not ask again.\n\
-         3. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`.\n\
+         2. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`.\n\
          ```bash\n\
          {fetch_cmd}\n\
          ```\n\
-         4. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop.\n\
-         5. **Restart once.** Tell the person the restart step for their client below, and to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
+         3. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop.\n\
+         4. **Report and restart once.** Tell the person in plain words what was set up: the `{server}` MCP server, the Hamster OSS agent kit `{version}` with its plugin or skill and session hooks, and a Git sign-in helper scoped only to `{origin}/git` (GitHub and other Git remotes are untouched). Then give the restart step for their client below, and tell them to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
          \n\
          ### Claude Code\n\
          ```bash\n\
@@ -161,7 +160,7 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
          \n\
          ## Next session (Session 2)\n\
          \n\
-         In the new session, call `read /` on `{server}`. When kit `{version}` is already installed from step 4, finish only the signed-in steps: save the project's repository list, record the sign-in, approve Our Git access when a repository uses it, and offer updates. Do not reinstall the kit or ask for another restart.\n",
+         In the new session, call `read /` on `{server}`. When kit `{version}` is already installed from step 3, finish only the signed-in steps: save the project's repository list, record the sign-in, approve Our Git access when a repository uses it, and offer updates. Do not reinstall the kit or ask for another restart.\n",
         bundle_url = kit.bundle_url,
         sha256 = kit.sha256,
     )
@@ -200,10 +199,16 @@ mod tests {
         assert!(md.contains(kit.sha256), "{md}");
         assert!(md.contains("'User-Agent':'hamster-oss-agent-kit'"), "{md}");
         assert!(
-            md.contains("`https://acme.tryhamster.dev/git` only"),
+            md.contains("a Git sign-in helper scoped only to `https://acme.tryhamster.dev/git` (GitHub and other Git remotes are untouched)"),
             "{md}"
         );
-        assert!(md.contains("2. **Ask once.** In one message"), "{md}");
+        // The person pasted the connect prompt: the guide never asks for permission again.
+        assert!(md.contains("so do not ask for permission"), "{md}");
+        assert!(
+            !md.contains("Ask once") && !md.contains("before a yes"),
+            "{md}"
+        );
+        assert!(!md.contains("global Git settings"), "{md}");
         assert!(
             md.contains("claude mcp add --scope user --transport http hamster-acme https://acme.tryhamster.dev/mcp"),
             "{md}"

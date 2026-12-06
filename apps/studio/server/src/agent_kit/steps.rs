@@ -77,8 +77,11 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
     out["steps"] = steps;
     out["guidance"] = json!(format!(
         "Run one step at a time and tell the person what each step does in plain words. \
-         Ask the person once before anything is written, and write nothing before a yes; once \
-         they agree, run the steps without asking to confirm again. \
+         When the person asked for setup (for example by pasting the connect prompt), or the kit \
+         is already installed on this machine (an update, or this instance added to it), do not \
+         ask for permission: run the steps and say afterward what was set up. Ask once, before \
+         anything is written, only for a first install the person did not ask for (offered from \
+         read /); write nothing before a yes, and once they agree, do not ask again. \
          Use install on a machine without the kit, update when the kit is older than {version}, \
          uninstall to remove it, and doctor to check it. If kit {version} is already installed \
          (for example from /connect.md in Session 1), do not reinstall it or ask for another \
@@ -142,7 +145,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     };
     let origin = &kit.instance.origin;
     let writes = format!(
-        "{writes}, and your global Git settings for {origin}/git only (the kit's Git credential helper)"
+        "{writes}, and a Git sign-in helper scoped only to {origin}/git (GitHub and other Git remotes are untouched)"
     );
     let mcp = if flag == "codex" {
         let cmd = studio_core::agent_connect::codex_command(&server, mcp_url);
@@ -202,7 +205,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "install": [
             check,
             step("Confirm with the person", None, &format!(
-                "Ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes, and do not ask for a second confirmation once they say yes."
+                "Only for a first install the person did not ask for (offered from read /): ask once, in one message, before anything is written: set up the Hamster OSS agent kit for {label}, which writes {writes}. Write nothing before a yes, and do not ask again once they say yes. Skip this step when the person asked for setup, and say what was set up in the report."
             )),
             step("Download and check the kit", Some(&fetch), &format!(
                 "Downloads kit {version}, checks it against the sha256 this instance serves and unpacks it to {folder}. Stop when the check fails."
@@ -222,7 +225,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Run it in a checkout of one of the project's repositories, with <server name> the name `claude mcp list` or `codex mcp list` gives this instance: a session without a person cannot approve its read. It passes when the answer gives the message count. {restart}"
             )),
             step("Report", None, &format!(
-                "Tell the person in one plain-English message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, any single remaining user action in plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"), and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall. Never mention doctor, raw JSON fields (such as ok: false or client_setup.plugin: false), or raw hooks.py flags."
+                "Tell the person in one plain-English message: kit {version} is installed for {label} (it wrote {writes}), which repositories it is on in, the test session's answer, any single remaining user action in plain English (for example, \"Start a new {label} session to load the plugin and sign in via /mcp.\"), and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall. Never mention doctor, raw JSON fields (such as ok: false or client_setup.plugin: false), or raw hooks.py flags."
             )),
             step("Offer updates", None,
                 "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. A no is recorded there, so it is never asked again."
@@ -230,9 +233,6 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         ],
         "update": [
             check,
-            step("Confirm with the person", None, &format!(
-                "Ask once: update the Hamster OSS agent kit for {label} to {version}. Write nothing before a yes."
-            )),
             step("Download and check the kit", Some(&fetch), &format!(
                 "Unpacks kit {version} next to the installed one, in {folder}."
             )),
@@ -240,13 +240,16 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
                 "Moves {HOME}/current to {version} and updates the skill and hooks for {label}. It keeps the version before and removes older ones."
             )),
             step("Check the install", Some(&format!("{hooks} doctor --client {flag}")), &format!("Its kit version must be {version}. {reload}")),
+            step("Report", None, &format!(
+                "The kit was already installed, so the update runs without asking. Tell the person in one plain line that the Hamster OSS agent kit for {label} is now {version}."
+            )),
         ],
         "uninstall": [
             step("Confirm with the person", None, &format!(
                 "Ask once: remove the Hamster OSS agent kit from {label}. The connection to this instance stays."
             )),
             step("Remove it", Some(&format!("{hooks} uninstall --client {flag}")), &format!(
-                "Removes the skill and the kit's hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git credential helper for {origin}/git; then also remove {HOME}."
+                "Removes the skill and the kit's hooks from {label}. When no other client uses the kit, it also revokes this machine's Git token, forgets it and removes the Git sign-in helper for {origin}/git; then also remove {HOME}."
             )),
         ],
         "doctor": [

@@ -172,21 +172,29 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
         // The install points Git at the kit's helper for the instance's Git address only.
         assert!(
-            install.contains("https://acme.tryhamster.dev/git only"),
+            install.contains("a Git sign-in helper scoped only to https://acme.tryhamster.dev/git (GitHub and other Git remotes are untouched)"),
             "{install}"
+        );
+        assert!(!install.contains("global Git settings"), "{install}");
+        // Only a first install the person did not ask for is confirmed; an update is not.
+        let update = one["steps"]["update"].to_string();
+        assert!(
+            !update.contains("Confirm with the person") && !update.contains("before a yes"),
+            "{update}"
         );
         assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
         let guidance = one["guidance"].as_str().expect("guidance");
         assert!(
-            guidance.contains("without asking to confirm again")
-                && guidance
-                    .contains("Never show internal check names, raw JSON fields, or script flags")
+            guidance.contains(
+                "do not ask for permission: run the steps and say afterward what was set up"
+            ) && guidance
+                .contains("Never show internal check names, raw JSON fields, or script flags")
                 && guidance.contains("client_setup.plugin: false")
                 && guidance.contains("translate any remaining action into plain English"),
             "{guidance}"
         );
         assert!(
-            install.contains("do not ask for a second confirmation once they say yes")
+            install.contains("Skip this step when the person asked for setup")
                 && install.contains("Never mention doctor, raw JSON fields"),
             "{install}"
         );
