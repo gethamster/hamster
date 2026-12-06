@@ -1,0 +1,547 @@
+//! Short DB-validated viewer-scoped TTL cache for `changes::list` and `changes::detail`.
+//!
+//! Safety invariants:
+//! - Callers ALWAYS run `CurrentUser` authentication and `authorize` / `require_change`
+//!   (`authz.check`) BEFORE consulting this cache.
+//! - Every cache hit validates (1) TTL (<= 5 s), (2) the in-process project mutation epoch,
+//!   (3) exact viewer `Permissions` bits (and per-repository permissions for `list`), and
+//!   (4) a single live Postgres watermark query covering submissions, merged revisions,
+//!   export pulls, thread titles, repositories, media attachments, and validation runs.
+//! - Any mutation (new change, head update, approval, merge, rejection, comment, media
+//!   attach, permission change) invalidates the cache immediately.
+use super::{ChangeId, Permissions};
+use crate::error::AppResult;
+use sqlx::PgPool;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const CACHE_TTL: Duration = Duration::from_secs(5);
+const MAX_LIST_ENTRIES: usize = 256;
+const MAX_DETAIL_ENTRIES: usize = 512;
+
+static GLOBAL_EPOCH: AtomicU64 = AtomicU64::new(1);
+static PROJECT_EPOCHS: OnceLock<Mutex<HashMap<Uuid, u64>>> = OnceLock::new();
+
+/// Bumps the invalidation epoch for `project` so any cached list or detail entry for it
+/// misses immediately on the very next poll.
+pub(crate) fn invalidate_project(project: Uuid) {
+    let next = GLOBAL_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut map) = PROJECT_EPOCHS.get_or_init(Default::default).lock() {
+        map.insert(project, next);
+    }
+}
+
+pub(super) fn project_epoch(project: Uuid) -> u64 {
+    PROJECT_EPOCHS
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&project).copied())
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PermissionsKey {
+    pub(super) read: bool,
+    pub(super) write: bool,
+    pub(super) merge: bool,
+    pub(super) github: bool,
+    pub(super) archived: bool,
+}
+
+impl From<Permissions> for PermissionsKey {
+    fn from(p: Permissions) -> Self {
+        Self {
+            read: p.read,
+            write: p.write,
+            merge: p.merge,
+            github: p.github,
+            archived: p.archived,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ListWatermark {
+    pub(super) submissions: String,
+    pub(super) revisions: String,
+    pub(super) exports: String,
+    pub(super) threads: String,
+    pub(super) repos: String,
+    pub(super) thread_bindings: i64,
+}
+
+/// One fast Postgres round-trip capturing the exact state of all tables that feed
+/// `changes::list` for `(org, project)`.
+pub(super) async fn list_watermark(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<ListWatermark> {
+    let row: (String, String, String, String, String, i64) = sqlx::query_as(
+        "SELECT
+            (SELECT count(*)::text || ':' || COALESCE(max(updated_at)::text, '')
+               FROM source_submissions WHERE project_id = $1),
+            (SELECT count(*)::text || ':' || COALESCE(max(observed_at)::text, '')
+               FROM source_merged_revisions WHERE project_id = $1),
+            (SELECT count(*)::text || ':' || COALESCE(max(x.updated_at)::text, '')
+               FROM source_export_pulls x
+               JOIN our_git_repositories g ON g.id = x.repository_id
+              WHERE g.project_id = $1),
+            (SELECT count(*)::text || ':' || COALESCE(max(r.updated_at)::text, '')
+               FROM resources r
+              WHERE r.project_id = $1 AND r.org_id = $2 AND r.kind = 'thread'),
+            (SELECT count(*)::text || ':' || COALESCE(
+                    string_agg(id::text || ':' || COALESCE(access_project_id::text, '') || ':' || base_branch, ',' ORDER BY id),
+                    ''
+                )
+               FROM our_git_repositories WHERE project_id = $1),
+            (SELECT count(*)
+               FROM thread_source_bindings b
+               JOIN resources r ON r.id = b.thread_id AND r.project_id = b.project_id
+              WHERE b.project_id = $1 AND r.org_id = $2 AND r.kind = 'thread'
+                AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb)",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_one(pool)
+    .await?;
+    Ok(ListWatermark {
+        submissions: row.0,
+        revisions: row.1,
+        exports: row.2,
+        threads: row.3,
+        repos: row.4,
+        thread_bindings: row.5,
+    })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DetailWatermark {
+    pub(super) token: String,
+    pub(super) cacheable: bool,
+}
+
+/// One fast Postgres round-trip capturing the exact state of a single change for
+/// `changes::detail`. Returns `cacheable: false` for live GitHub PRs, live thread branches,
+/// or raised branches whose head follows external Git pushes outside Postgres.
+pub(super) async fn detail_watermark(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    id: &ChangeId,
+    raw_id: &str,
+) -> AppResult<DetailWatermark> {
+    match id {
+        ChangeId::Submission(sub_id) => {
+            let row: Option<(String, bool)> = sqlx::query_as(
+                "SELECT
+                    s.state || '|' || s.head_sha || '|' || s.base_sha || '|'
+                    || COALESCE(s.merge_sha, '') || '|' || s.updated_at::text || '|'
+                    || COALESCE(md5(s.description), '') || '|'
+                    || COALESCE(md5(s.file_stats::text), '') || '|'
+                    || COALESCE((SELECT r.updated_at::text FROM resources r WHERE r.id = s.thread_id), '') || '|'
+                    || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(m.observed_at)::text, '')
+                                   FROM source_merged_revisions m
+                                  WHERE m.project_id = s.project_id AND m.repository_id = s.repository_id::text), '') || '|'
+                    || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(a.attached_at)::text, '') || ':' || COALESCE(max(a.removed_at)::text, '')
+                                   FROM media_attachments a
+                                   JOIN media m ON m.id = a.media_id
+                                  WHERE a.target_kind = 'change' AND a.target_id = $3 AND m.state = 'ready'), '') || '|'
+                    || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(v.recorded_at)::text, '')
+                                   FROM team_validation_runs v
+                                  WHERE v.thread_id = s.thread_id), '') || '|'
+                    || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(x.updated_at)::text, '')
+                                   FROM source_export_pulls x
+                                  WHERE x.repository_id = s.repository_id AND x.thread_id = s.thread_id), ''),
+                    (s.state IN ('merged', 'rejected') OR s.source_branch IS NULL)
+                 FROM source_submissions s
+                 JOIN projects p ON p.id = s.project_id
+                WHERE s.id = $1 AND s.project_id = $2 AND p.org_id = $4",
+            )
+            .bind(sub_id)
+            .bind(project)
+            .bind(raw_id)
+            .bind(org)
+            .fetch_optional(pool)
+            .await?;
+            Ok(match row {
+                Some((token, cacheable)) => DetailWatermark { token, cacheable },
+                None => DetailWatermark {
+                    token: String::new(),
+                    cacheable: false,
+                },
+            })
+        }
+        ChangeId::Revision(rev_id) => {
+            let row: Option<String> = sqlx::query_scalar(
+                "SELECT
+                    s.commit_sha || '|' || s.observed_at::text || '|'
+                    || COALESCE((SELECT count(*)::text || ':' || COALESCE(max(a.attached_at)::text, '') || ':' || COALESCE(max(a.removed_at)::text, '')
+                                   FROM media_attachments a
+                                   JOIN media m ON m.id = a.media_id
+                                  WHERE a.target_kind = 'change' AND a.target_id = $3 AND m.state = 'ready'), '')
+                 FROM source_merged_revisions s
+                 JOIN projects p ON p.id = s.project_id
+                WHERE s.id = $1 AND s.project_id = $2 AND p.org_id = $4",
+            )
+            .bind(rev_id)
+            .bind(project)
+            .bind(raw_id)
+            .bind(org)
+            .fetch_optional(pool)
+            .await?;
+            Ok(match row {
+                Some(token) => DetailWatermark {
+                    token,
+                    cacheable: true,
+                },
+                None => DetailWatermark {
+                    token: String::new(),
+                    cacheable: false,
+                },
+            })
+        }
+        ChangeId::Thread(..) | ChangeId::Github(..) => Ok(DetailWatermark {
+            token: String::new(),
+            cacheable: false,
+        }),
+    }
+}
+
+type ListCacheKey = (Uuid, Uuid, Uuid, bool);
+
+#[derive(Clone)]
+pub(super) struct CachedListEntry {
+    pub(super) expires_at: Instant,
+    pub(super) epoch: u64,
+    pub(super) permissions: PermissionsKey,
+    pub(super) watermark: ListWatermark,
+    pub(super) repo_permissions: Vec<(Uuid, PermissionsKey)>,
+    pub(super) json_bytes: Vec<u8>,
+    pub(super) etag: String,
+}
+
+type DetailCacheKey = (Uuid, Uuid, Uuid, String);
+
+#[derive(Clone)]
+pub(super) struct CachedDetailEntry {
+    pub(super) expires_at: Instant,
+    pub(super) epoch: u64,
+    pub(super) permissions: PermissionsKey,
+    pub(super) watermark: String,
+    pub(super) json_bytes: Vec<u8>,
+    pub(super) etag: String,
+}
+
+type ListStore = Mutex<(HashMap<ListCacheKey, CachedListEntry>, VecDeque<ListCacheKey>)>;
+type DetailStore = Mutex<(HashMap<DetailCacheKey, CachedDetailEntry>, VecDeque<DetailCacheKey>)>;
+
+static LIST_CACHE: OnceLock<ListStore> = OnceLock::new();
+static DETAIL_CACHE: OnceLock<DetailStore> = OnceLock::new();
+
+pub(super) fn get_list(key: &ListCacheKey) -> Option<CachedListEntry> {
+    let store = LIST_CACHE.get_or_init(Default::default);
+    let guard = store.lock().ok()?;
+    let entry = guard.0.get(key)?;
+    (entry.expires_at > Instant::now()).then(|| entry.clone())
+}
+
+pub(super) fn put_list(key: ListCacheKey, entry: CachedListEntry) {
+    let store = LIST_CACHE.get_or_init(Default::default);
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    if !guard.0.contains_key(&key) {
+        while guard.0.len() >= MAX_LIST_ENTRIES {
+            let Some(oldest) = guard.1.pop_front() else {
+                break;
+            };
+            guard.0.remove(&oldest);
+        }
+        guard.1.push_back(key);
+    }
+    guard.0.insert(key, entry);
+}
+
+pub(super) fn get_detail(key: &DetailCacheKey) -> Option<CachedDetailEntry> {
+    let store = DETAIL_CACHE.get_or_init(Default::default);
+    let guard = store.lock().ok()?;
+    let entry = guard.0.get(key)?;
+    (entry.expires_at > Instant::now()).then(|| entry.clone())
+}
+
+pub(super) fn put_detail(key: DetailCacheKey, entry: CachedDetailEntry) {
+    let store = DETAIL_CACHE.get_or_init(Default::default);
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    if !guard.0.contains_key(&key) {
+        while guard.0.len() >= MAX_DETAIL_ENTRIES {
+            let Some(oldest) = guard.1.pop_front() else {
+                break;
+            };
+            guard.0.remove(&oldest);
+        }
+        guard.1.push_back(key.clone());
+    }
+    guard.0.insert(key, entry);
+}
+
+pub(super) fn next_expiry() -> Instant {
+    Instant::now() + CACHE_TTL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{HeaderValue, Request, StatusCode, header},
+    };
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    #[test]
+    fn invalidate_project_monotonically_advances_epoch() {
+        let project = Uuid::new_v4();
+        let before = project_epoch(project);
+        invalidate_project(project);
+        let after = project_epoch(project);
+        assert!(after > before);
+        invalidate_project(project);
+        assert!(project_epoch(project) > after);
+    }
+
+    async fn http_get(
+        app: &axum::Router,
+        uri: &str,
+        cookie: &str,
+        if_none_match: Option<&str>,
+    ) -> anyhow::Result<(StatusCode, Option<String>, Vec<u8>)> {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(header::COOKIE, HeaderValue::from_str(cookie)?);
+        if let Some(tag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, HeaderValue::from_str(tag)?);
+        }
+        let res = app.clone().oneshot(req.body(Body::empty())?).await?;
+        let status = res.status();
+        let etag = res
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let body = axum::body::to_bytes(res.into_body(), 10 * 1024 * 1024)
+            .await?
+            .to_vec();
+        Ok((status, etag, body))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_changes_list_detail_etag_cache_and_safety() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("changes_etag_safety", |pool| async move {
+            let (state, _, cookie_a, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let viewer_a: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let app = crate::router(state.clone());
+
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Changes ETag','changes-etag')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(viewer_a)
+                .execute(&pool)
+                .await?;
+
+            // Seed a merged revision (immutable change) so list & detail work without external Git.
+            let rev_id = Uuid::new_v4();
+            let repo_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+                .bind(repo_id)
+                .bind(format!("source-{repo_id}"))
+                .bind(org)
+                .bind(viewer_a)
+                .bind(json!({}))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/app','main',true)")
+                .bind(repo_id)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'approved',now())")
+                .bind(rev_id)
+                .bind(project)
+                .bind(repo_id.to_string())
+                .bind("a".repeat(40))
+                .bind("b".repeat(40))
+                .execute(&pool)
+                .await?;
+
+            // Seed Viewer B with Member role on the org via `/auth/smoke`.
+            let res_b = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/auth/smoke")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(
+                            "x-studio-smoke-token",
+                            "isolated-smoke-identity-token-0000000000",
+                        )
+                        .body(Body::from(
+                            json!({"identity": "viewer-b-changes", "name": "Viewer B"}).to_string(),
+                        ))?,
+                )
+                .await?;
+            assert_eq!(res_b.status(), StatusCode::OK);
+            let cookie_b = res_b
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .find_map(|v| {
+                    let s = v.to_str().ok()?;
+                    s.contains("studio-session-")
+                        .then(|| s.split(';').next().unwrap().to_owned())
+                })
+                .expect("Viewer B session cookie");
+            let session_b = crate::model_access::smoke::body(
+                crate::model_access::smoke::get(&app, "/auth/session", &cookie_b).await,
+            )
+            .await;
+            let viewer_b: Uuid = serde_json::from_value(session_b["user"]["id"].clone())?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,kind,active) VALUES($1,$2,'member',true) ON CONFLICT(org_id,user_id) DO UPDATE SET active=true")
+                .bind(org)
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+            sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+                .bind(org)
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+            let reader_role = Uuid::new_v4();
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Changes reader',ARRAY['read','git_read'])")
+                .bind(reader_role)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(viewer_b)
+            .bind(reader_role)
+            .execute(&pool)
+            .await?;
+
+            let list_uri = format!("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes?recorded=true");
+            let detail_uri = format!("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/revision:{rev_id}");
+
+            // 1. Cold 200 + warm 304 for Viewer A, and distinct ETag for Viewer B.
+            let (st1, etag_a, body1) = http_get(&app, &list_uri, &cookie_a, None).await?;
+            assert_eq!(st1, StatusCode::OK);
+            let etag_a = etag_a.expect("list ETag");
+            assert!(!body1.is_empty());
+
+            let (st2, etag_a2, body2) = http_get(&app, &list_uri, &cookie_a, Some(&etag_a)).await?;
+            assert_eq!(st2, StatusCode::NOT_MODIFIED);
+            assert_eq!(etag_a2.as_deref(), Some(etag_a.as_str()));
+            assert!(body2.is_empty());
+
+            let (st_b, etag_b, _) = http_get(&app, &list_uri, &cookie_b, Some(&etag_a)).await?;
+            assert_eq!(st_b, StatusCode::OK, "cross-viewer If-None-Match must never return 304");
+            let etag_b = etag_b.expect("Viewer B ETag");
+            assert_ne!(etag_a, etag_b);
+
+            let (dst1, detag_a, dbody1) = http_get(&app, &detail_uri, &cookie_a, None).await?;
+            assert_eq!(dst1, StatusCode::OK);
+            let detag_a = detag_a.expect("detail ETag");
+            assert!(!dbody1.is_empty());
+
+            let (dst2, detag_a2, dbody2) = http_get(&app, &detail_uri, &cookie_a, Some(&detag_a)).await?;
+            assert_eq!(dst2, StatusCode::NOT_MODIFIED);
+            assert_eq!(detag_a2.as_deref(), Some(detag_a.as_str()));
+            assert!(dbody2.is_empty());
+
+            // 2. Cross-viewer invalidation: new merged revision invalidates Viewer A's list immediately.
+            sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'approved-2',now())")
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(repo_id.to_string())
+                .bind("c".repeat(40))
+                .bind("d".repeat(40))
+                .execute(&pool)
+                .await?;
+            let (st3, etag_a3, body3) = http_get(&app, &list_uri, &cookie_a, Some(&etag_a)).await?;
+            assert_eq!(st3, StatusCode::OK, "mutation must invalidate list cache & ETag immediately");
+            let etag_a3 = etag_a3.expect("fresh list ETag");
+            assert_ne!(etag_a, etag_a3);
+            let parsed3: Value = serde_json::from_slice(&body3)?;
+            assert_eq!(parsed3["changes"].as_array().map(Vec::len), Some(2));
+
+            // 3. Access removal: strip Viewer B's grants -> immediate 403 Forbidden (never 304).
+            let (st_b_304, _, _) = http_get(&app, &list_uri, &cookie_b, Some(&etag_b)).await?;
+            // Viewer B's old ETag is stale after mutation, get fresh ETag first then revoke.
+            let fresh_b_etag = if st_b_304 == StatusCode::OK {
+                http_get(&app, &list_uri, &cookie_b, None).await?.1.unwrap()
+            } else {
+                etag_b
+            };
+            let (st_b_hit, _, _) = http_get(&app, &list_uri, &cookie_b, Some(&fresh_b_etag)).await?;
+            assert_eq!(st_b_hit, StatusCode::NOT_MODIFIED);
+            sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2")
+                .bind(org)
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+            let (st_b_revoked, _, _) = http_get(&app, &list_uri, &cookie_b, Some(&fresh_b_etag)).await?;
+            assert_eq!(st_b_revoked, StatusCode::FORBIDDEN);
+            let (dst_b_revoked, _, _) = http_get(&app, &detail_uri, &cookie_b, Some(&detag_a)).await?;
+            assert_eq!(dst_b_revoked, StatusCode::FORBIDDEN);
+
+            // 4. Sign-out & revoked session -> immediate 401 Unauthorized.
+            let csrf_a = session["csrfToken"].as_str().unwrap_or_default();
+            let logout = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/auth/logout")
+                        .header(header::ORIGIN, state.config.public_origin.as_str())
+                        .header(header::COOKIE, HeaderValue::from_str(&cookie_a)?)
+                        .header("x-studio-csrf", HeaderValue::from_str(csrf_a)?)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(logout.status(), StatusCode::OK);
+            let (st_out, _, _) = http_get(&app, &list_uri, &cookie_a, Some(&etag_a3)).await?;
+            assert_eq!(st_out, StatusCode::UNAUTHORIZED);
+            let (dst_out, _, _) = http_get(&app, &detail_uri, &cookie_a, Some(&detag_a)).await?;
+            assert_eq!(dst_out, StatusCode::UNAUTHORIZED);
+
+            // DB-revoked session for Viewer B -> immediate 401 Unauthorized.
+            sqlx::query("DELETE FROM browser_sessions WHERE user_id=$1")
+                .bind(viewer_b)
+                .execute(&pool)
+                .await?;
+            let (st_rev, _, _) = http_get(&app, &list_uri, &cookie_b, Some(&fresh_b_etag)).await?;
+            assert_eq!(st_rev, StatusCode::UNAUTHORIZED);
+            Ok(())
+        })
+        .await
+    }
+}

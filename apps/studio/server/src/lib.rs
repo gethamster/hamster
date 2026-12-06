@@ -17,6 +17,7 @@ pub mod dependency_preparations;
 pub mod evidence_support;
 pub(crate) mod failure_records;
 pub mod github;
+pub(crate) mod http_etag;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
