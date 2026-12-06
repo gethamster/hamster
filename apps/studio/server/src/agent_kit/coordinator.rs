@@ -85,8 +85,9 @@ pub(super) fn result(kit: &Kit) -> Value {
     out["steps"] = steps(kit);
     out["guidance"] = json!(
         "You are Grok Bot desktop: you coordinate and never code. Run one step at a time and tell \
-         the person what each step does in plain words. Ask the person once before anything is \
-         written, and write nothing before a yes. Run every command for the person's computer \
+         the person what each step does in plain words. For a first install, ask the person once \
+         before anything is written, and write nothing before a yes; an update runs without \
+         asking. Run every command for the person's computer \
          with your access to it (ExternalShell), never with your own computer's shell. When one \
          step fails, say what failed and the one thing the person can do, then go on to the next \
          step that does not need it."
@@ -130,9 +131,6 @@ fn steps(kit: &Kit) -> Value {
             )),
         ],
         "update": [
-            step("Confirm with the person", None, &format!(
-                "Ask once: update the Hamster OSS coordinator skill in Grok Bot to kit {version}. Write nothing before a yes."
-            )),
             step("Replace the coordinator skill", None, &format!(
                 "Save skill.text over your saved {SKILL_NAME} skill, as it is, and remember kit {version} with it."
             )),

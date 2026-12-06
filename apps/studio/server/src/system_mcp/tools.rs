@@ -1746,8 +1746,11 @@ pub fn with_agent_kit(result: &mut Value, version: &str, mcp_url: &str) {
             "\n## Agent kit\n\n\
              - Skip if you have no shell or your session hook already confirmed `hamster-oss agent-kit {version} active ({mcp_url})`.\n\
              - Otherwise run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py check --client <client> --url {mcp_url} --version {version}`.\n\
-             - If missing or outdated, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n\
-             - If `missing_instance`, fast-register only this instance's repos (`hooks.py repos --url {mcp_url}`) and Git helper.\n\
+             - If `missing_repos` (kit {version} was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart: call `read source` and pipe the JSON to `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py repos --url {mcp_url}`, run `python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py signed-in --url {mcp_url}`, if any repository has a `cloneUrl` tell the person a browser tab opens once to approve Git access and run `git ls-remote <cloneUrl>` for one of them, and offer `read updates` if applicable.\n\
+             - If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url {mcp_url}`), record `hooks.py signed-in --url {mcp_url}`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n\
+             - If `outdated`, the kit is already installed: run the update steps of `read agent-kit?client=<client>` without asking, then say in one plain line that it was updated.\n\
+             - If `missing_kit` or `missing_client`, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n\
+             - Never surface internal check names, raw JSON fields, or script flags (`doctor`, `ok: false`, `missing_repos`, `hooks.py` flags) to the person; translate any remaining action into plain English.\n\
              - If the person says no, call `update agent-kit/declination?key=<key>`.\n"
         );
         result["content"][0]["text"] = json!(format!("{text}{rule}"));

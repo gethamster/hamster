@@ -4091,11 +4091,26 @@ fn agent_kit_declination_route_and_root_helper() {
         "{text}"
     );
     assert!(
-        text.contains("\n- If missing or outdated, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n"),
+        text.contains("\n- If `missing_repos` (kit 0.1.0+deadbeef was already installed in Session 1), finish only the authenticated steps without reinstalling the kit or asking for another restart:"),
         "{text}"
     );
     assert!(
-        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`hooks.py repos --url https://acme.tryhamster.dev/mcp`) and Git helper.\n"),
+        text.contains("hooks.py repos --url https://acme.tryhamster.dev/mcp")
+            && text.contains("hooks.py signed-in --url https://acme.tryhamster.dev/mcp")
+            && text.contains("git ls-remote <cloneUrl>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- If `missing_instance`, fast-register only this instance's repos (`read source` -> `hooks.py repos --url https://acme.tryhamster.dev/mcp`), record `hooks.py signed-in --url https://acme.tryhamster.dev/mcp`, and configure its Git helper if needed, without asking, reinstalling the kit or asking for another restart.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n- If `outdated`, the kit is already installed: run the update steps of `read agent-kit?client=<client>` without asking")
+            && text.contains("\n- If `missing_kit` or `missing_client`, offer install once with passive opt-out (`read agent-kit?client=<client>`).\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Never surface internal check names, raw JSON fields, or script flags"),
         "{text}"
     );
     assert!(

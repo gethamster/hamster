@@ -1889,7 +1889,27 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             "reason": "missing_instance",
         })
 
-        # 5. ok when installed, up to date, and instance registered
+        # 4b. missing_repos when Session 1 install registered the instance without repos/refreshedAt
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
+        )
+        res = hooks.main(["check", "--client", "claude", "--url", self.url, "--version", "1.0.0+aaaa"], home=self.home)
+        self.assertEqual(res, {
+            "ok": False,
+            "version": "1.0.0+aaaa",
+            "installedVersion": "1.0.0+aaaa",
+            "reason": "missing_repos",
+        })
+
+        # 5. ok when installed, up to date, and instance repos registered (even if empty list)
+        hooks.save_repositories(
+            self.url,
+            {"provider": "our_git", "repositories": []},
+            self.home,
+            self.now,
+        )
         res = hooks.main(["check", "--client", "claude", "--url", self.url + "/", "--version", "1.0.0+aaaa"], home=self.home)
         self.assertEqual(res, {
             "ok": True,
@@ -1897,6 +1917,35 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
             "installedVersion": "1.0.0+aaaa",
             "reason": "ok",
         })
+
+    def test_start_context_omits_active_marker_until_repos_registered(self):
+        hooks._write_json(
+            self.home / ".claude.json",
+            {"mcpServers": {"foundry": {"type": "http", "url": self.url}}},
+        )
+        # Session 1 install registers the instance without repositories/refreshedAt.
+        self._write_kit(
+            "1.0.0+aaaa",
+            {"claude": "1.0.0+aaaa"},
+            {self.url: {"name": "foundry", "kit": {"installed": "1.0.0+aaaa"}}},
+        )
+        # Force repo on via .hamster-oss/on so start_context runs.
+        (self.repo / ".hamster-oss").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".hamster-oss" / "on").write_text("")
+        ctx = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx)
+        self.assertNotIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
+
+        # After Session 2 saves repos, the active marker appears.
+        hooks.save_repositories(
+            self.url,
+            {"provider": "github", "repositories": [{"fullName": "acme/app"}]},
+            self.home,
+            self.now,
+        )
+        ctx_after = hooks.start_context("claude", self.repo, self.home, self.now, fetch=lambda *_: None)
+        self.assertIsNotNone(ctx_after)
+        self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx_after)
 
     def test_start_context_emits_active_kit_marker_when_installed_and_registered(self):
         hooks._write_json(

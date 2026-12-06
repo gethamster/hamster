@@ -283,7 +283,7 @@ function ThreadListChannel({ orgId, appName, projects, busy, act }: {
         className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
         {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
         <span>Route specific projects to different channels</span>
-        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-[11px] font-normal text-foreground">{overrideCount} custom</span>}
+        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
       </button>
       {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label="Route specific projects to different channels">
         <p className="m-0 text-xs text-muted-foreground">Mentions in a project&apos;s own channel automatically go to that project. DMs and mentions elsewhere route automatically.</p>

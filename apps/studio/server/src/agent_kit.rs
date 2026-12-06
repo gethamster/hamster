@@ -283,8 +283,21 @@ pub fn router() -> Router<AppState> {
         .route("/agent-kit/{version}/agent-kit.tar.gz", get(bundle))
 }
 
-fn connect_guide_response(mcp_url: &str) -> Response {
-    let body = studio_core::agent_connect::connect_guide_markdown(mcp_url);
+fn connect_guide_response(kit: &Kit) -> Response {
+    let settings = settings();
+    let min = &settings["minimumClient"];
+    let bundle_url = kit.bundle_url();
+    let guide_kit = studio_core::agent_connect::AgentKitGuide {
+        version: &kit.version,
+        bundle_url: &bundle_url,
+        sha256: &kit.sha256,
+        min_claude_code: min["claudeCode"].as_str().unwrap_or("2.1.0"),
+        min_codex: min["codex"].as_str().unwrap_or("0.163.0"),
+        min_cursor: min["cursor"].as_str().unwrap_or("2.0.0"),
+        min_antigravity: min["antigravity"].as_str().unwrap_or("1.0.0"),
+    };
+    let body =
+        studio_core::agent_connect::connect_guide_markdown(&kit.instance.mcp_url, &guide_kit);
     (
         StatusCode::OK,
         [
@@ -298,7 +311,7 @@ fn connect_guide_response(mcp_url: &str) -> Response {
 }
 
 async fn connect_guide(State(state): State<AppState>) -> Response {
-    connect_guide_response(&state.config.agent_mcp_url())
+    connect_guide_response(kit(&state))
 }
 
 fn sanitize_client(raw: Option<&str>) -> String {

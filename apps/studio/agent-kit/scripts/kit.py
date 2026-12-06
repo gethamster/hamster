@@ -356,12 +356,20 @@ def check(client, home, now=None, cwd=None, url=None, expected_version=None):
         }
     instances = hooks.load_instances(home)
     if url:
-        if hooks.normal_url(url) not in instances:
+        entry = instances.get(hooks.normal_url(url))
+        if entry is None:
             return {
                 "ok": False,
                 "version": target_version,
                 "installedVersion": installed_version,
                 "reason": "missing_instance",
+            }
+        if not hooks.repositories_saved(entry):
+            return {
+                "ok": False,
+                "version": target_version,
+                "installedVersion": installed_version,
+                "reason": "missing_repos",
             }
     elif not instances:
         return {

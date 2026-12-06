@@ -7,7 +7,6 @@ import { CopyValue } from './components/CopyValue';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -58,7 +57,6 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [data, setData] = useState<AgentConnectionsData | null>(null);
   const [slack, setSlack] = useState<SlackDirectMessagesState | null>(null);
   const [provider, setProvider] = useState<AgentProvider>('other');
-  const [adding, setAdding] = useState(false);
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [showTokenForm, setShowTokenForm] = useState(false);
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -78,6 +76,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const [profileUncertain, setProfileUncertain] = useState<{ scope: { orgId: string }; target: string; message: string } | null>(null);
   const listLoaded = useRef(false);
   const errorId = useId();
+  const connectId = useId();
   const formFeedback = formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>;
   const [label, setLabel] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; label: string } | null>(null);
@@ -142,7 +141,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     setAccess(null);
     const next = await operation();
     if (!mounted.current) return;
-    setAccess({ ...next, mcpUrl: data?.mcpUrl ?? '' }); setOpen(null); setAdding(true);
+    setAccess({ ...next, mcpUrl: data?.mcpUrl ?? '' }); setOpen(null);
     await reload();
   }
   // A read the person started: Try again, or the reload after their own change. After a change the list is on screen and
@@ -164,7 +163,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   }
 
   function closeSetup() {
-    setAdding(false); setShowManualUrl(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
+    setShowManualUrl(false); setShowTokenForm(false); setAccess(null); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
   }
   function saveRename(connection: AgentConnection) {
     if (!renaming || mutating.current) return;
@@ -280,14 +279,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const orgName = session.organizations.find(org => org.id === orgId)?.name || '';
   const visible = shownAgentConnections(data?.connections, orgId);
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
-    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
+    <PanelContentHeader title="Agents" />
     {profileUncertain?.scope === scope && <p key={profileUncertain.target} role="alert" className="text-sm text-destructive">{profileUncertain.message}</p>}
     {!data && (refusal || loadError) && <p role="alert" className="text-sm text-destructive">{refusal || loadError}</p>}
     {!data && !refusal && !loadError && <LoadingPulse label="Loading connections…" />}
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(reload)}>Try again</Button>}
     {!data && tokenBlock}
     {data && <>
-      {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : adding && <div className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4 text-sm">
+      {!data.mcpUrl ? <SettingsStatus label="MCP server" description="Not configured" /> : <section aria-labelledby={connectId} className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-surface-panel p-4 text-sm">
+          <h3 id={connectId} className="m-0 text-sm font-medium">Connect agent</h3>
           {!access && <ConnectAgentPanel connectGuideUrl={data.connectGuideUrl} orgName={orgName} slack={slack} orgId={orgId} variant="settings" />}
           {!access && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3">
@@ -305,7 +305,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
               <p className="text-xs text-muted-foreground">For web connectors (Claude, ChatGPT, Grok) or manual MCP client configuration.</p>
             </div>
           )}
-          {(showTokenForm || access) && <form aria-label="Connect agent" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
+          {(showTokenForm || access) && <form aria-label="Bearer token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && project && label.trim()) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>
             {!access && clients.length > 1 && <Choice label="Agent client" items={clients.map(item => ({ id: item.value, name: item.label, icon: item.glyph }))} value={provider} disabled={busy} onValueChange={value => { if (!clients.some(client => client.value === value)) return; setProvider(value as AgentProvider); }} />}
             {!access && (provider !== 'other' ? <p>Add this MCP server in {selected.label}. Sign in to your instance. Then approve the projects it works in.</p> : <>
               <p className="text-muted-foreground">Agents that sign in (Claude, ChatGPT, Grok Bot, Cursor) need no token: add the MCP server address, then approve the connection when the agent opens {PRODUCT_NAME}. Create a token only for an agent that asks for a header.</p>
@@ -318,12 +318,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             </>)}
             {tokenBlock}
           </form>}
-        </div>}
-      {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
-      {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
-      {!adding && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
-      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} projectName={data.connections.find(item => item.orgId === orgId && item.clientId === 'slack' && item.status !== 'revoked')?.projectName} onChanged={updatesChanged} />}
-      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
+        </section>}
+      {!access && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
+      {!access && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
+      {!access && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
+      {!access && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} projectName={data.connections.find(item => item.orgId === orgId && item.clientId === 'slack' && item.status !== 'revoked')?.projectName} onChanged={updatesChanged} />}
+      {!access && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;
 }

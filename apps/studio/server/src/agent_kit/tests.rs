@@ -172,21 +172,29 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         assert!(install.contains("https://acme.tryhamster.dev/mcp"));
         // The install points Git at the kit's helper for the instance's Git address only.
         assert!(
-            install.contains("https://acme.tryhamster.dev/git only"),
+            install.contains("a Git sign-in helper scoped only to https://acme.tryhamster.dev/git (GitHub and other Git remotes are untouched)"),
             "{install}"
+        );
+        assert!(!install.contains("global Git settings"), "{install}");
+        // Only a first install the person did not ask for is confirmed; an update is not.
+        let update = one["steps"]["update"].to_string();
+        assert!(
+            !update.contains("Confirm with the person") && !update.contains("before a yes"),
+            "{update}"
         );
         assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
         let guidance = one["guidance"].as_str().expect("guidance");
         assert!(
-            guidance.contains("without asking to confirm again")
-                && guidance
-                    .contains("Never show internal check names, raw JSON fields, or script flags")
+            guidance.contains(
+                "do not ask for permission: run the steps and say afterward what was set up"
+            ) && guidance
+                .contains("Never show internal check names, raw JSON fields, or script flags")
                 && guidance.contains("client_setup.plugin: false")
                 && guidance.contains("translate any remaining action into plain English"),
             "{guidance}"
         );
         assert!(
-            install.contains("do not ask for a second confirmation once they say yes")
+            install.contains("Skip this step when the person asked for setup")
                 && install.contains("Never mention doctor, raw JSON fields"),
             "{install}"
         );
@@ -235,7 +243,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "codex",
-            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp` and then `codex mcp login hamster-acme`",
+            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp`: it starts the sign-in itself",
         ),
         (
             "cursor",
@@ -386,7 +394,10 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         }),
     };
 
-    let response = crate::router(state)
+    let expected_kit = kit(&state);
+    let app = crate::router(state);
+    let response = app
+        .clone()
         .oneshot(
             Request::get(CONNECT_GUIDE_PATH)
                 .header(header::HOST, "evil.example")
@@ -411,6 +422,18 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains("--scope user"), "{body}");
     assert!(body.contains("hamster-acme"), "{body}");
     assert!(body.contains("https://acme.tryhamster.dev/mcp"), "{body}");
+    assert!(body.contains(&expected_kit.version), "{body}");
+    assert!(body.contains(&expected_kit.bundle_url()), "{body}");
+    assert!(body.contains(&expected_kit.sha256), "{body}");
+    for client_flag in ["claude", "codex", "cursor", "antigravity"] {
+        assert!(
+            body.contains(&format!(
+                "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag}",
+                expected_kit.version
+            )),
+            "missing install command for {client_flag}: {body}"
+        );
+    }
     assert!(body.contains("Claude, ChatGPT, Grok, Grok Bot"), "{body}");
     assert!(body.contains("agent-kit?client=grok-bot"), "{body}");
     assert!(
@@ -418,11 +441,11 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         "{body}"
     );
     assert!(
-        body.contains("tell the person clearly to start a new session"),
+        body.contains("ask the new session to finish setting up Hamster"),
         "{body}"
     );
     assert!(
-        body.contains("In Session 2, call `read /` on `hamster-acme`: for coding agents, `read /` automatically checks whether the Hamster agent kit is installed for their local repositories"),
+        body.contains("Do not reinstall the kit or ask for another restart."),
         "{body}"
     );
     // Must use configured public_origin, never forged Host / X-Forwarded-Host headers,
@@ -432,5 +455,15 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(!body.to_lowercase().contains("bearer "), "{body}");
     assert!(!body.to_lowercase().contains("supabuild"), "{body}");
     assert!(!body.contains('@'), "{body}");
+
+    // Verify the exact tarball URL printed in /connect.md is served without auth and matches SHA-256.
+    let bundle_path = format!("/agent-kit/{}/agent-kit.tar.gz", expected_kit.version);
+    let bundle_response = app
+        .oneshot(Request::get(&bundle_path).body(Body::empty())?)
+        .await?;
+    assert_eq!(bundle_response.status(), StatusCode::OK);
+    let bundle_bytes = to_bytes(bundle_response.into_body(), 10 * 1024 * 1024).await?;
+    let actual_sha = hex::encode(Sha256::digest(&bundle_bytes));
+    assert_eq!(actual_sha, expected_kit.sha256);
     Ok(())
 }
