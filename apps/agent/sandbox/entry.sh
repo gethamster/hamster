@@ -112,6 +112,14 @@ set -a
 . "$state/current/minion.env"
 set +a
 export SYSTEM_MINION_CONFIG="$state/current/binding.json"
+# SQLite can spill a large checkpoint to disk even when its database is writable.
+# Its default /var/tmp is outside the sandbox's writable paths.
+# sqlite:begin
+SQLITE_TMPDIR=/sandbox/.adam/sqlite-tmp
+mkdir -p "$SQLITE_TMPDIR"
+chmod 700 "$SQLITE_TMPDIR"
+export SQLITE_TMPDIR
+# sqlite:end
 # Recovery uses the same repository authorization as a regular checkout.
 "$agent" system-relay &
 relay_pid=$!

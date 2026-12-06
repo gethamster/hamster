@@ -91,3 +91,24 @@ test "$status" = 2 || fail "the run block exited $status, not as the agent did"
 test "$(cat "$state/current/stopped")" = "exit status 2
 Vertex requires the OpenShell sandbox backend" || fail "current/stopped: $(cat "$state/current/stopped")"
 echo "ok: the entry records why the agent stopped"
+
+# SQLite must spill inside the writable sandbox, regardless of an inherited path.
+sed -n '/^# sqlite:begin$/,/^# sqlite:end$/p' "$entry" | sed "s|/sandbox|$work/sandbox|g" > "$work/sqlite.sh"
+test -s "$work/sqlite.sh" || fail "SQLite setup block not found in entry.sh"
+mkdir -p "$work/sandbox/.adam/sqlite-tmp"
+chmod 755 "$work/sandbox/.adam/sqlite-tmp"
+cat > "$work/sqlite-child.sh" <<'SH'
+test "$SQLITE_TMPDIR" = "$1"
+touch "$SQLITE_TMPDIR/spill"
+SH
+SQLITE_TMPDIR=/var/tmp sh -eu -c '. "$1"; exec sh -eu "$2" "$3"' \
+  sqlite "$work/sqlite.sh" "$work/sqlite-child.sh" "$work/sandbox/.adam/sqlite-tmp"
+test -f "$work/sandbox/.adam/sqlite-tmp/spill" || fail "SQLite temporary directory is not writable by a child"
+python3 - "$work/sandbox/.adam/sqlite-tmp" <<'PY'
+import os
+import stat
+import sys
+
+assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o700
+PY
+echo "ok: SQLite receives a private writable temporary directory"
