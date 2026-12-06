@@ -5,7 +5,8 @@ import {PanelContentHeader} from '../../../apps/studio/web/src/components/PanelC
 import {StatusRegion} from '../../../apps/studio/web/src/components/StatusRegion';
 import {Button} from '../../../apps/studio/web/src/components/ui/button';
 import {Input} from '../../../apps/studio/web/src/components/ui/input';
-import {Choice,Field} from '../../../apps/studio/web/src/admin/AdminControls';
+import {Choice} from '../../../apps/studio/web/src/components/Choice';
+import {SettingsField as Field} from '../../../apps/studio/web/src/components/SettingsSection';
 import '../../../apps/studio/web/src/index.css';
 
 type Named={id:string;name:string};
