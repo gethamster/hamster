@@ -2,6 +2,13 @@ import { CheckCheck } from "lucide-react";
 import { cn } from "cn";
 import type { Pickup } from "../thread-timeline.mjs";
 
+/** What the thread's owner did with a help entry, as the line under it says it. */
+const ANSWERED: Record<NonNullable<Pickup["outcome"]>, string> = {
+  used: "Used",
+  "handed-on": "Handed on",
+  declined: "Declined",
+};
+
 /** When an agent picked a comment up, in the reader's own time, for the line's tooltip. */
 function when(at: string): string {
   const date = new Date(at);
@@ -23,7 +30,14 @@ export function PickupNotes({ pickups, outgoing = false }: { pickups: Pickup[]; 
           title={when(pickup.at)}
         >
           <CheckCheck aria-hidden className="mr-1 inline size-3.5 align-text-bottom" />
-          Picked up by <span className="font-medium text-foreground/80">{pickup.as}</span>
+          {pickup.outcome ? (
+            <>
+              {ANSWERED[pickup.outcome]} by <span className="font-medium text-foreground/80">{pickup.as}</span>
+              {pickup.note ? <>: {pickup.note}</> : null}
+            </>
+          ) : (
+            <>Picked up by <span className="font-medium text-foreground/80">{pickup.as}</span></>
+          )}
         </li>
       ))}
     </ul>

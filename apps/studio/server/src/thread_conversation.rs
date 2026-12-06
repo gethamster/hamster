@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub(crate) mod help;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
@@ -1315,6 +1316,10 @@ pub fn summary(entry: &Value) -> String {
             };
             format!("{by} {verb} {}{with}", names(&entry["to"]))
         }
+        "comment" if data["kind"] == help::KIND && entry["about"].is_null() => {
+            format!("{by} added help to the thread")
+        }
+        "comment" if data["kind"] == help::KIND => format!("{by} added help to {what}{title}"),
         "comment" if entry["about"].is_null() => {
             let shown = data["mediaIds"].as_array().map_or(0, Vec::len);
             match (entry["body"].is_string(), shown) {
@@ -1456,6 +1461,20 @@ pub fn summary(entry: &Value) -> String {
             let acting_for = acting_for
                 .map(|member| format!(" for {member}"))
                 .unwrap_or_default();
+            // The answer to a help entry says what came of it: "Max's local session declined
+            // Andrew's help “…”: Already fixed on main".
+            if let Some(outcome) = data["outcome"].as_str() {
+                let did = match outcome {
+                    "used" => "used",
+                    "handed-on" => "handed on",
+                    _ => "declined",
+                };
+                let note = data["note"]
+                    .as_str()
+                    .map(|note| format!(": {note}"))
+                    .unwrap_or_default();
+                return format!("{who} {did} {whose} help{words}{acting_for}{note}");
+            }
             let what = match data["on"].as_str() {
                 Some("message") => "message",
                 _ => "comment",

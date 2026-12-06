@@ -1066,10 +1066,15 @@ async fn comment(
 /// A comment's data: its media, and `via` when it came from a chat reply, so the reply is not
 /// posted back into the chat it came from (`chat::origin_mirror`).
 fn comment_data(media: &[Uuid], p: &Value) -> Value {
-    match p["via"].as_str() {
+    let mut data = match p["via"].as_str() {
         Some("slack") => json!({"mediaIds": media, "via": "slack"}),
         _ => json!({"mediaIds": media}),
+    };
+    // A help entry (`thread_conversation::help`); a plain comment's data is unchanged.
+    if p["kind"] == crate::thread_conversation::help::KIND {
+        data["kind"] = json!(crate::thread_conversation::help::KIND);
     }
+    data
 }
 
 /// Records that `actor` added or removed `target` on the thread, addressed to `target`.

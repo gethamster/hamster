@@ -23,12 +23,18 @@ export type ConversationEntry = {
   about?: { kind: string; id: string; title?: string; name?: string } | null; data?: Record<string, any>;
   /** On a comment or message: each agent that said it acted on it, oldest first (`pickups.rs`). */
   pickedUp?: Pickup[];
+  /** On a help entry only: waiting, or the owner's answer (`help.rs`). */
+  help?: HelpState;
 };
-/** An agent said it acted on a comment or message: who acted, and for whom (`as`). */
-export type Pickup = { entryId: string; agent: string; as: string; at: string; by?: { memberId: string; name?: string | null } | null };
+/** An agent said it acted on a comment or message: who acted, and for whom (`as`); on a help entry, what came of it. */
+export type Pickup = { entryId: string; agent: string; as: string; at: string; by?: { memberId: string; name?: string | null } | null; outcome?: HelpOutcome; note?: string | null };
+/** What the thread's owner did with a help entry. */
+export type HelpOutcome = 'used' | 'handed-on' | 'declined';
+/** A help entry's state: waiting for the owner, or their answer with its one-line note. */
+export type HelpState = { state: 'waiting' } | { state: HelpOutcome; note?: string | null; by?: string; at?: string };
 /** What a message is about, shown as a pill above its bubble: a change, a proposal, or the message a reply answers. */
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
-export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[] };
+export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[]; help?: HelpState };
 
 export function entryVisibility(entry: Pick<ConversationEntry, 'kind' | 'visibility' | 'data'> | null | undefined): EntryVisibility;
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
@@ -44,3 +50,6 @@ export function timeSpan(from: string, to: string, now?: Date): string;
 export function mergeJoins<M extends { author?: string; at?: string; metadata?: string | null }>(events: TimelineEvent[], messages: M[]): { events: TimelineEvent[]; messages: M[] };
 export function openingMessage(thread: Pick<ThreadDetail, 'messages' | 'title'> | null | undefined): { id: string; text: string; restatesTitle: boolean } | null;
 export function shownMessages<M extends { id?: string }>(thread: (Pick<ThreadDetail, 'messages' | 'title'> & { origin?: ThreadDetail['origin'] }) | null | undefined, messages: M[]): M[];
+
+/** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */
+export function helpWaiting(thread: { conversation?: ConversationEntry[] } | null | undefined): number;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryVisibility, exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -411,4 +411,24 @@ test('primary proposal and decision entries keep dedicated web rendering with no
     ['conversation', 'Max rejected the proposal “Retry thrice”', null, 'Too noisy.'],
     ['conversation', 'Max retired the proposal “Old policy”', null, 'Superseded.'],
   ]);
+});
+
+// Andrew adds help to Max's thread; Max's local session declines one entry with a line and the
+// other still waits. A thread nobody helped shows no help at all.
+test('help entries carry their state and the thread counts what still waits', () => {
+  const thread = { viewerId: 'max', conversation: [
+    { entryId: 'h1', kind: 'comment', at: '2026-12-07T08:01:00Z', body: 'Native installs fail with the new key type.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: { kind: 'help' },
+      help: { state: 'declined', note: 'Fixed on main already', by: "Max's local session", at: '2026-12-07T08:05:00Z' },
+      pickedUp: [{ entryId: 'p1', agent: 'local-session', as: "Max's local session", at: '2026-12-07T08:05:00Z', outcome: 'declined', note: 'Fixed on main already' }] },
+    { entryId: 'h2', kind: 'comment', at: '2026-12-07T08:10:00Z', body: 'Linux builds need the tunnel setting.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: { kind: 'help' }, help: { state: 'waiting' }, pickedUp: [] },
+    { entryId: 'c', kind: 'comment', at: '2026-12-07T08:11:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
+  ] };
+  const [declined, waiting, plain] = exchangeMessages(thread);
+  assert.equal(declined.help.state, 'declined');
+  assert.equal(declined.pickedUp[0].note, 'Fixed on main already');
+  assert.deepEqual(waiting.help, { state: 'waiting' });
+  assert.equal('help' in plain, false);
+  assert.equal(helpWaiting(thread), 1);
+  assert.equal(helpWaiting({ conversation: [thread.conversation[2]] }), 0);
+  assert.equal(helpWaiting(null), 0);
 });

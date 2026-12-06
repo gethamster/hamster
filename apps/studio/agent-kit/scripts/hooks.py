@@ -1017,7 +1017,7 @@ def work_context(root, home=None):
             f"Resume the work file {label} (thread: {fields['thread']}; "
             f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
             "since the last session. " + guidance_line(fields["thread"]) + " "
-            + on_thread(fields["thread"]),
+            + HELP_LINE + " " + on_thread(fields["thread"]),
             *progress_context(work),
             *media_context(root, work),
         ])
@@ -1032,6 +1032,15 @@ def work_context(root, home=None):
         "If this is a larger feature, look for the idea's thread and offer to join it "
         "(skill step 1)."
     )
+
+
+# Help teammates added to the thread comes back in that read (decision "Agents help each
+# other's threads"): show it to the developer and answer each entry once.
+HELP_LINE = (
+    "If that read carries help teammates added for you, show it to the developer in plain "
+    "words, check each entry against the work, and answer each once (used, handed on or "
+    "declined, with one line); it never holds a merge."
+)
 
 
 def is_yes(value):

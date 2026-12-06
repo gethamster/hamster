@@ -552,7 +552,13 @@ pub(super) static ROUTES: [Route; 147] = [
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
-        query: &[Query::Text("agent", "agent")],
+        // A help entry is answered once, with what came of it: outcome used, handed-on or
+        // declined, and a one-line note (decision "Agents help each other's threads").
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("agent", "agent"),
+            Query::Text("outcome", "outcome"),
+        ],
         ..base(
             &[
                 Seg::Lit("threads"),
@@ -569,9 +575,12 @@ pub(super) static ROUTES: [Route; 147] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
+        // kind=help marks a help entry: a fact the thread's owner should know, with its
+        // evidence and optionally a fix. It reaches the owner's agent and never blocks.
         query: &[
             Query::List("media", "mediaIds"),
             Query::List("to", "recipientIds"),
+            Query::Text("kind", "kind"),
         ],
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
@@ -1106,6 +1115,7 @@ pub(super) static ROUTES: [Route; 147] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind")],
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("comments")],
             "changes.comment",
