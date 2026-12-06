@@ -924,6 +924,12 @@ fn work_object_summary(
 }
 
 /// Builds a Slack Work Object entity entry for `chat.unfurl` `metadata.entities`.
+///
+/// Omits a separate `fields.status` / `custom_fields` status row because `display_type`
+/// (from [`work_object_summary`]) already surfaces the colored status dot, status label,
+/// project, and owner directly beneath the title; omitting the redundant field shrinks
+/// the rendered Slack Work Object card. Flexpane details ([`build_flexpane_metadata`])
+/// keep `Status` because their `display_type` is only the plain entity kind.
 #[allow(clippy::too_many_arguments)]
 fn build_work_object_entity(
     raw_url: &str,
@@ -933,30 +939,17 @@ fn build_work_object_entity(
     external_ref_id: String,
     display_type: &str,
     title: &str,
-    status_label: &str,
 ) -> Value {
     let collapsed_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let safe_status = fit_chars(status_label.trim(), 100);
     let safe_display = fit_chars(display_type.trim(), 100);
-    let mut payload = json!({
+    let payload = json!({
         "attributes": {
             "title": { "text": fit_chars(&collapsed_title, 200) },
             "display_type": safe_display,
             "product_name": studio_core::product_name!(),
-        }
+        },
+        "fields": {},
     });
-    if entity_type == "slack#/entities/content_item" {
-        payload["custom_fields"] = json!([{
-            "key": "status",
-            "label": "Status",
-            "value": safe_status,
-            "type": "string",
-        }]);
-    } else {
-        payload["fields"] = json!({
-            "status": { "value": safe_status },
-        });
-    }
     json!({
         "app_unfurl_url": raw_url,
         "url": canonical_url,
@@ -1061,7 +1054,6 @@ async fn unfurl_thread(
         thread_id.to_string(),
         &display_summary,
         &snapshot.title,
-        status_label,
     );
     Ok(Some(UnfurlEntry {
         card: card.slack_unfurl_entry(),
@@ -1245,7 +1237,6 @@ async fn unfurl_change(
         format!("{project_id}:{submission_id}"),
         &display_summary,
         &title,
-        status_label,
     );
     Ok(Some(UnfurlEntry { card, entity }))
 }
@@ -1446,7 +1437,6 @@ async fn unfurl_knowledge(
         format!("{project_id}:{doc_id}"),
         &display_summary,
         &title,
-        &kind_label,
     );
     Ok(Some(UnfurlEntry { card, entity }))
 }
@@ -1627,7 +1617,6 @@ async fn unfurl_incident(
         format!("{project_id}:{incident_id}"),
         &display_summary,
         &title,
-        status_label,
     );
     Ok(Some(UnfurlEntry { card, entity }))
 }
@@ -2564,6 +2553,103 @@ mod tests {
         assert!(blocks[2]["elements"][0]["text"].as_str().unwrap().chars().count() <= SLACK_BLOCK_TEXT_MAX);
     }
 
+    #[test]
+    fn work_object_entity_omits_redundant_status_field_across_entity_types() {
+        let cases = [
+            (
+                "slack#/entities/task",
+                "change",
+                "proj:sub",
+                work_object_summary(ThreadCardState::Done, "Merged", &["System", "Max Tuzzolino"]),
+                "Slack-started threads post back into Slack Connect channel",
+            ),
+            (
+                "slack#/entities/task",
+                "thread",
+                "thread-1",
+                work_object_summary(ThreadCardState::InReview, "In review", &["System", "Edwin Chow"]),
+                "Remove redundant Status field",
+            ),
+            (
+                "slack#/entities/content_item",
+                "knowledge",
+                "proj:doc",
+                work_object_summary(ThreadCardState::Done, "Decision (Accepted)", &["System"]),
+                "Slack link unfurling",
+            ),
+            (
+                "slack#/entities/incident",
+                "incident",
+                "proj:inc",
+                work_object_summary(ThreadCardState::Blocked, "Open", &["High", "System", "studio"]),
+                "Elevated error rate",
+            ),
+        ];
+
+        for (entity_type, ref_type, ref_id, summary, title) in cases {
+            let url = format!("https://foundry.tryhamster.dev/{ref_type}/{ref_id}");
+            let entity = build_work_object_entity(
+                &url,
+                &url,
+                entity_type,
+                ref_type,
+                ref_id.to_owned(),
+                &summary,
+                title,
+            );
+            let payload = &entity["entity_payload"];
+            assert_eq!(payload["attributes"]["title"]["text"], title);
+            assert_eq!(payload["attributes"]["display_type"], summary);
+            assert_eq!(payload["attributes"]["product_name"], studio_core::product_name!());
+            assert_eq!(
+                payload["fields"],
+                json!({}),
+                "{ref_type} ({entity_type}) inline Work Object must send empty fields object (omitting redundant status)"
+            );
+            assert!(
+                payload.get("custom_fields").is_none(),
+                "{ref_type} ({entity_type}) inline Work Object must omit redundant custom_fields status"
+            );
+        }
+
+        // Flexpane side panel uses plain entity kind as `display_type`, so it keeps Status.
+        let flex_task = build_flexpane_metadata(
+            "slack#/entities/task",
+            "change",
+            "proj:sub".into(),
+            "https://foundry.tryhamster.dev/projects/p/changes/submission:s",
+            "Change",
+            "Title",
+            "Merged",
+            Some("Body"),
+            vec![],
+        );
+        assert_eq!(
+            flex_task["entity_payload"]["fields"]["status"]["value"],
+            "Merged"
+        );
+
+        let flex_doc = build_flexpane_metadata(
+            "slack#/entities/content_item",
+            "knowledge",
+            "proj:doc".into(),
+            "https://foundry.tryhamster.dev/projects/p/knowledge/d",
+            "Decision",
+            "Title",
+            "Decision (Accepted)",
+            Some("Body"),
+            vec![],
+        );
+        assert_eq!(
+            flex_doc["entity_payload"]["custom_fields"][0]["key"],
+            "status"
+        );
+        assert_eq!(
+            flex_doc["entity_payload"]["custom_fields"][0]["value"],
+            "Decision (Accepted)"
+        );
+    }
+
     // ── Postgres + mock-Slack integration tests ──────────────────────────────────────────────
 
     use axum::{Json, Router, extract::Path, routing::post};
@@ -3072,6 +3158,17 @@ mod tests {
                 assert_eq!(
                     sent[0]["metadata"]["entities"][0]["external_ref"]["id"],
                     thread_id.to_string()
+                );
+                assert_eq!(
+                    sent[0]["metadata"]["entities"][0]["entity_payload"]["fields"],
+                    json!({}),
+                    "inline Work Object must send empty fields object (omitting redundant fields.status)"
+                );
+                assert!(
+                    sent[0]["metadata"]["entities"][0]["entity_payload"]
+                        .get("custom_fields")
+                        .is_none(),
+                    "inline Work Object must omit redundant custom_fields"
                 );
 
                 // 4b. Public channel when an active org member lacks read access on the project → skip
