@@ -215,17 +215,31 @@ pub fn docker_socket() -> Result<(PathBuf, PathBuf)> {
     Ok((cli, PathBuf::from(socket)))
 }
 
-/// Whether this gateway runs the Docker driver as a separate program (OpenShell 0.1.11+).
-/// A gateway whose version cannot be read is assumed to, so a missing driver is reported.
-fn separate_driver(gateway: &Path) -> bool {
+/// The gateway version used to select its supported configuration.
+fn gateway_version_text(gateway: &Path) -> String {
     let output = Command::new(gateway)
         .arg("--version")
         .stdin(Stdio::null())
         .output();
-    let text = output
+    output
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
-    gateway_version(&text).is_none_or(|version| version >= (0, 1, 11))
+        .unwrap_or_default()
+}
+
+/// Managed OpenShell gained explicit P384 host-key selection in system.16.
+fn gateway_host_key_setting(text: &str) -> &'static str {
+    let supported = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|version| version.split_once("-system."))
+        .and_then(|(_, revision)| revision.parse::<u64>().ok())
+        .zip(gateway_version(text))
+        .is_some_and(|(revision, version)| (version, revision) >= ((0, 1, 11), 16));
+    if supported {
+        "ssh_host_key_algorithm = \"p384\"\n"
+    } else {
+        ""
+    }
 }
 
 /// `openshell-gateway 0.1.6-system.6` -> (0, 1, 6).
@@ -492,8 +506,10 @@ fn prepare(options: &Options) -> Result<Value> {
     let gateway = find_executable(openshell, "openshell-gateway")?;
     // From OpenShell 0.1.11 the gateway starts the Docker compute driver as a separate
     // program from its own directory; earlier gateways (the Mac's 0.1.6) run it inside.
+    let gateway_version_text = gateway_version_text(&gateway);
     ensure!(
-        !separate_driver(&gateway) || gateway.with_file_name("openshell-driver-docker").is_file(),
+        gateway_version(&gateway_version_text).is_some_and(|version| version < (0, 1, 11))
+            || gateway.with_file_name("openshell-driver-docker").is_file(),
         "openshell-driver-docker must sit beside {}",
         gateway.display()
     );
@@ -520,7 +536,7 @@ version = 2
 name = "{GATEWAY_NAME}"
 bind_address = "127.0.0.1:{port}"
 compute_driver = "docker"
-guest_tls_ca = "{t}/ca.crt"
+{host_key_setting}guest_tls_ca = "{t}/ca.crt"
 [openshell.gateway.tls]
 cert_path = "{t}/server/tls.crt"
 key_path = "{t}/server/tls.key"
@@ -554,6 +570,7 @@ supervisor_image = "{SUPERVISOR_IMAGE}"
 enable_bind_mounts = false
 "#,
         port = options.gateway_port,
+        host_key_setting = gateway_host_key_setting(&gateway_version_text),
         mode = NETWORKING.supervisor_mode,
         gateway_host = NETWORKING.gateway_host,
         access = options.access_port,
@@ -695,7 +712,23 @@ fn enroll(options: &Options) -> Result<Value> {
 
 #[cfg(test)]
 mod gateway_tests {
-    use super::{gateway_version, openssl, pki};
+    use super::{gateway_host_key_setting, gateway_version, openssl, pki};
+
+    #[test]
+    fn gateway_host_keys_select_p384_only_when_the_field_is_supported() {
+        for version in ["0.1.11-system.16", "0.1.11-system.17", "0.1.12-system.1"] {
+            assert_eq!(
+                gateway_host_key_setting(&format!("openshell-gateway {version}\n")),
+                "ssh_host_key_algorithm = \"p384\"\n"
+            );
+        }
+        for version in ["0.1.6-system.6", "0.1.11-system.15", "garbage"] {
+            assert_eq!(
+                gateway_host_key_setting(&format!("openshell-gateway {version}\n")),
+                ""
+            );
+        }
+    }
 
     #[test]
     fn new_operator_certificate_uses_p384_and_preserves_installed_material() {
