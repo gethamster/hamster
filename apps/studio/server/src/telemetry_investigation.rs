@@ -168,6 +168,7 @@ fn error_query(payload: &Value) -> AppResult<Vec<(String, String)>> {
                     | "cohort"
                     | "track"
                     | "code"
+                    | "error_id"
                     | "cursor"
             ) || value.is_none()
             {
@@ -219,6 +220,12 @@ mod tests {
         for id in ["", " invalid", "../query", "query/1", "é", &"x".repeat(129)] {
             assert!(!super::valid_operation_id(id));
         }
+        let filters = super::error_query(&serde_json::json!({
+            "scope": "system",
+            "error_id": "err-abc-123"
+        }))
+        .unwrap();
+        assert!(filters.iter().any(|(k, v)| k == "error_id" && v == "err-abc-123"));
     }
 
     #[tokio::test]

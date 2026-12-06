@@ -1599,6 +1599,7 @@ pub(super) static ROUTES: [Route; 147] = [
             Query::Text("cohort", "cohort"),
             Query::Text("track", "track"),
             Query::Text("code", "code"),
+            Query::Text("error_id", "error_id"),
         ],
         ..base(&[Seg::Lit("signals"), Seg::Lit("errors")], signals::ERRORS)
     },
