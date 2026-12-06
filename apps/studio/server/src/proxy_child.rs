@@ -8,7 +8,8 @@
 //!   the member-scoped media links at `/m/`, which reach Studio with no cookie or
 //!   credential and only as reads.
 //! - `STUDIO_PROXY_TLS_LISTEN`, `STUDIO_PROXY_TLS_CERT` and `STUDIO_PROXY_TLS_KEY` add the
-//!   private TLS listener, which keeps `/internal` open.
+//!   private TLS listener, which keeps `/internal` open. It uses P384 key exchange
+//!   with AES256-GCM or ChaCha20-Poly1305 in TLS 1.2 and TLS 1.3.
 //! - `STUDIO_PROXY_IDENTITY_UPSTREAM` sends the sign-in routes to the identity service and
 //!   refuses its administration APIs on both listeners.
 //! - `STUDIO_SANDBOX_PREVIEW_UPSTREAM` sends `/sandbox-previews` to the preview service.
@@ -183,7 +184,12 @@ impl Proxy {
             vec![self.server(&format!("listen {};", self.listen), "", true, &to_studio)];
         if let Some(tls) = &self.tls {
             let certificate = format!(
-                "ssl_certificate {}; ssl_certificate_key {}; ssl_protocols TLSv1.2 TLSv1.3;",
+                "ssl_certificate {}; ssl_certificate_key {}; \
+                 ssl_protocols TLSv1.2 TLSv1.3; \
+                 ssl_ecdh_curve secp384r1; \
+                 ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305; \
+                 ssl_prefer_server_ciphers on; \
+                 ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;",
                 tls.cert, tls.key
             );
             servers.push(self.server(

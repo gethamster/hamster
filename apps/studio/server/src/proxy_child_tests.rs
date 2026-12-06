@@ -80,6 +80,32 @@ fn the_plain_listener_faces_the_public_and_the_tls_listener_stays_private() {
 }
 
 #[test]
+fn private_tls_uses_p384_and_strong_bulk_ciphers_without_changing_proxy_auth() {
+    let config = proxy(FULL)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET);
+    let (plain, tls) = servers(&config);
+    for directive in [
+        "ssl_protocols TLSv1.2 TLSv1.3;",
+        "ssl_ecdh_curve secp384r1;",
+        "ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;",
+        "ssl_prefer_server_ciphers on;",
+        "ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;",
+    ] {
+        assert_eq!(tls.matches(directive).count(), 1, "{directive}");
+        assert!(
+            !plain.contains(directive),
+            "TLS policy stays on the private listener"
+        );
+    }
+    for server in [plain, tls] {
+        assert!(server.contains(&format!("proxy_set_header {PROXY_SECRET_HEADER} {SECRET};")));
+        assert!(server.contains("proxy_set_header Host team.example.dev;"));
+    }
+}
+
+#[test]
 fn media_links_reach_studio_as_reads_without_a_session() {
     let config = proxy(FULL)
         .unwrap()
