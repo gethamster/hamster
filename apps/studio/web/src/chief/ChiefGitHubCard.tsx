@@ -149,7 +149,8 @@ export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string;
   const approvals = data.githubWaitingAuthorizations?.filter(item => item.organizationId === orgId && waitingForGitHub(item.githubNextStep, now)) ?? [];
   const needsInstallation = data.installations.length === 0 || current.some(r => r.waiting === "installation_not_connected" || r.waiting === "installation_gone");
   const canPick = !data.repositoriesUnavailable && choices.length > 0;
-  const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0;
+  // A chosen repository that gets no GitHub access is not connected: the person sees why and can choose again.
+  const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0 && !current.some(r => r.waiting);
   const picker = picking || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
   const warnings = [
     ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
@@ -217,8 +218,9 @@ function Connected() {
   </span>;
 }
 
-function Section({ className = "", children }: { className?: string; children: ReactNode }) {
-  return <div className={`grid gap-1 border-t border-border px-3.5 py-2.5 ${className}`}>{children}</div>;
+/** A band under the card's heading. `className` replaces its default stacked layout. */
+function Section({ className = "grid gap-1", children }: { className?: string; children: ReactNode }) {
+  return <div className={`border-t border-border px-3.5 py-2.5 ${className}`}>{children}</div>;
 }
 
 function Card({ title, description, status, busy = false, children }: { title: string; description?: ReactNode; status?: ReactNode; busy?: boolean; children?: ReactNode }) {
