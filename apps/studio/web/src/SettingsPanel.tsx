@@ -5,6 +5,7 @@ import { canonicalSettingsPage, consumeSettingsLinkReturn, recordSettingsLinkRet
 import { effectiveHash, syncTrackedUrl } from "./navigation.mjs";
 export { canonicalSettingsPage, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./settings-route";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Bell, Box, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,10 @@ import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { SettingsLayout } from "./components/SettingsLayout";
 import { setAppearance } from "./appearance.mjs";
-import { canOpenProjectSource } from "./api";
+import { canOpenProjectSource, request } from "./api";
+import { loadVariables } from "./variables";
+import { settingsQueryKey } from "./workspace-query-keys.mjs";
+import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
 import { useAppearanceMode } from "./useAppearanceMode";
 import { Infrastructure } from "./Infrastructure";
 import { ProjectBuildSettings } from "./BuildSettings";
@@ -89,6 +93,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   initialProjectId?: string;
 }) {
   const { session } = useAuth();
+  const queryClient = useQueryClient();
+  const prefetchNav = useHoverPrefetch();
   const [selected, setPage] = useState<SettingsPage>("appearance");
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
@@ -147,8 +153,28 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
       setPage(projPages.find(item => item.id === "source")?.id ?? projPages.find(item => item.id !== "access")?.id ?? "appearance");
     }
   };
+  const prefetchPage = (id: SettingsPage) => {
+    if (!orgId) return;
+    if (isOrganizationPage(id) && id !== "access") {
+      const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
+      void queryClient.prefetchQuery({
+        queryKey: settingsQueryKey(orgId, "", session.user.id, "organization"),
+        queryFn: async ({ signal }) => ({ kind: "organization" as const, data: await request(base, { signal }) }),
+      });
+    } else if (id === "variables" && activeProjectId) {
+      void queryClient.prefetchQuery({
+        queryKey: settingsQueryKey(orgId, activeProjectId, session.user.id, "variables"),
+        queryFn: ({ signal }) => loadVariables(orgId, activeProjectId, signal),
+      });
+    }
+  };
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={navPage === id ? "page" : undefined} onClick={() => openPage(id)}
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={navPage === id ? "page" : undefined}
+    onPointerEnter={() => prefetchNav.schedule(`settings:${id}`, () => prefetchPage(id))}
+    onPointerLeave={() => prefetchNav.cancel(`settings:${id}`)}
+    onFocus={() => prefetchNav.schedule(`settings:${id}`, () => prefetchPage(id))}
+    onBlur={() => prefetchNav.cancel(`settings:${id}`)}
+    onClick={() => { prefetchNav.cancel(`settings:${id}`); openPage(id); }}
     className="w-full min-w-0 justify-start gap-2 px-2 font-normal text-muted-foreground hover:bg-hover-solid hover:text-foreground aria-[current=page]:bg-secondary aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:hover:bg-hover-secondary aria-[current=page]:focus-visible:bg-hover-secondary [&_svg]:opacity-80 aria-[current=page]:[&_svg]:opacity-100">
     <Icon aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
   // Each group is a region named by its heading; Instance keeps its longer name, which tests and assistive tech already use.
@@ -184,7 +210,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           {onProjectPage && projectPicker("field")}
         </div>
       </aside>
-      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${orgId}:${page}`}>
+      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${session.user.id}:${orgId}:${page}`}>
         <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}

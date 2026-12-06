@@ -31,6 +31,9 @@ import {
 import "./nav-row.css";
 import "./workspace-navigation.css";
 import { UncertainLines, UncertainLinesContext } from "../thread-action";
+import { useHoverPrefetch } from "../hooks/useHoverPrefetch";
+
+export type PrefetchableSection = "System" | "Threads" | "Knowledge" | "Signals" | "Releases";
 
 export function WorkspaceNavigation({
   systemActive,
@@ -52,6 +55,7 @@ export function WorkspaceNavigation({
   projects,
   projectId,
   onProjectChange,
+  onPrefetchSection,
   connectPrompt,
 }: {
   systemActive: boolean;
@@ -78,6 +82,7 @@ export function WorkspaceNavigation({
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
+  onPrefetchSection?: (section: PrefetchableSection) => void;
   connectPrompt?: {
     onConnect: () => void;
     onBrowserOnly: () => void;
@@ -85,6 +90,13 @@ export function WorkspaceNavigation({
   };
 }) {
   const mobileMenuId = useId();
+  const prefetch = useHoverPrefetch();
+  const prefetchHandlers = (section: PrefetchableSection) => onPrefetchSection ? {
+    onPointerEnter: () => prefetch.schedule(section, () => onPrefetchSection(section)),
+    onPointerLeave: () => prefetch.cancel(section),
+    onFocus: () => prefetch.schedule(section, () => onPrefetchSection(section)),
+    onBlur: () => prefetch.cancel(section),
+  } : {};
   // An unpin's uncertain outcome (`App.tsx` `pin`) shows under the pins, even when none is left.
   const pinsUncertain = useContext(UncertainLinesContext)?.lines.some(line => line.scope.kind === "pins") ?? false;
   const mobileTrigger = useRef<HTMLButtonElement>(null);
@@ -145,7 +157,9 @@ export function WorkspaceNavigation({
           title={compact ? "Chief" : undefined}
           variant={systemActive ? "secondary" : "ghost"}
           aria-current={systemActive ? "page" : undefined}
+          {...prefetchHandlers("System")}
           onClick={() => {
+            prefetch.cancel("System");
             navigate(onSystem);
           }}
         >
@@ -160,7 +174,8 @@ export function WorkspaceNavigation({
           className="nav-row nav-threads"
           variant={threadsActive ? "secondary" : "ghost"}
           aria-current={threadsActive ? "page" : undefined}
-          onClick={() => navigate(onThreads)}
+          {...prefetchHandlers("Threads")}
+          onClick={() => { prefetch.cancel("Threads"); navigate(onThreads); }}
         >
           <MessagesSquare size={16} aria-hidden="true" />
           {!compact && "Threads"}
@@ -172,14 +187,15 @@ export function WorkspaceNavigation({
           title={compact ? "Knowledge" : undefined}
           variant={knowledgeActive ? "secondary" : "ghost"}
           aria-current={knowledgeActive ? "page" : undefined}
-          onClick={() => navigate(onKnowledge)}
+          {...prefetchHandlers("Knowledge")}
+          onClick={() => { prefetch.cancel("Knowledge"); navigate(onKnowledge); }}
         >
           <Library size={16} aria-hidden="true" />
           {!compact && "Knowledge"}
         </Button>
       </nav>}
-      {onSignals && <nav aria-label="Signals"><Button aria-label="Signals" title={compact ? "Signals" : undefined} className="nav-row" variant="ghost" aria-current={signalsActive ? "page" : undefined} onClick={() => navigate(onSignals)}><Activity size={16} aria-hidden="true" />{!compact && "Signals"}</Button></nav>}
-      {onReleases && <nav aria-label="Releases"><Button aria-label="Releases" title={compact ? "Releases" : undefined} className="nav-row" variant="ghost" aria-current={releasesActive ? "page" : undefined} onClick={() => navigate(onReleases)}><Package size={16} aria-hidden="true" />{!compact && "Releases"}</Button></nav>}
+      {onSignals && <nav aria-label="Signals"><Button aria-label="Signals" title={compact ? "Signals" : undefined} className="nav-row" variant="ghost" aria-current={signalsActive ? "page" : undefined} {...prefetchHandlers("Signals")} onClick={() => { prefetch.cancel("Signals"); navigate(onSignals); }}><Activity size={16} aria-hidden="true" />{!compact && "Signals"}</Button></nav>}
+      {onReleases && <nav aria-label="Releases"><Button aria-label="Releases" title={compact ? "Releases" : undefined} className="nav-row" variant="ghost" aria-current={releasesActive ? "page" : undefined} {...prefetchHandlers("Releases")} onClick={() => { prefetch.cancel("Releases"); navigate(onReleases); }}><Package size={16} aria-hidden="true" />{!compact && "Releases"}</Button></nav>}
       {!compact && (pins.length > 0 || pinsUncertain) && <nav aria-label="Pinned">
         <div className="nav-section-label" aria-hidden="true">Pinned</div>
         {pins.map(({ target, title, description, active }) => (

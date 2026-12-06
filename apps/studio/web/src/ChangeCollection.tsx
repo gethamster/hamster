@@ -12,6 +12,7 @@ import { changeLabels } from './change-labels.mjs';
 import { releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
 import { ChangeStatus } from './release-parts';
+import { useHoverPrefetch } from './hooks/useHoverPrefetch';
 
 const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'In progress', states: ['available', 'draft'] },
@@ -27,9 +28,10 @@ function ChangeIcon({ change }: { change: ReleaseChange }) {
   return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
-export function ChangeCollection({ changes, loading, error, projectId, orgId, actions, selectedId }: {
-  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null;
+export function ChangeCollection({ changes, loading, error, projectId, orgId, actions, selectedId, onPrefetch }: {
+  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null; onPrefetch?: (change: ReleaseChange) => void;
 }) {
+  const prefetch = useHoverPrefetch();
   const [query, setQuery] = useState('');
   const [statuses, setStatuses] = useState<string[]>([]);
   const [sources, setSources] = useState<string[]>([]);
@@ -39,7 +41,9 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
     && (!sources.length || sources.includes(change.provider))
     && [change.title, change.threadTitle, change.description, change.repository, change.branch, change.baseBranch, change.author, change.headSha, changeLabels[change.state]]
       .some(value => value?.toLocaleLowerCase().includes(normalizedQuery))), [changes, statuses, sources, normalizedQuery]);
-  const open = (change: ReleaseChange) => navigateReleases(projectId, { change: change.id, file: null });
+  const open = (change: ReleaseChange) => { prefetch.cancel(change.id); navigateReleases(projectId, { change: change.id, file: null }); };
+  const armPrefetch = onPrefetch ? (change: ReleaseChange) => prefetch.schedule(change.id, () => onPrefetch(change)) : undefined;
+  const cancelPrefetch = onPrefetch ? (change: ReleaseChange) => prefetch.cancel(change.id) : undefined;
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ListToolbar search={<SearchInput label="Search changes" value={query} onChange={setQuery} />} filters={[
       { ariaLabel: 'Filter change status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses,
@@ -50,23 +54,32 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
       viewLabel="Change view" views={[{ value: 'table', label: 'Table', icon: Table2 }, { value: 'grid', label: 'Kanban', icon: Columns3 }]} /></>} />
     {loading ? <LoadingPulse label="Loading changes…" />
       : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
-      : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} />
-      : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} />}
+      : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />
+      : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />}
   </div>;
 }
 
 /** Changes use the same name-and-status table as Knowledge; review details live in the open pane. */
-function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void; selectedId?: string | null }) {
+function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchLeave }: {
+  changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void; selectedId?: string | null;
+  onPrefetchEnter?: (change: ReleaseChange) => void; onPrefetchLeave?: (change: ReleaseChange) => void;
+}) {
   return <Table aria-label="Changes" surface="plain" className="table-fixed">
     <TableHeader><TableRow>
       <TableHead>Name</TableHead><TableHead className="w-36 @2xl/table:w-40">Status</TableHead>
     </TableRow></TableHeader>
     <TableBody>{changes.map(change => {
       const named = releaseTitle(change);
-      return <TableRow key={change.id} className="list-row cursor-pointer" data-state={selectedId === change.id ? 'selected' : undefined} onClick={() => onOpen(change)}>
+      return <TableRow key={change.id} className="list-row cursor-pointer" data-state={selectedId === change.id ? 'selected' : undefined}
+        onPointerEnter={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
+        onPointerLeave={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
+        onClick={() => onOpen(change)}>
         <TableCell>
           <TableTitle className="list-row-title" data-change-id={change.id} aria-current={selectedId === change.id ? 'true' : undefined}
-            title={named.title} dir="auto" onClick={event => { event.stopPropagation(); onOpen(change); }}>
+            title={named.title} dir="auto"
+            onFocus={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
+            onBlur={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
+            onClick={event => { event.stopPropagation(); onOpen(change); }}>
             <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
@@ -77,7 +90,10 @@ function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]
 }
 
 /** The changes by stage, one column each, scrolling sideways when the columns do not fit. */
-function ChangeBoard({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void }) {
+function ChangeBoard({ changes, onOpen, onPrefetchEnter, onPrefetchLeave }: {
+  changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void;
+  onPrefetchEnter?: (change: ReleaseChange) => void; onPrefetchLeave?: (change: ReleaseChange) => void;
+}) {
   return <div className="flex min-w-0 gap-3 overflow-x-auto overscroll-x-contain pb-3" aria-label="Changes by status">
     {stages.filter(stage => changes.some(change => stage.states.includes(change.state))).map(stage => <section key={stage.title} aria-label={stage.title}
       className="flex min-w-72 flex-1 flex-col gap-2 rounded-lg bg-surface-panel p-2">
@@ -85,7 +101,13 @@ function ChangeBoard({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (c
       {changes.filter(change => stage.states.includes(change.state)).map(change => {
         const named = releaseTitle(change);
         return <Item key={change.id} variant="outline" size="sm" className="list-row items-start bg-background p-3 text-left hover:bg-hover-solid"
-          title={named.title} data-change-id={change.id} render={<button type="button" onClick={() => onOpen(change)} />}>
+          title={named.title} data-change-id={change.id}
+          render={<button type="button"
+            onPointerEnter={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
+            onPointerLeave={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
+            onFocus={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
+            onBlur={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
+            onClick={() => onOpen(change)} />}>
           <ItemMedia className="h-5 w-5"><ChangeIcon change={change} /></ItemMedia>
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>

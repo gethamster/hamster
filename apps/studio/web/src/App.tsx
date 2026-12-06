@@ -22,24 +22,28 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
+import { WorkspaceNavigation, type PrefetchableSection } from "./components/WorkspaceNavigation";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
+import { PageHeader } from "./components/PageHeader";
+import { StatusPill, type StatusTone } from "./components/StatusPill";
+import { ThreadBackButton } from "./components/ThreadNavigation";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { StandaloneLoadingShell } from "./components/LoadingShell";
 import { THREAD_PAGE_SIZE, THREAD_POLL_LIMIT, mergePolledPage, pollLimit, readCachedList, threadListUrl, writeCachedList } from "./thread-list-cache.mjs";
 import { tabCache } from "./tab-cache.mjs";
 import { TabCacheBoundary } from "./components/TabCacheBoundary";
 import { filterByOwner, filterThreads, pickStatuses, sortThreads, threadRoute } from "./threads.mjs";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { createWorkspaceQueryClient } from "./workspace-query-client";
+import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, request, requestConditional, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
 import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type UncertainScope } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
 import { releasesRoute } from "./managed-releases";
-import { navigateReleases, releaseLocation } from "./release-changes";
+import { loadChanges, navigateReleases, releaseLocation } from "./release-changes";
+import { releasesChangesKey, signalsQueryKey, threadDetailKey } from "./workspace-query-keys.mjs";
+import { applyOptimisticThreadClosure } from "./optimistic-ui.mjs";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { isSystemHash, systemHash, systemRoute } from "./system-route.mjs";
@@ -61,11 +65,15 @@ import {
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const threadScope = (threadId: string): UncertainScope => ({ kind: "thread", threadId });
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
-const SignalsPage = lazy(() => import("./SignalsPage").then(module => ({ default: module.SignalsPage })));
-const ManagedReleases = lazy(() => import("./ManagedReleases").then(module => ({ default: module.ManagedReleases })));
-const KnowledgePage = lazy(() => import("./KnowledgePage").then(module => ({ default: module.KnowledgePage })));
+const loadSignals = () => import("./SignalsPage");
+const loadReleases = () => import("./ManagedReleases");
+const loadKnowledge = () => import("./KnowledgePage");
+const loadSystem = () => import("./SystemConversation");
+const SignalsPage = lazy(() => loadSignals().then(module => ({ default: module.SignalsPage })));
+const ManagedReleases = lazy(() => loadReleases().then(module => ({ default: module.ManagedReleases })));
+const KnowledgePage = lazy(() => loadKnowledge().then(module => ({ default: module.KnowledgePage })));
 const SettingsPanel = lazy(() => import("./SettingsPanel").then(module => ({ default: module.SettingsPanel })));
-const SystemConversation = lazy(() => import("./SystemConversation").then(module => ({ default: module.SystemConversation })));
+const SystemConversation = lazy(() => loadSystem().then(module => ({ default: module.SystemConversation })));
 const HostedDashboard = lazy(() => import("./auth/HostedDashboard").then(module => ({ default: module.HostedDashboard })));
 const SharedDocument = lazy(() => import("./SharedDocument").then(module => ({ default: module.SharedDocument })));
 const DecisionRequest = lazy(() => import("./DecisionRequest").then(module => ({ default: module.DecisionRequest })));
@@ -122,12 +130,7 @@ export default function App() {
 
 function WorkspaceApp() {
   const { session } = useAuth();
-  const [queryClient] = useState(createWorkspaceQueryClient);
-  useEffect(() => {
-    const clear = () => queryClient.clear();
-    window.addEventListener("studio-session-expired", clear);
-    return () => { window.removeEventListener("studio-session-expired", clear); queryClient.clear(); };
-  }, [queryClient]);
+  const queryClient = useQueryClient();
   const [settingsOpen, setSettingsOpen] = useState(() => !releasesRoute(effectiveHash()) && (gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null));
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen);
   useEffect(() => { if (settingsOpen) setSettingsMounted(true); }, [settingsOpen]);
@@ -165,7 +168,9 @@ function WorkspaceApp() {
   const tab = useMemo(()=>tabCache(session.user.id),[session.user.id]);
   useEffect(()=>{if(detail){detailCache.current.set(detail.id,detail);tab.write(THREAD_SLOT,detail.id,detail);}},[detail]);
   const keptDetail=(id:string):ThreadDetail|null=>{
-    const kept=detailCache.current.get(id)??tab.read<ThreadDetail>(THREAD_SLOT,id);
+    const kept=detailCache.current.get(id)
+      ?? queryClient.getQueryData<ThreadDetail>(threadDetailKey(orgId,projectId,session.user.id,id))
+      ?? tab.read<ThreadDetail>(THREAD_SLOT,id);
     return kept?.orgId===orgId?kept:null;
   };
   const [nextCursor,setNextCursor] = useState<string|null>(null);
@@ -503,6 +508,7 @@ function WorkspaceApp() {
   }, [conversations]);
   const node = selected ? conversationById.get(selected) : undefined;
   const openId:string|null=node?.ownerId??selected;
+  const openIdRef = useRef<string|null>(openId); openIdRef.current = openId;
   // A detail read for another thread (or none open) is dropped before it is shown.
   if(detail&&detail.id!==openId)setDetail(openId?keptDetail(openId):null);
   if(!detail&&openId){const kept=keptDetail(openId);if(kept)setDetail(kept);}
@@ -625,7 +631,84 @@ function WorkspaceApp() {
     }
   }
   function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+    if(action==="close"||action==="reopen"){
+      const previousItem=itemsRef.current.find(item=>item.id===id);
+      const previousDetail=detailRef.current?.id===id?detailRef.current:undefined;
+      const previousCached=detailCache.current.get(id);
+      const actor={id:session.user.id,name:session.user.name};
+      if(previousItem){
+        const optimisticSummary=applyOptimisticThreadClosure(previousItem,action,payload,actor);
+        const nextItems=itemsRef.current.map(item=>item.id===id?optimisticSummary:item);
+        itemsRef.current=nextItems;
+        setItems(nextItems);
+      }
+      if(previousDetail){
+        const optimisticDetail=applyOptimisticThreadClosure(previousDetail,action,payload,actor);
+        setDetail(optimisticDetail);
+      }
+      if(previousCached){
+        detailCache.current.set(id,applyOptimisticThreadClosure(previousCached,action,payload,actor));
+      }
+      return applied(id,apiCommand(id,commandVersion(id),action,payload)).catch(error=>{
+        if(previousItem){
+          const restored=itemsRef.current.map(item=>item.id===id?previousItem:item);
+          itemsRef.current=restored;
+          setItems(restored);
+        }
+        if(previousDetail)setDetail(current=>current?.id===id?previousDetail:current);
+        if(previousCached)detailCache.current.set(id,previousCached);
+        throw error;
+      });
+    }
     return applied(id,apiCommand(id,commandVersion(id),action,payload));
+  }
+  function prefetchThread(id:string){
+    const ownerId=conversationById.get(id)?.ownerId??id;
+    void loadDetail();
+    if(!orgId||keptDetail(ownerId))return;
+    const scopeOrg=orgId;
+    const key=threadDetailKey(orgId,projectId,session.user.id,ownerId);
+    void queryClient.prefetchQuery({
+      queryKey:key,
+      staleTime:30_000,
+      queryFn:async({signal})=>{
+        const next=await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(ownerId)}`,{signal});
+        if(next.orgId===scopeOrg){
+          detailCache.current.set(next.id,next);
+          if(openIdRef.current===next.id){
+            setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
+          }
+        }
+        return next;
+      },
+    });
+  }
+  function prefetchSection(target:PrefetchableSection){
+    if(target==="Releases"){
+      void loadReleases();
+      if(orgId&&releaseProject){
+        void queryClient.prefetchQuery({
+          queryKey:releasesChangesKey(orgId,releaseProject,session.user.id),
+          staleTime:5_000,
+          queryFn:({signal})=>loadChanges(orgId,releaseProject,signal),
+        });
+      }
+    }else if(target==="Signals"){
+      void loadSignals();
+      const proj=session.projects.find(item=>item.id===projectId&&item.orgId===orgId);
+      if(orgId&&projectId&&proj?.telemetryConfigured){
+        const url=`/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/telemetry/sources`;
+        void queryClient.prefetchQuery({
+          queryKey:signalsQueryKey(orgId,projectId,session.user.id,url),
+          staleTime:30_000,
+          queryFn:({signal})=>request(url,{signal}),
+        });
+      }
+    }else if(target==="Knowledge"){
+      void loadKnowledge();
+    }else if(target==="System"){
+      void loadSystem();
+    }
   }
   const listItems=useMemo(
     ()=>threadRows(conversationRows(conversations,items,session.user.id))
@@ -699,7 +782,6 @@ function WorkspaceApp() {
     navigate(hashUrl(systemHash({ conversation: conversationId })));
   }
   return (
-    <QueryClientProvider client={queryClient}>
     <UncertainLinesContext.Provider value={uncertain}>
     <div className="app-shell has-navigation">
       {settingsMounted && <Suspense fallback={null}><SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} /></Suspense>}
@@ -752,6 +834,7 @@ function WorkspaceApp() {
         }}
         onOpenPin={openPin}
         onUnpin={target => void pin(target, { kind: "pins" })}
+        onPrefetchSection={prefetchSection}
         connectPrompt={showSidebarConnect ? {
           onConnect: () => setConnectModalOpen(true),
           onBrowserOnly: () => void chooseBrowserOnly(),
@@ -787,8 +870,8 @@ function WorkspaceApp() {
         {section === "Threads" && !selected && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={next => setFilter(previous => pickStatuses(previous, next))} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={() => openChief()}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
-              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} nudged={nudged}
-                orgId={orgId} command={id => (action, payload) => dispatch(id, action, payload ?? {})} onClosed={() => setListAttempt(attempt => attempt + 1)}
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onPrefetch={prefetchThread} onAction={rowAction} nudged={nudged}
+                orgId={orgId} command={id => (action, payload) => dispatch(id, action, payload ?? {})}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=itemById.get(t.ownerId);
                   // A successful end reads as the list status (Done, Closed…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
@@ -847,7 +930,7 @@ function WorkspaceApp() {
               <InPlaceOfThread role="alert" message={readFailure.message} onBack={backToThreads} />
             ) : thread && conversation ? (
               <ThreadScopeContext.Provider value={threadScope(thread.id)}>
-              <Suspense fallback={<PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>}>
+              <Suspense fallback={listed && activeNode ? <SeededThreadDetail node={activeNode} summary={listed} nodes={conversations} onOpenThread={openThread} /> : <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>}>
               <Detail
                 activity={threadActivity.status}
                 key={conversation.id}
@@ -904,6 +987,8 @@ function WorkspaceApp() {
               />
               </Suspense>
               </ThreadScopeContext.Provider>
+            ) : listed && activeNode ? (
+              <SeededThreadDetail node={activeNode} summary={listed} nodes={conversations} onOpenThread={openThread} />
             ) : (
               <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>
             )}
@@ -913,7 +998,49 @@ function WorkspaceApp() {
       </PageShell>
     </div>
     </UncertainLinesContext.Provider>
-    </QueryClientProvider>
+  );
+}
+
+const SEEDED_TONES: Record<string, StatusTone> = {
+  needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended",
+};
+
+/** Immediate header seeded from the Threads list summary while GET /api/v1/threads/:id loads. */
+function SeededThreadDetail({ node, summary, nodes, onOpenThread }: {
+  node: ConversationNode;
+  summary: ThreadSummary;
+  nodes: { id: string; title: string; parentId: string | null }[];
+  onOpenThread: (id: string) => void;
+}) {
+  const status = summary.teamWork?.attention?.status;
+  const statusLabel = status?.label || summary.stage || summary.state;
+  const statusTone = SEEDED_TONES[status?.key ?? ""];
+  const meta = [summary.project, summary.creator].filter(Boolean).join(" · ");
+  return (
+    <article className="thread-detail flow-detail flex h-full min-h-0 flex-1 flex-col">
+      <PageContent width="full" className="conversation-header shrink-0">
+        <PageHeader
+          title={node.title || summary.title}
+          leading={
+            <ThreadBackButton
+              current={nodes.find(item => item.id === node.id) || node}
+              nodes={nodes}
+              onOpen={onOpenThread}
+              flush
+            />
+          }
+          actions={
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {meta && <span className="hidden truncate sm:inline">{meta}</span>}
+              {statusLabel && <StatusPill tone={statusTone}>{statusLabel}</StatusPill>}
+            </div>
+          }
+        />
+      </PageContent>
+      <section className="conversation flex min-h-0 flex-1 flex-col" aria-label="Conversation">
+        <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>
+      </section>
+    </article>
   );
 }
 

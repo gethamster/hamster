@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Circle, X } from 'lucide-react';
 import { ApiError, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
@@ -29,9 +30,10 @@ import { releasesRoute } from './managed-releases';
 import { effectiveHash, subscribeNavigation } from './navigation.mjs';
 import { ReleaseNotice } from './release-parts';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import { startVisibilityPoll } from './visibility-poll.mjs';
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { releasesChangeDetailKey, releasesChangesKey, releasesSourceProviderKey } from './workspace-query-keys.mjs';
+import { applyOptimisticChangeAction } from './optimistic-ui.mjs';
 
 const reloadAfter = {
   review: 'Accepted, but the latest changes could not be loaded. Refresh to see them.',
@@ -84,158 +86,212 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
 }
 
 function ProjectChanges({ orgId, projectId, selected, file, imported, canManageReleases, active, reviewHost }: { orgId: string; projectId: string; selected: string | null; file: string | null; imported: boolean; canManageReleases: boolean; active: boolean; reviewHost: HTMLElement | null }) {
-  const [changes, setChanges] = useState<ReleaseChange[]>([]);
-  const [detail, setDetail] = useState<ReleaseChange | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { session } = useAuth();
+  const userId = session.user.id;
+  const queryClient = useQueryClient();
+  const changesKey = useMemo(() => releasesChangesKey(orgId, projectId, userId), [orgId, projectId, userId]);
+  const sourceKey = useMemo(() => releasesSourceProviderKey(orgId, projectId, userId), [orgId, projectId, userId]);
+  const detailKey = useMemo(() => releasesChangeDetailKey(orgId, projectId, userId, selected), [orgId, projectId, userId, selected]);
+
+  const [detail, setDetail] = useState<ReleaseChange | null>(() => selected ? (queryClient.getQueryData<ReleaseChange>(detailKey) ?? null) : null);
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
   // The change is not in this project, nor in another the member may read: trying again cannot help.
   const [detailMissing, setDetailMissing] = useState(false);
   const [uncertain, setUncertain] = useState('');
-  const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [section, setSection] = useState<'overview' | 'evidence' | 'diff'>('overview');
   useEffect(() => { setSection(file ? 'diff' : 'overview'); }, [selected, file]);
   const [detailCycle, setDetailCycle] = useState(0);
-  const [sourceProvider, setSourceProvider] = useState<string | null>(null);
-  const pending = useRef(false);
-  const generation = useRef(0);
-  const frozen = useRef<ReleaseChange | null>(null);
+  const frozen = useRef<ReleaseChange | null>(detail);
   const loadedReview = useRef("");
   const alive = useRef(true);
-  const receivedChanges = useRef(false);
-  const refreshedAt = useRef(0);
   const currentReview = useRef({ active, selected });
   currentReview.current = { active, selected };
-  // A ref, because the poll closure outlives this render.
-  const shown = useRef({ changes: false, detail });
-  shown.current = { changes: !loading && !loadError, detail };
   const failedReview = useRef('');
-  // A person's reload that finds a poll in flight hands its report to that poll.
   const startedRead = useRef<boolean | ChangeAction>(false);
-  async function refresh(started: boolean | ChangeAction, signal?: AbortSignal) {
-    if (pending.current) { if (started) startedRead.current = started; return; }
-    pending.current = true;
-    startedRead.current = started;
-    const current = generation.current;
-    try {
-      const value = await loadChanges(orgId, projectId, signal);
-      if (!alive.current || signal?.aborted || current !== generation.current) return;
-      receivedChanges.current = true;
-      refreshedAt.current = Date.now();
-      setChanges(value.changes); setWarnings(value.errors ?? []); setLoadError(''); setUncertain('');
-      // Keep an open review pinned to its exact revision even when the queue changes.
-      const saved = frozen.current;
-      if (saved && !['pending', 'available', 'draft'].includes(saved.state)) {
-        const updated = value.changes.find(item => item.id === saved.id);
-        if (updated?.headSha === saved.headSha) { frozen.current = { ...saved, ...updated }; setDetail(frozen.current); }
-      }
-    } catch (failure) {
-      if (!signal?.aborted && alive.current && current === generation.current) {
-        const outcome = failedReadOutcome(failure, { shown: shown.current.changes, started: !!startedRead.current });
-        if (outcome === 'refused') {
-          receivedChanges.current = true;
-          setChanges([]);
-          setWarnings([]);
-          frozen.current = null;
-          loadedReview.current = "";
-          setDetail(null);
-          setLoadError(userMessage(failure));
-        } else if (outcome === 'in-place') setLoadError(userMessage(failure));
-        else if (outcome === 'toast') {
-          const after = startedRead.current;
-          if (typeof after === 'string') toast.warning(reloadAfter[after], { id: 'releases:changes', description: userMessage(failure) });
-        }
-      }
-    }
-    finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
-  }
+  const requestedRecorded = useRef(false);
+
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  useEffect(() => {
-    if (!active || sourceProvider !== null) return;
-    const controller = new AbortController();
-    // Source connection only controls the optional imported-history workflow.
-    request<{ provider: string }>(`/api/v1/admin/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/source`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setSourceProvider(value.provider); }).catch(() => {});
-    return () => controller.abort();
-  }, [orgId, projectId, active]);
-  useEffect(() => {
-    if (!active) return;
-    let requestedRecorded = false;
-    const stop = startVisibilityPoll({
-      intervalMs: 5000,
-      immediate: Date.now() - refreshedAt.current >= 5000,
-      run: signal => {
-        if (!receivedChanges.current && !requestedRecorded) {
-          requestedRecorded = true;
-          void loadRecordedChanges(orgId, projectId, signal).then(value => {
-            if (signal.aborted || receivedChanges.current || !value.changes.length) return;
-            receivedChanges.current = true;
-            setChanges(value.changes);
-            setLoading(false);
-          }).catch(() => { /* The full list reports its own failure. */ });
+
+  const sourceQuery = useQuery({
+    queryKey: sourceKey,
+    enabled: active,
+    staleTime: 5 * 60_000,
+    retry: false,
+    queryFn: ({ signal }) => request<{ provider?: string | null }>(`/api/v1/admin/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/source`, { signal })
+      .then(value => value?.provider ?? null),
+  });
+  const sourceProvider = sourceQuery.data ?? null;
+
+  const changesQuery = useQuery({
+    queryKey: changesKey,
+    enabled: active,
+    staleTime: 5_000,
+    retry: false,
+    refetchInterval: active ? () => (typeof document !== 'undefined' && document.hidden ? false : 5000) : false,
+    queryFn: async ({ signal }) => {
+      if (!queryClient.getQueryData(changesKey) && !requestedRecorded.current) {
+        requestedRecorded.current = true;
+        void loadRecordedChanges(orgId, projectId, signal).then(value => {
+          if (signal.aborted || !alive.current || !value.changes.length) return;
+          queryClient.setQueryData(changesKey, (prev: { changes: ReleaseChange[]; errors?: string[] } | undefined) => prev ?? value);
+        }).catch(() => { /* The full list reports its own failure. */ });
+      }
+      const started = startedRead.current;
+      startedRead.current = false;
+      try {
+        const value = await loadChanges(orgId, projectId, signal);
+        if (!alive.current || signal.aborted) return value;
+        setLoadError('');
+        setUncertain('');
+        // Keep an open review pinned to its exact revision even when the queue changes.
+        const saved = frozen.current;
+        if (saved && !['pending', 'available', 'draft'].includes(saved.state)) {
+          const updated = value.changes.find(item => item.id === saved.id);
+          if (updated?.headSha === saved.headSha) {
+            frozen.current = { ...saved, ...updated };
+            setDetail(frozen.current);
+          }
         }
-        return refresh(false, signal);
-      },
+        return value;
+      } catch (failure) {
+        if (!signal.aborted && alive.current) {
+          const shown = queryClient.getQueryData(changesKey) !== undefined;
+          const outcome = failedReadOutcome(failure, { shown, started: !!started });
+          if (outcome === 'refused') {
+            queryClient.removeQueries({ queryKey: changesKey, exact: true });
+            frozen.current = null;
+            loadedReview.current = "";
+            setDetail(null);
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'in-place') {
+            setLoadError(userMessage(failure));
+          } else if (outcome === 'toast') {
+            if (typeof started === 'string') toast.warning(reloadAfter[started], { id: 'releases:changes', description: userMessage(failure) });
+          }
+        }
+        throw failure;
+      }
+    },
+  });
+
+  const changes = changesQuery.data?.changes ?? [];
+  const warnings = changesQuery.data?.errors ?? [];
+  const loading = changesQuery.isPending && !changesQuery.data && !loadError;
+
+  const refresh = useCallback(async (started: boolean | ChangeAction) => {
+    startedRead.current = started;
+    await changesQuery.refetch();
+  }, [changesQuery]);
+
+  const prefetchChange = useCallback((change: ReleaseChange) => {
+    void queryClient.prefetchQuery({
+      queryKey: releasesChangeDetailKey(orgId, projectId, userId, change.id),
+      queryFn: ({ signal }) => loadChange(orgId, projectId, change.id, signal),
+      staleTime: 30_000,
     });
-    return () => { generation.current++; pending.current = false; stop(); };
-  }, [orgId, projectId, active]);
+  }, [queryClient, orgId, projectId, userId]);
+
   useEffect(() => {
     if (!active) return;
     const reviewKey = `${selected}:${detailCycle}`;
     if (frozen.current?.id === selected && loadedReview.current === reviewKey) return;
     const controller = new AbortController();
-    if (frozen.current?.id !== selected) { frozen.current = null; setDetail(null); }
+    const cached = selected ? queryClient.getQueryData<ReleaseChange>(detailKey) ?? null : null;
+    if (frozen.current?.id !== selected) {
+      frozen.current = cached;
+      setDetail(cached);
+    }
     setDetailError('');
     setDetailMissing(false);
     const missing = () => { frozen.current = null; loadedReview.current = ""; setDetail(null); setDetailMissing(true); };
-    if (selected) void loadChange(orgId, projectId, selected, controller.signal).then(value => {
-      if (!controller.signal.aborted) { loadedReview.current = reviewKey; frozen.current = value; setDetail(value); }
-    }).catch(failure => {
-      if (controller.signal.aborted) return;
-      // A link can name the wrong project: open the change in its own project when the member may read it there.
-      if (failure instanceof ApiError && failure.status === 404) {
-        void changeProject(orgId, selected, controller.signal).then(owner => {
-          if (controller.signal.aborted) return;
-          if (owner && owner !== projectId) navigateReleases(owner, { change: selected }, true);
-          else missing();
-        }).catch(() => { if (!controller.signal.aborted) missing(); });
-        return;
-      }
-      // A repeat of a key that already failed is a tab return, not the person asking again.
-      const started = failedReview.current !== reviewKey;
-      failedReview.current = reviewKey;
-      const outcome = failedReadOutcome(failure, { shown: shown.current.detail, started });
-      if (outcome === 'refused') { frozen.current = null; loadedReview.current = ""; setDetail(null); setDetailError(userMessage(failure)); }
-      else if (outcome === 'in-place') setDetailError(userMessage(failure));
-      else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'releases:detail' });
-    });
+    if (selected) {
+      const fetchDetail = detailCycle === 0 && cached
+        ? queryClient.ensureQueryData({
+            queryKey: detailKey,
+            queryFn: ({ signal }) => loadChange(orgId, projectId, selected, signal),
+            revalidateIfStale: true,
+          })
+        : queryClient.fetchQuery({
+            queryKey: detailKey,
+            queryFn: ({ signal }) => loadChange(orgId, projectId, selected, signal),
+            staleTime: 0,
+          });
+      void fetchDetail.then(value => {
+        if (!controller.signal.aborted && alive.current) {
+          loadedReview.current = reviewKey;
+          frozen.current = value;
+          setDetail(value);
+        }
+      }).catch(failure => {
+        if (controller.signal.aborted || !alive.current) return;
+        // A link can name the wrong project: open the change in its own project when the member may read it there.
+        if (failure instanceof ApiError && failure.status === 404) {
+          void changeProject(orgId, selected, controller.signal).then(owner => {
+            if (controller.signal.aborted) return;
+            if (owner && owner !== projectId) navigateReleases(owner, { change: selected }, true);
+            else missing();
+          }).catch(() => { if (!controller.signal.aborted) missing(); });
+          return;
+        }
+        // A repeat of a key that already failed is a tab return, not the person asking again.
+        const started = failedReview.current !== reviewKey;
+        failedReview.current = reviewKey;
+        const outcome = failedReadOutcome(failure, { shown: !!frozen.current, started });
+        if (outcome === 'refused') {
+          queryClient.removeQueries({ queryKey: detailKey, exact: true });
+          frozen.current = null; loadedReview.current = ""; setDetail(null); setDetailError(userMessage(failure));
+        } else if (outcome === 'in-place') setDetailError(userMessage(failure));
+        else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'releases:detail' });
+      });
+    }
     return () => controller.abort();
-  }, [orgId, projectId, selected, detailCycle, active]);
+  }, [orgId, projectId, selected, detailCycle, active, detailKey, queryClient]);
+
   async function act(action: ChangeAction) {
     if (!detail || busy) return;
     setBusy(true); setUncertain('');
+    const previousDetail = detail;
+    const previousChanges = queryClient.getQueryData<{ changes: ReleaseChange[]; errors?: string[] }>(changesKey);
+    const optimistic = applyOptimisticChangeAction(detail, action);
+    frozen.current = optimistic;
+    setDetail(optimistic);
+    queryClient.setQueryData(detailKey, optimistic);
+    if (previousChanges) {
+      queryClient.setQueryData(changesKey, {
+        ...previousChanges,
+        changes: previousChanges.changes.map(item => (item.id === detail.id ? { ...item, ...optimistic } : item)),
+      });
+    }
     try {
       let value!: ReleaseChange;
-      const outcome = await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
+      const outcome = await runAction(async () => { value = await changeAction(orgId, projectId, previousDetail, action); },
         { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null });
-      // A change raised from a member's branch follows it: an approval of a head it moved past is refused, and
-      // the review reloads at the new head so one more click approves that.
-      if (outcome !== 'ok' && action === 'approve' && alive.current) setDetailCycle(cycle => cycle + 1);
-      if (outcome !== 'ok' || !alive.current) return;
-      // A queue read still in flight started before the action landed, so it carries the change as it was (an
-      // approved change back at Awaiting approval, with Approve and merge). Discard it and read the queue again.
-      generation.current++; pending.current = false;
-      if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(effectiveHash())) {
+      if (outcome !== 'ok') {
+        if (alive.current) {
+          frozen.current = previousDetail;
+          setDetail(previousDetail);
+          queryClient.setQueryData(detailKey, previousDetail);
+          if (previousChanges) queryClient.setQueryData(changesKey, previousChanges);
+          // A change raised from a member's branch follows it: an approval of a head it moved past is refused, and
+          // the review reloads at the new head so one more click approves that.
+          if (action === 'approve') setDetailCycle(cycle => cycle + 1);
+        }
+        return;
+      }
+      if (!alive.current) return;
+      queryClient.setQueryData(releasesChangeDetailKey(orgId, projectId, userId, value.id), value);
+      if (currentReview.current.active && currentReview.current.selected === previousDetail.id && releasesRoute(effectiveHash())) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
         await refresh(action);
       } else {
-        refreshedAt.current = 0;
+        void queryClient.invalidateQueries({ queryKey: changesKey });
       }
     } finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
@@ -304,7 +360,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ChangeCollection changes={changes} loading={loading && !(selected && !detail && !detailMissing && !detailError && !loadError)} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected}
+      <ChangeCollection changes={changes} loading={loading && !(selected && !detail && !detailMissing && !detailError && !loadError)} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;

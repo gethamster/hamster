@@ -1,0 +1,73 @@
+// @ts-check
+
+/**
+ * Shared TanStack Query key factories, strictly scoped by `[orgId, projectId, userId]`
+ * so organization, project, or account switches never flash another scope's cached data.
+ *
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @returns {readonly [string, string, string]}
+ */
+export function queryScope(orgId, projectId, userId) {
+  return [orgId || "", projectId || "", userId || ""];
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ */
+export function releasesChangesKey(orgId, projectId, userId) {
+  return /** @type {const} */ (["releases", "changes", ...queryScope(orgId, projectId, userId)]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} changeId
+ */
+export function releasesChangeDetailKey(orgId, projectId, userId, changeId) {
+  return /** @type {const} */ (["releases", "change", ...queryScope(orgId, projectId, userId), changeId || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ */
+export function releasesSourceProviderKey(orgId, projectId, userId) {
+  return /** @type {const} */ (["releases", "source", ...queryScope(orgId, projectId, userId)]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} url
+ */
+export function signalsQueryKey(orgId, projectId, userId, url) {
+  return /** @type {const} */ (["signals", ...queryScope(orgId, projectId, userId), url || ""]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string} section
+ * @param {...(string | undefined)} rest
+ */
+export function settingsQueryKey(orgId, projectId, userId, section, ...rest) {
+  return /** @type {const} */ (["settings", ...queryScope(orgId, projectId, userId), section, ...rest]);
+}
+
+/**
+ * @param {string | null | undefined} orgId
+ * @param {string | null | undefined} projectId
+ * @param {string | null | undefined} userId
+ * @param {string | null | undefined} threadId
+ */
+export function threadDetailKey(orgId, projectId, userId, threadId) {
+  return /** @type {const} */ (["threads", "detail", ...queryScope(orgId, projectId, userId), threadId || ""]);
+}

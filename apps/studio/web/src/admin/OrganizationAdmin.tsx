@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { isTransientError, request } from '@/api';
+import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { runAction } from '../run-action';
@@ -21,9 +23,9 @@ type LoadedData = { kind: 'organization'; data: AdminData } | { kind: 'access'; 
 
 export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; projectId: string; page: OrganizationPage }) {
   const { session, refresh: refreshSession } = useAuth();
+  const queryClient = useQueryClient();
   const canManageOrganization = !!session.organizations.find(organization => organization.id === orgId)?.canManageOrganization;
   const mounted = useRef(true);
-  const [data, setData] = useState<LoadedData | null>(null);
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -31,46 +33,83 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   // invitation's link once that invitation is no longer pending.
   const [privateLink, setPrivateLink] = useState<PrivateLink | null>(null);
   const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
-  const refresh = useCallback(async (signal?: AbortSignal) => {
-    let next: LoadedData;
+  const queryKey = useMemo(
+    () => settingsQueryKey(orgId, page === 'access' ? projectId : '', session.user.id, page === 'access' ? 'access' : 'organization'),
+    [orgId, projectId, session.user.id, page],
+  );
+
+  const fetchData = useCallback(async (signal?: AbortSignal): Promise<LoadedData> => {
     if (page === 'access') {
       const [options, overview] = await Promise.all([
         request<ProjectAccessOptions>(`${base}/projects/${encodeURIComponent(projectId)}/access-options`, { signal }),
         canManageOrganization ? request<AdminData>(base, { signal }) : Promise.resolve(null),
       ]);
-      next = { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, tiers: options.tiers, resources: overview?.resources ?? [] } };
-    } else {
-      next = { kind: 'organization', data: await request<AdminData>(base, { signal }) };
+      return { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, tiers: options.tiers, resources: overview?.resources ?? [] } };
     }
-    if (mounted.current && !signal?.aborted) setData(next);
+    return { kind: 'organization', data: await request<AdminData>(base, { signal }) };
   }, [base, page, projectId, canManageOrganization]);
-  const load = useCallback((signal?: AbortSignal) => refresh(signal).catch(failure => {
-    if (signal?.aborted || !mounted.current) return;
-    setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
-    setRetryable(isTransientError(failure));
-  }), [refresh]);
+
+  const query = useQuery<LoadedData>({
+    queryKey,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        const next = await fetchData(signal);
+        if (mounted.current && !signal.aborted) {
+          setError('');
+          setRetryable(false);
+        }
+        return next;
+      } catch (failure) {
+        if (!signal.aborted && mounted.current) {
+          if (isAccessRefusal(failure)) {
+            queryClient.removeQueries({ queryKey, exact: true });
+            setError(userMessage(failure));
+            setRetryable(false);
+          } else if (queryClient.getQueryData(queryKey) === undefined) {
+            setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
+            setRetryable(isTransientError(failure));
+          }
+        }
+        throw failure;
+      }
+    },
+  });
+
   useEffect(() => {
     mounted.current = true;
-    const abort = new AbortController();
-    setData(null);
     setError('');
-    void load(abort.signal);
-    return () => { mounted.current = false; abort.abort(); };
-  }, [load]);
+    setRetryable(false);
+    return () => { mounted.current = false; };
+  }, [queryKey]);
+
+  const data = query.data ?? null;
+
   function showRefusal(failure: unknown) {
-    setData(null); setError(userMessage(failure)); setRetryable(false);
+    queryClient.removeQueries({ queryKey, exact: true });
+    setError(userMessage(failure));
+    setRetryable(false);
   }
+  const load = useCallback(() => {
+    setError('');
+    return query.refetch();
+  }, [query]);
   // A reload nobody started keeps the page through a failure, unless access itself was refused.
   useRefreshOnReturn(() => {
     if (!data) return;
-    void refresh().catch(failure => {
+    void fetchData().then(next => {
+      if (mounted.current) queryClient.setQueryData(queryKey, next);
+    }).catch(failure => {
       if (mounted.current && isAccessRefusal(failure)) showRefusal(failure);
     });
   });
   // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused. Resolves whether it loaded.
   async function reloadAfterChange() {
-    try { await refresh(); return true; }
-    catch (failure) {
+    try {
+      const next = await fetchData();
+      if (mounted.current) queryClient.setQueryData(queryKey, next);
+      return true;
+    } catch (failure) {
       if (!mounted.current) return false;
       if (isAccessRefusal(failure)) showRefusal(failure);
       else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);

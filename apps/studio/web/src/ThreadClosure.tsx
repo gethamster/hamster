@@ -4,6 +4,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { request, type ThreadCommand } from "./api";
+import { userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 import type { ThreadStatus } from "./thread-shapes";
 
 type Reason = "finished" | "replaced" | "dropped";
@@ -45,13 +47,21 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   }
 
   async function submit() {
+    if (busy) return;
     setBusy(true); setError(null);
+    const submittedNote = note;
+    const submittedReason = reason;
+    const submittedReplacedBy = replacedBy;
+    setOpen(false);
+    setNote("");
     try {
-      if (closed) await command("reopen", { reason: note });
-      else await command("close", { reason, note: note.trim() || null, replacedBy: reason === "replaced" ? replacedBy || null : null });
-      setOpen(false); setNote(""); onDone?.();
+      if (closed) await command("reopen", { reason: submittedNote });
+      else await command("close", { reason: submittedReason, note: submittedNote.trim() || null, replacedBy: submittedReason === "replaced" ? submittedReplacedBy || null : null });
+      onDone?.();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The thread did not change. Try again.");
+      const message = userMessage(failure, "The thread did not change. Try again.");
+      setError(message);
+      toast.error(message, { id: `threads:closure:${threadId}` });
     } finally { setBusy(false); }
   }
 

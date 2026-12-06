@@ -10,6 +10,7 @@ import { StatusPill, type StatusTone } from "./components/StatusPill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableSortHead, TableTitle, TableTitleText } from "./components/ui/table";
 import { formatUpdated } from "./threads.mjs";
 import { useVirtualWindow } from "./hooks/useVirtualWindow";
+import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
 
 export type ThreadSort = { key: "title" | "status" | "creator" | "updated"; direction: "asc" | "desc" };
 export type ThreadTableRow = {
@@ -46,8 +47,10 @@ const COLUMN = {
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
-export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, orgId, command, onClosed }: {
+export function ThreadTable({ groups, sort, onSort, onOpen, onPrefetch, onAction, nudged, orgId, command, onClosed }: {
   groups: ThreadTableGroup[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void;
+  /** Debounced hover/focus prefetch for a row's thread detail + chunk. */
+  onPrefetch?: (id: string) => void;
   /** A row's action button was pressed. */
   onAction?: (row: ThreadTableRow) => void;
   /** Rows whose person this member nudged: their Nudge is done for the day. */
@@ -57,6 +60,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
   command?: (id: string) => ThreadCommand;
   onClosed?: () => void;
 }) {
+  const prefetch = useHoverPrefetch();
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggle = (set: Set<string>, label: string) => { const next = new Set(set); if (!next.delete(label)) next.add(label); return next; };
@@ -90,7 +94,9 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
         isExpanded={expanded.has(label)}
         onToggleFold={() => setFolded(toggle(folded, label))}
         onToggleExpand={() => setExpanded(toggle(expanded, label))}
-        onOpen={onOpen}
+        onOpen={id => { prefetch.cancel(id); onOpen(id); }}
+        onPrefetchEnter={onPrefetch ? id => prefetch.schedule(id, () => onPrefetch(id)) : undefined}
+        onPrefetchLeave={onPrefetch ? id => prefetch.cancel(id) : undefined}
         onAction={onAction}
         nudged={nudged}
         orgId={orgId}
@@ -106,7 +112,7 @@ const THREAD_TABLE_ROW_HEIGHT = 56;
 
 function ThreadTableGroupBody({
   label, rows, columns, hasDetail, hasClosure, hasAction, isFolded, isExpanded,
-  onToggleFold, onToggleExpand, onOpen, onAction, nudged, orgId, command, onClosed,
+  onToggleFold, onToggleExpand, onOpen, onPrefetchEnter, onPrefetchLeave, onAction, nudged, orgId, command, onClosed,
 }: {
   label: string;
   rows: ThreadTableRow[];
@@ -119,6 +125,8 @@ function ThreadTableGroupBody({
   onToggleFold: () => void;
   onToggleExpand: () => void;
   onOpen: (id: string) => void;
+  onPrefetchEnter?: (id: string) => void;
+  onPrefetchLeave?: (id: string) => void;
   onAction?: (row: ThreadTableRow) => void;
   nudged?: ReadonlySet<string>;
   orgId?: string;
@@ -148,9 +156,15 @@ function ThreadTableGroupBody({
     {renderedRows.map((row, offsetIndex) => {
       const index = window.start + offsetIndex;
       const updated = formatUpdated(row.updatedAt);
-      return <TableRow key={row.id} data-virtual-index={index} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
+      return <TableRow key={row.id} data-virtual-index={index} className="list-row cursor-pointer"
+        onPointerEnter={onPrefetchEnter ? () => onPrefetchEnter(row.id) : undefined}
+        onPointerLeave={onPrefetchLeave ? () => onPrefetchLeave(row.id) : undefined}
+        onClick={() => onOpen(row.id)}>
         <TableCell className="min-w-0">
-          <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
+          <TableTitle className="list-row-title" title={row.title} dir="auto"
+            onFocus={onPrefetchEnter ? () => onPrefetchEnter(row.id) : undefined}
+            onBlur={onPrefetchLeave ? () => onPrefetchLeave(row.id) : undefined}
+            onClick={() => onOpen(row.id)}>
             <TableTitleText>{row.title}</TableTitleText>
           </TableTitle>
         </TableCell>
