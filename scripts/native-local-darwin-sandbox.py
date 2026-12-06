@@ -58,6 +58,12 @@ def compose(catalog, platform="darwin-arm64", chief=True):
     # The sandbox services arrive once; a catalog that has them keeps them as they are.
     if not {"openshell-gateway", "sandbox-access"} <= set(services):
         add_sandbox_services(result, platform)
+    # The initializer runs as this service with a cleared environment. Keep the
+    # user's explicit local Docker endpoint, including in isolated installation
+    # homes that have no Docker context. sandbox prepare validates a Unix socket.
+    gateway = services["openshell-gateway"]
+    services["openshell-gateway"] = {**gateway, "inheritEnvironment": list(dict.fromkeys(
+        [*gateway.get("inheritEnvironment", []), "DOCKER_HOST"]))}
     # Chief's own pieces are added to catalogs that already had sandbox access too.
     # A Mac release adds them only with its sandbox agent (``chief``), so publishing a
     # single other Mac component keeps working before one exists.
