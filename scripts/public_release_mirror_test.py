@@ -587,14 +587,16 @@ class InstallerBootstrapTests(unittest.TestCase):
     def test_historical_readers_bootstrap_with_fixed_p384_reader_without_preview(self):
         for target, old, fixed, source, size in [
             ("local-linux-x86_64", "35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8",
-             "50bb2c58dfe26e6085f7493f6a05fe38db7c3db32428384abc2668f3fc3997cc",
-             "9b4f1aeee9ac5d1e7d6c96fe721a1f4248c4200e", 6136392),
+             "63dd8942c066040eae1b5654250feb46df12d4330318c442b3b447f4c36c338b",
+             "1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f", 6198077),
             ("local-darwin-arm64", "f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8",
-             "6ed0daa19fb480b1e7271a446b653ff8ea87a82e43acd7672638d429a8186a79",
-             "daf7feed32c1eb699c00e42bb8c66883208ed5c3", 5472270)]:
-            for track in ("general-release", "early-release"):
+             "fc5fc4c56878978a953467983c447ca549a075c437538a99e5b0f255328e18d5",
+             "1e0a64300ebf58c6b24639cf1bb5c0889fc1c05f", 5470789)]:
+            current = {"local-linux-x86_64": "ecd1c1875b4f2599670f6c6b0fc8cfcd84433bd0cc13ac6bbad5d5a49729007f",
+                       "local-darwin-arm64": "22720b8e0bb7d72c34085b54f359a0e337d8510b3f4ac498904535dc783237c2"}[target]
+            for track, digest in ((track, digest) for track in ("general-release", "early-release") for digest in (old, current)):
                 with self.subTest(target=target, track=track):
-                    result = self.select(target, old, track)
+                    result = self.select(target, digest, track)
                     self.assertEqual(result[1], fixed)
                     self.assertIn(f"/{source}/", result[0])
                     self.assertEqual(result[2], str(size))
