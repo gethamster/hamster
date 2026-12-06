@@ -112,8 +112,10 @@ set -a
 . "$state/current/minion.env"
 set +a
 export SYSTEM_MINION_CONFIG="$state/current/binding.json"
-# SQLite can spill a large checkpoint to disk even when its database is writable.
-# Its default /var/tmp is outside the sandbox's writable paths.
+# SQLite spills a large checkpoint or a large write's statement journal to a temp file,
+# even when its database is writable. Its default /var/tmp is outside the sandbox's
+# writable paths, so the write fails with "unable to open database file" and the agent's
+# workflow store cannot finish a turn step. This is the only place SQLITE_TMPDIR is set.
 # sqlite:begin
 SQLITE_TMPDIR=/sandbox/.adam/sqlite-tmp
 mkdir -p "$SQLITE_TMPDIR"
@@ -212,10 +214,6 @@ SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
 # Preserve the operator-reviewed list supplied by the lifecycle owner.
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON="${ADAM_COMPATIBLE_DEPLOYMENTS_JSON-[]}"
-# SQLite spills a large write's statement journal to a temp file and tries /var/tmp before
-# /tmp. /var/tmp exists but the sandbox policy denies writes there, so the write fails with
-# "unable to open database file" and the agent's workflow store cannot finish a turn step.
-SQLITE_TMPDIR=/tmp
 export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON SQLITE_TMPDIR
