@@ -113,11 +113,14 @@ fn registered_digest(plist: &str, state: &Path) -> Result<String> {
 }
 
 pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) -> Result<()> {
-    if !cfg!(target_os = "macos") || cfg!(test) {
+    if !cfg!(target_os = "macos") {
         return Ok(());
     }
     let _lease = super::state::MaintenanceLease::acquire(&engine.config.state_dir)?;
     let selected = engine.controller_catalog_locked()?;
+    if cfg!(test) {
+        return Ok(());
+    }
     let launcher = portable_launcher::stage_selected(&engine.config.state_dir, &selected)?
         .context("automatic updates require a verified System helper")?;
     let digest = selected["profile"]["artifacts"]["system-helper"]["sha256"]

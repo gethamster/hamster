@@ -511,11 +511,33 @@ fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Resu
         scope: &input.scope,
         private_config: private_config.as_deref(),
     };
-    let engine = Engine::new(engine_config(state, &config)?, &source, &host)?;
+    let mut engine = Engine::new(engine_config(state, &config)?, &source, &host)?;
+    register_engine_poller(
+        &mut engine,
+        input,
+        private_config.as_deref(),
+        PUBLIC_KEY,
+        running_selected_helper,
+    )
+}
+
+/// Every reader path uses the validated anchor and extension, never the anchor alone: a
+/// track receipt signed only by an added key would otherwise fail to verify.
+fn register_engine_poller(
+    engine: &mut Engine<'_>,
+    input: &crate::install::InstallOptions,
+    private_config: Option<&Path>,
+    authority: &str,
+    selected_helper: impl FnOnce(&Path, &Value) -> Result<bool>,
+) -> Result<()> {
+    {
+        let _lease = MaintenanceLease::acquire(&engine.config.state_dir)?;
+        extend_trust_locked(engine, authority, selected_helper)?;
+    }
     if engine.state.selection()?.track.is_none() || input.track.is_some() {
         engine.select_track(input.track.unwrap_or_default())?;
     }
-    super::portable_poller::register(&engine, &input.scope, private_config.as_deref())
+    super::portable_poller::register(engine, &input.scope, private_config)
 }
 
 fn selected_command(launcher: &Path, args: &[String]) -> std::process::Command {
