@@ -63,8 +63,16 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // The inline card renders into this one element, from one fixed place in the React tree, and the
   // anchor where it shows adopts the element. Its anchor moves (after the message, into Chief's
   // reply when its text lands, the early slot), but the card never remounts, so its state stays.
+  // Moving the element drops focus, so the field the person was in is focused again in the new anchor.
   const [cardHost]=useState(()=>document.createElement("div"));
-  const adoptCard=useCallback((anchor:HTMLDivElement|null)=>{if(anchor)anchor.appendChild(cardHost);},[cardHost]);
+  const cardFocus=useRef<HTMLElement|null>(null);
+  const adoptCard=useCallback((anchor:HTMLDivElement|null)=>{
+    // React detaches the old anchor's ref before it removes the anchor, while focus is still inside.
+    if(!anchor){if(document.activeElement instanceof HTMLElement&&cardHost.contains(document.activeElement))cardFocus.current=document.activeElement;return;}
+    anchor.appendChild(cardHost);
+    const focused=cardFocus.current;cardFocus.current=null;
+    if(focused&&cardHost.contains(focused)&&(!document.activeElement||document.activeElement===document.body))focused.focus({preventScroll:true});
+  },[cardHost]);
   const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);

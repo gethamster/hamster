@@ -97,16 +97,22 @@ try {
     const log = page.getByRole('log', { name: 'Conversation', exact: true });
     const repository = log.getByRole('checkbox', { name: 'chowed/noodler' });
     await repository.check();
+    // The person is typing in the card when Chief's reply lands.
+    const branch = log.locator('[data-chief-github-card] input[type=text], [data-chief-github-card] input:not([type])').first();
+    await branch.fill('develop');
     await log.getByText(reply, { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Send message', exact: true }).waitFor(); // The turn is over.
     await page.waitForTimeout(500);
     const result = { scenario: current.name, ...await page.evaluate(() => ({ cardMounts: window.cardMounts, checkingAfterLoad: window.checkingAfterLoad })),
-      cards: await log.locator('[data-chief-github-card]').count(), checked: await repository.isChecked(), githubReads };
+      cards: await log.locator('[data-chief-github-card]').count(), checked: await repository.isChecked(), githubReads,
+      branch: await branch.inputValue(), typing: await branch.evaluate(input => document.activeElement === input) };
     console.log(JSON.stringify(result));
     assert.equal(result.cards, 1, `${current.name}: one GitHub card is on screen.`);
     assert.equal(result.cardMounts, 1, `${current.name}: the card is never remounted.`);
     assert.equal(result.checkingAfterLoad, 0, `${current.name}: "Checking Source…" never shows again once the card loaded.`);
     assert.equal(result.checked, true, `${current.name}: the repository the person checked stays checked.`);
+    assert.equal(result.branch, 'develop', `${current.name}: what the person typed stays.`);
+    assert.equal(result.typing, true, `${current.name}: the field the person was typing in keeps focus.`);
     assert.ok(githubReads >= 2, `${current.name}: a later Source result reads GitHub again, in place.`);
     assert.deepEqual(errors, []);
     await page.close();

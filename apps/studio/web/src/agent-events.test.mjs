@@ -616,7 +616,7 @@ test("a card that comes before Chief's reply text moves into the reply as the tu
   assert.equal(views[1].card.assistantId,":turn:assistant:0");
   // A later Source result bumps `revision`, which reads again in place.
   assert.deepEqual(views.map(view=>view.revision),[1,1,2]);
-  // The web app renders the card at one place, keyed by kind only (`SystemConversation`), so
-  // neither the moving anchor nor a new revision remounts it.
+  // Only the kind stays: `SystemConversation` keys the card by it at one fixed place, so neither the
+  // moving anchor nor a new revision remounts it (`tests/chief-inline-card-stays.browser.mjs` checks that).
   assert.deepEqual(new Set(views.map(view=>view.card.kind)),new Set(["github"]));
 });

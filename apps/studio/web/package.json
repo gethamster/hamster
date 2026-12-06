@@ -9,6 +9,7 @@
     "test": "node --test src/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 8765 --strictPort",
     "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs",
+    "test:chief-inline-card": "node tests/chief-inline-card-stays.browser.mjs",
     "test:toasts": "node tests/toasts.browser.mjs",
     "test:composer-focus": "node tests/composer-focus.browser.mjs",
     "test:system-updates": "node tests/system-updates.browser.mjs",

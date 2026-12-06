@@ -75,7 +75,7 @@ export function ChiefGitHubCard({
   const [picking, setPicking] = useState(false);
   const [adding, setAdding] = useState(false);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
-  const [repoName, setRepoName] = useState(named?.name ?? "");
+  const [repoName, setRepoName] = useNamedRepository(named?.name);
   const [baseBranch, setBaseBranch] = useState("main");
   const createOpId = useRef<string | null>(null);
   const [createdRepo, setCreatedRepo] = useState<{ name: string; branch: string } | null>(null);
@@ -361,6 +361,18 @@ function Connected() {
 /** A band under the card's heading. `className` replaces its default stacked layout. */
 function Section({ className = "grid gap-1", children }: { className?: string; children: ReactNode }) {
   return <div className={`border-t border-border px-3.5 py-2.5 ${className}`}>{children}</div>;
+}
+
+/** The Built-in Git name field, filled with the repository the person named to Chief. The card stays
+ * mounted through Chief's turn, so a later result that names one fills it in too. */
+function useNamedRepository(named: string | undefined) {
+  const [name, setName] = useState(named ?? "");
+  const [seeded, setSeeded] = useState(named);
+  if (named !== seeded) {
+    setSeeded(named);
+    if (named) setName(named);
+  }
+  return [name, setName] as const;
 }
 
 function Card({ title, description, status, busy = false, children }: { title: string; description?: ReactNode; status?: ReactNode; busy?: boolean; children?: ReactNode }) {
