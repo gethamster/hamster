@@ -18,7 +18,6 @@ use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::TokioExecutor,
 };
-use rustls::pki_types::pem::PemObject;
 use serde_json::json;
 use std::{io, time::Duration};
 use system_service_lifecycle::wait::{self, Call, Failed, Reach, Wait};
@@ -32,17 +31,7 @@ pub struct Upstream {
 impl Upstream {
     /// Trust the pinned private gateway CA; do not disable certificate verification.
     pub fn new(ca: &[u8]) -> anyhow::Result<Self> {
-        let mut roots = rustls::RootCertStore::empty();
-        for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
-            roots.add(certificate?)?;
-        }
-        ensure!(!roots.is_empty(), "gateway CA required");
-        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let tls = system_identity::private_tls::client_config(ca)?;
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_only()
