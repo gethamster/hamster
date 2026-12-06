@@ -50,8 +50,45 @@ pub(crate) struct Streamed {
 
 /// Streams the original bytes of a ready item from object storage without buffering in RAM.
 pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
-    let media = item.id;
     let object = item.object.as_ref().ok_or(AppError::NotFound)?;
+    stream_object(item.id, object, item.media_type).await
+}
+
+/// Streams image bytes suitable for native Slack upload (`files.getUploadURLExternal`):
+/// - PNG, JPEG, and GIF images stream their original bytes.
+/// - WebP images stream their JPEG preview when present (falling back to original WebP) so all
+///   Slack clients render inline consistently.
+/// - HTML pages stream their poster's JPEG preview.
+pub(crate) async fn stream_slack_image(state: &AppState, item: &Item) -> AppResult<Streamed> {
+    match item.kind {
+        Kind::Image => {
+            if item.media_type == super::MediaType::Webp
+                && let Some(preview) = item.preview_object.as_ref()
+            {
+                return stream_object(item.id, preview, super::MediaType::Jpeg).await;
+            }
+            stream_original(item).await
+        }
+        Kind::Html => {
+            let Some(poster_id) = item.poster else {
+                return Err(AppError::NotFound);
+            };
+            let poster = super::item(state, poster_id).await?;
+            if poster.state != State::Ready {
+                return Err(AppError::NotFound);
+            }
+            let preview = poster.preview_object.as_ref().ok_or(AppError::NotFound)?;
+            stream_object(item.id, preview, super::MediaType::Jpeg).await
+        }
+        Kind::Video => Err(AppError::NotFound),
+    }
+}
+
+async fn stream_object(
+    media: Uuid,
+    object: &crate::knowledge_files::storage::ObjectRef,
+    media_type: super::MediaType,
+) -> AppResult<Streamed> {
     let (size, stream) = Storage::configured()?
         .read_stream(object)
         .await
@@ -66,7 +103,7 @@ pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
         })?;
     Ok(Streamed {
         size: size as u64,
-        media_type: item.media_type,
+        media_type,
         stream,
     })
 }
