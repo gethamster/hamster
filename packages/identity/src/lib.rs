@@ -22,7 +22,7 @@ pub use service::{
     ISSUER_TRANSPORT_CA_FILE, ISSUER_TRANSPORT_ORIGIN, ServiceClient, read_private_secret,
 };
 
-/// Directional Ed25519 session proofs, separate from Zitadel access tokens.
+/// Directional P-384 session proofs, separate from Zitadel access tokens.
 pub mod proof;
 
 /// TLS policy for enrolled private service peers, independent of public clients.
@@ -362,9 +362,6 @@ fn access_token_key(keys: &JwkSet, kid: &str, algorithm: Algorithm) -> Result<De
         (AlgorithmParameters::EllipticCurve(ec), Algorithm::ES384) => {
             ec.curve == EllipticCurve::P384
         }
-        (AlgorithmParameters::OctetKeyPair(okp), Algorithm::EdDSA) => {
-            okp.curve == EllipticCurve::Ed25519
-        }
         _ => false,
     };
     if !supported {
@@ -375,8 +372,7 @@ fn access_token_key(keys: &JwkSet, kid: &str, algorithm: Algorithm) -> Result<De
 
 /// Verify a token against an explicitly trusted public key set.
 ///
-/// Accepts RSA keys of at least 3072 bits and P-384, with Ed25519 retained for
-/// tokens issued before a signing-key rotation.
+/// Accepts only RSA keys of at least 3072 bits and P-384.
 ///
 /// # Errors
 /// Rejects invalid signatures, ambiguous keys, wrong issuers/audiences, expired
