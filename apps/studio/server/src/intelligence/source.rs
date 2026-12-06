@@ -286,6 +286,27 @@ mod tests {
                 let refused = execute(&state, &shared, capability, input.clone()).await;
                 assert!(matches!(refused, Err(AppError::ForbiddenBecause(_))), "{capability}: {refused:?}");
             }
+            // A live web Chief turn: the person's own private conversation in the project, with
+            // its context built as the native operation route builds it.
+            let conversation = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$4,$2,'conversation',true,$3)")
+                .bind(conversation).bind(org).bind(owner).bind(project).execute(&mut *tx).await?;
+            state.authz.grant_owner_in_tx(&mut tx, org, conversation, owner).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$5,$3,$4,'system-agent')")
+                .bind(conversation).bind(org).bind(owner).bind(format!("test-{conversation}")).bind(project).execute(&mut *tx).await?;
+            tx.commit().await?;
+            let mut turn = super::super::browser_context(&state, owner, org, Some(conversation)).await?;
+            turn.conversation_id = Some(conversation);
+            turn.project_id = Some(project);
+            super::super::chat_audience(&state, &mut turn, conversation).await?;
+            let read = execute(&state, &turn, "source.readiness", json!({})).await?;
+            assert_eq!(read["projectId"], json!(project));
+            // The privacy gate lets the owner through; this test has no GitHub App, so the
+            // list then stops at GitHub itself.
+            let listed = execute(&state, &turn, "source.repositories.list", json!({})).await;
+            assert!(matches!(listed, Ok(_) | Err(AppError::Unavailable(_))), "{listed:?}");
+
             let elsewhere = execute(&state, &own, "source.readiness", json!({"projectId": Uuid::new_v4()})).await;
             assert!(matches!(elsewhere, Err(AppError::Forbidden | AppError::NotFound)), "{elsewhere:?}");
             Ok(())
