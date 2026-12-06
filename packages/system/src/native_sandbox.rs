@@ -226,9 +226,16 @@ fn gateway_version_text(gateway: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Managed OpenShell gained explicit P384 host-key selection in system.16.
+/// Whether the pinned `SUPERVISOR_IMAGE` loads P384 sandbox SSH host keys. The
+/// published upstream supervisor accepts only Ed25519 and exits with "sandbox SSH host
+/// key must be an unencrypted Ed25519 key" otherwise. Set this only with a pin that
+/// accepts P384.
+const SUPERVISOR_ACCEPTS_P384_HOST_KEYS: bool = false;
+
+/// Managed OpenShell gained explicit P384 host-key selection in system.16; without the
+/// setting it creates Ed25519 identities. Select P384 only when the supervisor loads it.
 fn gateway_host_key_setting(text: &str) -> &'static str {
-    let supported = text
+    let supported = SUPERVISOR_ACCEPTS_P384_HOST_KEYS && text
         .split_whitespace()
         .nth(1)
         .and_then(|version| version.split_once("-system."))
@@ -715,14 +722,15 @@ mod gateway_tests {
     use super::{gateway_host_key_setting, gateway_version, openssl, pki};
 
     #[test]
-    fn gateway_host_keys_select_p384_only_when_the_field_is_supported() {
-        for version in ["0.1.11-system.16", "0.1.11-system.17", "0.1.12-system.1"] {
-            assert_eq!(
-                gateway_host_key_setting(&format!("openshell-gateway {version}\n")),
-                "ssh_host_key_algorithm = \"p384\"\n"
-            );
-        }
-        for version in ["0.1.6-system.6", "0.1.11-system.15", "garbage"] {
+    fn gateway_host_keys_stay_ed25519_for_the_pinned_upstream_supervisor() {
+        for version in [
+            "0.1.6-system.6",
+            "0.1.11-system.15",
+            "0.1.11-system.16",
+            "0.1.11-system.17",
+            "0.1.12-system.1",
+            "garbage",
+        ] {
             assert_eq!(
                 gateway_host_key_setting(&format!("openshell-gateway {version}\n")),
                 ""
