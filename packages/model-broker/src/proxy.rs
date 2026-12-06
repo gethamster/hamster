@@ -438,6 +438,11 @@ async fn admit(
         .await;
         return Err(StatusCode::BAD_GATEWAY.into());
     };
+    let response = if matches!(&*source, config::CredentialSource::Bedrock(_)) {
+        crate::bedrock::response(response)
+    } else {
+        response
+    };
     let event_stream = response
         .headers()
         .get("content-type")

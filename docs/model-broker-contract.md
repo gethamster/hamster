@@ -469,12 +469,21 @@ public API. The trusted broker selects Bedrock from the enrolled connection.
 A broker connection uses `"bedrock":{"region":"us-west-2"}` instead of `google`
 or `federation`, with the exact approved model IDs in `models`. AWS-only broker
 configuration omits `google_subject` and `google_email`. The broker constructs
-`https://bedrock-runtime.<region>.amazonaws.com/anthropic/v1/messages`, signs each request
-with service `bedrock`, and resolves refreshing credentials through the
+`https://bedrock-runtime.<region>.amazonaws.com/model/<model-id>/invoke-with-response-stream`,
+signs each request with service `bedrock`, and resolves refreshing credentials through the
 AWS SDK's default provider chain, including EKS Pod Identity. The role requires
 `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`. No AWS credential, bearer token, or configurable
 upstream URL is passed into an untrusted sandbox. The existing private relay
 and its permit are the only model transport available there.
+
+The broker moves the exact model ID into the native Invoke URL, removes `model`
+and `stream` from the JSON body, and sets `anthropic_version` to
+`bedrock-2023-05-31`. The AWS Smithy codec verifies event-frame checksums and
+headers within bounded buffers. The broker decodes each base64 payload into the
+existing Anthropic SSE contract, retaining tool events and usage. Native
+exceptions become sanitized terminal errors; broken or truncated frames cannot
+be counted as successful calls. This Invoke transport also supports Sonnet 4.6,
+which does not support Bedrock's `/anthropic/v1/messages` endpoint.
 
 Studio sets `STUDIO_BEDROCK_BINDING_JSON` to
 `{"tenant_id":"example-tenant","platform_connection":"derived","binding":{"region":"us-west-2","model_id":"us.anthropic.claude-sonnet-5-5"}}`
@@ -496,7 +505,7 @@ Changing provider transport does not remove finite budgets, credit reservation,
 cancellation, cached-token accounting, terminal usage checks, or completion
 outbox delivery. Qualify the selected model with real Chief and coding work on
 the credited AWS account before launch; fixture tests do not prove account model
-access or model quality. See [AWS Messages API](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html)
+access or model quality. See [AWS native streaming API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html)
 and [endpoint authentication and permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html).
 
 ### Local Bedrock transport check
@@ -511,7 +520,7 @@ request; run it only against the approved account.
 AWS_PROFILE=approved-profile AWS_REGION=us-west-2 python3 - <<'PY'
 import json, os, subprocess
 profile, region = os.environ['AWS_PROFILE'], os.environ['AWS_REGION']
-model = 'us.anthropic.claude-sonnet-5-5'
+model = os.environ.get('BEDROCK_LIVE_MODEL_ID', 'us.anthropic.claude-sonnet-5-5')
 command = ['aws', '--profile', profile, '--region', region]
 ready = json.loads(subprocess.check_output(command + [
     'bedrock', 'get-foundation-model-availability', '--model-id', model.removeprefix('us.')]))

@@ -1,8 +1,13 @@
-//! Bedrock's native Anthropic Messages endpoint, signed by the broker's AWS role.
+//! Native Bedrock Invoke streaming, signed by the broker's AWS role.
 //! The sandbox never receives AWS credentials or chooses an upstream endpoint.
+mod events;
 use anyhow::{Context, ensure};
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
+#[cfg(test)]
+pub(crate) use events::fixture as fixture_stream;
+#[cfg(test)]
+pub(crate) use events::fixture_exception;
 use serde::Deserialize;
 use std::time::{Duration, SystemTime};
 use tokio::sync::OnceCell;
@@ -21,7 +26,7 @@ impl Config {
     pub fn endpoint(&self) -> anyhow::Result<String> {
         self.validate()?;
         Ok(format!(
-            "https://bedrock-runtime.{}.amazonaws.com/anthropic/v1/messages",
+            "https://bedrock-runtime.{}.amazonaws.com",
             self.region
         ))
     }
@@ -90,7 +95,7 @@ impl Source {
                 .await
                 .context("AWS workload credentials unavailable")?;
             sign_request(
-                request.build()?,
+                native_request(request.build()?)?,
                 &self.config.region,
                 credentials,
                 SystemTime::now(),
@@ -102,6 +107,78 @@ impl Source {
             result = tokio::time::timeout(Duration::from_secs(10), operation) => result.context("Bedrock credential lookup timed out")?,
         }
     }
+}
+/// Preserve the client's Messages contract while using Bedrock's native request shape.
+fn native_request(mut request: reqwest::Request) -> anyhow::Result<reqwest::Request> {
+    let body = request
+        .body()
+        .and_then(reqwest::Body::as_bytes)
+        .context("Bedrock request body must be buffered")?;
+    let mut value: serde_json::Value = serde_json::from_slice(body)?;
+    let object = value
+        .as_object_mut()
+        .context("Bedrock request must be an object")?;
+    let model = object
+        .remove("model")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .context("Bedrock model is required")?;
+    ensure!(
+        !model.is_empty()
+            && model.len() <= 256
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._:".contains(&b)),
+        "invalid Bedrock model identifier"
+    );
+    ensure!(
+        object.remove("stream") == Some(serde_json::Value::Bool(true)),
+        "Bedrock requires streaming"
+    );
+    object.insert("anthropic_version".into(), "bedrock-2023-05-31".into());
+    request
+        .url_mut()
+        .path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid Bedrock endpoint"))?
+        .clear()
+        .push("model")
+        .push(&model)
+        .push("invoke-with-response-stream");
+    request.headers_mut().remove("anthropic-version");
+    request.headers_mut().remove("content-length");
+    request.headers_mut().insert(
+        "accept",
+        reqwest::header::HeaderValue::from_static(events::CONTENT_TYPE),
+    );
+    request.headers_mut().insert(
+        "x-amzn-bedrock-accept",
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
+    *request.body_mut() = Some(serde_json::to_vec(&value)?.into());
+    Ok(request)
+}
+
+/// Convert only successful native streams. HTTP errors retain their status and retry metadata.
+pub(crate) fn response(response: reqwest::Response) -> reqwest::Response {
+    if !response.status().is_success()
+        || response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_none_or(|v| v.split(';').next() != Some(events::CONTENT_TYPE))
+    {
+        return response;
+    }
+    let mut headers = response.headers().clone();
+    headers.remove("content-length");
+    headers.insert(
+        "content-type",
+        reqwest::header::HeaderValue::from_static("text/event-stream"),
+    );
+    let mut converted = axum::http::Response::new(reqwest::Body::wrap_stream(events::decode(
+        response.bytes_stream(),
+    )));
+    *converted.headers_mut() = headers;
+    converted.into()
 }
 fn sign_request(
     mut request: reqwest::Request,
@@ -155,7 +232,7 @@ mod tests {
             }
             .endpoint()
             .unwrap(),
-            "https://bedrock-runtime.us-west-2.amazonaws.com/anthropic/v1/messages"
+            "https://bedrock-runtime.us-west-2.amazonaws.com"
         );
         for invalid in [
             "us-west-2.evil.test",
@@ -176,10 +253,9 @@ mod tests {
     #[test]
     fn signing_includes_temporary_token_and_exact_payload() {
         let request = reqwest::Client::new()
-            .post("https://bedrock-runtime.us-west-2.amazonaws.com/anthropic/v1/messages")
+            .post("https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-sonnet-4-6/invoke-with-response-stream")
             .header("content-type", "application/json")
-            .header("anthropic-version", "2023-06-01")
-            .body(r#"{"model":"us.anthropic.claude-sonnet-5-5","stream":true}"#)
+            .body(r#"{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}"#)
             .build()
             .unwrap();
         let credentials = aws_credential_types::Credentials::new(
@@ -202,6 +278,38 @@ mod tests {
         assert_eq!(signed.headers()["x-amz-security-token"], "test-session");
         assert!(signed.headers()["authorization"].is_sensitive());
     }
+    #[test]
+    fn native_request_moves_only_model_and_stream_and_pins_the_api_version() {
+        let input = serde_json::json!({"model":"us.anthropic.claude-sonnet-4-6", "stream":true,
+            "max_tokens":64,"messages":[{"role":"user","content":"hello"}],
+            "tools":[{"name":"lookup","input_schema":{"type":"object"}}]});
+        let request = reqwest::Client::new()
+            .post("https://bedrock-runtime.us-west-2.amazonaws.com")
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .json(&input)
+            .build()
+            .unwrap();
+        let request = native_request(request).unwrap();
+        assert_eq!(
+            request.url().path(),
+            "/model/us.anthropic.claude-sonnet-4-6/invoke-with-response-stream"
+        );
+        assert_eq!(request.headers()["accept"], events::CONTENT_TYPE);
+        assert_eq!(
+            request.headers()["x-amzn-bedrock-accept"],
+            "application/json"
+        );
+        assert!(!request.headers().contains_key("anthropic-version"));
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body["anthropic_version"], "bedrock-2023-05-31");
+        assert!(body.get("model").is_none());
+        assert!(body.get("stream").is_none());
+        assert_eq!(body["tools"], input["tools"]);
+        assert_eq!(body["messages"], input["messages"]);
+        assert_eq!(body["max_tokens"], 64);
+    }
 }
 
 /// A single opted-in call through the exact production signer and streaming endpoint.
@@ -223,12 +331,28 @@ async fn live_bedrock_signed_stream() -> anyhow::Result<()> {
         .header("accept","text/event-stream").header("anthropic-version","2023-06-01")
         .json(&serde_json::json!({"model":std::env::var("BEDROCK_LIVE_MODEL_ID").unwrap_or_else(|_|"us.anthropic.claude-sonnet-5-5".into()),"max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Reply with AWS."}]}));
     let request = source.request(request, &CancellationToken::new()).await?;
-    let mut response = client.execute(request).await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "Bedrock HTTP {}",
-        response.status()
+    eprintln!(
+        "Bedrock live request: {} {}",
+        request.method(),
+        request.url()
     );
+    let mut response = response(client.execute(request).await?);
+    if !response.status().is_success() {
+        let status = response.status();
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(body.len() + chunk.len() <= 16384, "oversized Bedrock error");
+            body.extend_from_slice(&chunk);
+        }
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let detail: String = body["message"]
+            .as_str()
+            .unwrap_or("unknown")
+            .chars()
+            .take(1024)
+            .collect();
+        anyhow::bail!("Bedrock HTTP {status}: {detail}");
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         anyhow::ensure!(
@@ -245,6 +369,15 @@ async fn live_bedrock_signed_stream() -> anyhow::Result<()> {
     anyhow::ensure!(
         text.contains("input_tokens") && text.contains("output_tokens"),
         "Bedrock stream lacks usage"
+    );
+    let mut usage = crate::stream::Usage::default();
+    usage.push(&body, "anthropic.messages")?;
+    let (input, output) = usage
+        .receipt()
+        .context("Bedrock stream has no billable receipt")?;
+    ensure!(
+        input > 0 && output > 0 && !usage.failed,
+        "Bedrock stream did not complete successfully"
     );
     Ok(())
 }

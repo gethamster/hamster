@@ -1605,40 +1605,85 @@ fn bedrock_configuration_needs_no_google_identity() {
 
 #[tokio::test]
 async fn bedrock_stream_uses_signed_workload_credentials_and_retains_usage() {
-    let mut fixture = Fixture::new().await;
-    let tenant = only_tenant(&mut fixture.broker);
-    tenant.binding.connections[0].route = "anthropic.messages";
-    tenant.binding.connections[0].models = vec!["us.anthropic.claude-sonnet-5-5".into()];
-    tenant.sources[0] = Arc::new(config::CredentialSource::Bedrock(Arc::new(
-        crate::bedrock::Source::fixture(),
-    )));
-    let mut lease = fixture.lease();
-    lease["provider"] = json!("anthropic.messages");
-    lease["model_id"] = json!("us.anthropic.claude-sonnet-5-5");
-    fixture.claim(lease).await;
-    fixture.completion().await;
-    Mock::given(path("/v1/responses"))
+    for outcome in ["completed", "failed", "unknown"] {
+        let mut fixture = Fixture::new().await;
+        let tenant = only_tenant(&mut fixture.broker);
+        tenant.binding.connections[0].route = "anthropic.messages";
+        tenant.binding.connections[0].models = vec!["us.anthropic.claude-sonnet-5-5".into()];
+        tenant.sources[0] = Arc::new(config::CredentialSource::Bedrock(Arc::new(
+            crate::bedrock::Source::fixture(),
+        )));
+        let mut lease = fixture.lease();
+        lease["provider"] = json!("anthropic.messages");
+        lease["model_id"] = json!("us.anthropic.claude-sonnet-5-5");
+        fixture.claim(lease).await;
+        fixture.completion().await;
+        let mut native = crate::bedrock::fixture_stream(&[
+            json!({"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":4}}}),
+            json!({"type":"message_delta","usage":{"output_tokens":1}}),
+        ]);
+        if outcome == "failed" {
+            native.extend(crate::bedrock::fixture_exception());
+        } else {
+            native.extend(crate::bedrock::fixture_stream(&[
+                json!({"type":"message_stop"}),
+            ]));
+            if outcome == "unknown" {
+                *native.last_mut().unwrap() ^= 1;
+            }
+        }
+        Mock::given(path(
+            "/model/us.anthropic.claude-sonnet-5-5/invoke-with-response-stream",
+        ))
         .and(header("x-amz-security-token", "test-session"))
-        .and(|request: &wiremock::Request| request.headers.get("authorization").is_some_and(|value| value.to_str().unwrap().starts_with("AWS4-HMAC-SHA256 ")) && request.headers.get("x-api-key").is_none())
-        .respond_with(ResponseTemplate::new(200).set_body_raw("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":4}}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n", "text/event-stream"))
-        .expect(1).mount(&fixture.upstream).await;
-    let request = Request::post("/anthropic/v1/messages")
+        .and(header("x-amzn-bedrock-accept", "application/json"))
+        .and(|request: &wiremock::Request| {
+            request
+                .headers
+                .get("authorization")
+                .is_some_and(|value| value.to_str().unwrap().starts_with("AWS4-HMAC-SHA256 "))
+                && request.headers.get("x-api-key").is_none()
+        })
+        .and(|request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            body["anthropic_version"] == "bedrock-2023-05-31"
+                && body.get("model").is_none()
+                && body.get("stream").is_none()
+        })
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(native, "application/vnd.amazon.eventstream"),
+        )
+        .expect(1)
+        .mount(&fixture.upstream)
+        .await;
+        let request = Request::post("/anthropic/v1/messages")
         .header("authorization", "Bearer opaque-permit")
         .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
         .header("content-type", "application/json")
         .body(Body::from(json!({"model":"us.anthropic.claude-sonnet-5-5","messages":[{"role":"user","content":"hello"}],"stream":true,"max_tokens":12}).to_string())).unwrap();
-    let response = fixture
-        .broker
-        .clone()
-        .router()
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert!(!String::from_utf8_lossy(&body).contains("test-session"));
-    let receipt = fixture.receipt().await;
-    assert_eq!(receipt["outcome"], "completed");
-    assert_eq!(receipt["input_tokens"], 6);
-    assert_eq!(receipt["output_tokens"], 1);
+        let response = fixture
+            .broker
+            .clone()
+            .router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await;
+        if outcome == "unknown" {
+            if let Ok(body) = body {
+                assert!(!String::from_utf8_lossy(&body).contains("message_stop"));
+            }
+        } else {
+            let body = body.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("test-session"));
+            assert!(!String::from_utf8_lossy(&body).contains("private provider detail"));
+        }
+        let receipt = fixture.receipt().await;
+        assert_eq!(receipt["outcome"], outcome);
+        if outcome == "completed" {
+            assert_eq!(receipt["input_tokens"], 6);
+            assert_eq!(receipt["output_tokens"], 1);
+        }
+    }
 }
