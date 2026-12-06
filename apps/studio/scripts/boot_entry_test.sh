@@ -95,6 +95,9 @@ echo "ok: the entry records why the agent stopped"
 # SQLite must spill inside the writable sandbox, regardless of an inherited path.
 sed -n '/^# sqlite:begin$/,/^# sqlite:end$/p' "$entry" | sed "s|/sandbox|$work/sandbox|g" > "$work/sqlite.sh"
 test -s "$work/sqlite.sh" || fail "SQLite setup block not found in entry.sh"
+# Exactly one value applies: no later line in the entry sets SQLITE_TMPDIR again.
+assignments=$(grep -cE '^[[:space:]]*(export[[:space:]]+)?SQLITE_TMPDIR=' "$entry")
+test "$assignments" = 1 || fail "entry.sh sets SQLITE_TMPDIR $assignments times; only the SQLite block may set it"
 mkdir -p "$work/sandbox/.adam/sqlite-tmp"
 chmod 755 "$work/sandbox/.adam/sqlite-tmp"
 cat > "$work/sqlite-child.sh" <<'SH'
