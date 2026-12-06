@@ -34,6 +34,7 @@ pub async fn keep_status_facts(state: AppState) {
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
+mod proof_rotation;
 mod recovery;
 pub(crate) mod resume;
 pub(crate) mod sandbox_prices;

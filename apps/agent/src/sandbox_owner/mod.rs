@@ -38,6 +38,7 @@ mod placement;
 mod presence;
 mod promotion;
 mod promotion_transfer;
+mod proof_rotation;
 mod providers;
 mod readiness;
 #[cfg(test)]
@@ -69,11 +70,23 @@ use workspace::{WORKSPACE_PORT_OFFSET, workspace_authority};
 
 pub fn main(arguments: &[String]) -> i32 {
     log_warnings();
-    let outcome = Config::parse(arguments).and_then(|config| {
+    let outcome = proof_rotation::parse(arguments).and_then(|(request, arguments)| {
+        let config = Config::parse(&arguments)?;
         let runtime = tokio::runtime::Runtime::new()?;
         let outcome = runtime.block_on(async {
             let stop = drain::stop_requests();
-            Owner::new(config).await?.serve(stop).await
+            let mut owner = Owner::new(config).await?;
+            if let Some(command) = request {
+                let receipt = if command.abandon {
+                    owner.abandon_proof(command.request).await?
+                } else {
+                    owner.rotate_proof(command.request).await?
+                };
+                println!("{}", serde_json::to_string(&receipt)?);
+                Ok(())
+            } else {
+                owner.serve(stop).await
+            }
         });
         // The exit must not wait for a background task that never ends.
         runtime.shutdown_background();
@@ -456,9 +469,10 @@ impl Owner {
         )
         .await?;
         let routes = route::Routes::default();
+        let owner = Self::with_placement(config, Arc::new(placement), routes.clone())?;
         let audience =
             std::env::var("ADAM_STUDIO_SERVICE_AUDIENCE").unwrap_or_else(|_| "adam-studio".into());
-        let listen = config.ingress_listen;
+        let listen = owner.config.ingress_listen;
         let served = routes.clone();
         tokio::spawn(async move {
             if let Err(error) = route::serve(listen, served, audience).await {
@@ -466,7 +480,7 @@ impl Owner {
                 std::process::exit(1);
             }
         });
-        Self::with_placement(config, Arc::new(placement), routes)
+        Ok(owner)
     }
 
     /// An owner over any placement; production connects sandbox access in `new`.
@@ -1209,6 +1223,19 @@ impl Owner {
     /// that needs a new generation acts at once; a serving one is checked against
     /// the provider on its schedule, and a loss is reported for System to fence.
     async fn converge(&mut self, env: &Value) -> Result<()> {
+        let subject = if env["kind"] == "workspace" {
+            env["projectId"].as_str().map(workspace_key)
+        } else {
+            env["threadId"].as_str().map(str::to_owned)
+        };
+        if subject
+            .as_ref()
+            .and_then(|key| self.store.records.get(key))
+            .and_then(|record| record.proof_rotation.as_ref())
+            .is_some_and(|intent| !intent.complete())
+        {
+            anyhow::bail!("proof rotation is pending; resume its explicit maintenance request");
+        }
         let workspace = env["kind"] == "workspace";
         let key = if workspace {
             workspace_key(text(env, "projectId")?)
@@ -1783,7 +1810,27 @@ impl Owner {
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
         let mut steps = step_timing::Steps::new("boot", key);
-        let files = boot::prepare(&self.config, binding, activation)?;
+        // Maintenance retains this exact disk; recovery inputs belong only to a
+        // replacement. In particular, do not prepare checkouts over existing work.
+        let mut boot_activation = activation.clone();
+        if record
+            .proof_rotation
+            .as_ref()
+            .is_some_and(|intent| !intent.complete())
+        {
+            boot_activation["restoreRepositories"] = json!([]);
+        }
+        let files = if let Some(intent) = record
+            .proof_rotation
+            .as_ref()
+            .filter(|intent| !intent.complete())
+        {
+            let execution = std::fs::read(self.config.root.join("execution.json"))?;
+            intent.verify_execution(&execution)?;
+            boot::prepare_with_execution(&self.config, binding, &boot_activation, &execution)?
+        } else {
+            boot::prepare(&self.config, binding, &boot_activation)?
+        };
         {
             use std::io::Write;
             let mut environment = std::fs::OpenOptions::new()
@@ -1838,6 +1885,10 @@ impl Owner {
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
         if let Some(thread) = binding.thread_id()
+            && record
+                .proof_rotation
+                .as_ref()
+                .is_none_or(|intent| intent.complete())
             && record.retained.get("workspaceTransferred") != Some(&Value::Bool(true))
         {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
