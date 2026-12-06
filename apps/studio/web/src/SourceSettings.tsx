@@ -53,7 +53,9 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  useEffect(()=>{const control=new AbortController();const {signal}=control;
   // The project's GitHub read decides only the first view, and fills the GitHub view's cache. A failed read counts as GitHub not set up.
   const github=loadGitHubProject(orgId,projectId,signal).then(data=>{rememberSettings(settingsKey('github',orgId,projectId),data);return data.configured&&!data.unusable},()=>false);
-  Promise.all([request<Source>(path(orgId,projectId),{signal}),github]).then(([next,ready])=>{setSource(next);setGitHubReady(ready);setView(firstView(next,ready))}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
+  void github.then(ready=>{if(!control.signal.aborted)setGitHubReady(ready)});
+  // Only an empty project's first view depends on GitHub, so only that case waits for its read.
+  request<Source>(path(orgId,projectId),{signal}).then(next=>firstView(next,true)===firstView(next,false)?{next,first:firstView(next,false)}:github.then(ready=>({next,first:firstView(next,ready)}))).then(({next,first})=>{if(control.signal.aborted)return;setSource(next);setView(first)}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
  if(error)return <div className="grid gap-3"><p role="alert" className="text-sm text-destructive">{error}</p>{!refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setError('');void refresh(failure=>setError(userMessage(failure)))}}>Try again</Button>}</div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
@@ -64,8 +66,8 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const content=view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} githubReady={githubReady} canAdminister={canAdminister} refresh={refresh}/>;
  if(!choice)return content;
  return <Tabs value={view} onValueChange={value=>setView(value as Provider)} className="gap-5">
-  <TabsList aria-label="Source provider" className="grid w-full grid-cols-1 gap-1 group-data-horizontal/tabs:h-auto sm:grid-cols-2">
-   {(['github','our_git'] as const).map(value=><TabsTrigger key={value} value={value} className="h-auto min-w-0 flex-col items-start gap-0.5 px-3 py-2 text-left whitespace-normal">
+  <TabsList variant="option" aria-label="Source provider" className="grid-cols-1 sm:grid-cols-2">
+   {(['github','our_git'] as const).map(value=><TabsTrigger key={value} value={value}>
     <span className="flex w-full min-w-0 items-center gap-2"><span className="truncate">{providerLabel[value]}</span>{inUse(value)&&<Badge variant="outline">In use</Badge>}</span>
     <span className="w-full truncate text-xs font-normal text-muted-foreground" title={providerHint[value]}>{providerHint[value]}</span>
    </TabsTrigger>)}
