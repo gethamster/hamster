@@ -55,7 +55,7 @@ mod prompts;
 mod server;
 pub(crate) mod setup;
 mod signals;
-mod source;
+pub(crate) mod source;
 mod source_export;
 pub(crate) mod telemetry;
 mod tools;

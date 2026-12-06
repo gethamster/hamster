@@ -121,13 +121,20 @@ function modelReference(value:unknown):AgentModel|undefined {
   const labels:Record<string,string>={openrouter:"OpenRouter",tuara:"Tuara",openai:"OpenAI",anthropic:"Anthropic",codex:"Codex",google:"Google"};
   return {provider:labels[provider]??provider,modelId:value.slice(split+1)};
 }
-export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>}{
+/** Chief's Source tools (`intelligence::source`): their latest result places the one live GitHub card. */
+const SOURCE_TOOLS=new Set(["source_readiness","source_repositories_list","source_repositories_select"]);
+/** Where the GitHub card goes: in the reply `assistantId`, else after the message `precedingId` (null: first). `revision` counts Source results, so a new one reads again. */
+export type SourceCard={assistantId?:string;precedingId:string|null;projectId?:string;provider?:string;revision:number};
+const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;sourceCard:SourceCard|null}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
   type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
+  let source:{turn:Turn;precedingId:string|null;projectId?:string;provider?:string}|undefined;
+  let sourceResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
   for(const event of events){
@@ -148,6 +155,11 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       const creation=turn??{threadIds:new Set<string>(),precedingId};
       if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
       creation.threadIds.add(threadId);
+    }
+    if(event.type==="action.result"&&SOURCE_TOOLS.has(data.result?.toolName)){
+      const output=data.result?.output;
+      sourceResults++;
+      source={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,projectId:nonEmpty(output?.projectId),provider:nonEmpty(output?.provider)};
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
@@ -181,7 +193,8 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
-  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors};
+  const sourceCard=source?{assistantId:source.turn.assistantId,precedingId:source.precedingId,projectId:source.projectId,provider:source.provider,revision:sourceResults}:null;
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,sourceCard};
 }
 export function agentMessages(events:any[]):AgentMessage[]{
   return projectAgentConversation(events).messages;

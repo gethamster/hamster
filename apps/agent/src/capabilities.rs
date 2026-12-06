@@ -89,6 +89,7 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "workspace.context"
                 | "collaboration.decisions"
                 | "collaboration.feature"
+                | "source.readiness"
         )
     {
         Effect::Read
@@ -255,7 +256,10 @@ where
                 ))
             })
         }));
-    } else if matches!(required, ToolGroup::Research | ToolGroup::Signals) {
+    } else if matches!(
+        required,
+        ToolGroup::Research | ToolGroup::Signals | ToolGroup::Connections
+    ) {
         // Repository files, search matches, knowledge excerpts, and Signals traces/errors
         // are untrusted third-party data: keep stored results structured, fence model output.
         definition.to_model_output = Some(Arc::new(move |output: JsonValue| {
@@ -646,6 +650,27 @@ fn native_tool_definitions(
             Research,
             "Prepare context for a feature request before acting or delegating. applicableDecisions and method are the complete required guidance: accepted records reached through constrained_by/depends_on links from the feature documents the request matches and from the seeds you pass, records whose applies_to matches, and methods scoped to the work; each has a why, its path and the start of its text. Pass seeds with the feature or scope IDs when known: a scope applies only as a seed, and another delivery's scope is not guidance for this request. If selection.complete is false, resolve selection.unresolved (unreadable links, missing replacements, overflow) before delegating. Also returns open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, as references by path without their text. Read a record in full by its path only when its excerpt or title is not enough. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
         );
+        tool!(
+            SourceProjectQuery,
+            "source_readiness",
+            "source.readiness",
+            Connections,
+            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person. Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. In Hamster's web app a GitHub card under your reply shows the live state and does each step in the chat."
+        );
+        tool!(
+            SourceProjectQuery,
+            "source_repositories_list",
+            "source.repositories.list",
+            Connections,
+            "List the GitHub repositories the member can choose for the project (available, each with selected and baseBranch), and newRepository links that start an empty repository on GitHub. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+        );
+        tool!(
+            SourceRepositoriesSelect,
+            "source_repositories_select",
+            "source.repositories.select",
+            Connections,
+            "Replace the project's GitHub repositories with exactly the ones named, each owner/name or owner/name@branch. Name the repositories already chosen to keep them. Save only repositories the person named that source_repositories_list returned. Needs the member's own right to choose the project's repositories, in a conversation only they read."
+        );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
     if crate::minion::thread_minion() {
@@ -906,6 +931,7 @@ mod chief_catalog_tests {
             ToolGroup::Artifacts,
             ToolGroup::Research,
             ToolGroup::Collaboration,
+            ToolGroup::Connections,
         ]);
         let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
         else {
@@ -913,6 +939,13 @@ mod chief_catalog_tests {
         };
         assert!(tools.contains_key("comment_thread"));
         assert!(tools.contains_key("team_status"));
+        for source_tool in [
+            "source_readiness",
+            "source_repositories_list",
+            "source_repositories_select",
+        ] {
+            assert!(tools.contains_key(source_tool), "{source_tool}");
+        }
         for thread_only in ["team_progress", "team_question", "team_complete"] {
             assert!(!tools.contains_key(thread_only), "{thread_only}");
         }
@@ -928,7 +961,12 @@ mod chief_catalog_tests {
             issuer: None,
             attributes: Default::default(),
         };
-        let groups = Capabilities::new([ToolGroup::Artifacts, ToolGroup::Research, ToolGroup::Signals]);
+        let groups = Capabilities::new([
+            ToolGroup::Artifacts,
+            ToolGroup::Research,
+            ToolGroup::Signals,
+            ToolGroup::Connections,
+        ]);
         let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
         else {
             panic!("Chief's catalog is a map of tools");
@@ -946,6 +984,9 @@ mod chief_catalog_tests {
             "knowledge_neighbors",
             "signals_investigate",
             "signals_inspect",
+            "source_readiness",
+            "source_repositories_list",
+            "source_repositories_select",
         ] {
             let def = tools.get(name).unwrap_or_else(|| panic!("missing {name}"));
             let project = def

@@ -1,0 +1,238 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CheckCircle2, ExternalLink, FolderGit2 } from "lucide-react";
+import { useAuth } from "../auth/AuthBoundary";
+import { authorizeInPopup } from "../authorization-window.mjs";
+import { isAccessRefusal, userMessage } from "../api-errors.mjs";
+import { Button } from "../components/ui/button";
+import { RepositoryPicker, type PickedRepository } from "../components/RepositoryPicker";
+import {
+  connectGitHubInstallations, linkGitHubAccount, loadGitHubAccount, loadGitHubProject, selectProjectRepositories,
+  type GitHubAccountData, type GitHubNextStep, type GitHubOrganizationData, type GitHubProjectRepository,
+} from "../github";
+import { sendOnboardingEvent } from "../onboarding-beacon";
+import { PRODUCT_NAME } from "../product-name.mjs";
+import { runAction } from "../run-action";
+
+/** What the viewer can do: choose the project's repositories (`project`), or only link their own account (`member`). */
+type View = { kind: "project"; data: GitHubOrganizationData } | { kind: "member"; account: GitHubAccountData };
+
+const waitingForGitHub = (step: GitHubNextStep | null | undefined, now: number) =>
+  step?.action === "wait_for_device_approval" && (!step.codeExpiresAt || Date.parse(step.codeExpiresAt) > now);
+
+/** One short line per repository that gets no GitHub access, in the Source settings' words. */
+function waitingLine(repository: GitHubProjectRepository) {
+  switch (repository.waiting) {
+    case "installation_gone": return `GitHub no longer has the app installed for ${repository.fullName}. Install it again.`;
+    case "installation_not_connected": return `No member reaches the GitHub installation of ${repository.fullName}. A member who can push to it connects their GitHub account.`;
+    case "binder_gone": return `The member who added ${repository.fullName} is no longer in ${PRODUCT_NAME}. Select it again to bind it to yourself.`;
+    case "binder_not_linked": return `The member who added ${repository.fullName} must connect their GitHub account.`;
+    case "binder_must_reconnect": return `The member who added ${repository.fullName} must reconnect their GitHub account once.`;
+    default: return null;
+  }
+}
+
+/**
+ * The GitHub step Chief points to, done in the chat: install and connect the GitHub app, link the
+ * viewer's own account, and choose the project's repositories. It reads and saves through the same
+ * endpoints as Source settings, as the person viewing it, and refreshes when the page gets focus
+ * back, as when an authorization popup closes.
+ */
+export function ChiefGitHubCard({ orgId, projectId, provider }: { orgId: string; projectId: string; provider?: string }) {
+  const { session } = useAuth();
+  const canConnect = !!session.organizations.find(org => org.id === orgId)?.canManageOrganization;
+  const [view, setView] = useState<View | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const mounted = useRef(true);
+  const pending = useRef(false);
+  const loading = useRef<AbortController | null>(null);
+
+  async function refresh() {
+    loading.current?.abort();
+    const controller = new AbortController();
+    loading.current = controller;
+    const { signal } = controller;
+    try {
+      const next: View = await loadGitHubProject(orgId, projectId, signal).then(
+        data => ({ kind: "project" as const, data }),
+        async failure => {
+          if (!isAccessRefusal(failure)) throw failure;
+          return { kind: "member" as const, account: await loadGitHubAccount(signal) };
+        },
+      );
+      if (!mounted.current || signal.aborted) return;
+      setView(next);
+      setLoadError("");
+    } catch (failure) {
+      if (mounted.current && !signal.aborted) setLoadError(userMessage(failure));
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true;
+    if (provider === "our_git") return;
+    void refresh();
+    const onFocus = () => { if (document.visibilityState === "visible" && !pending.current) void refresh(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      mounted.current = false;
+      loading.current?.abort();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [orgId, projectId, provider]);
+
+  async function act(operation: () => Promise<string | void>, toastId: string) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true); setError(""); setNotice("");
+    let said: string | void = "";
+    try {
+      const outcome = await runAction(async () => { said = await operation(); }, { toastId, onFormError: text => { if (mounted.current) setError(text); } });
+      if (outcome === "ok" && mounted.current && said) setNotice(said);
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  /** Every GitHub page opens in the authorization popup: its landing closes it and this card reads again, so the person stays in the chat. */
+  function authorize(url: string | Promise<string>, toastId: string) {
+    const flow = authorizeInPopup(url, () => { void refresh(); });
+    void act(async () => { await flow; }, toastId);
+  }
+  const install = (url: string) => { sendOnboardingEvent("github_setup_started", { orgId, projectId }); authorize(url, "chief-github:install"); };
+  const connectInstallations = () => { sendOnboardingEvent("github_setup_started", { orgId, projectId }); authorize(connectGitHubInstallations(orgId).then(r => r.redirectUrl), "chief-github:connect"); };
+  const linkAccount = () => authorize(linkGitHubAccount().then(r => r.redirectUrl), "chief-github:account");
+
+  if (provider === "our_git") {
+    return <Card title="Built-in Git" description={`This project keeps its code in ${PRODUCT_NAME}.`} status={<Connected />} />;
+  }
+  if (!view) {
+    return <Card title={loadError ? "GitHub status unavailable" : "Checking GitHub…"} busy={!loadError}
+      description={loadError && <span role="alert" className="text-destructive">{loadError}</span>}
+      status={loadError && <Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>Try again</Button>} />;
+  }
+  const feedback = (loadError || error || notice) && <Section>
+    {loadError && <p role="alert" className="m-0 text-xs text-destructive">{loadError}</p>}
+    {error && <p role="alert" className="m-0 text-xs text-destructive">{error}</p>}
+    {notice && <p role="status" className="m-0 text-xs text-muted-foreground">{notice}</p>}
+  </Section>;
+  const configured = view.kind === "project" ? view.data.configured : view.account.configured;
+  if (!configured) {
+    const unusable = view.kind === "project" ? view.data.unusable : view.account.unusable;
+    return <Card title="GitHub is not set up" description={unusable ?? `An administrator of this ${PRODUCT_NAME} installation sets up the GitHub app.`} />;
+  }
+
+  if (view.kind === "member") {
+    const login = view.account.account?.login;
+    return <Card busy={busy} title={login ? `GitHub account ${login}` : "Connect your GitHub account"}
+      description="A member who manages this project’s repositories chooses them."
+      status={login ? <Connected /> : <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>}>
+      {feedback}
+    </Card>;
+  }
+
+  const data = view.data;
+  const now = Date.now();
+  const current = data.projectRepositories.filter(r => r.projectId === projectId);
+  const choices = [
+    ...data.repositories.map(r => ({ installationId: r.installationId, id: r.id, fullName: r.fullName, defaultBranch: r.defaultBranch, locked: undefined as string | undefined })),
+    ...current.filter(r => !data.repositories.some(item => item.id === r.id))
+      .map(r => ({ installationId: r.installationId, id: r.id, fullName: r.fullName, defaultBranch: r.baseBranch ?? r.defaultBranch, locked: `chosen by ${r.binder ?? "a former member"}` })),
+  ];
+  const owner = (key: string) => choices.find(r => String(r.id) === key)?.installationId;
+  const approvals = data.githubWaitingAuthorizations?.filter(item => item.organizationId === orgId && waitingForGitHub(item.githubNextStep, now)) ?? [];
+  const needsInstallation = data.installations.length === 0 || current.some(r => r.waiting === "installation_not_connected" || r.waiting === "installation_gone");
+  const canPick = !data.repositoriesUnavailable && choices.length > 0;
+  // A chosen repository that gets no GitHub access is not connected: the person sees why and can choose again.
+  const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0 && !current.some(r => r.waiting);
+  const picker = picking || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
+  const warnings = [
+    ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
+    ...current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []),
+  ];
+  const newRepository = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
+
+  async function save(chosen: PickedRepository[]) {
+    const installationId = chosen.length ? owner(chosen[0].key) : undefined;
+    const repositories = chosen.map(({ key, branch }) => {
+      const repository = choices.find(r => String(r.id) === key);
+      if (!repository || installationId === undefined) throw new Error("Reload the repository list before saving.");
+      return { installationId, repositoryId: repository.id, baseBranch: branch };
+    });
+    const saved = await selectProjectRepositories(orgId, projectId, repositories);
+    await refresh();
+    if (mounted.current) setPicking(false);
+    return saved.repositories.length ? `Saved ${saved.repositories.join(", ")}.` : "No repositories selected.";
+  }
+
+  const title = needsInstallation ? "Connect GitHub"
+    : data.linkToListRepositories ? "Connect your GitHub account"
+    : ready ? "GitHub connected"
+    : "Select repositories";
+  const description = needsInstallation ? `Install the GitHub app on the account that owns your code${canConnect ? ", then connect it" : ""}.`
+    : data.linkToListRepositories ? "Connect your own GitHub account to list the repositories you can push to."
+    : ready ? current.map(r => `${r.fullName} · ${r.baseBranch ?? r.defaultBranch}`).join(", ")
+    : !choices.length && !data.repositoriesUnavailable ? "No repositories are shared with the GitHub app yet."
+    : null;
+  const status = ready ? (picking ? undefined : <><Connected />{canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setPicking(true); }}>Change</Button>}</>)
+    : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
+    : undefined;
+
+  return <Card busy={busy} title={title} description={description} status={status}>
+    {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
+    {needsInstallation && !approvals.length && <Section className="flex flex-wrap items-center gap-2">
+      {data.installUrl && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => install(data.installUrl!)}>Install on GitHub<ExternalLink aria-hidden /></Button>}
+      {canConnect ? <Button type="button" size="sm" disabled={busy} onClick={connectInstallations}>Connect installations</Button>
+        : <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>}
+    </Section>}
+    {warnings.length > 0 && <Section>{warnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}</Section>}
+    {picker && canPick && <Section>
+      <RepositoryPicker legend="GitHub repositories for this project" busy={busy}
+        repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
+        initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
+        compatible={(chosen, next) => owner(chosen) === owner(next)}
+        notes={<p className="m-0 text-xs text-muted-foreground">Repositories for one project come from one GitHub account. Don’t see a repository?{" "}
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button></p>}
+        onSave={chosen => void act(() => save(chosen), "chief-github:select")}
+        onCancel={() => { setPicking(false); setError(""); }} />
+    </Section>}
+    {(picker || (!ready && !needsInstallation && !data.linkToListRepositories)) && newRepository.length > 0 && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span>Starting fresh?</span>
+      {newRepository.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
+        render={<a href={item.newRepositoryUrl!} target="_blank" rel="noopener noreferrer" />}>New repository on {item.account}<ExternalLink aria-hidden /></Button>)}
+      <span>{PRODUCT_NAME} adds a first commit to an empty repository.</span>
+    </Section>}
+    {feedback}
+  </Card>;
+}
+
+function Connected() {
+  return <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-green-600 dark:text-green-500">
+    <CheckCircle2 className="size-4" aria-hidden />Connected
+  </span>;
+}
+
+/** A band under the card's heading. `className` replaces its default stacked layout. */
+function Section({ className = "grid gap-1", children }: { className?: string; children: ReactNode }) {
+  return <div className={`border-t border-border px-3.5 py-2.5 ${className}`}>{children}</div>;
+}
+
+function Card({ title, description, status, busy = false, children }: { title: string; description?: ReactNode; status?: ReactNode; busy?: boolean; children?: ReactNode }) {
+  return <section data-chief-github-card aria-label="GitHub" aria-busy={busy} className="mt-2 w-full overflow-hidden rounded-lg border border-border bg-card text-foreground">
+    <div className="flex items-center gap-3 px-3.5 py-3">
+      <FolderGit2 className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-sm leading-snug font-medium">{title}</span>
+        {description && <span className="text-xs leading-relaxed wrap-anywhere text-muted-foreground">{description}</span>}
+      </div>
+      {status && <div className="flex shrink-0 items-center gap-2">{status}</div>}
+    </div>
+    {children}
+  </section>;
+}

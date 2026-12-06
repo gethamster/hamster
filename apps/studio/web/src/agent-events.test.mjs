@@ -516,3 +516,15 @@ test("a history read again over the stream keeps a turn that started after Chief
   const reread=observeChiefResponse([question,started],streamed,"s");
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });
+
+test("Chief's latest Source result places the one GitHub card, in its reply or after the ask",()=>{
+  const result=(toolName,output)=>({type:"action.result",data:{turnId:"turn_0",result:{toolName,output}}});
+  const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false});
+  const beforeReply=projectAgentConversation([readiness]);
+  assert.deepEqual(beforeReply.sourceCard,{assistantId:undefined,precedingId:null,projectId:"proj-1",provider:"github",revision:1});
+  const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github"});
+  const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
+  assert.equal(afterReply.sourceCard?.assistantId,afterReply.messages[0].id);
+  assert.equal(afterReply.sourceCard?.revision,2);
+  assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).sourceCard,null);
+});
