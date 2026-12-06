@@ -587,14 +587,14 @@ class InstallerBootstrapTests(unittest.TestCase):
     def test_historical_readers_bootstrap_with_fixed_p384_reader_without_preview(self):
         for target, old, fixed in [
             ("local-linux-x86_64", "35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8",
-             "d671e185b823e534b69207d07ab45663d936b565e9044161e3f52ab206e190ff"),
+             "50bb2c58dfe26e6085f7493f6a05fe38db7c3db32428384abc2668f3fc3997cc"),
             ("local-darwin-arm64", "f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8",
-             "1e3c540b0a81e74571f3af37785a7e60e2b39c1b0173810604f7ef196903a8aa")]:
+             "cd307d6d142e60e99cdc2050e5f0571105e8c562e8d85c01361e8509d2d3ebeb")]:
             for track in ("general-release", "early-release"):
                 with self.subTest(target=target, track=track):
                     result = self.select(target, old, track)
                     self.assertEqual(result[1], fixed)
-                    self.assertIn("/b760f73299fa8c0ed1a5b7a3bfb8500061b3caa6/", result[0])
+                    self.assertIn("/9b4f1aeee9ac5d1e7d6c96fe721a1f4248c4200e/", result[0])
 
     def test_other_signed_helpers_keep_their_exact_track_selection(self):
         for target in ("local-linux-x86_64", "local-darwin-arm64", "local-linux-arm64"):
