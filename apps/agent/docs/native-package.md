@@ -80,6 +80,12 @@ path. The native check script builds an isolated copy through the same staging
 function and runs that copy's actual `adam-compile`, reusing the selected Cargo
 cache without a model invocation.
 
+Bedrock packages preserve `--model-provider bedrock` and the exact model or US
+inference profile ID, such as `us.anthropic.claude-sonnet-4-6`. Descriptor
+compilation needs no AWS credentials or broker secret. Runtime startup separately
+requires the configured hosted broker before the Agent can serve; the broker
+owns AWS credentials and model requests.
+
 The archive contains:
 
 - `bin/system-agent` and `bin/native_package.py`.

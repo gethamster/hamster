@@ -98,7 +98,7 @@ def settings():
     values = {name: os.environ[name] for name in names}
     require(values['EXECUTION_PROFILE'] in {'studio', 'local'}
             and values['SANDBOX_BACKEND'] in {'docker', 'process', 'ax', 'openshell'}
-            and values['MODEL_PROVIDER'] in {'openai', 'chatgpt', 'anthropic', 'openrouter', 'tuara', 'vertex'}
+            and values['MODEL_PROVIDER'] in {'openai', 'chatgpt', 'anthropic', 'openrouter', 'tuara', 'vertex', 'bedrock'}
             and re.fullmatch(r'[A-Za-z0-9_./-]{1,128}', values['MODEL_ID'])
             and 4096 <= int(values['CONTEXT_WINDOW_TOKENS']) <= 2000000, 'Invalid Agent execution settings')
     return values

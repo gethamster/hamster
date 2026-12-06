@@ -117,13 +117,9 @@ impl ExecutionConfig {
                         || read_env("GOOGLE_VERTEX_AI_TOKEN")?.is_some())),
             "Vertex requires the OpenShell sandbox backend"
         );
-        anyhow::ensure!(
-            config.provider != ModelProvider::Bedrock
-                || crate::model_broker::enabled()
-                || read_env("SYSTEM_AGENT_MODEL_BROKER_RELAY")?.as_deref() == Some("1")
-                || read_env("SYSTEM_AGENT_MODEL_BROKER_URL")?.is_some(),
-            "Bedrock requires the hosted model broker"
-        );
+        // Compilation reads this same profile to produce model descriptors without
+        // runtime credentials. main validates the Bedrock transport through
+        // model_access::install_from_env before starting any runtime.
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;
         let endpoint = read_env("SYSTEM_AGENT_ANTHROPIC_LOCAL_ENDPOINT")?;
         if let Some(endpoint) = &endpoint {
@@ -386,6 +382,40 @@ pub fn sandbox() -> Export {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bedrock_definitions_compile_without_runtime_credentials() {
+        const CHILD: &str = "SYSTEM_TEST_BEDROCK_COMPILE";
+        if std::env::var_os(CHILD).is_some() {
+            let config = ExecutionConfig::from_env().unwrap();
+            assert_eq!(config.model_id, "us.anthropic.claude-sonnet-4-6");
+            let _ = chief_definition("Chief");
+            let _ = delivery_definition("Delivery");
+            assert!(crate::model_access::install_from_env().is_err());
+            return;
+        }
+        for (profile, backend) in [("studio", "openshell"), ("local", "process")] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "execution::tests::bedrock_definitions_compile_without_runtime_credentials",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("SYSTEM_AGENT_PROFILE", profile)
+                .env("SYSTEM_AGENT_SANDBOX_BACKEND", backend)
+                .env("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock")
+                .env("SYSTEM_AGENT_MODEL_ID", "us.anthropic.claude-sonnet-4-6")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
 
     #[test]
     fn bedrock_keeps_its_model_identity_without_a_guest_credential() {
