@@ -89,7 +89,6 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "collaboration.decisions"
                 | "collaboration.feature"
                 | "source.readiness"
-                | "source.repositories.list"
         )
     {
         Effect::Read
@@ -655,28 +654,21 @@ fn native_tool_definitions(
             "source_readiness",
             "source.readiness",
             Connections,
-            "Inspect GitHub and source readiness for the current project: whether the GitHub app is configured, whether installations are connected, whether the member's GitHub account is linked, selected repositories, permissions, installUrl, and newRepository createUrl links. Call this whenever the member asks to connect, install, select, or create a GitHub repository. Hamster shows an inline GitHub action card directly in this conversation whenever you use source tools—never send the member to Settings."
+            "Read whether the project's code is connected: its provider, whether GitHub is connected, whether the member's GitHub account is linked, the chosen repositories and what is still missing. nextStep says what to tell the person. Call it when the person asks to connect code or GitHub, install the GitHub app, choose repositories or start a new repository. In Hamster's web app a GitHub card under your reply shows the live state and does each step in the chat."
         );
         tool!(
             SourceProjectQuery,
             "source_repositories_list",
             "source.repositories.list",
             Connections,
-            "List available GitHub repositories the member can connect to the current project, currently selected repositories, and newRepository createUrl links for starting a fresh repository on GitHub (Hamster adds a first commit to an empty repository). Requires Merge Git on the project. Hamster shows an inline GitHub action card directly in this conversation—never send the member to Settings."
-        );
-        tool!(
-            SourceGitHubConnect,
-            "source_github_connect",
-            "source.github.connect",
-            Connections,
-            "Start a GitHub connection flow for the current project: scope 'organization' starts connecting GitHub App installations (requires organization admin) and returns installUrl and redirectUrl; scope 'personal' links the member's own GitHub account. Hamster shows an inline GitHub action card directly in this conversation so the member completes setup right here—never send them to Settings."
+            "List the GitHub repositories the member can choose for the project (available, each with selected and baseBranch), and newRepository links that start an empty repository on GitHub. Needs the member's own right to choose the project's repositories, in a conversation only they read."
         );
         tool!(
             SourceRepositoriesSelect,
             "source_repositories_select",
             "source.repositories.select",
             Connections,
-            "Select and connect one or more GitHub repositories for the current project (each entry as owner/name or owner/name@branch). Requires Merge Git on the project. Hamster updates the inline GitHub action card directly in this conversation—never send the member to Settings."
+            "Replace the project's GitHub repositories with exactly the ones named, each owner/name or owner/name@branch. Name the repositories already chosen to keep them. Save only repositories the person named that source_repositories_list returned. Needs the member's own right to choose the project's repositories, in a conversation only they read."
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
@@ -942,7 +934,6 @@ mod chief_catalog_tests {
         for source_tool in [
             "source_readiness",
             "source_repositories_list",
-            "source_github_connect",
             "source_repositories_select",
         ] {
             assert!(tools.contains_key(source_tool), "{source_tool}");
@@ -987,7 +978,6 @@ mod chief_catalog_tests {
             "signals_inspect",
             "source_readiness",
             "source_repositories_list",
-            "source_github_connect",
             "source_repositories_select",
         ] {
             let def = tools.get(name).unwrap_or_else(|| panic!("missing {name}"));

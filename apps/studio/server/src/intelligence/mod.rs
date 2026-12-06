@@ -16,7 +16,7 @@ pub mod presentation;
 pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
-pub mod source;
+mod source;
 pub(crate) mod sources;
 #[cfg(test)]
 mod telemetry_scope_smoke;
@@ -289,7 +289,6 @@ fn minion_authority_excludes_chief_operations() {
         "memory.remember",
         "source.readiness",
         "source.repositories.list",
-        "source.github.connect",
         "source.repositories.select",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
@@ -678,7 +677,6 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "outbound.verified",
         "source.readiness",
         "source.repositories.list",
-        "source.github.connect",
         "source.repositories.select",
     ]
     .into_iter()

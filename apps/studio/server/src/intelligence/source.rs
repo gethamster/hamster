@@ -1,108 +1,72 @@
-//! Web Chief GitHub/source readiness, connection, and repository selection capabilities.
-//!
-//! Reuses [`crate::source::readiness`], [`crate::github`], [`crate::source::github`], and
-//! [`crate::system_mcp::source`] with the exact same Casbin (`read`, `git_merge`, `manage_org`)
-//! checks, while omitting Settings links so users complete GitHub setup directly inside Web Chief.
+//! Chief's view of a project's Source: the same reads and saves as System MCP's `read source`,
+//! `read source/repositories` and `update source/repositories` ([`shared::for_member`]), with
+//! the member's own permissions. Hamster's web app draws a GitHub card under Chief's reply
+//! that does each setup step in the chat, so a result keeps only facts and Chief's own next
+//! step: no Settings links, connect links or MCP paths.
 use super::{ExecutionContext, knowledge as store};
 use crate::{
     AppState,
     error::{AppError, AppResult},
-    github::{GitHubApp, app::Repository, repositories::Reachable},
-    source::github::save,
-    system_mcp::source as mcp_source,
+    system_mcp::source::{self as shared, Member},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectArg {
-    #[serde(default)]
-    project_id: Option<Uuid>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ConnectArgs {
+struct Input {
     #[serde(default)]
     project_id: Option<Uuid>,
     #[serde(default)]
-    scope: Option<String>,
+    repositories: Option<Vec<String>>,
 }
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SelectArgs {
-    #[serde(default)]
-    project_id: Option<Uuid>,
-    repositories: Vec<String>,
-}
-
-type SelectionRow = (i64, String, String, i64);
 
 pub async fn execute(
     state: &AppState,
     ctx: &ExecutionContext,
-    operation: &str,
+    capability: &str,
     args: Value,
 ) -> AppResult<Value> {
-    match operation {
-        "source.readiness" => {
-            let input: ProjectArg = serde_json::from_value(args)
-                .map_err(|_| AppError::Invalid("Choose a valid project.".into()))?;
-            let project_id = resolve_project(state, ctx, input.project_id).await?;
-            let app = GitHubApp::current().await;
-            let app_ref = app.as_deref().map_err(clone_app_error);
-            readiness(state, ctx, project_id, &app_ref, None).await
-        }
+    let input: Input = serde_json::from_value(args).map_err(|_| {
+        AppError::Invalid("Give the project and, to save, the repositories as owner/name.".into())
+    })?;
+    let member = member(state, ctx, input.project_id).await?;
+    let read = |operation| shared::for_member(state, member, operation, &Value::Null);
+    let source = match capability {
+        "source.readiness" => read(shared::READINESS_OPERATION).await?,
         "source.repositories.list" => {
-            let input: ProjectArg = serde_json::from_value(args)
-                .map_err(|_| AppError::Invalid("Choose a valid project.".into()))?;
-            let project_id = resolve_project(state, ctx, input.project_id).await?;
-            let app = GitHubApp::current().await;
-            let app_ref = app.as_deref().map_err(clone_app_error);
-            list_repositories(state, ctx, project_id, &app_ref).await
-        }
-        "source.github.connect" => {
-            let input: ConnectArgs = serde_json::from_value(args)
-                .map_err(|_| AppError::Invalid("Choose a valid GitHub connection scope.".into()))?;
-            let project_id = resolve_project(state, ctx, input.project_id).await?;
-            connect_github(state, ctx, project_id, input.scope.as_deref()).await
+            private(state, ctx).await?;
+            read(shared::LIST_OPERATION).await?
         }
         "source.repositories.select" => {
-            let input: SelectArgs = serde_json::from_value(args).map_err(|_| {
-                AppError::Invalid(
-                    "Name at least one repository as owner/name or owner/name@branch.".into(),
-                )
-            })?;
-            let project_id = resolve_project(state, ctx, input.project_id).await?;
-            let app = GitHubApp::current().await;
-            let app_ref = app.as_deref().map_err(clone_app_error);
-            select_repositories(state, ctx, project_id, &app_ref, &input.repositories).await
+            private(state, ctx).await?;
+            let picks = input.repositories.unwrap_or_default();
+            if read(shared::READINESS_OPERATION).await?["provider"] == "our_git" {
+                return Err(AppError::Conflict(format!(
+                    "This project keeps its code in {PRODUCT_NAME} Built-in Git, so it has no GitHub repositories to choose."
+                )));
+            }
+            let body = json!({"body": picks.join("\n")});
+            shared::for_member(state, member, shared::SELECT_OPERATION, &body)
+                .await
+                .map_err(reach)?
         }
-        _ => Err(AppError::Invalid("Unsupported source operation.".into())),
-    }
+        _ => return Err(AppError::Invalid("Unknown source capability.".into())),
+    };
+    let mut result = for_chief(&source);
+    // The web app's GitHub card shows this project.
+    result["projectId"] = json!(member.project_id);
+    Ok(result)
 }
 
-fn clone_app_error(error: &AppError) -> AppError {
-    match error {
-        AppError::NotConfigured(message) => AppError::NotConfigured(message.clone()),
-        AppError::Unavailable(message) => AppError::Unavailable(message.clone()),
-        AppError::Forbidden => AppError::Forbidden,
-        AppError::NotFound => AppError::NotFound,
-        AppError::Invalid(message) => AppError::Invalid(message.clone()),
-        AppError::Conflict(message) => AppError::Conflict(message.clone()),
-        other => AppError::Unavailable(other.to_string()),
-    }
-}
-
-async fn resolve_project(
+/// The project Chief names, else the conversation's: one every reader of it may read.
+async fn member(
     state: &AppState,
     ctx: &ExecutionContext,
     requested: Option<Uuid>,
-) -> AppResult<Uuid> {
+) -> AppResult<Member> {
     let project_id = requested
         .or(ctx.project_id)
         .ok_or_else(|| AppError::Invalid("Choose a project first.".into()))?;
@@ -118,416 +82,214 @@ async fn resolve_project(
     if !exists {
         return Err(AppError::NotFound);
     }
-    Ok(project_id)
-}
-
-async fn new_repository_links(
-    state: &AppState,
-    org_id: Uuid,
-    app: &AppResult<&GitHubApp>,
-) -> AppResult<Vec<Value>> {
-    let Ok(app) = app else {
-        return Ok(Vec::new());
-    };
-    let mut connected = crate::github::repositories::installations(state, org_id).await?;
-    connected.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
-    Ok(connected
-        .iter()
-        .map(|(id, login, _)| {
-            json!({
-                "account": login,
-                "installationId": id,
-                "createUrl": app.new_repository_url(login),
-                "shareWithAppUrl": app.install_url(),
-            })
-        })
-        .collect())
-}
-
-async fn readiness(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    project_id: Uuid,
-    app: &AppResult<&GitHubApp>,
-    reached: Option<&Reachable>,
-) -> AppResult<Value> {
-    let admin = mcp_source::is_admin_member(state, ctx.actor_id, ctx.organization_id).await?;
-    let manages =
-        mcp_source::manages_project_source(state, ctx.actor_id, ctx.organization_id, project_id)
-            .await?;
-    let mut result = crate::source::readiness::delivery(
-        &state.pool,
-        state.config.origin(),
-        ctx.organization_id,
+    Ok(Member {
+        actor_id: ctx.actor_id,
+        org_id: ctx.organization_id,
         project_id,
-        app,
-    )
-    .await?;
-    if let Some(fields) = result.as_object_mut() {
-        // Web Chief renders an inline GitHub card directly in the conversation; never send users to Settings.
-        fields.remove("studioUrl");
-    }
-    if !admin {
-        let mut tx = state.pool.begin().await?;
-        let mut repositories = Vec::new();
-        for source in
-            crate::source::project_sources_in(&mut tx, project_id, ctx.organization_id).await?
-        {
-            match crate::source::require_repository_access_in(
-                state,
-                &mut tx,
-                ctx.actor_id,
-                ctx.organization_id,
-                project_id,
-                &source.binding,
-                "git_read",
-            )
-            .await
-            {
-                Ok(()) => repositories.push(mcp_source::member_repository(
-                    state.config.origin(),
-                    &source,
-                )),
-                Err(AppError::Forbidden | AppError::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        tx.commit().await?;
-        result["repositories"] = json!(repositories);
-        if let Some(fields) = result.as_object_mut() {
-            fields.remove("exports");
-        }
-    }
-    if result["provider"] == "github" {
-        let authorized = match reached {
-            Some(reached) => reached.member_authorized,
-            None => {
-                crate::github::repositories::member_authorized(
-                    &state.pool,
-                    app.as_ref().ok().copied(),
-                    ctx.actor_id,
-                )
-                .await?
-            }
-        };
-        result["githubMemberAuthorized"] = json!(authorized);
-        result["mustConnectGitHub"] = json!(authorized == Some(false));
-        let linked = crate::github::linked_account(&state.pool, ctx.actor_id).await?;
-        result["githubLogin"] = json!(linked.map(|(_, login)| login));
-        if admin {
-            crate::source::readiness::with_connect_link(
-                &state.pool,
-                ctx.organization_id,
-                ctx.actor_id,
-                &mut result,
-            )
-            .await?;
-        } else {
-            crate::source::readiness::with_device_progress(
-                &state.pool,
-                ctx.organization_id,
-                ctx.actor_id,
-                &mut result,
-            )
-            .await?;
-        }
-        let answer = crate::github::repositories::selected(
-            &state.pool,
-            app.as_ref().ok().copied(),
-            ctx.organization_id,
-            Some(project_id),
-        )
-        .await?;
-        let mut waiting = Vec::new();
-        let mut missing = Vec::new();
-        for row in &answer.repositories {
-            if !admin
-                && !result["repositories"]
-                    .as_array()
-                    .is_some_and(|repositories| {
-                        repositories
-                            .iter()
-                            .any(|repository| repository["fullName"] == row.full_name)
-                    })
-            {
-                continue;
-            }
-            let Some(why) = row.waiting else { continue };
-            missing.push(json!(mcp_source::waiting_line(&row.full_name, why)));
-            waiting.push(json!({
-                "fullName": row.full_name,
-                "reason": why.code(),
-            }));
-        }
-        if answer.unavailable {
-            result["githubUnavailable"] = json!(true);
-            missing.push(json!("GitHub source availability could not be checked."));
-        }
-        if !missing.is_empty() {
-            result["sourceReady"] = json!(false);
-            result["waiting"] = json!(waiting);
-            if let Some(existing) = result["sourceMissing"].as_array_mut() {
-                existing.extend(missing);
-            }
-        }
-    }
-    result["projectId"] = json!(project_id);
-    result["organizationId"] = json!(ctx.organization_id);
-    result["canConfigure"] = json!(manages);
-    result["canConnectInstallations"] = json!(admin);
-    result["installUrl"] = json!(app.as_ref().ok().map(|app| app.install_url()));
-    result["newRepository"] = json!(new_repository_links(state, ctx.organization_id, app).await?);
-    result["inlineActionCard"] = json!(true);
-    result["nextStep"] = json!(chief_guidance(&result, admin, manages));
-    Ok(result)
+    })
 }
 
-fn chief_guidance(readiness: &Value, admin: bool, manages: bool) -> String {
-    if readiness["provider"] == "our_git" {
-        return format!(
-            "This project uses Built-in Git in {PRODUCT_NAME}. Do not send the member to Settings."
-        );
-    }
-    if readiness["githubAppMissing"] == true {
-        return format!(
-            "This {PRODUCT_NAME} installation has no GitHub app configured. Explain this plainly and do not send the member to Settings."
-        );
-    }
-    if readiness["githubUnavailable"] == true {
-        return "GitHub could not be reached right now. Ask the member to retry in a minute."
-            .into();
-    }
-    if readiness["githubConnected"] == false {
-        if admin {
-            return format!(
-                "{PRODUCT_NAME} shows an inline GitHub setup card directly in this conversation. Guide the member to install the GitHub app on the account that owns their code and click Connect installations right in the card (or call source_github_connect). Never tell them to go to Settings."
-            );
-        }
-        return "GitHub is not connected yet. An organization admin needs to install and connect the GitHub app. Do not send the member to Settings.".into();
-    }
-    if readiness["mustConnectGitHub"] == true {
-        return format!(
-            "{PRODUCT_NAME} shows an inline GitHub card directly in this conversation. Ask the member to click Connect GitHub account right in the card (or call source_github_connect with scope personal) so they can see and select repositories. Never tell them to go to Settings."
-        );
-    }
-    if readiness["sourceReady"] == true {
-        return format!(
-            "GitHub is connected and repositories are selected. The inline GitHub card in this conversation lets the member change repositories or create a new repository on GitHub ({PRODUCT_NAME} adds a first commit to an empty repository). Never send them to Settings."
-        );
-    }
-    if manages {
-        return format!(
-            "GitHub is connected, and the inline GitHub card in this conversation lets the member select existing repositories or create a new repository on GitHub ({PRODUCT_NAME} adds a first commit to an empty repository). You can also call source_repositories_list and source_repositories_select directly. Never send them to Settings."
-        );
-    }
-    "GitHub is connected, but a member with Merge Git permission on this project needs to select its repositories. Do not send the member to Settings.".into()
-}
-
-async fn list_repositories(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    project_id: Uuid,
-    app: &AppResult<&GitHubApp>,
-) -> AppResult<Value> {
-    if !mcp_source::manages_project_source(state, ctx.actor_id, ctx.organization_id, project_id)
-        .await?
-    {
-        return Err(AppError::Forbidden);
-    }
-    let reached = mcp_source::granted_for(state, app, ctx.organization_id, ctx.actor_id).await?;
-    let selected: Vec<SelectionRow> = sqlx::query_as(
-        "SELECT repository_id,COALESCE(base_branch,default_branch),full_name,installation_id FROM project_repositories WHERE project_id=$1 AND org_id=$2",
-    )
-    .bind(project_id)
-    .bind(ctx.organization_id)
-    .fetch_all(&state.pool)
-    .await?;
-    let available: Vec<Value> = reached
-        .all
-        .iter()
-        .map(|(installation, account, repo)| {
-            let base = selected
-                .iter()
-                .find(|(id, ..)| *id == repo.id as i64)
-                .map(|(_, branch, ..)| branch);
-            json!({
-                "id": repo.id,
-                "fullName": repo.full_name,
-                "account": account,
-                "installationId": installation,
-                "defaultBranch": repo.default_branch,
-                "private": repo.private,
-                "selected": base.is_some(),
-                "baseBranch": base,
-            })
-        })
-        .collect();
-    let mut result = readiness(state, ctx, project_id, app, Some(&reached)).await?;
-    result["available"] = json!(available);
-    result["unreachableAccounts"] = json!(
-        reached
-            .unreachable
-            .iter()
-            .map(|account| json!({
-                "installationId": account.installation_id,
-                "account": account.account,
-                "reason": account.reason,
-                "retryable": account.retryable,
-            }))
-            .collect::<Vec<_>>()
-    );
-    result["repositoriesComplete"] = json!(reached.unreachable.is_empty());
-    Ok(result)
-}
-
-async fn connect_github(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    project_id: Uuid,
-    requested_scope: Option<&str>,
-) -> AppResult<Value> {
-    let scope = match requested_scope {
-        Some("organization") => "organization",
-        Some("personal") => "personal",
-        Some(_) => {
-            return Err(AppError::Invalid(
-                "Choose organization or personal for the GitHub connection scope.".into(),
-            ));
-        }
-        None => {
-            let connected: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)",
-            )
-            .bind(ctx.organization_id)
-            .fetch_one(&state.pool)
-            .await?;
-            let admin =
-                mcp_source::is_admin_member(state, ctx.actor_id, ctx.organization_id).await?;
-            if admin && !connected {
-                "organization"
-            } else {
-                "personal"
-            }
-        }
+/// The repositories a member's GitHub account reaches, private ones included, are shown only
+/// in a conversation of theirs alone, as private memory is (`memory::Caller::private`).
+async fn private(state: &AppState, ctx: &ExecutionContext) -> AppResult<()> {
+    let own = match ctx.conversation_id {
+        Some(conversation) => super::memory::own_session(state, ctx, conversation).await?,
+        None => false,
     };
-    let mut started = if scope == "organization" {
-        crate::github::begin_install(state, ctx.actor_id, ctx.organization_id, false).await?
+    if own || ctx.audience == [ctx.actor_id] {
+        return Ok(());
+    }
+    Err(AppError::ForbiddenBecause(format!(
+        "Other people read this conversation, so it does not show your GitHub repositories. Choose them in your own Chief conversation in {PRODUCT_NAME}."
+    )))
+}
+
+/// System MCP finishes a GitHub reach refusal with its own authorization step; here that step
+/// is the card's Reconnect GitHub.
+fn reach(error: AppError) -> AppError {
+    match error {
+        AppError::SourceGitHubReach(message) => AppError::Invalid(format!(
+            "{} On the GitHub card in this chat, the person connects GitHub again. Then list the repositories again.",
+            message.trim_end_matches(':')
+        )),
+        other => other,
+    }
+}
+
+const FACTS: &[&str] = &[
+    "provider",
+    "sourceReady",
+    "sourceMissing",
+    "githubConnected",
+    "appConfigured",
+    "githubUnavailable",
+    "githubMemberAuthorized",
+    "mustConnectGitHub",
+    "githubLogin",
+    "canConfigure",
+    "repositoriesComplete",
+];
+const LISTS: &[(&str, &[&str])] = &[
+    ("repositories", &["fullName", "baseBranch"]),
+    ("waiting", &["fullName", "reason"]),
+    (
+        "available",
+        &["fullName", "account", "defaultBranch", "private", "selected", "baseBranch"],
+    ),
+    ("unreachableAccounts", &["account", "reason", "retryable"]),
+    ("newRepository", &["account", "createUrl"]),
+];
+
+fn pick(value: &Value, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|key| Some(((*key).to_owned(), value.get(*key)?.clone())))
+        .collect()
+}
+
+/// Only named facts reach Chief: System MCP's steps name MCP paths, Settings pages, connect
+/// links and the coding subscription, none of which apply in this chat.
+fn for_chief(source: &Value) -> Value {
+    let mut result = pick(source, FACTS);
+    for (list, keys) in LISTS {
+        if let Some(items) = source[*list].as_array() {
+            let items = items.iter().map(|item| Value::Object(pick(item, keys)));
+            result.insert((*list).to_owned(), Value::Array(items.collect()));
+        }
+    }
+    let mut result = Value::Object(result);
+    result["nextStep"] = json!(next_step(&result));
+    result
+}
+
+const CARD: &str = "In the web app, a GitHub card under your reply shows the live state and does each step in the chat. Point to it in one short sentence. Do not list its buttons, paste links or send the person to Settings. In Slack or another chat no card shows: say they finish this in a Chief conversation in the web app.";
+
+fn next_step(source: &Value) -> String {
+    if source["provider"] == "our_git" {
+        return format!(
+            "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting."
+        );
+    }
+    if source["githubUnavailable"] == true {
+        return "GitHub cannot be reached now. Ask the person to try again in a minute.".into();
+    }
+    if source["appConfigured"] == false {
+        return format!(
+            "This {PRODUCT_NAME} installation has no usable GitHub app, so GitHub cannot connect yet. An installation administrator sets it up. Say this in one sentence."
+        );
+    }
+    let step = if source["githubConnected"] == false {
+        "The person installs the GitHub app on the account that owns the code, then connects it. Only an organization admin can connect it."
+    } else if source["mustConnectGitHub"] == true {
+        "The person connects their own GitHub account, so that their repositories show."
+    } else if source["sourceReady"] == true {
+        "GitHub is connected and the repositories are chosen. The card lets the person change them."
+    } else if source["canConfigure"] == true {
+        "The person chooses repositories, or starts a new repository on GitHub. When they name repositories, list them with source_repositories_list and save exactly those, plus any to keep, with source_repositories_select."
     } else {
-        if ctx.audience.iter().any(|id| *id != ctx.actor_id) {
-            return Err(AppError::Forbidden);
-        }
-        crate::github::begin_link_browser(state, ctx.actor_id).await?
+        "A member who manages this project's repositories chooses them; this member cannot."
     };
-    started["scope"] = json!(scope);
-    started["projectId"] = json!(project_id);
-    started["organizationId"] = json!(ctx.organization_id);
-    started["inlineActionCard"] = json!(true);
-    started["nextStep"] = json!(format!(
-        "{PRODUCT_NAME} displays an inline GitHub action card directly in this conversation so the member can finish connecting right here. Never tell them to go to Settings."
-    ));
-    Ok(started)
-}
-
-async fn select_repositories(
-    state: &AppState,
-    ctx: &ExecutionContext,
-    project_id: Uuid,
-    app: &AppResult<&GitHubApp>,
-    repositories: &[String],
-) -> AppResult<Value> {
-    if !mcp_source::manages_project_source(state, ctx.actor_id, ctx.organization_id, project_id)
-        .await?
-    {
-        return Err(AppError::Forbidden);
-    }
-    let reached = mcp_source::granted_for(state, app, ctx.organization_id, ctx.actor_id).await?;
-    let current_state = readiness(state, ctx, project_id, app, Some(&reached)).await?;
-    if current_state["provider"] == "our_git" {
-        return Err(AppError::Conflict(format!(
-            "This project uses Built-in Git in {PRODUCT_NAME}, so GitHub repositories cannot be selected here."
-        )));
-    }
-    let picks = mcp_source::parse_picks(&repositories.join("\n"))?;
-    let current: Vec<SelectionRow> = sqlx::query_as(
-        "SELECT repository_id,COALESCE(base_branch,default_branch),full_name,installation_id FROM project_repositories WHERE project_id=$1 AND org_id=$2",
-    )
-    .bind(project_id)
-    .bind(ctx.organization_id)
-    .fetch_all(&state.pool)
-    .await?;
-    let kept = current
-        .iter()
-        .filter(|(id, ..)| !reached.all.iter().any(|(_, _, repo)| repo.id as i64 == *id))
-        .map(|(id, branch, name, installation)| {
-            let repo = Repository {
-                id: *id as u64,
-                full_name: name.clone(),
-                default_branch: branch.clone(),
-                private: true,
-            };
-            (*installation, String::new(), repo)
-        });
-    let candidates: Vec<_> = reached.all.iter().cloned().chain(kept).collect();
-    let chosen =
-        mcp_source::resolve_picks(&picks, &candidates, reached.must_link, &reached.unreachable)?;
-    save(state, ctx.actor_id, ctx.organization_id, project_id, chosen).await?;
-    list_repositories(state, ctx, project_id, app).await
+    format!("{step} {CARD}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Everything System MCP adds for its own clients stays out of what Chief reads.
     #[test]
-    fn chief_guidance_never_links_to_settings_or_says_studio() {
-        let cases = [
-            (json!({"provider": "our_git"}), true, true),
-            (
-                json!({"provider": "github", "githubAppMissing": true}),
-                true,
-                true,
-            ),
-            (
-                json!({"provider": "github", "githubUnavailable": true}),
-                true,
-                true,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": false}),
-                true,
-                true,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": false}),
-                false,
-                false,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": true, "mustConnectGitHub": true}),
-                true,
-                true,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": true, "sourceReady": false}),
-                true,
-                true,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": true, "sourceReady": false}),
-                false,
-                false,
-            ),
-            (
-                json!({"provider": "github", "githubConnected": true, "sourceReady": true}),
-                true,
-                true,
-            ),
-        ];
-        for (state, admin, manages) in cases {
-            let guidance = chief_guidance(&state, admin, manages);
-            assert!(!guidance.contains("#settings"), "{guidance}");
-            assert!(!guidance.contains("Studio"), "{guidance}");
-            assert!(!guidance.contains("Supabuild"), "{guidance}");
+    fn chief_reads_facts_without_settings_or_mcp_steps() {
+        let source = json!({
+            "provider": "github", "sourceReady": false, "githubConnected": true,
+            "appConfigured": true, "canConfigure": true, "githubLogin": "octo",
+            "sourceMissing": ["Choose the repositories available to this project."],
+            "studioUrl": "https://h.test/#settings/projects/p/source",
+            "nextStep": "Call update github/installations, or send the Settings link.",
+            "refreshStep": {"tool": "read", "path": "source/repositories", "page": "#settings/github"},
+            "githubConnectLink": "unopened", "githubDeviceCode": "waiting",
+            "subscription": {"connected": false}, "exports": [{"remote": "x"}],
+            "repositories": [{"fullName": "a/b", "baseBranch": "main", "cloneUrl": "https://h.test/git/a/b.git"}],
+            "waiting": [{"fullName": "a/b", "reason": "binder_gone", "nextStep": {"path": "source/repositories"}}],
+            "available": [{"fullName": "a/c", "account": "a", "defaultBranch": "main", "private": true, "selected": false, "baseBranch": null, "installationId": 7}],
+            "unreachableAccounts": [{"account": "z", "reason": "rate_limited", "retryable": true, "nextStep": {"tool": "update"}}],
+            "newRepository": [{"account": "a", "createUrl": "https://github.com/new?owner=a", "shareWithAppUrl": "https://github.com/apps/x/installations/new", "installationId": 7}],
+            "newRepositoryRefresh": {"tool": "update", "path": "github/installations"},
+            "availableNote": "read source?wait=github",
+        });
+        let chief = for_chief(&source);
+        let text = chief.to_string();
+        for leak in ["#settings", "studioUrl", "source/", "github/installations", "Studio", "Supabuild", "installationId", "cloneUrl", "shareWithAppUrl", "subscription", "exports", "ConnectLink", "DeviceCode"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
         }
+        assert_eq!(chief["githubLogin"], "octo");
+        assert_eq!(chief["available"][0]["fullName"], "a/c");
+        assert_eq!(chief["waiting"][0], json!({"fullName": "a/b", "reason": "binder_gone"}));
+        assert_eq!(chief["newRepository"][0]["createUrl"], "https://github.com/new?owner=a");
+    }
+
+    #[test]
+    fn every_next_step_avoids_settings() {
+        for source in [
+            json!({"provider": "our_git"}),
+            json!({"provider": "github", "githubUnavailable": true}),
+            json!({"provider": "github", "appConfigured": false}),
+            json!({"provider": "github", "appConfigured": true, "githubConnected": false}),
+            json!({"provider": "github", "githubConnected": true, "mustConnectGitHub": true}),
+            json!({"provider": "github", "githubConnected": true, "sourceReady": true}),
+            json!({"provider": "github", "githubConnected": true, "canConfigure": true}),
+            json!({"provider": "github", "githubConnected": true, "canConfigure": false}),
+        ] {
+            let step = next_step(&source);
+            assert!(!step.contains("#settings") && !step.contains("Studio"), "{step}");
+            assert!(!step.contains("go to Settings") && !step.contains("in Settings"), "{step}");
+        }
+    }
+
+    /// Chief reads only what its member may, and a shared conversation never shows the
+    /// member's GitHub reach.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_chief_source_is_fail_closed() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chief_source", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let (project, reader, role) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Chief source','chief-source')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            // A reader of the project who does not choose its repositories.
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture reader')").bind(reader).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(reader).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+                .bind(role).bind(org).bind(format!("Fixture {role}")).bind(vec!["read"]).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+                .bind(Uuid::new_v4()).bind(org).bind(reader).bind(role).execute(&pool).await?;
+            let own = super::super::browser_context(&state, owner, org, None).await?;
+            let theirs = super::super::browser_context(&state, reader, org, None).await?;
+            let args = json!({"projectId": project});
+            let pick = json!({"projectId": project, "repositories": ["acme/one"]});
+
+            let read = execute(&state, &own, "source.readiness", args.clone()).await?;
+            assert_eq!(read["projectId"], json!(project));
+            assert_eq!(read["provider"], "github");
+            assert!(read["nextStep"].is_string(), "{read}");
+            for leak in ["#settings", "studioUrl", "source/", "Studio"] {
+                assert!(!read.to_string().contains(leak), "{leak} in {read}");
+            }
+            assert!(execute(&state, &theirs, "source.readiness", args.clone()).await.is_ok());
+            for (capability, input) in [("source.repositories.list", &args), ("source.repositories.select", &pick)] {
+                let refused = execute(&state, &theirs, capability, input.clone()).await;
+                assert!(matches!(refused, Err(AppError::Forbidden)), "{capability}: {refused:?}");
+                let mut shared = own.clone();
+                shared.audience = vec![owner, reader];
+                let refused = execute(&state, &shared, capability, input.clone()).await;
+                assert!(matches!(refused, Err(AppError::ForbiddenBecause(_))), "{capability}: {refused:?}");
+            }
+            let elsewhere = execute(&state, &own, "source.readiness", json!({"projectId": Uuid::new_v4()})).await;
+            assert!(matches!(elsewhere, Err(AppError::Forbidden | AppError::NotFound)), "{elsewhere:?}");
+            Ok(())
+        })
+        .await
     }
 }

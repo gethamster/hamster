@@ -517,36 +517,14 @@ test("a history read again over the stream keeps a turn that started after Chief
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });
 
-test("GitHub source tool results anchor an inline card to their assistant turn and merge multiple calls",()=>{
-  const readiness={
-    type:"action.result",
-    data:{
-      turnId:"turn_0",
-      result:{
-        toolName:"source_readiness",
-        output:{projectId:"proj-1",organizationId:"org-1",githubConnected:false,canConnectInstallations:true},
-      },
-    },
-  };
-  const connect={
-    type:"action.result",
-    data:{
-      turnId:"turn_0",
-      result:{
-        toolName:"source_github_connect",
-        output:{projectId:"proj-1",organizationId:"org-1",scope:"organization",installUrl:"https://github.com/apps/hamster/installations/new"},
-      },
-    },
-  };
+test("Chief's latest Source result places the one GitHub card, in its reply or after the ask",()=>{
+  const result=(toolName,output)=>({type:"action.result",data:{turnId:"turn_0",result:{toolName,output}}});
+  const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false});
   const beforeReply=projectAgentConversation([readiness]);
-  assert.equal(beforeReply.sourceAnchors.size,0);
-  assert.equal(beforeReply.orphanSourceAnchors.get(null)?.toolName,"source_readiness");
-  const afterReply=projectAgentConversation([readiness,connect,reply("Use the GitHub card below to install and connect.")]);
-  assert.equal(afterReply.orphanSourceAnchors.size,0);
-  const anchor=afterReply.sourceAnchors.get(afterReply.messages[0].id);
-  assert.equal(anchor?.toolName,"source_github_connect");
-  assert.equal(anchor?.projectId,"proj-1");
-  assert.equal(anchor?.organizationId,"org-1");
-  assert.equal(anchor?.output?.canConnectInstallations,true);
-  assert.equal(anchor?.output?.installUrl,"https://github.com/apps/hamster/installations/new");
+  assert.deepEqual(beforeReply.sourceCard,{assistantId:undefined,precedingId:null,projectId:"proj-1",provider:"github",revision:1});
+  const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github"});
+  const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
+  assert.equal(afterReply.sourceCard?.assistantId,afterReply.messages[0].id);
+  assert.equal(afterReply.sourceCard?.revision,2);
+  assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).sourceCard,null);
 });
