@@ -223,20 +223,34 @@ pub(crate) fn origin_note(
     }
 }
 
-/// Each person's label in the shared history: a linked member's name from their Supabuild
+/// Each person's label in the shared history: a linked member's name from their Hamster
 /// identity, never from message text; anyone else by their chat name, marked "(not linked)".
 async fn names(
     state: &AppState,
     install: &Install,
     turns: &[Turn],
 ) -> std::collections::HashMap<String, String> {
-    let mut people: Vec<String> = turns
+    let people: Vec<String> = turns
         .iter()
         .filter(|t| !t.bot)
         .map(|t| t.user.clone())
         .collect();
+    resolve_names(state, install, &people).await
+}
+
+/// Resolves chat user IDs to display labels: linked Hamster members get their account name,
+/// and unlinked or external speakers get their chat name marked "(not linked)".
+pub(crate) async fn resolve_names(
+    state: &AppState,
+    install: &Install,
+    user_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut people: Vec<String> = user_ids.to_vec();
     people.sort_unstable();
     people.dedup();
+    if people.is_empty() {
+        return std::collections::HashMap::new();
+    }
     let mut names: std::collections::HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
         "SELECT l.external_user_id,u.name FROM chat_links l JOIN users u ON u.id=l.actor_id WHERE l.install_id=$1 AND l.revoked_at IS NULL AND l.external_user_id=ANY($2)",
     )
@@ -255,16 +269,14 @@ async fn names(
         .filter(|user| !names.contains_key(user))
         .collect();
     for user in unlinked {
-        {
-            let chat_name = install
-                .provider
-                .user_name(install, &user)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Someone".into());
-            names.insert(user, format!("{chat_name} (not linked)"));
-        }
+        let chat_name = install
+            .provider
+            .user_name(install, &user)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Someone".into());
+        names.insert(user, format!("{chat_name} (not linked)"));
     }
     names
 }

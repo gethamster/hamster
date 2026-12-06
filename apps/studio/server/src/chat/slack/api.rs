@@ -515,6 +515,31 @@ async fn channel_root(token: &str, channel: &str, ts: &str) -> AppResult<bool> {
     }))
 }
 
+/// Recent top-level channel messages strictly before `before_ts` and after `oldest_ts`
+/// (`conversations.history`, newest first as Slack returns them). Needs `channels:history` or
+/// `groups:history`.
+pub(crate) async fn channel_history_before(
+    token: &str,
+    channel: &str,
+    before_ts: &str,
+    oldest_ts: &str,
+    limit: u32,
+) -> AppResult<Vec<Value>> {
+    let history = call(
+        token,
+        "conversations.history",
+        json!({
+            "channel": channel,
+            "latest": before_ts,
+            "oldest": oldest_ts,
+            "inclusive": false,
+            "limit": limit,
+        }),
+    )
+    .await?;
+    Ok(history["messages"].as_array().cloned().unwrap_or_default())
+}
+
 /// Posts into `thread_ts` and removes the message when Slack drops it into the channel
 /// instead (the parent is gone). The caller can post a new parent and try once more.
 pub(crate) async fn post_in_thread(
@@ -1040,6 +1065,9 @@ fn delete_message_outcome(response: &Value) -> AppResult<DeleteOutcome> {
 }
 
 #[cfg(test)]
+pub(crate) static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1251,7 +1279,7 @@ mod tests {
         assert_eq!(with_blocks["unfurl_media"], false);
     }
 
-    static SLACK_API_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    // Uses module-level SLACK_API_URL_LOCK so env-var tests across chat modules never race.
 
     type RecordedCalls =
         std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
