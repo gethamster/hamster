@@ -174,21 +174,62 @@ function modelReference(value:unknown):AgentModel|undefined {
   const labels:Record<string,string>={openrouter:"OpenRouter",tuara:"Tuara",openai:"OpenAI",anthropic:"Anthropic",codex:"Codex",google:"Google"};
   return {provider:labels[provider]??provider,modelId:value.slice(split+1)};
 }
-/** Chief's Source tools (`intelligence::source`): their latest result places the one live GitHub card. */
-const SOURCE_TOOLS=new Set(["source_readiness","source_repositories_list","source_repositories_select"]);
-/** Where the Source card goes: in the reply `assistantId`, else after the message `precedingId` (null: first). `revision` counts Source results, so a new one reads again. */
-export type SourceCard={assistantId?:string;precedingId:string|null;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean;revision:number};
+/** A card a tool result asks the web app to draw inline, as the person viewing it. `kind` picks
+ * the component (`chief/InlineCard.tsx`); a new kind plugs into the same slot. */
+export type InlineCardKind="github";
+export type InlineCard={kind:InlineCardKind;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean};
+/** Where the latest card goes: in the reply `assistantId`, else after the message `precedingId`
+ * (null: first). `revision` counts card results, so a new one reads again. */
+export type PlacedCard=InlineCard&{assistantId?:string;precedingId:string|null;revision:number};
+const INLINE_CARD_KINDS=new Set<string>(["github"]);
+/** Chief's Source tools (`intelligence::source`) drew the GitHub card before results carried
+ * `card`; stored conversations from then still show it. */
+const LEGACY_CARD_TOOLS=new Map<string,InlineCardKind>([["source_readiness","github"],["source_repositories_list","github"],["source_repositories_select","github"]]);
 const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
 const optionalBool=(value:unknown)=>typeof value==="boolean"?value:undefined;
-export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;sourceCard:SourceCard|null}{
+/** The card a tool result declares in `output.card`, else the one its tool drew before. */
+export function inlineCardOf(result:any):InlineCard|null {
+  const output=result?.output;
+  const declared=output?.card;
+  const kind:InlineCardKind|undefined=INLINE_CARD_KINDS.has(declared?.kind)?declared.kind:LEGACY_CARD_TOOLS.get(result?.toolName);
+  if(!kind)return null;
+  return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable)};
+}
+/** A card the hint at Send showed before Chief's turn; `baseRevision` is the placed card's
+ * revision and `baseReplies` the count of Chief's replies with text at that Send. */
+export type EarlyCard=InlineCard&{baseRevision:number;baseReplies:number};
+/** Chief's replies with text so far; an early card records it at Send. */
+export function chiefReplyCount(messages:AgentMessage[]):number {
+  return messages.filter(message=>message.role==="assistant"&&message.text.trim()).length;
+}
+/** Whether the early card stands alone: it is up and Chief has not replied since the Send, so no
+ * progress or workspace line shows under it. */
+export function earlyCardQuiet(early:EarlyCard|null,messages:AgentMessage[]):boolean {
+  return !!early&&chiefReplyCount(messages)<=early.baseReplies;
+}
+export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:"placed";card:PlacedCard;revision:number};
+/** The one card on screen, and where. While an early card is up it holds the single slot after
+ * the conversation, and a newer card from Chief's turn only changes that slot's props, so the
+ * card never remounts or doubles; without one, the latest placed card shows at its own place. */
+export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):InlineCardView|null {
+  if(!early)return placed?{slot:"placed",card:placed,revision:placed.revision}:null;
+  if(placed&&placed.revision>early.baseRevision)return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable},revision:placed.revision};
+  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable},revision:early.baseRevision};
+}
+/** Whether an early card that answers now still shows: no card result arrived since the Send
+ * (`baseRevision`); otherwise Chief's own card is already up. */
+export function earlyCardFits(baseRevision:number,placed:PlacedCard|null):boolean {
+  return (placed?.revision??0)===baseRevision;
+}
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;inlineCard:PlacedCard|null}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
   type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
-  let source:{turn:Turn;precedingId:string|null;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean}|undefined;
-  let sourceResults=0;
+  let placed:{turn:Turn;precedingId:string|null;card:InlineCard}|undefined;
+  let cardResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
   for(const event of events){
@@ -210,10 +251,10 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
       creation.threadIds.add(threadId);
     }
-    if(event.type==="action.result"&&SOURCE_TOOLS.has(data.result?.toolName)){
-      const output=data.result?.output;
-      sourceResults++;
-      source={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,projectId:nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable)};
+    const card=event.type==="action.result"?inlineCardOf(data.result):null;
+    if(card){
+      cardResults++;
+      placed={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,card};
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
@@ -247,8 +288,8 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
-  const sourceCard=source?{assistantId:source.turn.assistantId,precedingId:source.precedingId,projectId:source.projectId,provider:source.provider,sourceReady:source.sourceReady,ourGitCreationAvailable:source.ourGitCreationAvailable,revision:sourceResults}:null;
-  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,sourceCard};
+  const inlineCard=placed?{...placed.card,assistantId:placed.turn.assistantId,precedingId:placed.precedingId,revision:cardResults}:null;
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,inlineCard};
 }
 export function agentMessages(events:any[]):AgentMessage[]{
   return projectAgentConversation(events).messages;

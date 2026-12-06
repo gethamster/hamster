@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -517,16 +517,61 @@ test("a history read again over the stream keeps a turn that started after Chief
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });
 
-test("Chief's latest Source result places the one Source card, in its reply or after the ask",()=>{
+test("Chief's latest card result places the one inline card, in its reply or after the ask",()=>{
   const result=(toolName,output)=>({type:"action.result",data:{turnId:"turn_0",result:{toolName,output}}});
+  // A result from before tools declared `card` still draws the GitHub card by its tool name.
   const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false,sourceReady:false,ourGitCreationAvailable:true});
   const beforeReply=projectAgentConversation([readiness]);
-  assert.deepEqual(beforeReply.sourceCard,{assistantId:undefined,precedingId:null,projectId:"proj-1",provider:"github",sourceReady:false,ourGitCreationAvailable:true,revision:1});
-  const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github"});
-  const afterReply=projectAgentConversation([readiness,listed,reply("Use the Source card below.")]);
-  assert.equal(afterReply.sourceCard?.assistantId,afterReply.messages[0].id);
-  assert.equal(afterReply.sourceCard?.revision,2);
-  assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).sourceCard,null);
+  assert.deepEqual(beforeReply.inlineCard,{kind:"github",projectId:"proj-1",provider:"github",sourceReady:false,ourGitCreationAvailable:true,assistantId:undefined,precedingId:null,revision:1});
+  const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github",card:{kind:"github",projectId:"proj-2"}});
+  const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
+  assert.equal(afterReply.inlineCard?.assistantId,afterReply.messages[0].id);
+  assert.equal(afterReply.inlineCard?.revision,2);
+  // The declared card names its project.
+  assert.equal(afterReply.inlineCard?.projectId,"proj-2");
+  assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).inlineCard,null);
+  // Any tool may declare a known card kind; an unknown kind draws nothing.
+  assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"github",projectId:"proj-3"}})]).inlineCard?.projectId,"proj-3");
+  assert.equal(projectAgentConversation([result("setup_status",{card:{kind:"toString"}})]).inlineCard,null);
+  assert.equal(projectAgentConversation([result("toString",{})]).inlineCard,null);
+});
+
+test("an early card from the hint at Send is the one card, and Chief's own result keeps it in its slot",()=>{
+  const placed=(revision,extra={})=>({kind:"github",projectId:"proj-1",precedingId:null,revision,...extra});
+  const early=(baseRevision)=>({kind:"github",projectId:"proj-1",baseRevision});
+  // No early card: the latest placed card shows at its own place, or nothing.
+  assert.equal(inlineCardView(null,null),null);
+  assert.deepEqual(inlineCardView(null,placed(2)),{slot:"placed",card:placed(2),revision:2});
+  // The early card alone holds the early slot.
+  assert.deepEqual(inlineCardView(early(0),null),{slot:"early",card:{kind:"github",projectId:"proj-1",ourGitCreationAvailable:undefined},revision:0});
+  // The hint's Built-in Git offer shows on the early card before Chief's turn.
+  assert.equal(inlineCardView({...early(0),ourGitCreationAvailable:true},null).card.ourGitCreationAvailable,true);
+  // An older card from an earlier reply hides while the early card shows: one card.
+  assert.equal(inlineCardView(early(2),placed(2,{assistantId:"a"})).slot,"early");
+  // Chief's Source result for this turn updates the same slot's props instead of adding a card.
+  const updated=inlineCardView(early(2),placed(3,{assistantId:"b",provider:"our_git",sourceReady:true,ourGitCreationAvailable:false}));
+  assert.deepEqual(updated,{slot:"early",card:{kind:"github",projectId:"proj-1",provider:"our_git",sourceReady:true,ourGitCreationAvailable:false},revision:3});
+  // The same slot and key across the turn: React keeps the card mounted.
+  assert.equal(inlineCardView(early(2),null).slot,updated.slot);
+  assert.equal(inlineCardView(early(2),null).card.kind,updated.card.kind);
+  // A hint that answers after Chief's own card arrived is dropped.
+  assert.equal(earlyCardFits(0,null),true);
+  assert.equal(earlyCardFits(2,placed(2)),true);
+  assert.equal(earlyCardFits(2,placed(3)),false);
+  assert.equal(earlyCardFits(0,placed(1)),false);
+});
+
+test("an early card stands alone until Chief replies, with no progress or workspace line under it",()=>{
+  const said=(role,text)=>({id:`${role}-${text}`,role,text});
+  const before=[said("user","hi"),said("assistant","Hello."),said("user","connect my github repo")];
+  assert.equal(chiefReplyCount(before),1);
+  const early={kind:"github",projectId:"proj-1",baseRevision:0,baseReplies:chiefReplyCount(before)};
+  assert.equal(earlyCardQuiet(null,before),false);
+  assert.equal(earlyCardQuiet(early,before),true);
+  // An empty reply still streaming is not a reply yet.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","  ")]),true);
+  // Chief's text reply lands: the usual lines come back.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","Use the GitHub card below.")]),false);
 });
 
 test("tool events surface readable per-tool progress labels matching MCP phrases",()=>{

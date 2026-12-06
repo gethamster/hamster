@@ -1,10 +1,11 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
-import { ChiefGitHubCard } from "./chief/ChiefGitHubCard";
+import { InlineCard } from "./chief/InlineCard";
+import { loadChiefSourceHint } from "./github";
 import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
 import { noModelNoticeMessage } from "./first-model.mjs";
@@ -54,7 +55,10 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
-  const {messages,threadAnchors,orphanThreadAnchors,sourceCard}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,inlineCard}=projection;
+  // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
+  const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
+  const latestCard=useRef<PlacedCard|null>(null);
   const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
@@ -156,6 +160,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     const changed=next!==events.current;events.current=next;
     if(changed){
       const projected=projectAgentConversation(next);
+      latestCard.current=projected.inlineCard;
       setProjection(projected);
       onThreadReferencesChange(projected.threadAnchors.size>0||projected.orphanThreadAnchors.size>0);
     }else if(!next.length)onThreadReferencesChange(false);
@@ -326,7 +331,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -392,6 +397,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");
     const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
+    // In parallel with the message, never waited on: a card now when the project has no code yet
+    // and the message asks for it. A failure shows nothing; Chief's own Source result still places the card.
+    setEarlyCard(null);
+    const baseRevision=latestCard.current?.revision??0;
+    const baseReplies=chiefReplyCount(messages);
+    if(projectId)void loadChiefSourceHint(orgId,projectId,draft).then(card=>{
+      if(card&&generation.current===current&&earlyCardFits(baseRevision,latestCard.current))setEarlyCard({...card,baseRevision,baseReplies});
+    },()=>{});
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
     let observing=false;
     let targetId=conversationId;
@@ -459,14 +472,18 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief" className="shrink-0"/>
     </div>);
   }
-  // One live GitHub card, at Chief's latest Source result: older ones would repeat it.
-  const githubProject=sourceCard?.projectId||projectId;
-  function githubCard(place:"reply"|"after",id:string|null){
-    if(!sourceCard||!githubProject)return null;
-    if(place==="reply"?sourceCard.assistantId!==id:sourceCard.assistantId!==undefined||sourceCard.precedingId!==id)return null;
-    return <ChiefGitHubCard key={sourceCard.revision} orgId={orgId} projectId={githubProject} provider={sourceCard.provider} sourceReady={sourceCard.sourceReady} ourGitCreationAvailable={sourceCard.ourGitCreationAvailable}/>;
+  // One inline card at most: Chief's latest card result, or the early card's single slot.
+  const cardView=inlineCardView(earlyCard,inlineCard);
+  // The early card answers the message on its own until Chief replies: no progress line, and no
+  // line saying Chief's workspace is still starting, under it. Other errors still show.
+  const cardQuiet=earlyCardQuiet(earlyCard,messages);
+  function placedCard(place:"reply"|"after",id:string|null){
+    if(cardView?.slot!=="placed")return null;
+    const card=cardView.card;
+    if(place==="reply"?card.assistantId!==id:card.assistantId!==undefined||card.precedingId!==id)return null;
+    return <InlineCard key={card.revision} orgId={orgId} projectId={projectId} card={card} revision={card.revision}/>;
   }
-  const empty=messages.length===0&&!hasThreadReferences&&!sourceCard&&!outbox&&!admissions.length;
+  const empty=messages.length===0&&!hasThreadReferences&&!cardView&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
   const start=empty&&!conversationId&&!accessError&&!loadError&&!catalogError;
   const firstAsk=messages.find(message=>message.role==="user")?.text||outbox?.text;
@@ -482,14 +499,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {start&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
-          {githubCard("after",null)}
+          {placedCard("after",null)}
           {(()=>{
             const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
             const renderMessage=(message:(typeof messages)[number],index:number)=><>
               <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{githubCard("reply",message.id)}</>:message.text}</MessageBubble>
+              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{placedCard("reply",message.id)}</>:message.text}</MessageBubble>
               {threadReferences(orphanThreadAnchors.get(message.id))}
-              {githubCard("after",message.id)}
+              {placedCard("after",message.id)}
             </>;
             if(!messageWindow.virtualized){
               return messages.map((message,index)=><Fragment key={message.id||index}>{renderMessage(message,index)}</Fragment>);
@@ -506,17 +523,19 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {(outbox||admissions.length>0)&&<ChatTimestamp at={new Date().toISOString()} previousAt={messages.length?messages.at(-1)!.at??null:undefined}/>}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.result?.code==="workspace_waiting"&&item.state==="pending"?<p role="status">Your message is saved. {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}
+          {/* The early card's one place for the whole turn: it never moves between parents, so Chief's reply above it never remounts it. */}
+          {cardView?.slot==="early"&&<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision}/>}
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
-          {ownStatus.working&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
+          {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} inlineFreeform={!unifiedAnswerInput} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
-          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&!(cardQuiet&&intelligence.starting)&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
         {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
           ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>

@@ -34,6 +34,13 @@ export const unlinkGitHubAccount = () => request<void>('/api/v1/github/account',
 export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/github`, { signal });
 /** What a member who manages one project's repositories may choose from, with only that project's selection. */
 export const loadGitHubProject = (org: string, project: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/projects/${project}/github`, { signal });
+/** Whether Web Chief shows the GitHub card the moment a message is sent, before Chief's turn
+ * (`github::source_hint`). Any other answer is no card. */
+export async function loadChiefSourceHint(org: string, project: string, text: string): Promise<{ kind: 'github'; projectId: string; ourGitCreationAvailable?: boolean } | null> {
+  const { card } = await request<{ card?: { kind?: unknown; projectId?: unknown; ourGitCreationAvailable?: unknown } | null }>(`${admin(org)}/projects/${project}/chief/source-hint`, { method: 'POST', body: JSON.stringify({ text }) });
+  if (card?.kind !== 'github' || typeof card.projectId !== 'string' || !card.projectId) return null;
+  return { kind: 'github', projectId: card.projectId, ...(typeof card.ourGitCreationAvailable === 'boolean' ? { ourGitCreationAvailable: card.ourGitCreationAvailable } : {}) };
+}
 /** Set while a connect this page started is out at GitHub, so the callback it returns by is known not to be an assistant's. */
 const installationsStartedHereKey = 'studio.githubInstallationsStartedHere';
 export async function connectGitHubInstallations(org: string) {

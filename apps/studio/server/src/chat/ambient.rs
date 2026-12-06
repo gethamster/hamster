@@ -33,7 +33,7 @@ mod notice;
 pub(crate) mod offer;
 pub(crate) mod provider;
 mod retrieve;
-pub(super) mod settings;
+pub(crate) mod settings;
 
 use super::{Provider, channels};
 use crate::{AppState, error::AppResult};
