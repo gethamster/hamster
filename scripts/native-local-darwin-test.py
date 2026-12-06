@@ -70,6 +70,26 @@ class SandboxDockerEndpointTests(unittest.TestCase):
             self.assertEqual(result["profile"]["services"]["sandbox-access"]["inheritEnvironment"], [])
             self.assertNotIn("openshell-gateway", original["profile"]["services"])
 
+    def test_retained_sandbox_refreshes_old_key_migration_initializers(self):
+        for platform in sandbox_recipe.PLATFORMS:
+            original = sandbox_recipe.compose(self.catalog(platform), platform, chief=False)
+            original["profile"]["services"]["sandbox-owner"] = {"ports": {"http": 17424}}
+            original["initialise"] = [item for item in original["initialise"]
+                                      if item.get("arguments", [])[:2] != ["sandbox", "migrate-keys"]]
+            prepare = next(item for item in original["initialise"] if item["service"] == "openshell-gateway")
+            prepare["unlessExists"] = "config/sandbox/prepared.json"
+            before = json.dumps(original, sort_keys=True)
+            result = sandbox_recipe.compose(original, platform, chief=False)
+            prepare = next(item for item in result["initialise"] if item["service"] == "openshell-gateway")
+            self.assertEqual(prepare["unlessExists"], "config/sandbox/refresh-on-start")
+            self.assertIn("--access", prepare["arguments"])
+            migration = [item for item in result["initialise"]
+                         if item.get("arguments", [])[:2] == ["sandbox", "migrate-keys"]]
+            self.assertEqual(len(migration), 1)
+            self.assertEqual(migration[0]["service"], "sandbox-owner")
+            self.assertEqual(sandbox_recipe.compose(result, platform, chief=False), result)
+            self.assertEqual(json.dumps(original, sort_keys=True), before)
+
     def test_retained_gateway_drops_the_docker_override_without_losing_other_choices(self):
         original = sandbox_recipe.compose(self.catalog("darwin-arm64"), chief=False)
         original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"] = ["HOME", "DOCKER_HOST", "CUSTOM"]
