@@ -649,6 +649,37 @@ impl Store {
             &serde_json::to_vec(&records)?,
         )
     }
+    /// Replace only Studio trust after the caller holds the shared mutation lock.
+    pub(crate) fn replace_studio_trust(
+        &self,
+        tenant: &str,
+        expected_sha256: &str,
+        pem: String,
+    ) -> anyhow::Result<Option<Binding>> {
+        let mut records = self.bindings()?;
+        let existing = records.get(tenant).context("tenant is not enrolled")?;
+        let current = existing
+            .studio_ca_pem
+            .as_deref()
+            .context("Studio trust is not enrolled")?;
+        if current == pem {
+            return Ok(Some(existing.clone()));
+        }
+        if crate::studio_trust::fingerprint(current) != expected_sha256 {
+            return Ok(None);
+        }
+        let replacement = Binding {
+            studio_ca_pem: Some(pem),
+            ..existing.clone()
+        };
+        self.validate_binding(&replacement)?;
+        records.insert(tenant.to_owned(), replacement.clone());
+        atomic_write(
+            &self.root.join("bindings.json"),
+            &serde_json::to_vec(&records)?,
+        )?;
+        Ok(Some(replacement))
+    }
     /// Persist the admission gate independently of workspace enrollment.
     pub fn set_compute_suspended(&self, tenant: &str, suspended: bool) -> anyhow::Result<()> {
         ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");

@@ -90,6 +90,12 @@
         "studio": {"speaks": 1}
       }
     },
+    "sandbox-access-studio-trust": {
+      "summary": "The authenticated provisioner replaces only enrolled Studio TLS trust using a certificate bundle and the current trust SHA256 at PUT /v1/tenants/{tenant}/workspace/studio-trust. Identical retries preserve the result.",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "sandbox-access-github": {
       "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...).",
       "provider": "sandbox-access",

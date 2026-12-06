@@ -669,9 +669,14 @@ fn client(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5));
     if let Some(pem) = ca_pem {
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?,
-        );
+        let certificates =
+            reqwest::Certificate::from_pem_bundle(pem).map_err(|_| Error::InvalidTrust)?;
+        if certificates.is_empty() {
+            return Err(Error::InvalidTrust);
+        }
+        for certificate in certificates {
+            builder = builder.add_root_certificate(certificate);
+        }
     }
     configure(builder).build().map_err(|_| Error::InvalidTrust)
 }

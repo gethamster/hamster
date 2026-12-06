@@ -353,6 +353,7 @@ pub async fn device(
 
 /// `POST /v1/github/device/link`: ask GitHub once whether the member approved
 /// their device authorization; once they did, link them as `POST /v1/github/link`.
+#[allow(clippy::result_large_err)] // Pending authorization intentionally returns Axum's concrete response.
 pub async fn device_link(
     State(app): State<App>,
     headers: HeaderMap,

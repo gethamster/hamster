@@ -176,6 +176,22 @@ retain the full valid tenant ID. IDs over 55 characters use the first 24 hex
 characters of SHA-256 only for the namespace suffix. Certificate pins cannot be
 changed through an idempotent retry.
 
+The same authenticated provisioner can rotate Studio trust with
+`PUT /v1/tenants/{id}/workspace/studio-trust`. Its body contains
+`expected_sha256` (the current exact PEM bytes' SHA256) and `studio_ca_pem`
+(one to sixteen certificate blocks, at most 64 KiB). The operation changes only
+the trust bundle, preserves placement, principals and admission state, and returns
+`tenant_id` and `studio_ca_sha256`. A stale fingerprint returns 409; an identical
+retry returns the current result. Ordinary enrollment still cannot replace trust.
+
+First publish a bundle containing both current and replacement certificates,
+then reload other Studio clients with that bundle. Replace the Studio serving
+certificate and verify its hostname, private identity requests and sandbox
+authorization before replacing the trust bundle with the new certificate alone.
+The snapshot hashes the exact bundle bytes, so its hash matches a single serving
+certificate again after this final step. This route requires a sandbox-access
+release serving `sandbox-access-studio-trust` level 1.
+
 The service creates an owned OpenShell workspace and grants the registered
 runtime principal **Workspace User** membership. A separately registered sandbox
 owner also receives **Workspace User** membership. When `network_profile_file`
