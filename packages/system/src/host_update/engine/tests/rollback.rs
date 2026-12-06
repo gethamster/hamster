@@ -74,7 +74,7 @@ pub(super) fn rewrite_release(
     id: &str,
     edit: impl FnOnce(&mut Value, &mut Value, &mut BTreeMap<String, Vec<u8>>),
 ) {
-    let key = SigningKey::from_bytes((&[11u8; 32]).into()).expect("fixture key");
+    let key = SigningKey::from_bytes((&[11u8; 48]).into()).expect("fixture key");
     let mut objects = fixture.source.objects.borrow_mut();
     let envelope: Value = serde_json::from_slice(&objects[&format!("releases/{id}/manifest.json")])
         .expect("envelope");

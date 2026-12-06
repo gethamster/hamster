@@ -5,7 +5,7 @@ use crate::host_update::{
     state::{Journal, Selection},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use p256::{
+use p384::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::{EncodePublicKey, LineEnding},
 };
@@ -338,7 +338,7 @@ fn installation() -> Result<Installation> {
         .chain(["go"])
         .map(|name| Ok((name.into(), archive(&initial, name)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let release = |id, generation, archives: &BTreeMap<String, Vec<u8>>| {
         release(&key, id, generation, archives, identity_port, studio_port)
     };
@@ -712,7 +712,7 @@ fn portable_cli_adopts_plans_pins_updates_and_recovers() -> Result<()> {
     let fixture = installation()?;
     let mirror = fixture._root.path().canonicalize()?.join("mirror");
     fs::create_dir(&mirror)?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let pem = key.verifying_key().to_public_key_pem(LineEnding::LF)?;
     for (object, bytes) in &fixture.source.0 {
         let parts: Vec<_> = object.split('/').collect();
@@ -860,7 +860,7 @@ fn explicit_migration_bypasses_old_selected_cli_after_option_validation() -> Res
 #[test]
 fn initial_catalog_preserves_signed_whitespace_through_real_baseline_adoption() -> Result<()> {
     let mut fixture = installation()?;
-    let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[23u8; 48]).into())?;
     let pem = fs::read_to_string(&fixture.config.trusted_public_key)?;
     let original = &fixture.source.0["releases/portable-r1/manifest.json"];
     let mut release = super::super::verify_envelope(original, &pem)?;

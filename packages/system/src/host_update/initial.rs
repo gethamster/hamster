@@ -123,7 +123,7 @@ fn initial_envelope(
         "invalid initial trust key"
     );
     let pem = fs::read_to_string(&config.trusted_public_key)?;
-    let manifest = Manifest::parse(&super::verify_payload(&envelope, &pem)?)?;
+    let manifest = Manifest::parse(&super::verify::verify_active_payload(&envelope, &pem)?)?;
     let target = host.release_target();
     let entry = if let Some(digest) = expected {
         manifest.resolve_digest(digest, &target)?

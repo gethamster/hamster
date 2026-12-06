@@ -170,7 +170,7 @@ fn trust_is_never_extended_without_the_anchor_key_or_its_signature() -> Result<(
     refused(&rotation.added)?;
 
     // An anchor bundle carrying a key this reader does not know is left as it is.
-    let foreign = SigningKey::from_bytes((&[25u8; 32]).into())?
+    let foreign = SigningKey::from_bytes((&[25u8; 48]).into())?
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)?;
     let mixed = format!("{}{foreign}", rotation.legacy);
@@ -226,7 +226,7 @@ fn trust_is_never_extended_without_the_anchor_key_or_its_signature() -> Result<(
 fn a_fresh_install_restarts_when_its_release_verifies_only_with_an_added_key() -> Result<()> {
     let rotation = Rotation::new()?;
     let added = rotation.legacy.clone();
-    let legacy = SigningKey::from_bytes((&[31u8; 32]).into())?
+    let legacy = SigningKey::from_bytes((&[31u8; 48]).into())?
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)?;
     let authority = format!("{legacy}{added}");

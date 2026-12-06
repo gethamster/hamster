@@ -17,7 +17,7 @@ pub(super) fn publish(fixture: &Fixture, native_id: &str, generation: u64, enabl
         "targets":{"local-linux-x86_64":{"manifest":{"uri":format!("gs://system-test-system-artifacts/releases/{native_id}/manifest.json"),"sha256":format!("{:x}",Sha256::digest(&envelope)),"bytes":envelope.len()},"components":native.artifacts.keys().collect::<Vec<_>>() }},
         "feature_flags":{"studio.release-details":enabled}});
     let manifest = json!({"schema_version":1,"tracks":{"general-release":entry,"early-release":entry,"developer-preview":entry}});
-    let key = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();
+    let key = SigningKey::from_bytes((&[11u8; 48]).into()).unwrap();
     fixture
         .source
         .objects
@@ -215,7 +215,7 @@ fn promoted_snapshot_can_reuse_an_entry_recorded_only_under_preview() -> Result<
     let manifest = crate::release_tracks::Manifest::parse(&serde_json::to_vec(&snapshot)?)?;
     let digest = manifest.tracks[&Track::DeveloperPreview].digest()?;
     assert_ne!(manifest.tracks[&Track::EarlyRelease].digest()?, digest);
-    let key = SigningKey::from_bytes((&[11u8; 32]).into()).unwrap();
+    let key = SigningKey::from_bytes((&[11u8; 48]).into()).unwrap();
     fixture.source.objects.borrow_mut().insert(
         format!("releases/tracks/{digest}.json"),
         sign(&key, &snapshot),

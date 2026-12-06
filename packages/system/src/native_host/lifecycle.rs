@@ -102,7 +102,7 @@ fn verify_seed(config: &Config) -> Result<()> {
     );
     let envelope = fs::read(envelope_path)?;
     let pem = fs::read_to_string(&config.trusted_public_key)?;
-    let release = crate::host_update::verify_envelope(&envelope, &pem)?;
+    let release = crate::host_update::verify_active_envelope(&envelope, &pem)?;
     let bytes = fs::read(&config.catalog_path)?;
     ensure!(
         bytes.len() as u64 == release.catalog.bytes

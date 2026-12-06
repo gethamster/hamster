@@ -153,7 +153,7 @@ fn studio_only_root_never_substitutes_for_full_native_product() -> Result<()> {
             component["artifacts"]["standalone-linux-x86_64"] = pin;
         }
     }
-    let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+    let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
     fixture
         .source
         .objects
@@ -180,7 +180,7 @@ fn portable_initial_selection_uses_default_or_requested_track_and_binds_flags() 
             "general-release":general["tracks"]["general-release"],
             "early-release":early["tracks"]["early-release"],
             "developer-preview":preview["tracks"]["developer-preview"]}});
-        let key = SigningKey::from_bytes((&[11u8; 32]).into())?;
+        let key = SigningKey::from_bytes((&[11u8; 48]).into())?;
         fixture
             .source
             .objects

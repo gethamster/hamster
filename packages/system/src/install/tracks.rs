@@ -117,7 +117,7 @@ fn resolve_with(
             ),
         },
     };
-    let payload = crate::host_update::verify_payload(&envelope, PUBLIC_KEY)?;
+    let payload = crate::host_update::verify_active_payload(&envelope, PUBLIC_KEY)?;
     let manifest = Manifest::parse(&payload)?;
     let release = manifest.resolve(track, target)?.clone();
     let target_manifest = &release.targets[target].manifest;

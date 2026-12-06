@@ -53,14 +53,14 @@ impl Engine<'_> {
         Ok(selection)
     }
     pub(super) fn resolve_release(&self, id: &str) -> Result<Resolved> {
-        if let Some(cached) = stage::cached(
-            self.source,
-            &self.state,
-            id,
-            &self.pem,
-            &self.config.catalog_path,
-        )? {
-            return self.checked_platform(cached);
+        if let Some(cached) = stage::active_cached_manifest(&self.state, id, &self.pem)? {
+            return self.checked_platform(stage::materialize(
+                self.source,
+                &self.state,
+                cached,
+                &self.pem,
+                Some(&self.config.catalog_path),
+            )?);
         }
         let uri = self
             .source
@@ -71,6 +71,64 @@ impl Engine<'_> {
             "immutable release object identity mismatch"
         );
         self.checked_platform(value)
+    }
+
+    /// Retained receipts cannot use archival keys to authenticate a new network manifest.
+    fn resolve_retained_release(&self, id: &str) -> Result<Resolved> {
+        if let Some(cached) = stage::cached(
+            self.source,
+            &self.state,
+            id,
+            &self.pem,
+            &self.config.catalog_path,
+        )? {
+            return self.checked_platform(cached);
+        }
+        let baked = stage::baked(
+            &self.state,
+            &self.config.release_dir,
+            &self.config.catalog_path,
+            &self.pem,
+        )?;
+        ensure!(
+            baked.release.release_id == id,
+            "retained signed release is missing; historical network fallback is refused"
+        );
+        self.checked_platform(baked)
+    }
+
+    fn verify_active_sources(&self, applied: &Applied) -> Result<()> {
+        let base = self.resolve_release(&applied.release_id)?;
+        for (id, pin) in &applied.artifacts {
+            if base.release.artifacts.get(id) == Some(pin) {
+                continue;
+            }
+            let mut authenticated = false;
+            for entry in fs::read_dir(&self.state.root)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if !name.starts_with("release-") || !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(value) = self.state.read::<Value>(name)? else {
+                    continue;
+                };
+                if let Ok(release) = super::super::verify::verify_active_envelope(
+                    &serde_json::to_vec(&value)?,
+                    &self.pem,
+                ) && release.artifacts.get(id) == Some(pin)
+                {
+                    authenticated = true;
+                    break;
+                }
+            }
+            ensure!(
+                authenticated,
+                "selected artifact has no active P384 provenance"
+            );
+        }
+        Ok(())
     }
     pub(super) fn selected_release(
         &self,
@@ -97,7 +155,7 @@ impl Engine<'_> {
                 base.release.artifacts.contains_key(&id),
                 "pinned component not in target release"
             );
-            let manifest = match stage::cached_manifest(&self.state, &release, &self.pem)? {
+            let manifest = match stage::active_cached_manifest(&self.state, &release, &self.pem)? {
                 Some(manifest) => manifest,
                 None => stage::load(
                     self.source,
@@ -379,6 +437,7 @@ impl Engine<'_> {
         }
     }
     pub(super) fn finish_journal(&self, journal: &Journal, path: &Path) -> Result<Value> {
+        self.verify_active_sources(&journal.proposed)?;
         let prior = journal
             .before
             .current
@@ -468,7 +527,7 @@ impl Engine<'_> {
         self.verified_receipt(applied).map(|_| ())
     }
     fn verified_receipt(&self, applied: &Applied) -> Result<ReleaseManifest> {
-        let base = self.resolve_release(&applied.release_id)?;
+        let base = self.resolve_retained_release(&applied.release_id)?;
         let mut pins = BTreeMap::new();
         for (id, pin) in &applied.artifacts {
             if base.release.artifacts.get(id) == Some(pin) {
@@ -493,7 +552,7 @@ impl Engine<'_> {
                 }
             }
             let release = found.context("receipt artifact has no signed provenance")?;
-            pins.insert(id.clone(), self.resolve_release(&release)?);
+            pins.insert(id.clone(), self.resolve_retained_release(&release)?);
         }
         let reconstructed = super::super::compose::compose(base, &pins)?;
         ensure!(
@@ -524,6 +583,7 @@ impl Engine<'_> {
             .as_ref()
             .context("no prior verified release exists")?;
         self.verify_receipt(old)?;
+        self.verify_active_sources(old)?;
         // A partially applied key migration is durable too. Retain its recovery
         // journal instead of launching a prior gateway against the new key format.
         plan::admit_sandbox_key_migration(&self.host.installed()?, &old.catalog)?;
@@ -617,6 +677,8 @@ impl Engine<'_> {
             "signed current release does not permit compatible rollback"
         );
         let target = self.verified_receipt(previous)?;
+        // Historical authentication does not authorize selecting an old signing authority.
+        self.verify_active_sources(previous)?;
         let services =
             plan::rollback_services(current, previous, &target, &self.host.installed()?)?;
         if services.is_empty()
