@@ -18,7 +18,7 @@ use super::{
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
         decision_change, decision_payload, describe, finish_summary, invocation_payload,
-        thread_payload, with_card,
+        is_source_step, source_step_reaches, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -74,6 +74,10 @@ pub(super) trait Observed: Serialize + DeserializeOwned {
             .into_iter()
             .map(|change| (change, String::new(), Self::payload(change, status)))
             .collect()
+    }
+    fn carry_forward(&mut self, _previous: Option<&Self>) {}
+    fn is_first_submitted(_previous: Option<&Self>, _change_id: &str) -> bool {
+        false
     }
 }
 
@@ -141,6 +145,12 @@ impl Observed for ThreadKey {
         }
         events
     }
+    fn carry_forward(&mut self, previous: Option<&Self>) {
+        ThreadKey::carry_forward(self, previous);
+    }
+    fn is_first_submitted(previous: Option<&Self>, change_id: &str) -> bool {
+        ThreadKey::is_first_submitted(previous, change_id)
+    }
 }
 
 impl Observed for DecisionKey {
@@ -199,6 +209,9 @@ pub(super) struct Outgoing {
     pub(super) subscription: Subscription,
     pub(super) id: String,
     pub(super) body: String,
+    /// True when this is a `thread.updated` `submitted` event for a change ID this
+    /// subscription has not previously seen pending.
+    pub(super) first_submitted: bool,
 }
 
 /// One observed state change waiting to be delivered, paired with the observation row(s)
@@ -268,7 +281,11 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
 /// advances `observed_through` only when every delivery in the subscription succeeded. A crash
 /// or transient delivery failure leaves the uncommitted observation and cursor in Postgres so
 /// the next sweep retries without dropping events.
-async fn deliver_and_commit(state: &AppState, sender: &Sender, sweeps: Vec<SubscriptionSweep>) {
+pub(super) async fn deliver_and_commit(
+    state: &AppState,
+    sender: &Sender,
+    sweeps: Vec<SubscriptionSweep>,
+) {
     let mut list_cache = crate::chat::thread_list::SweepCache::default();
     for sub_sweep in sweeps {
         let mut all_delivered = true;
@@ -356,6 +373,16 @@ async fn deliver_event(
             tracing::warn!(%error, "notification profile not read; event sent unfiltered");
         }
     }
+    // Project-wide `thread.updated` source-change steps are scoped by stake (with one first
+    // `submitted` for approvers) and deduplicated against `thread.activity`. Returning `true`
+    // lets `deliver_and_commit` advance the observation and cursor so nothing replays.
+    match source_step_allows(&state.pool, &event).await {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(error) => {
+            tracing::warn!(%error, "source-change scope not read; event sent unfiltered");
+        }
+    }
     // A receiver that takes batches hears a burst as one call (`super::batch`).
     if event.subscription.batch {
         super::batch::hold(state.pool.clone(), sender.clone(), event);
@@ -369,6 +396,150 @@ async fn deliver_event(
         event.body,
     ));
     true
+}
+
+/// Whether a `thread.updated` outgoing event should be delivered after stake scoping and
+/// `thread.activity` deduplication. Non-`thread.updated` events, single-thread subscriptions,
+/// and non-source-change steps return `Ok(true)` without touching the database.
+pub(super) async fn source_step_allows(pool: &sqlx::PgPool, event: &Outgoing) -> AppResult<bool> {
+    if event.subscription.event != THREAD_UPDATED {
+        return Ok(true);
+    }
+    let only = event.subscription.arguments["threadId"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    if only {
+        return Ok(true);
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(&event.body) else {
+        return Ok(true);
+    };
+    let data = &parsed["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    if !is_source_step(change) {
+        return Ok(true);
+    }
+    let Some(thread_id) = data["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(true);
+    };
+    let Some((org_id, viewer)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT org_id, actor_id FROM agent_connections WHERE id = $1")
+            .bind(event.subscription.grant_id)
+            .fetch_optional(pool)
+            .await?
+    else {
+        return Ok(true);
+    };
+    let source_change = &data["sourceChange"];
+    let follows: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM thread_subscriptions WHERE thread_id = $1 AND member_id = $2 AND subscribed)",
+    )
+    .bind(thread_id)
+    .bind(viewer)
+    .fetch_one(pool)
+    .await?;
+    let check_dedup =
+        change == "merged" || (change == "submitted" && source_change["forReviewer"] != true);
+    let hears_entry = if check_dedup {
+        hears_activity_entry(
+            pool,
+            event.subscription.grant_id,
+            org_id,
+            viewer,
+            thread_id,
+            change,
+            source_change,
+        )
+        .await?
+    } else {
+        false
+    };
+    Ok(source_step_reaches(
+        change,
+        source_change,
+        viewer,
+        only,
+        follows,
+        event.first_submitted,
+        hears_entry,
+    ))
+}
+
+/// Whether this connection holds a live `thread.activity` subscription covering `thread_id`
+/// AND the member is sent a matching `thread_activity` `change` entry under the same rules as
+/// [`crate::thread_conversation::changed`].
+async fn hears_activity_entry(
+    pool: &sqlx::PgPool,
+    grant_id: Uuid,
+    org_id: Uuid,
+    viewer: Uuid,
+    thread_id: Uuid,
+    change: &str,
+    source_change: &Value,
+) -> AppResult<bool> {
+    let Some(change_id) = source_change["id"].as_str().filter(|id| !id.is_empty()) else {
+        return Ok(false);
+    };
+    let has_activity_sub: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions \
+         WHERE grant_id = $1 AND event = $2 \
+           AND (expires_at IS NULL OR expires_at > now()) \
+           AND (arguments->>'threadId' IS NULL OR arguments->>'threadId' = $3))",
+    )
+    .bind(grant_id)
+    .bind(THREAD_ACTIVITY)
+    .bind(thread_id.to_string())
+    .fetch_one(pool)
+    .await?;
+    if !has_activity_sub {
+        return Ok(false);
+    }
+    match change {
+        "merged" => Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM thread_activity e \
+             WHERE e.org_id = $1 AND e.thread_id = $2 \
+               AND e.kind = 'change' AND e.subject_kind = 'change' AND e.subject_id = $3 \
+               AND e.data->>'state' = 'merged' \
+               AND ($4 = ANY(e.addressed) OR EXISTS( \
+                   SELECT 1 FROM thread_subscriptions s \
+                   WHERE s.thread_id = e.thread_id AND s.member_id = $4 \
+                     AND s.subscribed AND s.updated_at <= e.created_at)))",
+        )
+        .bind(org_id)
+        .bind(thread_id)
+        .bind(change_id)
+        .bind(viewer)
+        .fetch_one(pool)
+        .await?),
+        "submitted" => {
+            let head_sha = source_change["headSha"]
+                .as_str()
+                .filter(|head| !head.is_empty());
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM thread_activity e \
+                 WHERE e.org_id = $1 AND e.thread_id = $2 \
+                   AND e.kind = 'change' AND e.subject_kind = 'change' AND e.subject_id = $3 \
+                   AND e.data->>'state' IN ('raised', 'updated') \
+                   AND ($5::text IS NULL OR e.data->>'headSha' IS NULL OR e.data->>'headSha' = $5) \
+                   AND e.actor_id IS DISTINCT FROM $4 \
+                   AND ($4 = ANY(e.addressed) OR EXISTS( \
+                       SELECT 1 FROM thread_subscriptions s \
+                       WHERE s.thread_id = e.thread_id AND s.member_id = $4 \
+                         AND s.subscribed AND s.updated_at <= e.created_at)))",
+            )
+            .bind(org_id)
+            .bind(thread_id)
+            .bind(change_id)
+            .bind(viewer)
+            .bind(head_sha)
+            .fetch_one(pool)
+            .await?)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Observe one grant's subscriptions under its revocation guard, as a tool call would run.
@@ -788,6 +959,11 @@ pub(super) async fn observe<K: Observed>(
         if progress_held(&pool, subscription, resource, &observed, &status, now).await? {
             continue;
         }
+        let previous_row = store::peek(&pool, &subscription.id, resource).await?;
+        let previous: Option<K> = previous_row
+            .as_ref()
+            .and_then(|(stored, _, _)| serde_json::from_str(stored).ok());
+        observed.carry_forward(previous.as_ref());
         let list_mirror = subscription.origin == super::thread_list_feed::ORIGIN;
         let mut key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
         let latest_joined = if list_mirror && offer.name == THREAD_UPDATED {
@@ -798,7 +974,6 @@ pub(super) async fn observe<K: Observed>(
         } else {
             None
         };
-        let previous_row = store::peek(&pool, &subscription.id, resource).await?;
         if previous_row
             .as_ref()
             .is_some_and(|(stored, _, _)| stored == &key)
@@ -809,9 +984,6 @@ pub(super) async fn observe<K: Observed>(
             Some((stored, rev, observed_at)) => (Some(stored), rev + 1, Some(observed_at)),
             None => (None, 1, None),
         };
-        let previous: Option<K> = previous_raw
-            .as_deref()
-            .and_then(|p| serde_json::from_str(p).ok());
         let mut delivered = false;
         let mut deferred_to_waited = false;
         let mut events = Vec::new();
@@ -902,6 +1074,12 @@ pub(super) async fn observe<K: Observed>(
                 }
                 finish_summary(&mut data);
             }
+            let first_submitted = offer.name == THREAD_UPDATED
+                && change == "submitted"
+                && K::is_first_submitted(
+                    previous.as_ref(),
+                    data["sourceChange"]["id"].as_str().unwrap_or_default(),
+                );
             let body = json!({
                 "eventId": id,
                 "name": subscription.event,
@@ -914,6 +1092,7 @@ pub(super) async fn observe<K: Observed>(
                 subscription: subscription.clone(),
                 id,
                 body,
+                first_submitted,
             };
             if offer.name == MESSAGE_UPDATED && at < subscription.created_at {
                 waited
@@ -958,6 +1137,7 @@ pub(super) async fn observe<K: Observed>(
                     subscription: subscription.clone(),
                     id,
                     body,
+                    first_submitted: false,
                 });
             }
         }
@@ -1009,6 +1189,7 @@ pub(super) async fn observe<K: Observed>(
                 subscription: subscription.clone(),
                 id,
                 body,
+                first_submitted: false,
             }],
         });
     }
@@ -1121,6 +1302,10 @@ pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
         .as_ref()
         .map(|last| last["sources"].clone())
         .filter(Value::is_object);
+    let seen_submissions = last
+        .as_ref()
+        .map(|last| last["seen_submissions"].clone())
+        .filter(Value::is_array);
     if let Some(key) = key.as_object_mut() {
         match source {
             Some(source) => key.insert("source".into(), source),
@@ -1129,6 +1314,10 @@ pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
         match sources {
             Some(sources) => key.insert("sources".into(), sources),
             None => key.remove("sources"),
+        };
+        match seen_submissions {
+            Some(seen) => key.insert("seen_submissions".into(), seen),
+            None => key.remove("seen_submissions"),
         };
     }
     key

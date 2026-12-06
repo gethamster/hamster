@@ -3745,3 +3745,456 @@ async fn postgres_discovery_sweep_reads_stored_history_without_harness_or_waking
     })
     .await
 }
+
+/// Project-wide `thread.updated` source-change steps are scoped by stake (with one first
+/// `submitted` notice for project approvers, excluding own raises) and deduplicated against
+/// `thread.activity`; single-thread subscriptions and Slack chat/bridge deliveries are
+/// unaffected, and suppressed events still advance stored observations and cursors so nothing
+/// replays.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_source_step_scoping_dedup_bridge_and_no_replay() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("source_step_scoping", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let requester = member(&state, "Requester").await?;
+        let approver = super::roleplay_eval::teammate(&state, &requester, "Approver").await?;
+        let follower_act =
+            super::roleplay_eval::teammate(&state, &requester, "FollowerAct").await?;
+        let follower_no_act =
+            super::roleplay_eval::teammate(&state, &requester, "FollowerNoAct").await?;
+        let unrelated = super::roleplay_eval::teammate(&state, &requester, "Unrelated").await?;
+
+        let thread_id: Uuid = crate::workspace::create_thread_as(
+            &state,
+            requester.actor_id,
+            crate::workspace::CreateThread {
+                org_id: requester.org_id,
+                project_id: Some(requester.project_id),
+                idea: "Scope webhook source steps".into(),
+                operation_id: "start-scope-test".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .parse()?;
+
+        let (url, cb) = listen(true).await;
+        let sec = secret();
+
+        let add_sub = |grant_id: Uuid, event: &str, arguments: Value, origin: &str| {
+            let pool = pool.clone();
+            let sub_id = format!("sub_{}", Uuid::new_v4().simple());
+            let event = event.to_owned();
+            let url = url.clone();
+            let sec = sec.clone();
+            let origin = origin.to_owned();
+            async move {
+                let inserted = store::upsert(
+                    &pool,
+                    store::New {
+                        id: &sub_id,
+                        grant_id,
+                        event: &event,
+                        arguments: &arguments,
+                        url: &url,
+                        secret: &sec,
+                        expires_at: None,
+                        seen: &store::Seen::default(),
+                        origin: &origin,
+                        batch: false,
+                    },
+                )
+                .await?;
+                assert!(inserted);
+                let live = store::live(&pool).await?.1;
+                Ok::<store::Subscription, anyhow::Error>(
+                    live.into_iter().find(|s| s.id == sub_id).unwrap(),
+                )
+            }
+        };
+
+        // Subscriptions: requester, approver, and follower_act hold both thread.updated & thread.activity.
+        // follower_no_act and unrelated hold thread.updated only.
+        // single_thread holds a single-thread subscription (only=true) for unrelated.
+        // chat_sub holds a chat-origin subscription for unrelated.
+        let req_sub = add_sub(requester.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(requester.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        let app_sub = add_sub(approver.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(approver.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        let fact_sub = add_sub(follower_act.id, THREAD_UPDATED, json!({}), "studio").await?;
+        add_sub(follower_act.id, THREAD_ACTIVITY, json!({}), "studio").await?;
+        // `client` origin does not auto-backfill `thread.activity` (unlike `studio`), so
+        // `follower_no_act` holds `thread.updated` only.
+        let fno_sub = add_sub(follower_no_act.id, THREAD_UPDATED, json!({}), "client").await?;
+        let unr_sub = add_sub(unrelated.id, THREAD_UPDATED, json!({}), "studio").await?;
+        let only_sub = add_sub(
+            unrelated.id,
+            THREAD_UPDATED,
+            json!({"threadId": thread_id}),
+            "client",
+        )
+        .await?;
+        let chat_sub = add_sub(unrelated.id, THREAD_UPDATED, json!({}), super::chat::ORIGIN).await?;
+
+        // Subscribe requester, follower_act, and follower_no_act to the thread BEFORE recording activity.
+        {
+            let mut conn = pool.acquire().await?;
+            crate::thread_conversation::subscribe(
+                &mut conn,
+                requester.org_id,
+                thread_id,
+                &[
+                    requester.actor_id,
+                    follower_act.actor_id,
+                    follower_no_act.actor_id,
+                ],
+                crate::thread_conversation::Reason::Subscribed,
+            )
+            .await?;
+            sqlx::query(
+                "UPDATE thread_subscriptions SET updated_at = now() - interval '5 minutes' WHERE thread_id = $1",
+            )
+            .bind(thread_id)
+            .execute(&mut *conn)
+            .await?;
+            // Record matching thread_activity entries for submission:1 (raised at head1 and merged).
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: requester.org_id,
+                    project: Some(requester.project_id),
+                    thread: Some(thread_id),
+                    actor: Some(requester.actor_id),
+                    kind: "change",
+                    subject: Some(crate::thread_conversation::Subject::Change("submission:1")),
+                    addressed: Vec::new(),
+                    body: None,
+                    data: json!({"state": "raised", "headSha": "head1", "title": "Scope change"}),
+                    operation: "test-raised-1".into(),
+                },
+            )
+            .await?;
+            crate::thread_conversation::record(
+                &mut conn,
+                crate::thread_conversation::Entry {
+                    org: requester.org_id,
+                    project: Some(requester.project_id),
+                    thread: Some(thread_id),
+                    actor: Some(requester.actor_id),
+                    kind: "change",
+                    subject: Some(crate::thread_conversation::Subject::Change("submission:1")),
+                    addressed: Vec::new(),
+                    body: None,
+                    data: json!({"state": "merged", "headSha": "head1", "title": "Scope change"}),
+                    operation: "test-merged-1".into(),
+                },
+            )
+            .await?;
+        }
+
+        let make_outgoing = |sub: &store::Subscription,
+                             change: &str,
+                             source_change: Value,
+                             first_submitted: bool|
+         -> super::sweep::Outgoing {
+            let body = json!({
+                "eventId": format!("evt_{}_{change}", sub.id),
+                "name": THREAD_UPDATED,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "data": {
+                    "threadId": thread_id,
+                    "change": change,
+                    "state": "completed",
+                    "sourceChange": source_change,
+                },
+                "cursor": null,
+            })
+            .to_string();
+            super::sweep::Outgoing {
+                subscription: sub.clone(),
+                id: format!("evt_{}_{change}", sub.id),
+                body,
+                first_submitted,
+            }
+        };
+
+        let submitted_head1 = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": true,
+        });
+        let submitted_head1_non_approver = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+        });
+        let submitted_reviewer = json!({
+            "id": "submission:1",
+            "state": "pending",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+            "forReviewer": true,
+        });
+        let merged_our_git = json!({
+            "id": "submission:1",
+            "state": "merged",
+            "headSha": "head1",
+            "requestedById": requester.actor_id,
+            "canApprove": true,
+        });
+        let merged_github = json!({
+            "id": "github:9:42",
+            "state": "merged",
+            "requestedById": requester.actor_id,
+            "canApprove": false,
+        });
+
+        // 1. First submitted: approver (non-follower) hears ONCE; repeat head suppressed; own raise suppressed.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "submitted", submitted_head1.clone(), true)
+            )
+            .await?,
+            "approver should hear first submitted on a newly raised change"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "submitted", submitted_head1.clone(), false)
+            )
+            .await?,
+            "approver without stake must not hear repeat head push"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "submitted", submitted_head1.clone(), true)
+            )
+            .await?,
+            "own submitted raise must be suppressed"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &unr_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "unrelated non-approver must not hear submitted"
+        );
+
+        // 2. R2 dedup on submitted & merged: with vs without thread.activity subscription.
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &fact_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "follower with thread.activity drops duplicate submitted"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "submitted", submitted_reviewer.clone(), true)
+            )
+            .await?,
+            "named reviewer still hears submitted immediately"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(
+                    &fno_sub,
+                    "submitted",
+                    submitted_head1_non_approver.clone(),
+                    true
+                )
+            )
+            .await?,
+            "follower without thread.activity keeps submitted"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "follower with thread.activity drops duplicate merged"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "requester with thread.activity drops duplicate merged (hears own merge via thread.activity)"
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fno_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "follower without thread.activity keeps merged"
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "merged", merged_our_git.clone(), false)
+            )
+            .await?,
+            "non-follower approver has no stake on merged"
+        );
+        // Finding 5 safety: a merge with no thread_activity row (e.g. GitHub PR) is NOT dropped.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "merged", merged_github.clone(), false)
+            )
+            .await?,
+            "merge without thread_activity entry must not be dropped"
+        );
+
+        // 3. Approved & held stay for stake-holders, suppressed for non-stake.
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&fact_sub, "approved", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+        assert!(
+            !super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&app_sub, "approved", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+        assert!(
+            super::sweep::source_step_allows(
+                &pool,
+                &make_outgoing(&req_sub, "held", submitted_head1.clone(), false)
+            )
+            .await?
+        );
+
+        // 4. Single-thread subscription (`only`) keeps every step.
+        for change in ["submitted", "approved", "merged", "held"] {
+            assert!(
+                super::sweep::source_step_allows(
+                    &pool,
+                    &make_outgoing(&only_sub, change, submitted_head1_non_approver.clone(), false)
+                )
+                .await?,
+                "single-thread subscription must keep {change}"
+            );
+        }
+
+        // 5. End-to-end deliver_and_commit: suppressed event sends 0 HTTP requests AND still
+        // commits its observation row and advances observed_through so nothing replays.
+        let new_cursor = chrono::Utc::now() + chrono::Duration::seconds(5);
+        let obs_key = r#"{"state":"completed","source":"pending:head1","seen_submissions":["submission:1"]}"#;
+        let sender = Sender::for_config(&state.config);
+        super::sweep::deliver_and_commit(
+            &state,
+            &sender,
+            vec![super::sweep::SubscriptionSweep {
+                subscription_id: unr_sub.id.clone(),
+                deliveries: vec![super::sweep::PendingDelivery {
+                    subscription_id: unr_sub.id.clone(),
+                    observations: vec![(thread_id, obs_key.to_owned())],
+                    events: vec![make_outgoing(
+                        &unr_sub,
+                        "submitted",
+                        submitted_head1_non_approver.clone(),
+                        true,
+                    )],
+                }],
+                observed_through: Some(new_cursor),
+            }],
+        )
+        .await;
+        assert!(
+            cb.seen.lock().unwrap().is_empty(),
+            "suppressed event must not hit webhook receiver"
+        );
+        let stored_key: Option<String> = sqlx::query_scalar(
+            "SELECT state_key FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+        )
+        .bind(&unr_sub.id)
+        .bind(thread_id)
+        .fetch_optional(&pool)
+        .await?;
+        assert_eq!(
+            stored_key.as_deref(),
+            Some(obs_key),
+            "suppressed event must still commit its observation key"
+        );
+        let advanced: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT observed_through FROM mcp_event_subscriptions WHERE id=$1",
+        )
+        .bind(&unr_sub.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            advanced >= new_cursor - chrono::Duration::milliseconds(1),
+            "suppressed event must still advance observed_through cursor"
+        );
+
+        // 6. Slack chat origin subscription takes the chat::prompts::record branch before the
+        // webhook source-step filter (and post_bridge_event runs before both), advancing its
+        // observation and cursor without touching the webhook receiver.
+        let chat_event = make_outgoing(
+            &chat_sub,
+            "submitted",
+            submitted_head1_non_approver.clone(),
+            false,
+        );
+        super::sweep::deliver_and_commit(
+            &state,
+            &sender,
+            vec![super::sweep::SubscriptionSweep {
+                subscription_id: chat_sub.id.clone(),
+                deliveries: vec![super::sweep::PendingDelivery {
+                    subscription_id: chat_sub.id.clone(),
+                    observations: vec![(thread_id, obs_key.to_owned())],
+                    events: vec![chat_event],
+                }],
+                observed_through: Some(new_cursor),
+            }],
+        )
+        .await;
+        let chat_obs: Option<String> = sqlx::query_scalar(
+            "SELECT state_key FROM mcp_event_observations WHERE subscription_id=$1 AND resource_id=$2",
+        )
+        .bind(&chat_sub.id)
+        .bind(thread_id)
+        .fetch_optional(&pool)
+        .await?;
+        assert_eq!(
+            chat_obs.as_deref(),
+            Some(obs_key),
+            "chat-origin subscription must complete its own branch and commit observations"
+        );
+
+        Ok(())
+    })
+    .await
+}
