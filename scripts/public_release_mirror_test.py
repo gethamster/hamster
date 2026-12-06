@@ -567,6 +567,42 @@ class MirrorPlanTests(unittest.TestCase):
                 exec(blocks[-1], {})
 
 
+class InstallerSignatureTests(unittest.TestCase):
+    def test_installer_verifies_both_curves_and_rejects_malformed_trust(self):
+        script = (ROOT / 'distribution/install.sh').read_text()
+        block = next(part.split('\nPYTHON', 1)[0] for part in script.split("<<'PYTHON'\n")[1:]
+                     if "pattern = re.compile" in part)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = root / 'tracks.json'
+            payload.write_bytes(b'{"schema_version":1,"tracks":{}}')
+            public = root / 'release-public-key.pem'
+            signatures, keys = [], []
+            for curve, digest in [('prime256v1', 'sha256'), ('secp384r1', 'sha384')]:
+                key, pem, signature = (root / (curve + suffix) for suffix in ('.key', '.pem', '.sig'))
+                subprocess.run(['openssl', 'ecparam', '-name', curve, '-genkey', '-noout', '-out', str(key)], check=True, capture_output=True)
+                subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(pem)], check=True, capture_output=True)
+                subprocess.run(['openssl', 'dgst', '-' + digest, '-sign', str(key), '-out', str(signature), str(payload)], check=True, capture_output=True)
+                signatures.append(signature.read_bytes())
+                keys.append(pem.read_bytes())
+            public.write_bytes(b''.join(keys))
+            for signature in signatures:
+                (root / 'tracks.json.sig').write_bytes(signature)
+                with mock.patch.object(sys, 'argv', ['verify', str(root)]):
+                    exec(block, {})
+            public.write_bytes(keys[0])
+            with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
+                exec(block, {})
+            (root / 'tracks.json.sig').write_bytes(signatures[0])
+            public.write_bytes(keys[0] + b'not a public key')
+            with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
+                exec(block, {})
+            public.write_bytes(b''.join(keys))
+            payload.write_bytes(b'tampered')
+            with mock.patch.object(sys, 'argv', ['verify', str(root)]), self.assertRaises(SystemExit):
+                exec(block, {})
+
+
 class InstallScriptTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -594,7 +630,7 @@ class InstallScriptTests(unittest.TestCase):
         self.command("uname", """#!/bin/sh
 if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; elif [ "$1" = -r ]; then echo "${SUPABUILD_TEST_UNAME_R:-$SUPABUILD_TEST_UNAME_M}"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
 """)
-        self.command("openssl", "#!/bin/sh\nexit 0\n")
+        self.command("openssl", "#!/bin/sh\nif [ \"$1\" = pkey ]; then echo 'ASN1 OID: prime256v1'; fi\nexit 0\n")
         self.command("xcode-select", "#!/bin/sh\nexit 0\n")
         self.command("curl", """#!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -608,7 +644,7 @@ done
 printf '%s\\n' "$url" >> "$SUPABUILD_TEST_URLS"
 case "$url" in
   */channels/tracks.json) cp "$SUPABUILD_TEST_CATALOG" "$out" ;;
-  */channels/tracks.json.sig) : >"$out" ;;
+  */channels/tracks.json.sig) printf 'fixture-signature' >"$out" ;;
   */releases/*|*/components/*) cp "$SUPABUILD_TEST_ARCHIVE" "$out" ;;
   *) exit 1 ;;
 esac

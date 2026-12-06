@@ -332,6 +332,43 @@ class ProducerTests(unittest.TestCase):
                 producer.write_release(root / 'invalid', value, bad, scope='local', signature=signature, public_key=pub)
             self.assertFalse((root / 'invalid').exists())
 
+    def test_p384_and_legacy_trusted_keys_verify_exact_bytes(self):
+        import base64
+        from release_signatures import verify_signature
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            payload = build()
+            source = root / 'payload'
+            source.write_bytes(producer.encode(payload))
+            keys = []
+            signatures = []
+            for curve, digest in [('prime256v1', 'sha256'), ('secp384r1', 'sha384')]:
+                key, public, signature = (root / (curve + suffix) for suffix in ('.key', '.pem', '.sig'))
+                subprocess.run(['openssl', 'ecparam', '-name', curve, '-genkey', '-noout', '-out', str(key)], check=True, capture_output=True)
+                subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(public)], check=True, capture_output=True)
+                subprocess.run(['openssl', 'dgst', '-' + digest, '-sign', str(key), '-out', str(signature), str(source)], check=True, capture_output=True)
+                keys.append(public.read_bytes())
+                signatures.append(signature)
+            bundle = root / 'trusted.pem'
+            bundle.write_bytes(b''.join(keys))
+            for signature in signatures:
+                envelope = producer.signed_envelope(payload, signature, bundle, 'fixture')
+                self.assertEqual(base64.b64decode(envelope['signature']), signature.read_bytes())
+                with self.assertRaisesRegex(ValueError, 'signature'):
+                    verify_signature(source.read_bytes() + b' ', signature.read_bytes(), bundle)
+            self.assertGreater(len(base64.b64encode(signatures[1].read_bytes())), 128)
+            for trusted in [keys[0], keys[1]]:
+                bundle.write_bytes(trusted)
+                wrong = signatures[1] if trusted == keys[0] else signatures[0]
+                with self.assertRaisesRegex(ValueError, 'signature'):
+                    verify_signature(source.read_bytes(), wrong.read_bytes(), bundle)
+            unsupported = b'-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n'
+            for trusted in [b'', keys[0] * 5, b'junk' + keys[0], keys[0] + unsupported,
+                            keys[0] + b'-----BEGIN PUBLIC KEY-----\nbad\n-----END PUBLIC KEY-----']:
+                bundle.write_bytes(trusted)
+                with self.assertRaises(ValueError):
+                    verify_signature(source.read_bytes(), signatures[0].read_bytes(), bundle)
+
     def test_duplicate_keys_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp) / 'duplicate.json'

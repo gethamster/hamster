@@ -40,6 +40,7 @@ RELEASE_PATHS = frozenset({
     'scripts/release_production_tests.py',
     'scripts/release_production_tests_test.py',
     'scripts/mirror-public-releases.py',
+    'scripts/release_signatures.py',
     'scripts/public_release_mirror_test.py',
     'scripts/release_tenant_setup.py',
     'scripts/release_fixture_kubernetes.py',
