@@ -61,22 +61,22 @@ class SandboxDockerEndpointTests(unittest.TestCase):
                                          "studio": {"environment": {}, "ports": {}}}},
                 "order": ["identity", "studio"], "readiness": {}}
 
-    def test_new_sandbox_initializer_keeps_the_explicit_docker_endpoint(self):
+    def test_new_sandbox_keeps_docker_overrides_out_of_native_inputs(self):
         for platform in sandbox_recipe.PLATFORMS:
             original = self.catalog(platform)
             result = sandbox_recipe.compose(original, platform, chief=False)
             self.assertEqual(result["profile"]["services"]["openshell-gateway"]["inheritEnvironment"],
-                             ["HOME", "DOCKER_HOST"])
+                             ["HOME"])
             self.assertEqual(result["profile"]["services"]["sandbox-access"]["inheritEnvironment"], [])
             self.assertNotIn("openshell-gateway", original["profile"]["services"])
 
-    def test_retained_gateway_gets_the_endpoint_without_losing_existing_choices(self):
+    def test_retained_gateway_drops_the_docker_override_without_losing_other_choices(self):
         original = sandbox_recipe.compose(self.catalog("darwin-arm64"), chief=False)
-        original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"] = ["HOME", "CUSTOM"]
+        original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"] = ["HOME", "DOCKER_HOST", "CUSTOM"]
         result = sandbox_recipe.compose(original, chief=False)
         self.assertEqual(result["profile"]["services"]["openshell-gateway"]["inheritEnvironment"],
-                         ["HOME", "CUSTOM", "DOCKER_HOST"])
-        self.assertEqual(original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"], ["HOME", "CUSTOM"])
+                         ["HOME", "CUSTOM"])
+        self.assertEqual(original["profile"]["services"]["openshell-gateway"]["inheritEnvironment"], ["HOME", "DOCKER_HOST", "CUSTOM"])
         self.assertEqual(sandbox_recipe.compose(result, chief=False), result)
 
 
