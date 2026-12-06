@@ -590,3 +590,17 @@ fn authored_owner_preserves_the_recorded_installation_namespace() {
         "conflicting recorded owners are ambiguous"
     );
 }
+
+#[test]
+fn sandbox_key_migration_is_a_forward_and_rollback_compatibility_floor() {
+    let old = json!({"initialise": []});
+    let migrated = json!({"initialise": [{"service":"sandbox-owner", "artifact":"system-helper", "executable":"bin/system",
+        "arguments":["sandbox","migrate-keys"], "unlessExists":"config/sandbox/p384-key-migration-complete"}]});
+    assert!(admit_sandbox_key_migration(&old, &migrated).is_ok());
+    assert!(admit_sandbox_key_migration(&migrated, &migrated).is_ok());
+    assert!(admit_sandbox_key_migration(&old, &old).is_ok());
+    assert!(admit_sandbox_key_migration(&migrated, &old).is_err());
+    let unrelated = json!({"initialise": [{"service":"other", "artifact":"system-helper",
+        "arguments":["sandbox","migrate-keys"]}]});
+    assert!(admit_sandbox_key_migration(&migrated, &unrelated).is_err());
+}

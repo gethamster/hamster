@@ -104,6 +104,29 @@ pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()
     }
     Ok(())
 }
+/// The one-time sandbox key migration cannot be undone by selecting an older catalog.
+/// Keep its signed initializer as the compatibility witness for the retained key format.
+pub(super) fn admit_sandbox_key_migration(current: &Value, next: &Value) -> Result<()> {
+    let migrates_keys = |catalog: &Value| {
+        catalog["initialise"]
+            .as_array()
+            .is_some_and(|initializers| {
+                initializers.iter().any(|item| {
+                    item["service"] == "sandbox-owner"
+                        && item["artifact"] == "system-helper"
+                        && item["executable"] == "bin/system"
+                        && item["arguments"].as_array().is_some_and(|args| {
+                            args.len() >= 2 && args[0] == "sandbox" && args[1] == "migrate-keys"
+                        })
+                })
+            })
+    };
+    ensure!(
+        !migrates_keys(current) || migrates_keys(next),
+        "sandbox key migration forbids selecting a pre-migration catalog; current release retained"
+    );
+    Ok(())
+}
 fn artifact_sha<'a>(catalog: &'a Value, id: &str) -> Option<&'a str> {
     catalog["profile"]["artifacts"][id]["sha256"].as_str()
 }
@@ -169,6 +192,8 @@ pub(super) fn build_with_retirement(
     release.validate()?;
     validate_catalog(next, release)?;
     let baseline = selection.current.as_ref().map_or(installed, |a| &a.catalog);
+    admit_sandbox_key_migration(baseline, next)?;
+    admit_sandbox_key_migration(installed, next)?;
     let selected: BTreeSet<String> = if let Some((id, kind)) = &request.artifact {
         let pin = release
             .artifacts
@@ -466,6 +491,8 @@ pub(super) fn rollback_services(
 ) -> Result<Vec<String>> {
     target.validate()?;
     validate_catalog(&previous.catalog, target)?;
+    admit_sandbox_key_migration(&current.catalog, &previous.catalog)?;
+    admit_sandbox_key_migration(installed, &previous.catalog)?;
     ensure!(
         installed["profile"]["artifacts"] == current.catalog["profile"]["artifacts"],
         "actual native catalog differs from committed selection; explicit recovery required"
