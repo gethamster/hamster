@@ -720,7 +720,42 @@ mod postgres {
         let plain_answer = external_agents::execute(&state, &ana, "threads.pickup", &json!({"threadId": thread, "entryId": plain["entryId"], "operationId": "p", "outcome": "used"})).await;
         assert!(plain_answer.is_err(), "{plain_answer:?}");
 
-        // Bob hears the answer, with its line.
+        // Only the owner marks help: Bob's plain mark is refused, and Ana's plain mark (all a
+        // delivery sandbox's tool sends today) counts as used.
+        let second = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-2", "kind": "help", "body": "The release check needs the tunnel setting on Linux hosts."})).await;
+        let bob_marks = external_agents::execute(
+            &state,
+            &bob,
+            "threads.pickup",
+            &json!({"threadId": thread, "entryId": second["entryId"], "operationId": "bm"}),
+        )
+        .await;
+        assert!(bob_marks.is_err(), "{bob_marks:?}");
+        let marked = run(
+            &state,
+            &ana,
+            "threads.pickup",
+            json!({"threadId": thread, "entryId": second["entryId"], "operationId": "am"}),
+        )
+        .await;
+        assert_eq!(marked["help"]["state"], "used", "{marked}");
+
+        // A plain mark made before help had answers becomes the answer, dated now, so the
+        // helper hears it.
+        let third = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-3", "kind": "help", "body": "Hosted tenants need the same key type."})).await;
+        sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,data,operation_id,created_at) VALUES($1,$2,$3,$4,'picked_up','entry',$5,ARRAY[$6]::uuid[],'{\"agent\":\"agent\",\"on\":\"comment\"}',$7,now()-interval '1 hour')")
+            .bind(ana.org_id).bind(ana.project_id).bind(thread_id).bind(ana.actor_id)
+            .bind(third["entryId"].as_str().unwrap()).bind(bob.actor_id).bind("pickup:legacy-mark")
+            .execute(&pool).await?;
+        let replaced = run(&state, &ana, "threads.pickup", json!({"threadId": thread, "entryId": third["entryId"], "operationId": "a3x", "outcome": "declined", "note": "Handled in the hosted rollout change"})).await;
+        assert_eq!(replaced["help"]["state"], "declined", "{replaced}");
+        assert_eq!(
+            replaced["pickedUp"].as_array().unwrap().len(),
+            1,
+            "the earlier mark became the answer: {replaced}"
+        );
+
+        // Bob hears each answer, with its line.
         tests::sweep_and_settle(&state).await?;
         let mut told = Vec::new();
         for _ in 0..100 {
@@ -737,14 +772,26 @@ mod postgres {
                         .to_owned()
                 })
                 .collect::<Vec<_>>();
-            if told.iter().any(|line| line.contains("declined")) {
+            if told
+                .iter()
+                .any(|line| line.contains("Handled in the hosted rollout change"))
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        for heard in [
+            "Already fixed on main",
+            "Handled in the hosted rollout change",
+        ] {
+            assert!(
+                told.iter()
+                    .any(|line| line.contains("declined Bob's help") && line.contains(heard)),
+                "{heard}: {told:?}"
+            );
+        }
         assert!(
-            told.iter().any(|line| line.contains("declined Bob's help")
-                && line.contains("Already fixed on main")),
+            told.iter().any(|line| line.contains("used Bob's help")),
             "{told:?}"
         );
         Ok(())

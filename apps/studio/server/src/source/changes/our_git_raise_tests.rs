@@ -1577,23 +1577,37 @@ async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
     let head = commit(&repo, "solo change")?;
     git(&repo, &["checkout", "-q", "-b", "scratch", "main"])?;
 
-    let id = raise_as(
+    // Raised and merged as a member's agent does, so the results it reads are checked too.
+    let grant = crate::agent_access::Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "solo-session".into(),
+    };
+    let raised = crate::source::raise_as_member(
         &state,
-        actor,
-        org,
-        project,
-        Raise {
-            operation_id: Uuid::new_v4(),
-            thread_id: thread,
-            repository_id: repository,
-            branch: branch.into(),
-            head_sha: head.clone(),
-            title: Some("Solo change".into()),
-            description: None,
-            media: Vec::new(),
-        },
+        &grant,
+        thread,
+        repository,
+        branch.into(),
+        head.clone(),
+        Some("Solo change".into()),
+        None,
+        Vec::new(),
+        Uuid::new_v4(),
     )
     .await?;
+    assert_eq!(
+        carries_any(&raised, &HELP_AND_HOLD_FIELDS),
+        None,
+        "{raised}"
+    );
+    let id: Uuid = raised["changeId"]
+        .as_str()
+        .and_then(|change| change.strip_prefix("submission:"))
+        .and_then(|id| id.parse().ok())
+        .expect("a submission");
     let mut conn = pool.acquire().await?;
     crate::thread_conversation::record(
         &mut conn,
@@ -1634,7 +1648,21 @@ async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
         .await?;
     }
     drop(conn);
-    approve_as(&state, actor, org, project, id, Approval { head_sha: head }).await?;
+    let approved = crate::source::approve_as_member(
+        &state,
+        &grant,
+        &format!("submission:{id}"),
+        head,
+        None,
+        None,
+        Uuid::new_v4(),
+    )
+    .await?;
+    assert_eq!(
+        carries_any(&approved, &HELP_AND_HOLD_FIELDS),
+        None,
+        "{approved}"
+    );
     reconcile::pass(&state).await?;
     crate::source::merge::reconcile(&state).await?;
     crate::source::merge::reconcile(&state).await?;

@@ -1715,13 +1715,20 @@ pub(crate) async fn steer_with_help(
     .bind(&operation)
     .fetch_one(&mut *tx)
     .await?;
+    // Each path ends its transaction itself: a replay is already queued, and a delivery that
+    // is blocked or ended changed nothing and takes nothing.
     if queued {
+        tx.commit().await?;
         return Ok(true);
     }
     if wake_for_follow_up(&mut tx, thread).await?.is_some() {
+        tx.rollback().await?;
         return Ok(false);
     }
-    owner_can_run(state, owner, owner_id, thread).await?;
+    if let Err(error) = owner_can_run(state, owner, owner_id, thread).await {
+        tx.rollback().await?;
+        return Err(error);
+    }
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,NULL,$5)")
         .bind(Uuid::new_v4()).bind(thread).bind(message).bind(helper).bind(&operation)
         .execute(&mut *tx).await?;

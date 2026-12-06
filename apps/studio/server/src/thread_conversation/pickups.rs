@@ -193,8 +193,20 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
         .as_str()
         .and_then(|s| s.parse().ok());
     let agent = pickup.agent.as_str();
-    if let Some(answer) = &pickup.answer {
+    // A help entry is answered, never only marked: the owner's plain mark (a delivery sandbox's
+    // pickup tool sends no outcome yet) records it as used; anyone else's is refused.
+    if super::help::is_help(pickup.entry) {
+        let used = super::help::Answer {
+            outcome: super::help::Outcome::Used,
+            note: None,
+        };
+        let answer = pickup.answer.as_ref().unwrap_or(&used);
         return answer_help(conn, &pickup, target, author, answer).await;
+    }
+    if pickup.answer.is_some() {
+        return Err(AppError::Invalid(
+            "Only a help entry takes an outcome. Nothing was recorded. Leave outcome and the note out to mark this comment picked up.".into(),
+        ));
     }
     // One line per member and agent: a second mark, whatever its key, is the first one.
     if let Some(id) = existing(conn, pickup.org, pickup.actor, target, agent).await? {
@@ -236,14 +248,9 @@ async fn answer_help(
     author: Option<Uuid>,
     answer: &super::help::Answer,
 ) -> AppResult<Uuid> {
-    if !super::help::is_help(pickup.entry) {
-        return Err(AppError::Invalid(
-            "Only a help entry takes an outcome. Nothing was recorded. Leave outcome and the note out to mark this comment picked up.".into(),
-        ));
-    }
     if super::help::owner(conn, pickup.thread).await? != Some(pickup.actor) {
         return Err(AppError::Invalid(
-            "Only the thread's owner answers a help entry. Nothing was recorded. Leave outcome and the note out to mark it picked up, or comment on the thread.".into(),
+            "Only the thread's owner answers a help entry, so it takes no mark from you. Nothing was recorded. Reply to it in a comment on the thread instead.".into(),
         ));
     }
     let outcome = answer.outcome.as_str();
