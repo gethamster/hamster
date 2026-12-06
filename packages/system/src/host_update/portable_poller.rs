@@ -60,7 +60,7 @@ fn definition(
     Ok((
         label.clone(),
         format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>{UPDATER_PATH}</string></dict><key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer><key>ProcessType</key><string>Standard</string><key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>/dev/null</string></dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>EnvironmentVariables</key><dict><key>PATH</key><string>{UPDATER_PATH}</string></dict><key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer><key>ProcessType</key><string>Standard</string><key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array><key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>/dev/null</string></dict></plist>\n"
         ),
     ))
 }
@@ -304,7 +304,8 @@ mod tests {
         // A Background job is throttled on CPU and disk whenever the Mac is busy: an
         // update that hashes and unpacks gigabytes then runs for hours, holding the lease.
         assert!(plist.contains("<key>ProcessType</key><string>Standard</string>"));
-        assert!(!plist.contains("Background"));
+        assert!(!plist.contains("<key>ProcessType</key><string>Background</string>"));
+        assert!(plist.contains("<key>LimitLoadToSessionType</key><array><string>Aqua</string><string>Background</string></array>"));
         assert!(plist.contains(concat!(
             "<key>EnvironmentVariables</key><dict><key>PATH</key>",
             "<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>"
