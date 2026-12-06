@@ -24,6 +24,8 @@ mod model;
 mod parked;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/proof_rotation.rs"]
+mod proof_rotation;
 #[path = "minion_tests/restarted.rs"]
 mod restarted;
 #[path = "minion_tests/resumed.rs"]

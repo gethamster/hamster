@@ -59,6 +59,7 @@ struct Scripted {
     /// The provider refuses every start and the sandbox stays stopped, as a
     /// Docker-capable sandbox past its 24-hour limit does.
     start_refused: Mutex<bool>,
+    start_commit_lost: Mutex<bool>,
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
     /// The Docker command the sandbox recorded with its request, if any.
     docker_trigger: Mutex<Option<String>>,
@@ -111,6 +112,7 @@ struct Scripted {
     stopped: Mutex<Option<String>>,
     /// The bootstrap's answer to `agent_bundle::AWAITING_SCRIPT`.
     awaiting: Mutex<Option<&'static str>>,
+    forward_health: bool,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
@@ -527,7 +529,11 @@ impl Placement for Scripted {
             }
             bail!("OpenShell sandbox failed readiness");
         }
-        self.set(name, id, Phase::Ready)
+        self.set(name, id, Phase::Ready)?;
+        if std::mem::take(&mut *self.start_commit_lost.lock().unwrap()) {
+            bail!("start committed but its reply was lost");
+        }
+        Ok(())
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
@@ -744,6 +750,11 @@ impl Placement for Scripted {
         _: u16,
         _: adam::BoxStream<'static, bytes::Bytes>,
     ) -> Result<Inbound> {
+        if self.forward_health {
+            return Ok(Box::pin(futures::stream::once(async {
+                Ok(bytes::Bytes::from_static(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"))
+            })));
+        }
         bail!("the eval opens no sandbox connections")
     }
 }
@@ -7899,3 +7910,5 @@ async fn a_replaced_workspace_is_deleted_after_its_retention() {
             .contains_key("tw-project1")
     );
 }
+
+include!("proof_rotation_tests.rs");

@@ -19,6 +19,8 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotion: Option<Promotion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_rotation: Option<super::proof_rotation::Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_deletion: Option<PendingDeletion>,
     pub name: String,
     pub port: u16,

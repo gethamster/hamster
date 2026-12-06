@@ -182,3 +182,50 @@ cancellation acknowledgement.
 Predecessor compute cleanup and owner-reported failed-start details take effect only
 when the tenant's owner runs a build containing the fix; an owner on an older build
 is unaffected.
+
+
+## Rotate a running sandbox's proof key
+
+Install the matching Studio and owner release before invoking this maintenance
+command. Stop the ordinary owner process, retaining its runtime directory and
+all sandbox disks. The command takes the same exclusive runtime lock and uses
+the same private owner OIDC identity and normal owner configuration arguments:
+
+```sh
+system-agent minion-owner rotate-proof \
+  --subject workspace:<project-uuid> \
+  --expected-binding <current-binding-uuid> \
+  --expected-generation <current-generation> \
+  --sandbox-id <current-sandbox-id> \
+  --request-id <new-operation-uuid> \
+  <normal-owner-configuration-arguments>
+```
+
+For a delivery thread, `--subject` is its UUID without `workspace:`. Keep the
+request UUID and all arguments for retries. Studio revokes the exact old binding
+and assigns that request UUID to the next generation's binding; a different
+current binding, generation or disk is refused. The owner immediately stops and
+starts the same sandbox, installs P384 directional proofs, verifies the served
+binding and publishes readiness. It never waits for quiet, restores an older
+checkpoint over the disk, or allocates a replacement sandbox. Shared encryption
+roots and durable principals remain unchanged.
+
+After success, restart the ordinary owner with its original configuration. On
+failure or interruption, rerun the exact command before restarting normal
+reconciliation: the persisted maintenance intent fences that generation until
+completed. The result contains only operation, binding, generation and sandbox
+identifiers. The command needs both the new Studio lifecycle implementation and
+the new owner executable; an image rollout or an owner restart alone does not
+rotate an existing guest generation.
+
+If another owner or administrator advanced the generation before this request
+committed, invoke `abandon-proof` with the same request and owner arguments.
+It clears only a locally prepared intent, and only after authenticated Studio
+status proves a later generation superseded it. A current request, an unchanged
+generation, or an unavailable server retains the intent; retry `rotate-proof`
+instead. This prevents a delayed original request from committing after abandon.
+
+This command does not scan stopped tenants. A normal suspended wake creates fresh
+P384 keys, but an old `starting` generation can still be adopted by the existing
+owner reconciliation. Inventory and explicitly rotate those bindings before
+resuming such a tenant; restarting its owner alone is insufficient.

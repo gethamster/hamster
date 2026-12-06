@@ -930,13 +930,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,w.state AS work_state,p.delivery_variable_environment,p.archived_at IS NOT NULL AS archived FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     // An archived project's thread only stops (`delivery_archive`).
-    if env.get::<bool, _>("archived") && matches!(action, "activate" | "ready") {
+    if env.get::<bool, _>("archived") && matches!(action, "activate" | "rotate_proof" | "ready") {
         return Err(AppError::NotFound);
     }
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
     let prior_sandbox: Option<String> = env.get("sandbox_id");
     let result = match action {
+        "proof_rotation_status" => {
+            super::proof_rotation::Rotation::status(&mut tx, false, thread, current, input).await?
+        }
         "providers_refreshed" => {
             let revision = input["providerRevision"]
                 .as_i64()
@@ -945,11 +948,21 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 .bind(thread).bind(generation).bind(revision).execute(&mut *tx).await?;
             json!({"updated":true})
         }
-        "activate" => {
+        "activate" | "rotate_proof" => {
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
             let route = text(input, "routeUrl", 256)?;
             owner_route(route, name)?;
+            let rotation = if action == "rotate_proof" {
+                Some(
+                    super::proof_rotation::Rotation::check(
+                        &mut tx, false, thread, current, &phase, input,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             let replay = sqlx::query_scalar::<_, Uuid>("SELECT id FROM team_delivery_bindings WHERE thread_id=$1 AND generation=$2 AND sandbox_id=$3 AND route_url=$4 AND state='active'")
                 .bind(thread).bind(generation).bind(sandbox).bind(route).fetch_optional(&mut *tx).await?;
             let binding = if let Some(binding) = replay.filter(|_| {
@@ -960,7 +973,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // One owner wins each generation: it must advance from the recorded
                 // one, from a phase that wants a new generation (ADR 0010).
                 if generation <= current
-                    || !matches!(phase.as_str(), "requested" | "suspended" | "lost")
+                    || (rotation.is_none()
+                        && !matches!(phase.as_str(), "requested" | "suspended" | "lost"))
                 {
                     return Err(AppError::Conflict(
                         "Stale or concurrent thread environment owner.".into(),
@@ -994,9 +1008,12 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                         "A completed thread restarts only in its own sandbox.".into(),
                     ));
                 }
-                let binding = Uuid::new_v4();
-                sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE thread_id=$1 AND state='active'")
-                    .bind(thread).execute(&mut *tx).await?;
+                let binding = rotation.as_ref().map_or_else(Uuid::new_v4, |r| r.binding);
+                let reason = rotation
+                    .as_ref()
+                    .map_or("superseded", |r| r.reason.as_str());
+                sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason=$2 WHERE thread_id=$1 AND state='active'")
+                    .bind(thread).bind(reason).execute(&mut *tx).await?;
                 let variable_environment: String = env.get("delivery_variable_environment");
                 let variables = crate::variables::delivery_snapshot(
                     &mut tx,
@@ -1027,6 +1044,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
                 sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                if rotation.is_some() {
+                    // The operator ended these processes deliberately. Keep their
+                    // history, but do not leave coding work marked as still running.
+                    sqlx::query(&format!("UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND generation<$2 AND state IN {}", super::recovery::WRITING))
+                        .bind(thread).bind(generation).execute(&mut *tx).await?;
+                    super::coding_turns::interrupt(
+                        &mut *tx,
+                        thread,
+                        super::coding_turns::Ended::Before(generation),
+                    )
+                    .await?;
+                }
                 if replacing {
                     // Failed work keeps its sandbox for `team.retry`, but only a retry
                     // runs it again: its continuation waits for one. So does blocked
@@ -1333,7 +1362,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             _ => {}
         }
     }
-    if action == "activate" {
+    if matches!(action, "activate" | "rotate_proof") {
         for source in result["restoreRepositories"]
             .as_array()
             .into_iter()

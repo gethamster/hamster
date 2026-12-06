@@ -360,6 +360,9 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     let phase: String = row.get("phase");
     let current: i64 = row.get("generation");
     let result = match action {
+        "workspace_proof_rotation_status" => {
+            super::proof_rotation::Rotation::status(&mut tx, true, project, current, input).await?
+        }
         "workspace_start_status" => {
             if current != generation || input["phase"].as_str() != Some(phase.as_str()) {
                 return Err(AppError::Conflict("Stale workspace start report.".into()));
@@ -423,13 +426,30 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                 .bind(project).bind(generation).bind(revision).execute(&mut *tx).await?;
             json!({"updated":true})
         }
-        "workspace_activate" => {
+        "workspace_activate" | "workspace_rotate_proof" => {
             let sandbox = text(input, "sandboxId", 256)?;
             let name = text(input, "sandboxName", 256)?;
             let route = text(input, "routeUrl", 256)?;
             super::minion::owner_route(route, name)?;
+            let rotation = if action == "workspace_rotate_proof" {
+                Some(
+                    super::proof_rotation::Rotation::check(
+                        &mut tx, true, project, current, &phase, input,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            if rotation.is_some() && generation == current {
+                let binding = rotation.as_ref().unwrap().binding;
+                // The original transaction committed but its reply was lost.
+                tx.commit().await?;
+                return minion::activation_identity(state, json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})).await;
+            }
             if generation <= current
-                || !matches!(phase.as_str(), "requested" | "lost" | "suspended")
+                || (rotation.is_none()
+                    && !matches!(phase.as_str(), "requested" | "lost" | "suspended"))
             {
                 return Err(AppError::Conflict(
                     "Stale or concurrent workspace owner.".into(),
@@ -454,9 +474,12 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             let revision = text(input, "applicationRevision", 256)
                 .ok()
                 .filter(|revision| !revision.chars().any(char::is_control));
-            let binding = Uuid::new_v4();
-            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE project_id=$1 AND state='active'")
-                .bind(project).execute(&mut *tx).await?;
+            let binding = rotation.as_ref().map_or_else(Uuid::new_v4, |r| r.binding);
+            let reason = rotation
+                .as_ref()
+                .map_or("superseded", |r| r.reason.as_str());
+            sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason=$2 WHERE project_id=$1 AND state='active'")
+                .bind(project).bind(reason).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url,application_revision) VALUES($1,$2,$3,$4,$5,$6,$7)")
                 .bind(binding).bind(project).bind(generation).bind(sandbox).bind(name).bind(route).bind(revision).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_workspaces SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,lost_reason=NULL,start_attempt_at=now(),start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,last_activity_at=now(),replaced_sandbox_ids=CASE WHEN phase IN ('lost','suspended') AND sandbox_id IS NOT NULL AND sandbox_id<>$3 THEN array_append(replaced_sandbox_ids,sandbox_id) ELSE replaced_sandbox_ids END,updated_at=now() WHERE project_id=$1")
@@ -464,7 +487,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             json!({"bindingId":binding,"key":binding_key(&secret()?, binding)?,"projectId":project,"generation":generation})
         }
         "workspace_ready" => {
-            if current != generation || phase != "starting" {
+            if current != generation || !matches!(phase.as_str(), "starting" | "active") {
                 return Err(AppError::Conflict(
                     "Only the starting generation can become ready.".into(),
                 ));

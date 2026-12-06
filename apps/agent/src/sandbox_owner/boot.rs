@@ -349,6 +349,17 @@ fn project_environment(activation: &Value) -> Result<String> {
 }
 
 pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result<Files> {
+    let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
+    prepare_with_execution(config, binding, activation, &execution)
+}
+
+/// Prepare from the same immutable grant bytes checked by explicit maintenance.
+pub(super) fn prepare_with_execution(
+    config: &Config,
+    binding: &Binding,
+    activation: &Value,
+    execution: &[u8],
+) -> Result<Files> {
     let key = activation["key"].as_str().context("activation key")?;
     let system: system_identity::Principal =
         serde_json::from_value(activation["systemPrincipal"].clone())?;
@@ -368,8 +379,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         directory,
         names: vec![],
     };
-    let execution = std::fs::read(config.root.join("execution.json")).context("execution.json")?;
-    let execution: Value = serde_json::from_slice(&execution)?;
+    let execution: Value = serde_json::from_slice(execution)?;
     let mut environment = [
         ("SYSTEM_SESSION_VERIFY_KEY", session.public_key()),
         ("SYSTEM_SESSION_PRINCIPAL", serde_json::to_string(&system)?),
