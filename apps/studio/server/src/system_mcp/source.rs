@@ -314,7 +314,7 @@ pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Valu
 
 /// A repository the member reads. An Our Git one also gives the `repositoryId` that raising a
 /// pushed branch names, and the `cloneUrl` the member clones and pushes it from.
-fn member_repository(origin: &str, source: &crate::source::ProjectSource) -> Value {
+pub(crate) fn member_repository(origin: &str, source: &crate::source::ProjectSource) -> Value {
     let binding = &source.binding;
     let mut repository = json!({"fullName": binding.full_name, "baseBranch": binding.base_branch});
     if binding.provider == crate::source::Provider::OurGit {
@@ -327,11 +327,34 @@ fn member_repository(origin: &str, source: &crate::source::ProjectSource) -> Val
     repository
 }
 
+/// Whether `actor_id` holds `manage_org` on `org_id`.
+pub(crate) async fn is_admin_member(
+    state: &AppState,
+    actor_id: uuid::Uuid,
+    org_id: uuid::Uuid,
+) -> AppResult<bool> {
+    match state.authz.check(actor_id, org_id, org_id, "manage_org").await {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(other) => Err(other),
+    }
+}
+
 /// The member's own `manage_org`, not the grant's project ceiling.
 pub(super) async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    is_admin_member(state, grant.actor_id, grant.org_id).await
+}
+
+/// Whether `actor_id` holds `git_merge` on `project_id` in `org_id`.
+pub(crate) async fn manages_project_source(
+    state: &AppState,
+    actor_id: uuid::Uuid,
+    org_id: uuid::Uuid,
+    project_id: uuid::Uuid,
+) -> AppResult<bool> {
     match state
         .authz
-        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .check(actor_id, org_id, project_id, "git_merge")
         .await
     {
         Ok(_) => Ok(true),
@@ -343,15 +366,7 @@ pub(super) async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool>
 /// The member's own Merge Git on the grant's project: whether they choose and create its
 /// repositories, as the Source settings page allows. Not the grant's project ceiling.
 pub(super) async fn manages_source(state: &AppState, grant: &Grant) -> AppResult<bool> {
-    match state
-        .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "git_merge")
-        .await
-    {
-        Ok(_) => Ok(true),
-        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
-        Err(other) => Err(other),
-    }
+    manages_project_source(state, grant.actor_id, grant.org_id, grant.project_id).await
 }
 
 /// `admin`: the member's own `manage_org`, which also shows exports, connect links and
@@ -504,7 +519,7 @@ async fn readiness_as(
 }
 
 /// What a waiting repository lacks, in one sentence. The how-to lives once, in `nextStep`.
-fn waiting_line(full_name: &str, why: crate::github::repositories::Waiting) -> String {
+pub(crate) fn waiting_line(full_name: &str, why: crate::github::repositories::Waiting) -> String {
     use crate::github::repositories::Waiting;
     let reason = match why {
         Waiting::InstallationNotConnected => "this GitHub installation is not connected.",
@@ -540,23 +555,23 @@ fn append_recovery(result: &mut Value, advices: &[String]) {
     result["nextStep"] = json!(next);
 }
 
-/// The repositories the member may choose in the organization's connected
-/// GitHub installations: what GitHub listed them able to push to when they last
-/// connected GitHub.
-async fn granted(
+/// The repositories `actor_id` may choose in `org_id`'s connected GitHub installations:
+/// what GitHub listed them able to push to when they last connected GitHub.
+pub(crate) async fn granted_for(
     state: &AppState,
     app: &AppResult<&GitHubApp>,
-    grant: &Grant,
+    org_id: uuid::Uuid,
+    actor_id: uuid::Uuid,
 ) -> AppResult<Reachable> {
     match app {
-        Ok(app) => return reachable(&state.pool, app, grant.org_id, grant.actor_id).await,
+        Ok(app) => return reachable(&state.pool, app, org_id, actor_id).await,
         Err(AppError::NotConfigured(_)) => {}
         // Sandbox access can't say which App it holds yet: not "no App".
         Err(_) => return Err(crate::github::app::unavailable()),
     }
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
-            .bind(grant.org_id)
+            .bind(org_id)
             .fetch_one(&state.pool)
             .await?;
     match connected {
@@ -565,8 +580,7 @@ async fn granted(
         )),
         false => {
             let member_authorized =
-                crate::github::repositories::member_authorized(&state.pool, None, grant.actor_id)
-                    .await?;
+                crate::github::repositories::member_authorized(&state.pool, None, actor_id).await?;
             Ok(Reachable {
                 member_authorized,
                 must_link: member_authorized == Some(false),
@@ -576,11 +590,26 @@ async fn granted(
     }
 }
 
+/// The repositories the member may choose in the organization's connected
+/// GitHub installations: what GitHub listed them able to push to when they last
+/// connected GitHub.
+async fn granted(
+    state: &AppState,
+    app: &AppResult<&GitHubApp>,
+    grant: &Grant,
+) -> AppResult<Reachable> {
+    granted_for(state, app, grant.org_id, grant.actor_id).await
+}
+
 /// A project's selected repository: id, base branch, full name, installation.
 type Selection = (i64, String, String, i64);
 
 /// One repository per line, `owner/name` or `owner/name@branch` (or a space before the
 /// branch); Markdown list markers are ignored.
+pub(crate) fn parse_picks(body: &str) -> AppResult<Vec<(String, Option<String>)>> {
+    parse(body)
+}
+
 fn parse(body: &str) -> AppResult<Vec<(String, Option<String>)>> {
     let picks: Vec<_> = body
         .lines()
@@ -612,6 +641,15 @@ fn parse(body: &str) -> AppResult<Vec<(String, Option<String>)>> {
         ));
     }
     Ok(picks)
+}
+
+pub(crate) fn resolve_picks(
+    picks: &[(String, Option<String>)],
+    available: &[(i64, String, Repository)],
+    must_link: bool,
+    unreachable: &[UnreachableAccount],
+) -> AppResult<Vec<Selected>> {
+    resolve(picks, available, must_link, unreachable)
 }
 
 fn resolve(

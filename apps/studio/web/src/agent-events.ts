@@ -121,13 +121,35 @@ function modelReference(value:unknown):AgentModel|undefined {
   const labels:Record<string,string>={openrouter:"OpenRouter",tuara:"Tuara",openai:"OpenAI",anthropic:"Anthropic",codex:"Codex",google:"Google"};
   return {provider:labels[provider]??provider,modelId:value.slice(split+1)};
 }
-export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>}{
+export type SourceActionAnchor = {
+  toolName: string;
+  projectId?: string;
+  organizationId?: string;
+  output?: Record<string, unknown>;
+};
+
+const SOURCE_TOOL_NAMES = new Set([
+  "source_readiness",
+  "source_repositories_list",
+  "source_github_connect",
+  "source_repositories_select",
+]);
+
+function sourceAnchorFromOutput(toolName: string, output: unknown): SourceActionAnchor {
+  const record = output && typeof output === "object" && !Array.isArray(output) ? output as Record<string, unknown> : undefined;
+  const projectId = typeof record?.projectId === "string" && record.projectId.trim() ? record.projectId : undefined;
+  const organizationId = typeof record?.organizationId === "string" && record.organizationId.trim() ? record.organizationId : undefined;
+  return { toolName, projectId, organizationId, output: record };
+}
+
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;sourceAnchors:Map<string,SourceActionAnchor>;orphanSourceAnchors:Map<string|null,SourceActionAnchor>}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
-  type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
+  type Turn={assistantId?:string;threadIds:Set<string>;source?:SourceActionAnchor;precedingId:string|null};
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
+  const sourceTurns:Turn[]=[];
   let precedingId:string|null=null;
   let session="";let generation=0;
   for(const event of events){
@@ -148,6 +170,17 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
       const creation=turn??{threadIds:new Set<string>(),precedingId};
       if(!creation.threadIds.size){creation.precedingId=precedingId;createdTurns.push(creation);}
       creation.threadIds.add(threadId);
+    }
+    const toolName=data.result?.toolName;
+    if(event.type==="action.result"&&typeof toolName==="string"&&SOURCE_TOOL_NAMES.has(toolName)){
+      const nextAnchor=sourceAnchorFromOutput(toolName,data.result?.output);
+      const target=turn??{threadIds:new Set<string>(),precedingId};
+      if(!target.source){target.precedingId=precedingId;sourceTurns.push(target);}
+      target.source={
+        ...target.source,
+        ...nextAnchor,
+        output:{...(target.source?.output||{}),...(nextAnchor.output||{})},
+      };
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
@@ -181,7 +214,14 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
-  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors};
+  const sourceAnchors=new Map<string,SourceActionAnchor>();
+  const orphanSourceAnchors=new Map<string|null,SourceActionAnchor>();
+  for(const turn of sourceTurns){
+    if(!turn.source)continue;
+    if(turn.assistantId)sourceAnchors.set(turn.assistantId,turn.source);
+    else orphanSourceAnchors.set(turn.precedingId,turn.source);
+  }
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,sourceAnchors,orphanSourceAnchors};
 }
 export function agentMessages(events:any[]):AgentMessage[]{
   return projectAgentConversation(events).messages;

@@ -4,6 +4,7 @@ import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from 
 import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
+import { ChiefGitHubCard } from "./chief/ChiefGitHubCard";
 import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
@@ -52,7 +53,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
-  const {messages,threadAnchors,orphanThreadAnchors}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,sourceAnchors,orphanSourceAnchors}=projection;
   const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
@@ -457,7 +458,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief" className="shrink-0"/>
     </div>);
   }
-  const empty=messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length;
+  function sourceCard(anchor:ReturnType<typeof sourceAnchors.get>){
+    if(!anchor)return null;
+    return <ChiefGitHubCard key={`${anchor.projectId||projectId}:${anchor.toolName}`} orgId={anchor.organizationId||orgId} projectId={anchor.projectId||projectId} initialOutput={anchor.output}/>;
+  }
+  const empty=messages.length===0&&!hasThreadReferences&&sourceAnchors.size===0&&orphanSourceAnchors.size===0&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
   const start=empty&&!conversationId&&!accessError&&!loadError&&!catalogError;
   const firstAsk=messages.find(message=>message.role==="user")?.text||outbox?.text;
@@ -473,12 +478,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {start&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
+          {sourceCard(orphanSourceAnchors.get(null))}
           {(()=>{
             const firstUserMessageId=messages.find(first=>first.role==="user")?.id;
             const renderMessage=(message:(typeof messages)[number],index:number)=><>
               <ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/>
-              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>
+              <MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===firstUserMessageId?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}{sourceCard(sourceAnchors.get(message.id))}</>:message.text}</MessageBubble>
               {threadReferences(orphanThreadAnchors.get(message.id))}
+              {sourceCard(orphanSourceAnchors.get(message.id))}
             </>;
             if(!messageWindow.virtualized){
               return messages.map((message,index)=><Fragment key={message.id||index}>{renderMessage(message,index)}</Fragment>);

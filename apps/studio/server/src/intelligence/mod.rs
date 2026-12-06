@@ -16,6 +16,7 @@ pub mod presentation;
 pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
+pub mod source;
 pub(crate) mod sources;
 #[cfg(test)]
 mod telemetry_scope_smoke;
@@ -286,6 +287,10 @@ fn minion_authority_excludes_chief_operations() {
         "workspace.command",
         "outreach.prepare",
         "memory.remember",
+        "source.readiness",
+        "source.repositories.list",
+        "source.github.connect",
+        "source.repositories.select",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
     }
@@ -388,6 +393,8 @@ const RETRIED_READS: &[&str] = &[
     "vocabulary.terms",
     "vocabulary.term",
     "vocabulary.coverage",
+    "source.readiness",
+    "source.repositories.list",
 ];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
@@ -669,6 +676,10 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "outbound.guard",
         "outbound.challenge",
         "outbound.verified",
+        "source.readiness",
+        "source.repositories.list",
+        "source.github.connect",
+        "source.repositories.select",
     ]
     .into_iter()
     .map(String::from)
@@ -1070,6 +1081,7 @@ pub async fn execute(
         "guidance" | "people" | "connection" => {
             guidance::execute(state, context, capability, args).await
         }
+        "source" => source::execute(state, context, capability, args).await,
         _ => Err(AppError::Invalid("Unknown intelligence capability.".into())),
     }
 }

@@ -88,6 +88,8 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "workspace.context"
                 | "collaboration.decisions"
                 | "collaboration.feature"
+                | "source.readiness"
+                | "source.repositories.list"
         )
     {
         Effect::Read
@@ -254,7 +256,10 @@ where
                 ))
             })
         }));
-    } else if matches!(required, ToolGroup::Research | ToolGroup::Signals) {
+    } else if matches!(
+        required,
+        ToolGroup::Research | ToolGroup::Signals | ToolGroup::Connections
+    ) {
         // Repository files, search matches, knowledge excerpts, and Signals traces/errors
         // are untrusted third-party data: keep stored results structured, fence model output.
         definition.to_model_output = Some(Arc::new(move |output: JsonValue| {
@@ -645,6 +650,34 @@ fn native_tool_definitions(
             Research,
             "Prepare context for a feature request before acting or delegating. applicableDecisions and method are the complete required guidance: accepted records reached through constrained_by/depends_on links from the feature documents the request matches and from the seeds you pass, records whose applies_to matches, and methods scoped to the work; each has a why, its path and the start of its text. Pass seeds with the feature or scope IDs when known: a scope applies only as a seed, and another delivery's scope is not guidance for this request. If selection.complete is false, resolve selection.unresolved (unreadable links, missing replacements, overflow) before delegating. Also returns open proposals, relevant documents, historical records, open questions and related work already underway, each at one exact revision, as references by path without their text. Read a record in full by its path only when its excerpt or title is not enough. No lookup key is needed. If the request conflicts with an accepted decision, explain the decision with its path and revision and ask how to proceed; reuse related work rather than duplicating it."
         );
+        tool!(
+            SourceProjectQuery,
+            "source_readiness",
+            "source.readiness",
+            Connections,
+            "Inspect GitHub and source readiness for the current project: whether the GitHub app is configured, whether installations are connected, whether the member's GitHub account is linked, selected repositories, permissions, installUrl, and newRepository createUrl links. Call this whenever the member asks to connect, install, select, or create a GitHub repository. Hamster shows an inline GitHub action card directly in this conversation whenever you use source tools—never send the member to Settings."
+        );
+        tool!(
+            SourceProjectQuery,
+            "source_repositories_list",
+            "source.repositories.list",
+            Connections,
+            "List available GitHub repositories the member can connect to the current project, currently selected repositories, and newRepository createUrl links for starting a fresh repository on GitHub (Hamster adds a first commit to an empty repository). Requires Merge Git on the project. Hamster shows an inline GitHub action card directly in this conversation—never send the member to Settings."
+        );
+        tool!(
+            SourceGitHubConnect,
+            "source_github_connect",
+            "source.github.connect",
+            Connections,
+            "Start a GitHub connection flow for the current project: scope 'organization' starts connecting GitHub App installations (requires organization admin) and returns installUrl and redirectUrl; scope 'personal' links the member's own GitHub account. Hamster shows an inline GitHub action card directly in this conversation so the member completes setup right here—never send them to Settings."
+        );
+        tool!(
+            SourceRepositoriesSelect,
+            "source_repositories_select",
+            "source.repositories.select",
+            Connections,
+            "Select and connect one or more GitHub repositories for the current project (each entry as owner/name or owner/name@branch). Requires Merge Git on the project. Hamster updates the inline GitHub action card directly in this conversation—never send the member to Settings."
+        );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
     if crate::minion::thread_minion() {
@@ -898,6 +931,7 @@ mod chief_catalog_tests {
             ToolGroup::Artifacts,
             ToolGroup::Research,
             ToolGroup::Collaboration,
+            ToolGroup::Connections,
         ]);
         let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
         else {
@@ -905,6 +939,14 @@ mod chief_catalog_tests {
         };
         assert!(tools.contains_key("comment_thread"));
         assert!(tools.contains_key("team_status"));
+        for source_tool in [
+            "source_readiness",
+            "source_repositories_list",
+            "source_github_connect",
+            "source_repositories_select",
+        ] {
+            assert!(tools.contains_key(source_tool), "{source_tool}");
+        }
         for thread_only in ["team_progress", "team_question", "team_complete"] {
             assert!(!tools.contains_key(thread_only), "{thread_only}");
         }
@@ -920,7 +962,12 @@ mod chief_catalog_tests {
             issuer: None,
             attributes: Default::default(),
         };
-        let groups = Capabilities::new([ToolGroup::Artifacts, ToolGroup::Research, ToolGroup::Signals]);
+        let groups = Capabilities::new([
+            ToolGroup::Artifacts,
+            ToolGroup::Research,
+            ToolGroup::Signals,
+            ToolGroup::Connections,
+        ]);
         let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
         else {
             panic!("Chief's catalog is a map of tools");
@@ -938,6 +985,10 @@ mod chief_catalog_tests {
             "knowledge_neighbors",
             "signals_investigate",
             "signals_inspect",
+            "source_readiness",
+            "source_repositories_list",
+            "source_github_connect",
+            "source_repositories_select",
         ] {
             let def = tools.get(name).unwrap_or_else(|| panic!("missing {name}"));
             let project = def

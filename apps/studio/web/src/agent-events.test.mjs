@@ -516,3 +516,37 @@ test("a history read again over the stream keeps a turn that started after Chief
   const reread=observeChiefResponse([question,started],streamed,"s");
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });
+
+test("GitHub source tool results anchor an inline card to their assistant turn and merge multiple calls",()=>{
+  const readiness={
+    type:"action.result",
+    data:{
+      turnId:"turn_0",
+      result:{
+        toolName:"source_readiness",
+        output:{projectId:"proj-1",organizationId:"org-1",githubConnected:false,canConnectInstallations:true},
+      },
+    },
+  };
+  const connect={
+    type:"action.result",
+    data:{
+      turnId:"turn_0",
+      result:{
+        toolName:"source_github_connect",
+        output:{projectId:"proj-1",organizationId:"org-1",scope:"organization",installUrl:"https://github.com/apps/hamster/installations/new"},
+      },
+    },
+  };
+  const beforeReply=projectAgentConversation([readiness]);
+  assert.equal(beforeReply.sourceAnchors.size,0);
+  assert.equal(beforeReply.orphanSourceAnchors.get(null)?.toolName,"source_readiness");
+  const afterReply=projectAgentConversation([readiness,connect,reply("Use the GitHub card below to install and connect.")]);
+  assert.equal(afterReply.orphanSourceAnchors.size,0);
+  const anchor=afterReply.sourceAnchors.get(afterReply.messages[0].id);
+  assert.equal(anchor?.toolName,"source_github_connect");
+  assert.equal(anchor?.projectId,"proj-1");
+  assert.equal(anchor?.organizationId,"org-1");
+  assert.equal(anchor?.output?.canConnectInstallations,true);
+  assert.equal(anchor?.output?.installUrl,"https://github.com/apps/hamster/installations/new");
+});

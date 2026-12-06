@@ -367,6 +367,16 @@ pub(crate) async fn begin_link(state: &AppState, member: Uuid, org: Uuid) -> App
     Ok(started)
 }
 
+/// Starts linking this member's own GitHub account from a browser session already signed in to
+/// Hamster (such as Web Chief), without starting a background device-code poll.
+pub(crate) async fn begin_link_browser(state: &AppState, member: Uuid) -> AppResult<Value> {
+    let app = GitHubApp::current().await?;
+    Ok(json!({
+        "redirectUrl": personal_redirect(state, &app, member).await?,
+        "expiresInMinutes": FLOW_MINUTES,
+    }))
+}
+
 fn add_code(started: &mut Value, code: Value) {
     if let (Some(fields), Value::Object(code)) = (started.as_object_mut(), code) {
         fields.extend(code);
