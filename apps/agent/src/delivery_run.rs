@@ -2639,22 +2639,25 @@ fn hosted_coding() -> bool {
     crate::provider_environment::hosted_coding() && hosted_route(|name| std::env::var(name).ok())
 }
 
-/// The relay sends only the hosted Vertex model's calls; the other routes send any.
+/// The relay sends only the configured hosted model; other routes use the Delivery model.
 fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
     match crate::native_coding::route(&read) {
         crate::native_coding::Route::Relay => {
-            read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
+            matches!(
+                read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref(),
+                Some("vertex" | "bedrock")
+            )
         }
         crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => true,
     }
 }
 
 /// Whether Studio's `model.selection` answer leaves the Delivery model on the packaged hosted
-/// model `packaged`: no Settings choice, or that same Vertex model chosen.
+/// model `packaged`: no Settings choice, or that same provider and model chosen.
 // ponytail: another Vertex model chosen in Settings makes the built-in session unavailable
 // on the hosted routes; pass the selected model to the session if that choice ever matters.
-fn hosted_selection(selection: &Value, packaged: &str) -> bool {
-    selection.is_null() || (selection["provider"] == "vertex" && selection["modelId"] == packaged)
+fn hosted_selection(selection: &Value, provider: &str, packaged: &str) -> bool {
+    selection.is_null() || (selection["provider"] == provider && selection["modelId"] == packaged)
 }
 
 /// The sequence in this thread's sandbox.
@@ -2746,15 +2749,16 @@ impl Effects for Sandbox {
             return true;
         }
         let packaged = std::env::var("SYSTEM_AGENT_MODEL_ID").unwrap_or_default();
+        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").unwrap_or_default();
         let answer = self
             .client
             .execute(
                 "model.selection",
-                json!({"role":"delivery","model":{"provider":"vertex","modelId":packaged}}),
+                json!({"role":"delivery","model":{"provider":provider,"modelId":packaged}}),
             )
             .await;
         match answer {
-            Ok(answer) => hosted_selection(&answer["selection"], &packaged),
+            Ok(answer) => hosted_selection(&answer["selection"], &provider, &packaged),
             // Unknown: offer it; a refused reservation then ends the session with a sentence.
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), "the Delivery model selection could not be read");

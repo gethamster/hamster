@@ -2997,7 +2997,7 @@ async fn the_built_in_session_is_not_offered_when_settings_chose_another_deliver
 }
 
 #[test]
-fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delivery_model() {
+fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_delivery_model() {
     let route = |pairs: &[(&str, &str)]| {
         hosted_route(|name| {
             pairs
@@ -3009,6 +3009,7 @@ fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delive
     let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
     let relay = ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1");
     assert!(route(&[vertex, relay]));
+    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock"), relay]));
     assert!(!route(&[
         ("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter"),
         relay
@@ -3024,18 +3025,45 @@ fn the_relay_takes_only_the_hosted_vertex_model_and_other_routes_take_the_delive
 #[test]
 fn only_no_settings_choice_or_the_packaged_vertex_model_keeps_the_built_in_session() {
     use super::hosted_selection;
-    assert!(hosted_selection(&Value::Null, "gemini-x"));
+    assert!(hosted_selection(&Value::Null, "vertex", "gemini-x"));
     assert!(hosted_selection(
         &json!({"provider":"vertex","modelId":"gemini-x"}),
+        "vertex",
         "gemini-x"
     ));
     assert!(!hosted_selection(
         &json!({"provider":"vertex","modelId":"gemini-y"}),
+        "vertex",
         "gemini-x"
     ));
     assert!(!hosted_selection(
         &json!({"provider":"openrouter","modelId":"gemini-x"}),
+        "vertex",
         "gemini-x"
+    ));
+}
+
+#[test]
+fn only_the_packaged_bedrock_model_keeps_the_built_in_session() {
+    assert!(hosted_selection(
+        &Value::Null,
+        "bedrock",
+        "us.anthropic.claude-sonnet-4-6"
+    ));
+    assert!(hosted_selection(
+        &json!({"provider":"bedrock","modelId":"us.anthropic.claude-sonnet-4-6"}),
+        "bedrock",
+        "us.anthropic.claude-sonnet-4-6"
+    ));
+    assert!(!hosted_selection(
+        &json!({"provider":"vertex","modelId":"us.anthropic.claude-sonnet-4-6"}),
+        "bedrock",
+        "us.anthropic.claude-sonnet-4-6"
+    ));
+    assert!(!hosted_selection(
+        &json!({"provider":"bedrock","modelId":"other"}),
+        "bedrock",
+        "us.anthropic.claude-sonnet-4-6"
     ));
 }
 
