@@ -420,7 +420,10 @@ pub(crate) fn request_bytes(
                 content: AssistantMessageContent::Parts(parts),
                 ..
             } => parts.iter().all(|p| match p {
-                AssistantContentPart::File { .. } | AssistantContentPart::Custom { .. } => false,
+                AssistantContentPart::File { .. } => false,
+                // The Anthropic client retains this response diagnostic in
+                // history but never projects it into a provider request.
+                AssistantContentPart::Custom { kind, .. } => kind == "anthropic.message_start",
                 AssistantContentPart::ToolResult {
                     output,
                     provider_executed,
@@ -1462,3 +1465,29 @@ mod tests {
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
 pub(crate) mod smoke;
+
+#[cfg(test)]
+mod anthropic_history_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_anthropic_response_metadata_can_continue_after_tools() {
+        let request = |kind: &str| {
+            ModelRequest {
+            messages: vec![ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::Custom {
+                    kind: kind.into(),
+                    provider_options: Some(json!({"anthropic":{"id":"msg_test","model":"test","usage":{"input_tokens":2}}}).as_object().unwrap().clone()),
+                }]),
+                provider_options: None,
+            }],
+            ..ModelRequest::new(vec![])
+        }
+        };
+        let bytes = request_bytes(&request("anthropic.message_start"), None).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("msg_test"));
+        for kind in ["anthropic.fallback", "provider.custom", ""] {
+            assert!(request_bytes(&request(kind), None).is_err());
+        }
+    }
+}
