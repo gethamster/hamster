@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, inlineCardView, earlyCardFits, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -543,7 +543,9 @@ test("an early card from the hint at Send is the one card, and Chief's own resul
   assert.equal(inlineCardView(null,null),null);
   assert.deepEqual(inlineCardView(null,placed(2)),{slot:"placed",card:placed(2),revision:2});
   // The early card alone holds the early slot.
-  assert.deepEqual(inlineCardView(early(0),null),{slot:"early",card:{kind:"github",projectId:"proj-1"},revision:0});
+  assert.deepEqual(inlineCardView(early(0),null),{slot:"early",card:{kind:"github",projectId:"proj-1",ourGitCreationAvailable:undefined},revision:0});
+  // The hint's Built-in Git offer shows on the early card before Chief's turn.
+  assert.equal(inlineCardView({...early(0),ourGitCreationAvailable:true},null).card.ourGitCreationAvailable,true);
   // An older card from an earlier reply hides while the early card shows: one card.
   assert.equal(inlineCardView(early(2),placed(2,{assistantId:"a"})).slot,"early");
   // Chief's Source result for this turn updates the same slot's props instead of adding a card.
@@ -557,6 +559,19 @@ test("an early card from the hint at Send is the one card, and Chief's own resul
   assert.equal(earlyCardFits(2,placed(2)),true);
   assert.equal(earlyCardFits(2,placed(3)),false);
   assert.equal(earlyCardFits(0,placed(1)),false);
+});
+
+test("an early card stands alone until Chief replies, with no progress or workspace line under it",()=>{
+  const said=(role,text)=>({id:`${role}-${text}`,role,text});
+  const before=[said("user","hi"),said("assistant","Hello."),said("user","connect my github repo")];
+  assert.equal(chiefReplyCount(before),1);
+  const early={kind:"github",projectId:"proj-1",baseRevision:0,baseReplies:chiefReplyCount(before)};
+  assert.equal(earlyCardQuiet(null,before),false);
+  assert.equal(earlyCardQuiet(early,before),true);
+  // An empty reply still streaming is not a reply yet.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","  ")]),true);
+  // Chief's text reply lands: the usual lines come back.
+  assert.equal(earlyCardQuiet(early,[...before,said("assistant","Use the GitHub card below.")]),false);
 });
 
 test("tool events surface readable per-tool progress labels matching MCP phrases",()=>{

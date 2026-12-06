@@ -11,7 +11,8 @@
 //! 3. for a source noun without a clear phrase, one Jev yes/no question through the model
 //!    broker, under a short limit, failing closed.
 //!
-//! The answer names no repository, account or installation.
+//! The answer names no repository, account or installation; it says only whether this
+//! installation can create a Built-in Git repository, as the card offers one.
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -105,7 +106,14 @@ pub(super) async fn hint(
     tracing::info!(target: "studio::timing", phase = "chief_source_hint", %org, %project,
         card = reason.unwrap_or("none"), elapsed_ms = started.elapsed().as_millis() as u64);
     Ok(Json(json!({
-        "card": reason.map(|reason| json!({"kind": "github", "projectId": project, "reason": reason})),
+        // Whether the card also offers a Built-in Git repository: installation configuration, not
+        // the project's or anyone's GitHub state.
+        "card": reason.map(|reason| json!({
+            "kind": "github",
+            "projectId": project,
+            "reason": reason,
+            "ourGitCreationAvailable": crate::source::agent::creation_available(),
+        })),
     })))
 }
 

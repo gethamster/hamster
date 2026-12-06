@@ -12,7 +12,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const page = await browser.newPage();
 page.setDefaultTimeout(8000);
-const waiting = "Chief's workspace is waiting for a start attempt. It has not started yet.";
+const waiting = "Starting Chief…";
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 const events = [
   { type: 'message.received', meta: { id: 'asked' }, data: { message: 'What can you do?', turnId: 'turn' } },

@@ -17,9 +17,9 @@ pub(crate) const STARTING: &str = "Chief's workspace is starting. This takes abo
 const RECOVERING: &str =
     "Chief's workspace is recovering. An automatic start attempt is in progress.";
 /// A workspace that has never started: `phase` is `requested` only before the first start,
-/// so no message has reached it.
-pub(crate) const REQUESTED: &str =
-    "Chief's workspace is waiting for a start attempt. It has not started yet.";
+/// so no message has reached it. People read this in Web Chief while the first start is
+/// queued, so it says what they see, not the internal phase.
+pub(crate) const REQUESTED: &str = "Starting Chief…";
 
 /// The sandbox budget has no free slot (`capacity::hold_workspaces`).
 pub(crate) const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";

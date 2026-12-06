@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useEffect,useRef,useState } from "react";
@@ -401,8 +401,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     // and the message asks for it. A failure shows nothing; Chief's own Source result still places the card.
     setEarlyCard(null);
     const baseRevision=latestCard.current?.revision??0;
+    const baseReplies=chiefReplyCount(messages);
     if(projectId)void loadChiefSourceHint(orgId,projectId,draft).then(card=>{
-      if(card&&generation.current===current&&earlyCardFits(baseRevision,latestCard.current))setEarlyCard({...card,baseRevision});
+      if(card&&generation.current===current&&earlyCardFits(baseRevision,latestCard.current))setEarlyCard({...card,baseRevision,baseReplies});
     },()=>{});
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
     let observing=false;
@@ -473,6 +474,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   // One inline card at most: Chief's latest card result, or the early card's single slot.
   const cardView=inlineCardView(earlyCard,inlineCard);
+  // The early card answers the message on its own until Chief replies: no progress or workspace line under it.
+  const cardQuiet=earlyCardQuiet(earlyCard,messages);
   function placedCard(place:"reply"|"after",id:string|null){
     if(cardView?.slot!=="placed")return null;
     const card=cardView.card;
@@ -524,14 +527,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
-          {ownStatus.working&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
+          {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} inlineFreeform={!unifiedAnswerInput} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
             <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
-          {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+          {intelligence.error&&!cardQuiet&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>
         {!start&&<PageContent width="conversation" className="conversation-composer shrink-0">{unifiedAnswerInput
           ? <ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={intelligence.refresh}/>

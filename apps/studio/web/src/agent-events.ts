@@ -196,8 +196,17 @@ export function inlineCardOf(result:any):InlineCard|null {
   return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable)};
 }
 /** A card the hint at Send showed before Chief's turn; `baseRevision` is the placed card's
- * revision at that Send. */
-export type EarlyCard=InlineCard&{baseRevision:number};
+ * revision and `baseReplies` the count of Chief's replies with text at that Send. */
+export type EarlyCard=InlineCard&{baseRevision:number;baseReplies:number};
+/** Chief's replies with text so far; an early card records it at Send. */
+export function chiefReplyCount(messages:AgentMessage[]):number {
+  return messages.filter(message=>message.role==="assistant"&&message.text.trim()).length;
+}
+/** Whether the early card stands alone: it is up and Chief has not replied since the Send, so no
+ * progress or workspace line shows under it. */
+export function earlyCardQuiet(early:EarlyCard|null,messages:AgentMessage[]):boolean {
+  return !!early&&chiefReplyCount(messages)<=early.baseReplies;
+}
 export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:"placed";card:PlacedCard;revision:number};
 /** The one card on screen, and where. While an early card is up it holds the single slot after
  * the conversation, and a newer card from Chief's turn only changes that slot's props, so the
@@ -205,7 +214,7 @@ export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:
 export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):InlineCardView|null {
   if(!early)return placed?{slot:"placed",card:placed,revision:placed.revision}:null;
   if(placed&&placed.revision>early.baseRevision)return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable},revision:placed.revision};
-  return {slot:"early",card:{kind:early.kind,projectId:early.projectId},revision:early.baseRevision};
+  return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable},revision:early.baseRevision};
 }
 /** Whether an early card that answers now still shows: no card result arrived since the Send
  * (`baseRevision`); otherwise Chief's own card is already up. */
