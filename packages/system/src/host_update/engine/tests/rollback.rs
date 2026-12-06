@@ -438,3 +438,36 @@ fn ordinary_restore_collects_obsolete_content_and_reports_cleanup_holds() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn migrated_sandbox_rollback_is_refused_before_stopping_services() {
+    let fixture = Fixture::new();
+    rewrite_release(&fixture, "r2", |_, catalog, _| {
+        catalog["initialise"] = json!([{
+            "service": "sandbox-owner", "artifact": "system-helper", "executable": "bin/system",
+            "arguments": ["sandbox", "migrate-keys"],
+            "unlessExists": "config/sandbox/p384-key-migration-complete"
+        }]);
+    });
+    let engine = fixture.engine();
+    engine
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )
+        .expect("forward key migration");
+    let before = serde_json::to_value(engine.state.selection().unwrap()).unwrap();
+    fixture.host.calls.borrow_mut().clear();
+    let error = engine
+        .rollback()
+        .expect_err("legacy rollback must be refused");
+    assert!(error.to_string().contains("sandbox key migration forbids"));
+    assert!(fixture.host.calls.borrow().is_empty(), "no service stopped");
+    assert_eq!(
+        serde_json::to_value(engine.state.selection().unwrap()).unwrap(),
+        before
+    );
+    assert!(!engine.state.path("journal.json").unwrap().exists());
+    assert!(!engine.state.path("held-release.json").unwrap().exists());
+}
