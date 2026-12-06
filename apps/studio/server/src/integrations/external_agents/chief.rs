@@ -512,7 +512,10 @@ fn activity(tool: &str) -> String {
         "research_search" => "searching your project's code".into(),
         "research_read" => "reading your project's code".into(),
         "research_fetch" => "reading a registered source".into(),
-        "source_readiness" | "source_repositories_list" | "source_repositories_select" => {
+        "source_readiness"
+        | "source_repositories_list"
+        | "source_repositories_select"
+        | "source_repositories_new" => {
             "checking your project's repositories".into()
         }
         "people_list" | "teammate_prepare" => "checking who is on your team".into(),

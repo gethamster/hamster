@@ -21,6 +21,11 @@ struct Input {
     project_id: Option<Uuid>,
     #[serde(default)]
     repositories: Option<Vec<String>>,
+    /// `source.repositories.new`: the repository name the person gave, and the account for it.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 pub async fn execute(
@@ -53,6 +58,12 @@ pub async fn execute(
                 .await
                 .map_err(reach)?
         }
+        "source.repositories.new" => {
+            private(state, ctx).await?;
+            let name = new_name(input.name.as_deref())?;
+            let listed = read(shared::LIST_OPERATION).await?;
+            return Ok(new_repository(&listed, member.project_id, name, input.owner.as_deref()));
+        }
         _ => return Err(AppError::Invalid("Unknown source capability.".into())),
     };
     let mut result = for_chief(&source);
@@ -60,6 +71,60 @@ pub async fn execute(
     result["projectId"] = json!(member.project_id);
     result["card"] = json!({"kind": "github", "projectId": member.project_id});
     Ok(result)
+}
+
+/// A name GitHub accepts as written, so it goes into GitHub's page address unchanged.
+fn new_name(name: Option<&str>) -> AppResult<Option<&str>> {
+    let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Ok(None);
+    };
+    let valid = name.len() <= 100
+        && !matches!(name, "." | "..")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if !valid {
+        return Err(AppError::Invalid(
+            "A GitHub repository name has up to 100 letters, digits, '.', '-' or '_'.".into(),
+        ));
+    }
+    Ok(Some(name))
+}
+
+/// GitHub's new-repository page for each connected account, with the name the person gave
+/// filled in. No GitHub App permission lets this installation create a repository for the
+/// person: they create it on GitHub, and the card shows it ready to choose.
+fn new_repository(source: &Value, project: Uuid, name: Option<&str>, owner: Option<&str>) -> Value {
+    let mut result = for_chief(source);
+    if let Some(items) = result["newRepository"].as_array_mut() {
+        let named = |item: &Value| {
+            owner.is_some_and(|owner| item["account"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(owner)))
+        };
+        if items.iter().any(named) {
+            items.retain(named);
+        }
+        for item in items.iter_mut() {
+            if let (Some(name), Some(url)) = (name, item["createUrl"].as_str()) {
+                item["createUrl"] = json!(format!("{url}&name={name}"));
+            }
+        }
+    }
+    let offered = result["newRepository"].as_array().is_some_and(|items| !items.is_empty());
+    if offered && result["provider"] != "our_git" && result["canConfigure"] == true {
+        let filled = name.map_or(String::new(), |name| format!(" with {name} filled in"));
+        let built_in_git = if result["ourGitCreationAvailable"] == true && result["sourceReady"] != true {
+            format!(" The card can also create a {PRODUCT_NAME} Built-in Git repository at once, with no GitHub account; say so in the same sentence.")
+        } else {
+            String::new()
+        };
+        result["nextStep"] = json!(format!(
+            "{PRODUCT_NAME} does not create GitHub repositories itself. In the web app, the Source card under your reply opens GitHub's new-repository page{filled}; the person creates it there and comes back, and the card shows it ready to save ({PRODUCT_NAME} adds a first commit to an empty repository).{built_in_git} Point to the card in one short sentence; do not list its buttons. In Slack or another chat no card shows: give the createUrl for their account, and list the repositories again once they say it exists."
+        ));
+    }
+    result["projectId"] = json!(project);
+    result["card"] = json!({"kind": "github", "projectId": project});
+    if let Some(name) = name {
+        result["card"]["newRepository"] = json!({"name": name, "owner": owner});
+    }
+    result
 }
 
 /// The project Chief names, else the conversation's: one every reader of it may read.
@@ -201,11 +266,11 @@ fn next_step(source: &Value) -> String {
     let step = if source["githubConnected"] == false {
         "The person installs the GitHub app on the account that owns the code, then connects it. Only an organization admin can connect it."
     } else if source["mustConnectGitHub"] == true {
-        "The person connects their own GitHub account, so that their repositories show."
+        "GitHub is already connected for this organization. Only this person's own GitHub account is not linked yet: they link it once, so that the repositories they can push to show. Do not say GitHub itself needs connecting."
     } else if source["sourceReady"] == true {
-        "GitHub is connected and the repositories are chosen. The card lets the person change them."
+        "GitHub is connected and the repositories are chosen. The card lets the person change them. For a new repository, call source_repositories_new."
     } else if source["canConfigure"] == true {
-        "The person chooses repositories, or starts a new repository on GitHub. When they name repositories, list them with source_repositories_list and save exactly those, plus any to keep, with source_repositories_select."
+        "GitHub is connected; no GitHub step is missing. The person chooses repositories, or starts a new one: for a new repository, call source_repositories_new with the name they gave. When they name existing repositories, list them with source_repositories_list and save exactly those, plus any to keep, with source_repositories_select."
     } else {
         "A member who manages this project's repositories chooses them; this member cannot."
     };
@@ -252,6 +317,33 @@ mod tests {
         assert_eq!(chief["available"][0]["fullName"], "a/c");
         assert_eq!(chief["waiting"][0], json!({"fullName": "a/b", "reason": "binder_gone"}));
         assert_eq!(chief["newRepository"][0]["createUrl"], "https://github.com/new?owner=a");
+    }
+
+    /// A named new repository fills GitHub's page for the named account, and the card gets the name.
+    #[test]
+    fn a_new_repository_opens_githubs_page_with_the_name_filled_in() {
+        let source = json!({
+            "provider": "github", "sourceReady": false, "canConfigure": true, "ourGitCreationAvailable": true,
+            "newRepository": [
+                {"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private"},
+                {"account": "octo", "createUrl": "https://github.com/new?owner=octo&visibility=private"},
+            ],
+        });
+        let project = Uuid::new_v4();
+        let named = new_repository(&source, project, Some("web"), Some("ACME"));
+        assert_eq!(named["newRepository"], json!([{"account": "acme", "createUrl": "https://github.com/new?owner=acme&visibility=private&name=web"}]));
+        assert_eq!(named["card"], json!({"kind": "github", "projectId": project, "newRepository": {"name": "web", "owner": "ACME"}}));
+        let step = named["nextStep"].as_str().unwrap();
+        assert!(step.contains("does not create GitHub repositories") && step.contains("Built-in Git"), "{step}");
+        // An account that is not connected keeps every connected one; no name leaves the pages as they are.
+        let unnamed = new_repository(&source, project, None, Some("stranger"));
+        assert_eq!(unnamed["newRepository"].as_array().map(Vec::len), Some(2));
+        assert_eq!(unnamed["newRepository"][0]["createUrl"], "https://github.com/new?owner=acme&visibility=private");
+        assert!(unnamed["card"].get("newRepository").is_none());
+        for bad in ["..", "has space", "a/b", "x&y=1"] {
+            assert!(matches!(new_name(Some(bad)), Err(AppError::Invalid(_))), "{bad}");
+        }
+        assert_eq!(new_name(Some("  ")).unwrap(), None);
     }
 
     #[test]
@@ -332,7 +424,8 @@ mod tests {
                 assert!(!read.to_string().contains(leak), "{leak} in {read}");
             }
             assert!(execute(&state, &theirs, "source.readiness", args.clone()).await.is_ok());
-            for (capability, input) in [("source.repositories.list", &args), ("source.repositories.select", &pick)] {
+            let new = json!({"projectId": project, "name": "web"});
+            for (capability, input) in [("source.repositories.list", &args), ("source.repositories.select", &pick), ("source.repositories.new", &new)] {
                 let refused = execute(&state, &theirs, capability, input.clone()).await;
                 assert!(matches!(refused, Err(AppError::Forbidden)), "{capability}: {refused:?}");
                 let mut shared = own.clone();

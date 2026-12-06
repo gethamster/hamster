@@ -31,6 +31,7 @@ export function toolProgressLabel(tool:unknown):string|null {
     case "source_readiness":
     case "source_repositories_list":
     case "source_repositories_select": return "Checking your project’s repositories…";
+    case "source_repositories_new": return "Preparing your new repository…";
     case "research_search": return "Searching your project’s code…";
     case "research_read": return "Reading your project’s code…";
     case "research_fetch": return "Reading a registered source…";
@@ -177,23 +178,30 @@ function modelReference(value:unknown):AgentModel|undefined {
 /** A card a tool result asks the web app to draw inline, as the person viewing it. `kind` picks
  * the component (`chief/InlineCard.tsx`); a new kind plugs into the same slot. */
 export type InlineCardKind="github";
-export type InlineCard={kind:InlineCardKind;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean};
+/** The new GitHub repository the person named to Chief (`source_repositories_new`): the card opens GitHub's new-repository page with it filled in. */
+export type NewGitHubRepository={name:string;owner?:string};
+export type InlineCard={kind:InlineCardKind;projectId?:string;provider?:string;sourceReady?:boolean;ourGitCreationAvailable?:boolean;newRepository?:NewGitHubRepository};
 /** Where the latest card goes: in the reply `assistantId`, else after the message `precedingId`
  * (null: first). `revision` counts card results, so a new one reads again. */
 export type PlacedCard=InlineCard&{assistantId?:string;precedingId:string|null;revision:number};
 const INLINE_CARD_KINDS=new Set<string>(["github"]);
 /** Chief's Source tools (`intelligence::source`) drew the GitHub card before results carried
  * `card`; stored conversations from then still show it. */
-const LEGACY_CARD_TOOLS=new Map<string,InlineCardKind>([["source_readiness","github"],["source_repositories_list","github"],["source_repositories_select","github"]]);
+const LEGACY_CARD_TOOLS=new Map<string,InlineCardKind>([["source_readiness","github"],["source_repositories_list","github"],["source_repositories_select","github"],["source_repositories_new","github"]]);
 const nonEmpty=(value:unknown)=>typeof value==="string"&&value.trim()?value:undefined;
 const optionalBool=(value:unknown)=>typeof value==="boolean"?value:undefined;
+const newRepositoryOf=(value:any):NewGitHubRepository|undefined=>{
+  const name=nonEmpty(value?.name),owner=nonEmpty(value?.owner);
+  return name?{name,...(owner?{owner}:{})}:undefined;
+};
 /** The card a tool result declares in `output.card`, else the one its tool drew before. */
 export function inlineCardOf(result:any):InlineCard|null {
   const output=result?.output;
   const declared=output?.card;
   const kind:InlineCardKind|undefined=INLINE_CARD_KINDS.has(declared?.kind)?declared.kind:LEGACY_CARD_TOOLS.get(result?.toolName);
   if(!kind)return null;
-  return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable)};
+  const newRepository=newRepositoryOf(declared?.newRepository);
+  return {kind,projectId:nonEmpty(declared?.projectId)??nonEmpty(output?.projectId),provider:nonEmpty(output?.provider),sourceReady:optionalBool(output?.sourceReady),ourGitCreationAvailable:optionalBool(output?.ourGitCreationAvailable),...(newRepository?{newRepository}:{})};
 }
 /** A card the hint at Send showed before Chief's turn; `baseRevision` is the placed card's
  * revision and `baseReplies` the count of Chief's replies with text at that Send. */
@@ -213,7 +221,7 @@ export type InlineCardView={slot:"early";card:InlineCard;revision:number}|{slot:
  * card never remounts or doubles; without one, the latest placed card shows at its own place. */
 export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):InlineCardView|null {
   if(!early)return placed?{slot:"placed",card:placed,revision:placed.revision}:null;
-  if(placed&&placed.revision>early.baseRevision)return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable},revision:placed.revision};
+  if(placed&&placed.revision>early.baseRevision)return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.newRepository?{newRepository:placed.newRepository}:{})},revision:placed.revision};
   return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable},revision:early.baseRevision};
 }
 /** Whether an early card that answers now still shows: no card result arrived since the Send

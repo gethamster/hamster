@@ -290,6 +290,7 @@ fn minion_authority_excludes_chief_operations() {
         "source.readiness",
         "source.repositories.list",
         "source.repositories.select",
+        "source.repositories.new",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
     }
@@ -679,6 +680,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "source.readiness",
         "source.repositories.list",
         "source.repositories.select",
+        "source.repositories.new",
     ]
     .into_iter()
     .map(String::from)
