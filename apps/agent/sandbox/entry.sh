@@ -212,9 +212,13 @@ SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
 # Preserve the operator-reviewed list supplied by the lifecycle owner.
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON="${ADAM_COMPATIBLE_DEPLOYMENTS_JSON-[]}"
+# SQLite spills a large write's statement journal to a temp file and tries /var/tmp before
+# /tmp. /var/tmp exists but the sandbox policy denies writes there, so the write fails with
+# "unable to open database file" and the agent's workflow store cannot finish a turn step.
+SQLITE_TMPDIR=/tmp
 export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
-  ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
+  ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON SQLITE_TMPDIR
 mark env_before_serve
 # run:begin
 # The agent writes why it cannot start to SYSTEM_AGENT_START_FAILURE. When it stops, its

@@ -216,7 +216,8 @@ fn render_for_fence(value: JsonValue) -> String {
 /// untrusted-data fence that preserves literal code (including `<<<`/`>>>` and token-shaped
 /// test fixtures) for edit/write round trips.
 pub fn model_output_file_read(mut definition: ToolDefinition) -> ToolDefinition {
-    debug_assert!(definition.to_model_output.is_none());
+    // Deliberately replaces Adam's own `read_file` projection, which inlines image and PDF
+    // bytes unfenced. Chief reads text knowledge files, so every read stays fenced text.
     definition.to_model_output = Some(Arc::new(|output: JsonValue| {
         Box::pin(async move {
             let rendered = render_for_fence(model_file_read_value(output));
