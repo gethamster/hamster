@@ -217,3 +217,56 @@ fn trust_is_never_extended_without_the_anchor_key_or_its_signature() -> Result<(
     assert!(rotation.pre_rotation_bootstrap_admits()?);
     Ok(())
 }
+
+/// A fresh install of a rotation release holds the bundle as its anchor; `system stop`
+/// repairs it, and `system start` then registers the updater. That registration must use
+/// the extension: here the installed release verifies only with the added key, as a
+/// P-384-signed track receipt does on a real install.
+#[test]
+fn a_fresh_install_restarts_when_its_release_verifies_only_with_an_added_key() -> Result<()> {
+    let rotation = Rotation::new()?;
+    let added = rotation.legacy.clone();
+    let legacy = SigningKey::from_bytes((&[31u8; 32]).into())?
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)?;
+    let authority = format!("{legacy}{added}");
+    let anchor = &rotation.fixture.config.trusted_public_key;
+    write_private(anchor, authority.as_bytes())?;
+    {
+        let host = rotation.host();
+        let engine = Engine::new(&rotation.fixture.config, &rotation.fixture.source, &host)?;
+        let _lease = MaintenanceLease::acquire(&rotation.fixture.state)?;
+        engine.initialise()?;
+    }
+
+    // `system stop`: the selected helper repairs the anchor.
+    assert_eq!(rotation.command(&authority)?, authority);
+    assert_eq!(rotation.anchor()?, legacy.as_bytes());
+    rotation.lifecycle("stop")?;
+    let started = rotation.lifecycle("start")?;
+    assert_eq!(started["ready"], true);
+
+    // The anchor alone cannot verify the installed release.
+    let host = rotation.host();
+    let alone = Engine::new(&rotation.fixture.config, &rotation.fixture.source, &host)?;
+    {
+        let _lease = MaintenanceLease::acquire(&rotation.fixture.state)?;
+        assert!(alone.controller_catalog_locked().is_err());
+    }
+    // `system start` registers the updater through the anchor and its extension.
+    let mut engine = Engine::new(&rotation.fixture.config, &rotation.fixture.source, &host)?;
+    let input = crate::install::InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: rotation.fixture.state.clone(),
+        source: crate::install::ReleaseSource::Directory(
+            rotation.fixture.config.release_dir.clone(),
+        ),
+        port_offset: 0,
+        config: None,
+    };
+    register_engine_poller(&mut engine, &input, None, &authority, |_, _| Ok(true))?;
+    assert_eq!(engine.pem, authority);
+    assert_eq!(rotation.anchor()?, legacy.as_bytes());
+    Ok(())
+}
