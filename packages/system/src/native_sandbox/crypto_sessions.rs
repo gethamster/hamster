@@ -1,11 +1,12 @@
 //! Resumeable local sandbox key rollover through the operator CLI.
-use super::{Options, find_executable, private_file, root};
+use super::{GATEWAY_NAME, Options, docker, docker_cli, find_executable, private_file, root};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 struct Client {
@@ -79,6 +80,42 @@ impl Client {
         Ok(result.stdout)
     }
 
+    fn stop_for_rotation(
+        &self,
+        row: &Value,
+        stop_runtime: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut current = self.get(row)?;
+        if reconnecting(&current) {
+            // A supervisor with the retired signer cannot make this launch Ready.
+            // Stop its verified workload, then let the gateway observe that exit.
+            stop_runtime()?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while reconnecting(&current) {
+                ensure!(
+                    Instant::now() < deadline,
+                    "sandbox did not settle after its old runtime stopped; retry the update"
+                );
+                std::thread::sleep(Duration::from_millis(250));
+                current = self.get(row)?;
+            }
+        }
+        if current["phase"] != "Stopped" {
+            self.call(
+                workspace(row)?,
+                &[
+                    "stop",
+                    row["name"].as_str().context("sandbox name missing")?,
+                ],
+            )?;
+        }
+        ensure!(
+            self.get(row)?["phase"] == "Stopped",
+            "local sandbox must be stopped for key replacement"
+        );
+        Ok(())
+    }
+
     fn get(&self, row: &Value) -> Result<Value> {
         let value: Value = serde_json::from_slice(&self.call(
             workspace(row)?,
@@ -105,6 +142,124 @@ fn workspace(row: &Value) -> Result<&str> {
         .as_str()
         .context("sandbox workspace missing")?;
     Ok(if name.is_empty() { "default" } else { name })
+}
+
+fn reconnecting(row: &Value) -> bool {
+    matches!(row["phase"].as_str(), Some("Provisioning" | "Starting"))
+}
+
+// Docker's workload labels are immutable. Resolve by the authenticated sandbox
+// identity, check the local gateway namespace, and stop by full container ID.
+// The normal gateway Stop operation still owns session and supervisor cleanup.
+fn stop_retained_runtime(options: &Options, row: &Value) -> Result<()> {
+    let config: toml::Value = toml::from_str(&fs::read_to_string(
+        root(&options.state).join("gateway.toml"),
+    )?)?;
+    let driver = config
+        .get("openshell")
+        .and_then(|value| value.get("drivers"))
+        .and_then(|value| value.get("docker"))
+        .context("local Docker driver configuration missing")?;
+    let socket = driver
+        .get("socket_path")
+        .and_then(toml::Value::as_str)
+        .context("local Docker socket missing")?;
+    ensure!(
+        Path::new(socket).is_absolute(),
+        "local Docker socket must be an absolute path"
+    );
+    let namespace = driver
+        .get("sandbox_label")
+        .and_then(toml::Value::as_str)
+        .context("local Docker sandbox namespace missing")?;
+    ensure!(
+        namespace == format!("{GATEWAY_NAME}-{}", options.gateway_port),
+        "local Docker sandbox namespace differs from this gateway"
+    );
+    stop_docker_workload(
+        &docker_cli().context("Docker is required to stop the old sandbox runtime")?,
+        socket,
+        namespace,
+        row,
+    )
+}
+
+fn stop_docker_workload(cli: &Path, socket: &str, namespace: &str, row: &Value) -> Result<()> {
+    let id = row["id"].as_str().context("sandbox ID missing")?;
+    uuid::Uuid::parse_str(id).context("sandbox ID must be a UUID")?;
+    let name = row["name"].as_str().context("sandbox name missing")?;
+    let scope = row["workspace"]
+        .as_str()
+        .context("sandbox workspace missing")?;
+    let endpoint = format!("unix://{socket}");
+    let filter = format!("label=openshell.ai/sandbox-id={id}");
+    let found = docker(
+        cli,
+        &[
+            "--host",
+            &endpoint,
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--filter",
+            &filter,
+            "--filter",
+            "label=openshell.ai/isolation-role=sandbox",
+            "--format",
+            "{{.ID}}",
+        ],
+    )?;
+    let ids: Vec<_> = found.lines().filter(|line| !line.is_empty()).collect();
+    ensure!(
+        ids.len() == 1,
+        "cannot identify one retained sandbox workload; retry the update"
+    );
+    let container = ids[0];
+    ensure!(
+        container.len() == 64 && container.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Docker returned an unsupported container identity"
+    );
+    let inspected: Value = serde_json::from_str(&docker(
+        cli,
+        &["--host", &endpoint, "container", "inspect", container],
+    )?)?;
+    let values = inspected
+        .as_array()
+        .context("Docker workload inspection missing")?;
+    ensure!(
+        values.len() == 1 && values[0]["Id"] == container,
+        "Docker workload identity changed"
+    );
+    let labels = &values[0]["Config"]["Labels"];
+    for (key, expected) in [
+        ("openshell.ai/managed-by", "openshell"),
+        ("openshell.ai/sandbox-id", id),
+        ("openshell.ai/sandbox-name", name),
+        ("openshell.ai/sandbox-workspace", scope),
+        ("openshell.ai/sandbox-namespace", namespace),
+        ("openshell.ai/isolation-role", "sandbox"),
+    ] {
+        ensure!(
+            labels[key].as_str() == Some(expected),
+            "Docker workload does not match the retained sandbox"
+        );
+    }
+    if values[0]["State"]["Running"] == true {
+        docker(
+            cli,
+            &[
+                "--host",
+                &endpoint,
+                "container",
+                "stop",
+                "--time",
+                "10",
+                container,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// This initializer runs before the stopped local owner starts again. It retains
@@ -171,15 +326,7 @@ pub(super) fn migrate(options: &Options) -> Result<Value> {
         let workspace = workspace(&row)?;
         let name = row["name"].as_str().context("sandbox name missing")?;
         if row["rotated"] != true {
-            let current = client.get(&row)?;
-            if current["phase"] != "Stopped" {
-                client.call(workspace, &["stop", name])?;
-            }
-            let stopped = client.get(&row)?;
-            ensure!(
-                stopped["phase"] == "Stopped",
-                "local sandbox must be stopped for key replacement"
-            );
+            client.stop_for_rotation(&row, || stop_retained_runtime(options, &row))?;
             client.call(workspace, &["rotate-ssh-host-key", name])?;
             state["sandboxes"][index]["rotated"] = json!(true);
             private_file(&path, &serde_json::to_vec_pretty(&state)?)?;
@@ -292,5 +439,101 @@ p.write_text(json.dumps(d))
                 .join("p384-key-migration-complete")
                 .is_file()
         );
+    }
+    #[test]
+    fn provisioning_runtime_exit_allows_normal_stop_without_replacing_the_sandbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let tracker = temp.path().join("runtime.json");
+        let id = "3a9c10fe-bc3e-42db-b4ef-1313303bd0e0";
+        let row = json!({"id": id, "name": "retained", "workspace": "", "phase": "Provisioning"});
+        let labels = json!({
+            "openshell.ai/managed-by": "openshell",
+            "openshell.ai/sandbox-id": id,
+            "openshell.ai/sandbox-name": "retained",
+            "openshell.ai/sandbox-workspace": "",
+            "openshell.ai/sandbox-namespace": "system-local-17452",
+            "openshell.ai/isolation-role": "sandbox"
+        });
+        private_file(
+            &tracker,
+            &serde_json::to_vec(
+                &json!({"row": row, "labels": labels, "calls": [], "disk": "retained bytes"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let cli = temp.path().join("openshell");
+        let docker = temp.path().join("docker");
+        for (path, body) in [
+            (
+                &cli,
+                r#"
+args=sys.argv[sys.argv.index('sandbox')+1:];op=args[0]
+assert sys.argv[sys.argv.index('--workspace')+1]=='default'
+if op=='get':
+ print(json.dumps(d['row']));sys.exit(0)
+assert op=='stop' and d['row']['phase']=='Error', 'stop must follow observed runtime exit'
+d['row']['phase']='Stopped';d['calls'].append('gateway-stop')
+"#,
+            ),
+            (
+                &docker,
+                r#"
+assert sys.argv[1:3]==['--host','unix:///owned/docker.sock']
+args=sys.argv[3:];assert args[0]=='container'
+if args[1]=='ls':
+ assert 'label=openshell.ai/sandbox-id=3a9c10fe-bc3e-42db-b4ef-1313303bd0e0' in args
+ print('a'*64);sys.exit(0)
+if args[1]=='inspect':
+ print(json.dumps([{'Id':'a'*64,'Config':{'Labels':d['labels']},'State':{'Running':True}}]));sys.exit(0)
+assert args==['container','stop','--time','10','a'*64], 'only the immutable workload ID may be stopped'
+d['row']['phase']='Error';d['calls'].append('docker-stop')
+"#,
+            ),
+        ] {
+            let script = format!(
+                "#!/usr/bin/env python3\nimport json,pathlib,sys\np=pathlib.Path({})\nd=json.loads(p.read_text())\n{}\np.write_text(json.dumps(d))\n",
+                serde_json::to_string(&tracker.to_string_lossy()).unwrap(),
+                body
+            );
+            private_file(path, script.as_bytes()).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let client = Client {
+            binary: cli,
+            endpoint: "https://127.0.0.1:17452".into(),
+            config: tempfile::tempdir().unwrap(),
+        };
+        client
+            .stop_for_rotation(&row, || {
+                stop_docker_workload(&docker, "/owned/docker.sock", "system-local-17452", &row)
+            })
+            .unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&tracker).unwrap()).unwrap();
+        assert_eq!(after["calls"], json!(["docker-stop", "gateway-stop"]));
+        assert_eq!(after["row"]["id"], id);
+        assert_eq!(after["row"]["workspace"], "");
+        assert_eq!(after["row"]["phase"], "Stopped");
+        assert_eq!(after["disk"], "retained bytes");
+        for (label, wrong) in [
+            ("openshell.ai/sandbox-id", "another-sandbox"),
+            ("openshell.ai/sandbox-name", "another-name"),
+            ("openshell.ai/sandbox-namespace", "another-installation"),
+            ("openshell.ai/sandbox-workspace", "another-workspace"),
+            ("openshell.ai/isolation-role", "supervisor"),
+            ("openshell.ai/managed-by", "another-manager"),
+        ] {
+            let mut changed = after.clone();
+            changed["labels"][label] = json!(wrong);
+            changed["calls"] = json!([]);
+            private_file(&tracker, &serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert!(
+                stop_docker_workload(&docker, "/owned/docker.sock", "system-local-17452", &row)
+                    .is_err(),
+                "must reject wrong {label}"
+            );
+            let observed: Value = serde_json::from_slice(&fs::read(&tracker).unwrap()).unwrap();
+            assert_eq!(observed["calls"], json!([]));
+        }
     }
 }
