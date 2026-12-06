@@ -97,64 +97,59 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
     format!(
         "# Connect to Hamster\n\
          \n\
-         Connect your AI agent to this Hamster instance using MCP server `{server}` at `{mcp_url}`.\n\
+         Connect your AI agent to this Hamster instance: MCP server `{server}` at `{mcp_url}`.\n\
          \n\
-         If a server for `{mcp_url}` is already configured under another name, keep it as is.\n\
+         ## Coding agents (Claude Code, Codex, Cursor, Antigravity)\n\
          \n\
-         ## Coding agents\n\
+         Do these steps in order. Tell the person in plain words what each step does. Never show the person internal check names, raw JSON fields or script flags (such as `doctor`, `ok: false` or `hooks.py` flags).\n\
          \n\
-         Ask the person **once** in plain English before writing anything: confirm that setup will add the `{server}` MCP server (`{mcp_url}`), unpack the Hamster OSS agent kit (`{version}`) into `{folder}`, install the client's Hamster OSS plugin, hooks, and skill, and configure the global Git credential helper scoped to `{origin}/git` only. Write nothing before a yes; once they agree, run the steps for their client without asking to confirm again.\n\
-         \n\
-         Never show internal check names, raw JSON fields, or script flags (`doctor`, `ok: false`, `hooks.py` flags) to the person; explain any remaining action in plain English.\n\
-         \n\
-         ### Download and verify the agent kit\n\
-         - **Version:** `{version}`\n\
-         - **Bundle URL (no sign-in required):** `{bundle_url}`\n\
-         - **SHA-256:** `{sha256}`\n\
-         \n\
-         Download the tarball, verify its exact SHA-256 checksum (stop immediately on mismatch), and unpack it to `{folder}`:\n\
+         1. **Check the client.** Run its version command. When the version is older than the minimum, say so and stop. When `claude` or `codex` is not found, say the client must be installed first and stop; Cursor and Antigravity can run without their shell command, so go on when `cursor` or `agy` is not found.\n\
+         \x20\x20\x20- Claude Code: `claude --version`, `{min_claude}` or newer\n\
+         \x20\x20\x20- Codex: `codex --version`, `{min_codex}` or newer\n\
+         \x20\x20\x20- Cursor: `cursor --version`, `{min_cursor}` or newer\n\
+         \x20\x20\x20- Antigravity: `agy --version`, `{min_antigravity}` or newer\n\
+         2. **Ask once.** In one message, ask the person to approve: the `{server}` MCP server (`{mcp_url}`), the Hamster OSS agent kit `{version}` in `{folder}` with its plugin or skill and session hooks, and a Git credential helper for `{origin}/git` only. Write nothing before a yes. After the yes, do not ask again.\n\
+         3. **Download and verify the kit.** The command below checks the SHA-256 `{sha256}` and stops when the download does not match. Bundle (no sign-in): `{bundle_url}`.\n\
          ```bash\n\
          {fetch_cmd}\n\
          ```\n\
+         4. **Add the MCP server and install the kit** with your client's commands below. When a server for `{mcp_url}` is already set up under any name, skip adding it and keep it as it is. The install prints JSON: when a step in it failed, tell the person what failed and the one thing they can do, then stop.\n\
+         5. **Restart once.** Tell the person the restart step for their client below, and to ask the new session to finish setting up Hamster. Do not ask for any other restart.\n\
          \n\
          ### Claude Code\n\
-         Check `claude --version` (requires `{min_claude}` or newer; if missing or older, say so and stop). Then add the MCP server (skip if `{mcp_url}` is already configured under another name) and install the agent kit:\n\
          ```bash\n\
          {claude_cmd}\n\
          python3 {folder}/scripts/hooks.py install --client claude\n\
          ```\n\
-         Sign in from `/mcp` in Claude Code, then start a new Claude Code session once — both the MCP tools and the `hamster-oss` plugin load together.\n\
+         Restart: start a new Claude Code session and sign in to `{server}` from `/mcp` there. The MCP tools and the `hamster-oss` plugin load together.\n\
          \n\
          ### Codex\n\
-         Check `codex --version` (requires `{min_codex}` or newer; if missing or older, say so and stop). Then add the MCP server (skip `codex mcp add` if `{mcp_url}` is already configured under another name), sign in, and install the agent kit:\n\
          ```bash\n\
          {codex_cmd}\n\
          codex mcp login {server}\n\
          python3 {folder}/scripts/hooks.py install --client codex\n\
          ```\n\
-         Finish sign-in in the browser, then start a new Codex session once and approve the four Hamster OSS hooks in `/hooks` — both the MCP tools and the skill and hooks load together.\n\
+         The person finishes the sign-in in the browser. Restart: start a new Codex session and approve the four Hamster OSS hooks in `/hooks` once.\n\
          \n\
          ### Cursor\n\
-         Check `cursor --version` (requires `{min_cursor}` or newer; if missing or older, say so and stop). Merge this entry into the existing `mcpServers` object in `~/.cursor/mcp.json` (do not overwrite the file; skip if `{mcp_url}` is already configured under another name):\n\
+         Merge this entry into the `mcpServers` object in `~/.cursor/mcp.json` (keep the other servers; do not overwrite the file):\n\
          ```json\n\
          {config_entry}\n\
          ```\n\
-         Then install the agent kit:\n\
          ```bash\n\
          python3 {folder}/scripts/hooks.py install --client cursor\n\
          ```\n\
-         Sign in from Cursor's MCP settings, then restart Cursor once — both the MCP tools and the skill and hooks load together.\n\
+         Restart: restart Cursor, then sign in to `{server}` from Cursor's MCP settings.\n\
          \n\
          ### Antigravity\n\
-         Check `agy --version` (requires `{min_antigravity}` or newer; if missing or older, say so and stop). Merge this entry into the existing `mcpServers` object in `~/.gemini/config/mcp_config.json` (do not overwrite the file; skip if `{mcp_url}` is already configured under another name):\n\
+         Merge this entry into the `mcpServers` object in `~/.gemini/config/mcp_config.json` (keep the other servers; do not overwrite the file):\n\
          ```json\n\
          {config_entry}\n\
          ```\n\
-         Then install the agent kit:\n\
          ```bash\n\
          python3 {folder}/scripts/hooks.py install --client antigravity\n\
          ```\n\
-         Sign in from Antigravity's MCP settings, then restart Antigravity once — both the MCP tools and the skill and hooks load together.\n\
+         Restart: restart Antigravity, then sign in to `{server}` from Antigravity's MCP settings.\n\
          \n\
          ## Web chat clients (Claude, ChatGPT, Grok, Grok Bot)\n\
          \n\
@@ -167,8 +162,7 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
          \n\
          ## Next session (Session 2)\n\
          \n\
-         After adding `{server}`, installing the agent kit (for coding agents), and completing sign-in, tell the person clearly to start a new session (or restart their client) once and ask that new session to finish setting up Hamster.\n\
-         In Session 2, call `read /` on `{server}`: for coding agents that already installed kit `{version}` in Session 1, Session 2 finishes only the authenticated steps (saving the project's repository list, recording the sign-in, approving Our Git access when a repository uses it, and offering updates) without reinstalling the kit or asking for another restart.\n",
+         In the new session, call `read /` on `{server}`. When kit `{version}` is already installed from step 4, finish only the signed-in steps: save the project's repository list, record the sign-in, approve Our Git access when a repository uses it, and offer updates. Do not reinstall the kit or ask for another restart.\n",
         bundle_url = kit.bundle_url,
         sha256 = kit.sha256,
     )
@@ -208,7 +202,7 @@ mod tests {
         assert!(md.contains("'User-Agent':'hamster-oss-agent-kit'"), "{md}");
         assert!(md.contains("`https://acme.tryhamster.dev/git` only"), "{md}");
         assert!(
-            md.contains("Ask the person **once** in plain English before writing anything"),
+            md.contains("2. **Ask once.** In one message"),
             "{md}"
         );
         assert!(
@@ -220,7 +214,7 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("Sign in from `/mcp` in Claude Code, then start a new Claude Code session once"),
+            md.contains("Restart: start a new Claude Code session and sign in to `hamster-acme` from `/mcp` there."),
             "{md}"
         );
         assert!(
@@ -233,11 +227,11 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("Finish sign-in in the browser, then start a new Codex session once"),
+            md.contains("Restart: start a new Codex session and approve the four Hamster OSS hooks"),
             "{md}"
         );
         assert!(
-            md.contains("Merge this entry into the existing `mcpServers` object in `~/.cursor/mcp.json`"),
+            md.contains("Merge this entry into the `mcpServers` object in `~/.cursor/mcp.json`"),
             "{md}"
         );
         assert!(
@@ -245,11 +239,11 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("Sign in from Cursor's MCP settings, then restart Cursor once"),
+            md.contains("Restart: restart Cursor, then sign in to `hamster-acme` from Cursor's MCP settings."),
             "{md}"
         );
         assert!(
-            md.contains("Merge this entry into the existing `mcpServers` object in `~/.gemini/config/mcp_config.json`"),
+            md.contains("Merge this entry into the `mcpServers` object in `~/.gemini/config/mcp_config.json`"),
             "{md}"
         );
         assert!(
@@ -257,7 +251,7 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("Sign in from Antigravity's MCP settings, then restart Antigravity once"),
+            md.contains("Restart: restart Antigravity, then sign in to `hamster-acme` from Antigravity's MCP settings."),
             "{md}"
         );
         assert!(
@@ -268,6 +262,13 @@ mod tests {
         assert!(md.contains("codex --version"), "{md}");
         assert!(md.contains("cursor --version"), "{md}");
         assert!(md.contains("agy --version"), "{md}");
+        assert!(
+            md.contains("When a server for `https://acme.tryhamster.dev/mcp` is already set up under any name, skip adding it"),
+            "{md}"
+        );
+        assert!(md.contains("when a step in it failed, tell the person what failed"), "{md}");
+        assert_eq!(md.matches("Restart:").count(), 4, "one restart per client: {md}");
+        assert!(!md.contains("start a new session (or restart"), "Session 2 asks for no second restart: {md}");
         assert!(md.contains("Claude, ChatGPT, Grok, Grok Bot"), "{md}");
         assert!(md.contains("agent-kit?client=grok-bot"), "{md}");
         assert!(
@@ -275,11 +276,11 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("tell the person clearly to start a new session"),
+            md.contains("ask the new session to finish setting up Hamster"),
             "{md}"
         );
         assert!(
-            md.contains("without reinstalling the kit or asking for another restart"),
+            md.contains("Do not reinstall the kit or ask for another restart."),
             "{md}"
         );
         let lower = md.to_lowercase();

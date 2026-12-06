@@ -364,7 +364,7 @@ def check(client, home, now=None, cwd=None, url=None, expected_version=None):
                 "installedVersion": installed_version,
                 "reason": "missing_instance",
             }
-        if "repositories" not in entry and not entry.get("refreshedAt"):
+        if not hooks.repositories_saved(entry):
             return {
                 "ok": False,
                 "version": target_version,

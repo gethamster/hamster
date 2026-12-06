@@ -25,7 +25,7 @@ const connection = {
   id: 'agent-1', clientId: 'other', label: 'Fixture agent', orgId: 'org-1', projectId: 'project-1', projectName: 'Example project', alsoProjects: [],
   createdAt: '2026-11-01T00:00:00Z', expiresAt: '2026-12-01T00:00:00Z', lastUsedAt: null, status: 'connected',
 };
-const listed = { connections: [connection], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] };
+const listed = { connections: [connection], mcpUrl: 'https://studio.example.test/mcp', connectGuideUrl: 'https://studio.example.test/connect.md', oauthClients: [] };
 let list = { status: 500, body: { error: 'Fixture list failure' } };
 let revokeReply = { status: 200, body: {} };
 let webhookRead = { status: 403, body: { error: 'Fixture webhook read refused' } };
@@ -89,6 +89,15 @@ try {
   const row = agents.getByText('Fixture agent', { exact: true });
   await row.waitFor();
   assert.equal(await alertWith('Fixture list failure').count(), 0);
+  // The Connect agent card is on the page at once: the prompt, Manual MCP URL and the bearer-token link, with no toggle.
+  const connectCard = agents.getByRole('region', { name: 'Connect agent', exact: true });
+  await connectCard.getByTestId('connect-prompt-text').waitFor();
+  assert.match(await connectCard.getByTestId('connect-prompt-text').textContent(), /Follow the instructions at https?:\/\/\S+\/connect\.md to connect to Hamster\./);
+  await connectCard.getByRole('button', { name: 'Manual MCP URL', exact: true }).waitFor();
+  await connectCard.getByRole('button', { name: 'Need a bearer token instead?', exact: true }).waitFor();
+  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).count(), 0, 'No toggle hides the card.');
+  assert.equal(await agents.getByRole('button', { name: 'Cancel', exact: true }).count(), 0, 'No Cancel closes the card.');
+  assert.equal(await row.isVisible(), true, 'The list shows below the card.');
   // A connected row says only where it works; replacing its token has one name.
   await agents.getByText('Example project', { exact: true }).waitFor();
   assert.equal(await agents.getByText('Connected', { exact: false }).count(), 0, 'A connected row does not say Connected.');
@@ -158,14 +167,11 @@ try {
   assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
-  // The incident hand-off's connection is Studio's to renew, so its row offers Revoke only.
+  // The incident hand-off's connection is Studio-held, so the Agents list does not show it.
   list = { status: 200, body: { ...listed, connections: [{ ...connection, id: 'agent-handoff', clientId: 'incident-handoff', label: 'Incident hand-off' }] } };
   await poll();
-  await agents.getByText('Incident hand-off', { exact: true }).waitFor();
-  assert.equal(await agents.getByRole('button', { name: 'Webhook', exact: true }).count(), 0, 'The hand-off row takes no webhook.');
-  const handoffActions = await openAgentActions('Incident hand-off');
-  assert.deepEqual(await handoffActions.getByRole('menuitem').allTextContents(), ['Revoke'], 'The hand-off row offers only revocation.');
-  await page.keyboard.press('Escape');
+  await agents.getByText('No agents connected', { exact: true }).waitFor();
+  assert.equal(await agents.getByText('Incident hand-off', { exact: true }).count(), 0, 'The hand-off connection is not listed.');
   list = { status: 200, body: { ...listed, connections: [{ ...connection, status: 'expired' }] } };
   await poll();
   await row.waitFor();
@@ -207,7 +213,7 @@ try {
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
-  await agents.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await agents.getByRole('button', { name: 'Need a bearer token instead?', exact: true }).click();
   await agents.getByLabel('Name', { exact: true }).fill('Bot');
   await agents.getByRole('button', { name: 'Create token', exact: true }).click();
   await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
@@ -217,10 +223,13 @@ try {
   await token.getByRole('button', { name: 'Copy token', exact: true }).click();
   await token.getByRole('button', { name: 'Token copied', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'agent-token-1');
-  // Cancel stays available beside the refusal, so the setup can be closed; opening it again waits for a good load.
-  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // Done stays available beside the refusal, so the token can be dismissed; the card comes back with a good load.
+  await agents.getByRole('button', { name: 'Done', exact: true }).click();
   await token.waitFor({ state: 'detached' });
-  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
+  assert.equal(await connectCard.count(), 0, 'The connect card waits for a good load.');
+  list = { status: 200, body: listed };
+  await poll();
+  await connectCard.getByTestId('connect-prompt-text').waitFor();
 
   // Personal Source owns Git access tokens; the name field submits by keyboard.
   await page.goto(`${server.resolvedUrls.local[0]}#settings/personal-source`);

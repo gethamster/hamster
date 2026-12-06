@@ -773,6 +773,11 @@ def save_repositories(url, source, home, now, add=False):
     return {"saved": url, "repositories": [r["fullName"] for r in repositories]}
 
 
+def repositories_saved(entry):
+    """Whether this machine saved the instance's repository list (an empty list counts)."""
+    return bool(entry) and ("repositories" in entry or bool(entry.get("refreshedAt")))
+
+
 def repositories_stale(entry, now):
     stamp = (entry or {}).get("refreshedAt")
     if not entry or not entry.get("repositories") or not isinstance(stamp, str):
@@ -920,7 +925,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
     entry = load_instances(home).get(norm)
     installed_version = installed_clients(home).get(client)
     lines = []
-    if installed_version and entry is not None and ("repositories" in entry or entry.get("refreshedAt")):
+    if installed_version and repositories_saved(entry):
         lines.append(f"hamster-oss agent-kit {installed_version} active ({norm}).")
     lines += [
         f"Hamster instance '{instance_name(url)}' is configured for this session "

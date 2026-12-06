@@ -433,11 +433,11 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
         "{body}"
     );
     assert!(
-        body.contains("tell the person clearly to start a new session"),
+        body.contains("ask the new session to finish setting up Hamster"),
         "{body}"
     );
     assert!(
-        body.contains("without reinstalling the kit or asking for another restart"),
+        body.contains("Do not reinstall the kit or ask for another restart."),
         "{body}"
     );
     // Must use configured public_origin, never forged Host / X-Forwarded-Host headers,

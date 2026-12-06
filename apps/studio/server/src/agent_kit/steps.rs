@@ -184,11 +184,17 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         restart
     };
+    // Cursor and Antigravity run without their optional shell command on PATH.
+    let missing = if flag == "cursor" || flag == "antigravity" {
+        format!("When the command is not found, go on: {label} runs without its shell command.")
+    } else {
+        format!("When it is not found, say {label} must be installed first and stop for {label}.")
+    };
     let check = step(
         "Check the client",
         Some(version_command),
         &format!(
-            "{label} must be version {minimum} or newer. When it is missing or older, say so and stop for {label}."
+            "{label} must be version {minimum} or newer. When it is older, say so and stop for {label}. {missing}"
         ),
     );
     json!({
