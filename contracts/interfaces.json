@@ -121,10 +121,10 @@
       }
     },
     "signals-api": {
-      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP). Signals declares what it serves in its own repository.",
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Signals declares what it serves in its own repository.",
       "provider": "signals",
       "consumers": {
-        "studio": {"speaks": 1}
+        "studio": {"speaks": 2}
       }
     },
     "studio-agent-api": {

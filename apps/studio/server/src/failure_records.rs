@@ -213,6 +213,13 @@ pub(crate) async fn record(pool: &PgPool, entry: NewFailureRecord<'_>) -> AppRes
     let release_sha = crate::platform_telemetry::source_revision();
     let version = env!("CARGO_PKG_VERSION");
 
+    crate::platform_telemetry::record_failure(
+        entry.error_id,
+        &component,
+        &error_code,
+        &sanitized_reason,
+    );
+
     sqlx::query(
         "INSERT INTO studio_failure_records \
          (error_id, org_id, project_id, conversation_id, thread_id, error_code, component, sanitized_reason, release_sha, version) \
@@ -417,15 +424,29 @@ pub(crate) async fn lookup_for_intelligence(
             actors.push(member);
         }
     }
-    let record = lookup(
+    match lookup(
         state,
         context.organization_id,
         &actors,
         context.project_id,
         &input.error_id,
     )
-    .await?;
-    serde_json::to_value(record).map_err(|e| AppError::Internal(e.into()))
+    .await
+    {
+        Ok(record) => serde_json::to_value(record).map_err(|e| AppError::Internal(e.into())),
+        Err(AppError::NotFound) => {
+            lookup_platform(
+                state,
+                context.organization_id,
+                &actors,
+                context.project_id,
+                Some(context),
+                &input.error_id,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// System MCP `read signals/errors/<errorId>` handler, scoped to the grant's org and project.
@@ -434,15 +455,144 @@ pub(crate) async fn lookup_for_mcp(
     grant: &Grant,
     error_id: &str,
 ) -> AppResult<Value> {
-    let record = lookup(
+    match lookup(
         state,
         grant.org_id,
         &[grant.actor_id],
         Some(grant.project_id),
         error_id,
     )
-    .await?;
-    serde_json::to_value(record).map_err(|e| AppError::Internal(e.into()))
+    .await
+    {
+        Ok(record) => serde_json::to_value(record).map_err(|e| AppError::Internal(e.into())),
+        Err(AppError::NotFound) => {
+            // A member's own OAuth MCP Grant has no chat origin, so no chat-origin guard is needed.
+            lookup_platform(
+                state,
+                grant.org_id,
+                &[grant.actor_id],
+                Some(grant.project_id),
+                None,
+                error_id,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Platform telemetry fallback for `error_id` lookup, called only after a local `NotFound`.
+/// Every failure returns `NotFound` so callers cannot probe existence or configuration.
+async fn lookup_platform(
+    state: &AppState,
+    org_id: Uuid,
+    actors: &[Uuid],
+    project_id: Option<Uuid>,
+    context: Option<&ExecutionContext>,
+    error_id: &str,
+) -> AppResult<Value> {
+    let error_id = error_id.trim();
+    if !is_valid_error_id(error_id) || !error_id.as_bytes()[0].is_ascii_alphanumeric() {
+        return Err(AppError::NotFound);
+    }
+    let project = project_id.ok_or(AppError::NotFound)?;
+    if actors.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    // 1. Project must use private Signals (keeps shared-Signals tenants on Phase 2 with zero extra calls).
+    let Ok((tenant, backend)) =
+        crate::integrations::telemetry_scope(&state.pool, org_id, project).await
+    else {
+        return Err(AppError::NotFound);
+    };
+    let Ok(clients) = crate::integrations::clients::Clients::configured(org_id) else {
+        return Err(AppError::NotFound);
+    };
+    if !clients
+        .within_signals_project(project)
+        .uses_private_signals(&backend, &tenant)
+        .unwrap_or(false)
+    {
+        return Err(AppError::NotFound);
+    }
+    // 2. Chat-origin guard for ExecutionContext callers (Chief and delivery agents).
+    if let Some(ctx) = context
+        && !crate::chat::audience::execution_context_allows_platform(state, ctx).await
+    {
+        return Err(AppError::NotFound);
+    }
+    // 3. Every actor in the audience must have `read` on the private-Signals project.
+    for &actor in actors {
+        if state.authz.check(actor, org_id, project, "read").await.is_err() {
+            return Err(AppError::NotFound);
+        }
+    }
+    // 4. Exactly ONE Signals call via telemetry::browse(Browse::Errors) for the last 29 days.
+    let start = (Utc::now() - chrono::Duration::days(29))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut query = crate::telemetry::Search::new();
+    query.insert("error_id".into(), error_id.to_owned());
+    query.insert("scope".into(), "system".into());
+    query.insert("start".into(), start);
+    let response = match crate::telemetry::browse(
+        state,
+        actors[0],
+        org_id,
+        project,
+        crate::telemetry::Browse::Errors,
+        &query,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error, %org_id, %project, "platform failure record lookup failed");
+            return Err(AppError::NotFound);
+        }
+    };
+    format_platform_errors(error_id, &response).ok_or(AppError::NotFound)
+}
+
+/// Filters Signals platform error rows by exact `error_id` and allowed cohorts
+/// (`managed`, `internal`, `platform` — excluding `standalone`), shaping camelCase
+/// records without stack traces or raw Signals rows.
+fn format_platform_errors(error_id: &str, response: &Value) -> Option<Value> {
+    let items = response["items"].as_array()?;
+    let mut kept = Vec::new();
+    for item in items {
+        if item["error_id"].as_str() != Some(error_id) {
+            continue;
+        }
+        let Some(cohort) = item["cohort"].as_str() else {
+            continue;
+        };
+        if !matches!(cohort, "managed" | "internal" | "platform") {
+            continue;
+        }
+        let created_at = item["first_seen"]
+            .as_str()
+            .or_else(|| item["last_seen"].as_str())
+            .unwrap_or("");
+        kept.push(serde_json::json!({
+            "errorId": error_id,
+            "errorCode": item["error_code"].as_str().unwrap_or(""),
+            "component": item["component"].as_str().unwrap_or(""),
+            "sanitizedReason": item["message"].as_str().unwrap_or(""),
+            "releaseSha": item["source_revision"].as_str().unwrap_or(""),
+            "release": item["release"].as_str().unwrap_or(""),
+            "track": item["track"].as_str().unwrap_or(""),
+            "createdAt": created_at,
+            "source": "platform",
+            "cohort": cohort,
+            "reporter": item["reporter"].as_str().unwrap_or(""),
+            "untrusted": ["sanitizedReason"],
+        }));
+    }
+    match kept.len() {
+        0 => None,
+        1 => kept.into_iter().next(),
+        _ => Some(serde_json::json!({ "items": kept })),
+    }
 }
 
 /// Extracts optional `(org_id, project_id, conversation_id, thread_id)` hints from an API path.
@@ -780,5 +930,500 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn format_platform_errors_filters_cohorts_and_shapes_records() {
+        use serde_json::json;
+        let raw = json!({
+            "items": [
+                {
+                    "error_id": "err-1",
+                    "reporter": "rep-standalone",
+                    "cohort": "standalone",
+                    "component": "http_api",
+                    "operation": "failure_record",
+                    "error_code": "boom",
+                    "error_type": "user_visible.failure",
+                    "message": "untrusted standalone",
+                    "source_revision": "sha0",
+                    "release": "0.1.0",
+                    "track": "stable",
+                    "first_seen": "2026-12-06T00:00:00Z",
+                    "last_seen": "2026-12-06T00:00:01Z",
+                    "stacktrace": "secret stack"
+                },
+                {
+                    "error_id": "err-other",
+                    "reporter": "rep-other",
+                    "cohort": "managed",
+                    "component": "http_api",
+                    "error_code": "boom",
+                    "message": "wrong id",
+                    "source_revision": "sha1",
+                    "release": "0.1.0",
+                    "track": "stable",
+                    "first_seen": "2026-12-06T00:00:00Z"
+                },
+                {
+                    "error_id": "err-1",
+                    "reporter": "rep-a",
+                    "cohort": "managed",
+                    "component": "chief_turn",
+                    "operation": "failure_record",
+                    "error_code": "turn_failed",
+                    "error_type": "user_visible.failure",
+                    "message": "redacted reason a",
+                    "source_revision": "sha-a",
+                    "release": "1.2.3",
+                    "track": "canary",
+                    "first_seen": "2026-12-06T01:00:00Z",
+                    "last_seen": "2026-12-06T01:01:00Z",
+                    "stacktrace": "must never leak"
+                }
+            ]
+        });
+        let one = format_platform_errors("err-1", &raw).expect("single managed hit");
+        assert_eq!(one["errorId"], "err-1");
+        assert_eq!(one["errorCode"], "turn_failed");
+        assert_eq!(one["component"], "chief_turn");
+        assert_eq!(one["sanitizedReason"], "redacted reason a");
+        assert_eq!(one["releaseSha"], "sha-a");
+        assert_eq!(one["release"], "1.2.3");
+        assert_eq!(one["track"], "canary");
+        assert_eq!(one["createdAt"], "2026-12-06T01:00:00Z");
+        assert_eq!(one["source"], "platform");
+        assert_eq!(one["cohort"], "managed");
+        assert_eq!(one["reporter"], "rep-a");
+        assert_eq!(one["untrusted"], json!(["sanitizedReason"]));
+        assert!(one.get("stacktrace").is_none());
+
+        // Standalone-only returns None
+        let standalone_only = json!({
+            "items": [{
+                "error_id": "err-1",
+                "reporter": "rep-s",
+                "cohort": "standalone",
+                "component": "http_api",
+                "error_code": "x",
+                "message": "m"
+            }]
+        });
+        assert!(format_platform_errors("err-1", &standalone_only).is_none());
+
+        // Two reporters -> { "items": [..., ...] }, never merged
+        let two = json!({
+            "items": [
+                {
+                    "error_id": "err-2",
+                    "reporter": "rep-1",
+                    "cohort": "managed",
+                    "component": "http_api",
+                    "error_code": "c1",
+                    "message": "m1",
+                    "source_revision": "s1",
+                    "release": "r1",
+                    "track": "t1",
+                    "first_seen": "2026-12-06T01:00:00Z"
+                },
+                {
+                    "error_id": "err-2",
+                    "reporter": "rep-2",
+                    "cohort": "platform",
+                    "component": "http_api",
+                    "error_code": "c2",
+                    "message": "m2",
+                    "source_revision": "s2",
+                    "release": "r2",
+                    "track": "t2",
+                    "first_seen": "2026-12-06T02:00:00Z"
+                }
+            ]
+        });
+        let multi = format_platform_errors("err-2", &two).expect("two reporters");
+        let items = multi["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["reporter"], "rep-1");
+        assert_eq!(items[1]["reporter"], "rep-2");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_platform_fallback_lookup() -> anyhow::Result<()> {
+        use axum::{Json, Router, extract::Query, http::StatusCode, routing::get};
+        use serde_json::json;
+        use std::{
+            collections::HashMap,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        const CHILD: &str = "STUDIO_PLATFORM_FAILURE_LOOKUP_TEST_CHILD";
+        let test_name = "failure_records::tests::postgres_platform_fallback_lookup";
+        if std::env::var(CHILD).as_deref() != Ok(test_name) {
+            let output = tokio::process::Command::new(std::env::current_exe()?)
+                .args([test_name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, test_name)
+                .env_remove("STUDIO_BACKEND_CREDENTIALS_JSON")
+                .env_remove("STUDIO_SIGNALS_URL")
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let signals_calls = Arc::new(AtomicUsize::new(0));
+        let counter = signals_calls.clone();
+        let app = Router::new().route(
+            "/v1/telemetry/errors",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let id = params.get("error_id").map(String::as_str).unwrap_or("");
+                    match id {
+                        "err-503" => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"error": "signals_down"})),
+                        ),
+                        "err-standalone" => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "items": [{
+                                    "error_id": "err-standalone",
+                                    "reporter": "rep-s",
+                                    "cohort": "standalone",
+                                    "component": "http_api",
+                                    "error_code": "c",
+                                    "message": "m",
+                                    "source_revision": "sha",
+                                    "release": "1.0",
+                                    "track": "stable",
+                                    "first_seen": "2026-12-06T00:00:00Z"
+                                }]
+                            })),
+                        ),
+                        "err-two" => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "items": [
+                                    {
+                                        "error_id": "err-two",
+                                        "reporter": "rep-1",
+                                        "cohort": "managed",
+                                        "component": "chief_turn",
+                                        "error_code": "turn_failed",
+                                        "message": "tenant one reason",
+                                        "source_revision": "sha1",
+                                        "release": "1.0.0",
+                                        "track": "stable",
+                                        "first_seen": "2026-12-06T01:00:00Z",
+                                        "stacktrace": "never"
+                                    },
+                                    {
+                                        "error_id": "err-two",
+                                        "reporter": "rep-2",
+                                        "cohort": "internal",
+                                        "component": "chief_turn",
+                                        "error_code": "turn_failed",
+                                        "message": "tenant two reason",
+                                        "source_revision": "sha2",
+                                        "release": "1.0.1",
+                                        "track": "canary",
+                                        "first_seen": "2026-12-06T02:00:00Z"
+                                    }
+                                ]
+                            })),
+                        ),
+                        "err-managed" => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "items": [{
+                                    "error_id": "err-managed",
+                                    "reporter": "rep-m",
+                                    "cohort": "managed",
+                                    "component": "http_api",
+                                    "error_code": "bad_gateway",
+                                    "message": "upstream timed out",
+                                    "source_revision": "sha-m",
+                                    "release": "2.0.0",
+                                    "track": "stable",
+                                    "first_seen": "2026-12-06T03:00:00Z"
+                                }]
+                            })),
+                        ),
+                        _ => (StatusCode::OK, Json(json!({"items": []}))),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let signals_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let result = studio_db::test_util::isolated("platform_failure_lookup", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let owner = crate::system_mcp::events::tests::member(&state, "Ops owner").await?;
+            crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id)
+                .await?;
+
+            // Create a second authorized reader and an unauthorized member in the same org.
+            let reader = Uuid::new_v4();
+            let outsider = Uuid::new_v4();
+            for (uid, name) in [(reader, "Reader"), (outsider, "Outsider")] {
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(uid)
+                    .bind(name)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                    .bind(owner.org_id)
+                    .bind(uid)
+                    .execute(&pool)
+                    .await?;
+            }
+            sqlx::query(
+                "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                 SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'",
+            )
+            .bind(Uuid::new_v4())
+            .bind(owner.org_id)
+            .bind(owner.project_id)
+            .bind(reader)
+            .execute(&pool)
+            .await?;
+
+            // Shared-Signals (tenant) project in the same org.
+            let shared_project = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) \
+                 VALUES($1,$2,'Shared','shared-p','tenant-events','shared-backend')",
+            )
+            .bind(shared_project)
+            .bind(owner.org_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+                 VALUES($1,$2,$2,$1,'project',$3)",
+            )
+            .bind(shared_project)
+            .bind(owner.org_id)
+            .bind(owner.actor_id)
+            .execute(&pool)
+            .await?;
+
+            let credentials = json!({
+                "project-events": {
+                    "organizationId": owner.org_id,
+                    "tenantId": "tenant-events",
+                    "signalsConnection": {
+                        "studioProjectId": owner.project_id,
+                        "url": signals_url,
+                        "token": "platform-operator"
+                    }
+                },
+                "shared-backend": {
+                    "organizationId": owner.org_id,
+                    "tenantId": "tenant-events",
+                    "signalsToken": "shared-token"
+                }
+            });
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", credentials.to_string());
+                std::env::set_var("STUDIO_SIGNALS_URL", &signals_url);
+                std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
+                std::env::set_var(
+                    "STUDIO_HARNESS_SERVICE_SECRET",
+                    "platform-failure-lookup-secret-long-enough",
+                );
+            }
+
+            // Conversations: web (no chat-origin row) and external Slack Connect ask.
+            let web_conv = Uuid::new_v4();
+            let ext_conv = Uuid::new_v4();
+            for (cid, op) in [(web_conv, "web-op"), (ext_conv, "ext-op")] {
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+                     VALUES($1,$2,$3,$3,'conversation',$4)",
+                )
+                .bind(cid)
+                .bind(owner.org_id)
+                .bind(owner.project_id)
+                .bind(owner.actor_id)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) \
+                     VALUES($1,$2,$3,$4,$5,'system-agent')",
+                )
+                .bind(cid)
+                .bind(owner.org_id)
+                .bind(owner.project_id)
+                .bind(owner.actor_id)
+                .bind(op)
+                .execute(&pool)
+                .await?;
+            }
+            sqlx::query(
+                "INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external) \
+                 VALUES($1,$2,'ext-op',ARRAY[$2],true)",
+            )
+            .bind(owner.org_id)
+            .bind(owner.actor_id)
+            .execute(&pool)
+            .await?;
+
+            // Plant a local record to verify local hits never call Signals.
+            record(
+                &pool,
+                NewFailureRecord {
+                    error_id: "err-local",
+                    org_id: Some(owner.org_id),
+                    project_id: Some(owner.project_id),
+                    conversation_id: Some(web_conv),
+                    thread_id: None,
+                    error_code: "local_err",
+                    component: "http_api",
+                    reason: "local reason",
+                },
+            )
+            .await?;
+
+            let mk_ctx = |project_id: Uuid, conv: Uuid, audience: Vec<Uuid>| ExecutionContext {
+                organization_id: owner.org_id,
+                actor_id: owner.actor_id,
+                initiating_actor_id: owner.actor_id,
+                conversation_id: Some(conv),
+                audience,
+                project_id: Some(project_id),
+                resource_id: Some(project_id),
+                policy_revision: 1,
+                external_grant_id: None,
+                capabilities: vec!["signals.lookup_error".into()],
+            };
+
+            // 1. Local hit unchanged, 0 Signals calls.
+            let local = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-local"}),
+            )
+            .await?;
+            assert_eq!(local["errorId"], "err-local");
+            assert!(local.get("source").is_none());
+            assert_eq!(signals_calls.load(Ordering::SeqCst), 0);
+
+            // 2. Local miss on shared-Signals project -> NotFound, 0 Signals calls.
+            let shared_miss = lookup_for_intelligence(
+                &state,
+                &mk_ctx(shared_project, web_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-managed"}),
+            )
+            .await;
+            assert!(matches!(shared_miss, Err(AppError::NotFound)));
+            assert_eq!(signals_calls.load(Ordering::SeqCst), 0);
+
+            // 3. Audience member without read -> NotFound, 0 Signals calls.
+            let bad_aud = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id, outsider]),
+                json!({"errorId": "err-managed"}),
+            )
+            .await;
+            assert!(matches!(bad_aud, Err(AppError::NotFound)));
+            assert_eq!(signals_calls.load(Ordering::SeqCst), 0);
+
+            // 4. External chat origin -> NotFound, 0 Signals calls.
+            let ext = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, ext_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-managed"}),
+            )
+            .await;
+            assert!(matches!(ext, Err(AppError::NotFound)));
+            assert_eq!(signals_calls.load(Ordering::SeqCst), 0);
+
+            // 5. Standalone cohort filtered -> NotFound.
+            let standalone = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-standalone"}),
+            )
+            .await;
+            assert!(matches!(standalone, Err(AppError::NotFound)));
+
+            // 6. Two reporters -> both returned as { items: [...] }.
+            let two = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-two"}),
+            )
+            .await?;
+            let items = two["items"].as_array().expect("two items");
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0]["source"], "platform");
+            assert_eq!(items[0]["reporter"], "rep-1");
+            assert_eq!(items[0]["untrusted"], json!(["sanitizedReason"]));
+            assert!(items[0].get("stacktrace").is_none());
+            assert_eq!(items[1]["reporter"], "rep-2");
+
+            // 7. Signals 503 -> NotFound.
+            let down = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id]),
+                json!({"errorId": "err-503"}),
+            )
+            .await;
+            assert!(matches!(down, Err(AppError::NotFound)));
+
+            // 8. Audience of several authorized members -> exactly ONE Signals call.
+            let before = signals_calls.load(Ordering::SeqCst);
+            let multi_aud = lookup_for_intelligence(
+                &state,
+                &mk_ctx(owner.project_id, web_conv, vec![owner.actor_id, reader]),
+                json!({"errorId": "err-managed"}),
+            )
+            .await?;
+            assert_eq!(multi_aud["source"], "platform");
+            assert_eq!(multi_aud["reporter"], "rep-m");
+            assert_eq!(
+                signals_calls.load(Ordering::SeqCst) - before,
+                1,
+                "must make exactly one Signals call for multi-member audience"
+            );
+
+            // 9. System MCP lookup on private-Signals project succeeds (skips chat-origin guard).
+            let mcp = lookup_for_mcp(&state, &owner, "err-managed").await?;
+            assert_eq!(mcp["source"], "platform");
+            assert_eq!(mcp["errorId"], "err-managed");
+            assert_eq!(mcp["cohort"], "managed");
+
+            // 10. System MCP lookup on shared-Signals project returns NotFound with 0 extra Signals calls.
+            let shared_grant = Grant {
+                project_id: shared_project,
+                ..owner.clone()
+            };
+            let before_shared = signals_calls.load(Ordering::SeqCst);
+            let mcp_shared = lookup_for_mcp(&state, &shared_grant, "err-managed").await;
+            assert!(matches!(mcp_shared, Err(AppError::NotFound)));
+            assert_eq!(signals_calls.load(Ordering::SeqCst), before_shared);
+
+            Ok(())
+        })
+        .await;
+        server.abort();
+        result
     }
 }

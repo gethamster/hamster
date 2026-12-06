@@ -41,6 +41,7 @@ pub(crate) const ERROR_QUERY: &[&str] = &[
     "cohort",
     "track",
     "code",
+    "error_id",
 ];
 pub(crate) const SERIES_QUERY: &[&str] = &[
     "name",
@@ -562,6 +563,11 @@ mod tests {
         }
         assert!(check_trace_id("00000000000000000000000000000000").is_err());
         assert!(check_trace_id("12345678123456781234567812345678").is_ok());
+        let error_filter = Search::from([
+            ("scope".into(), "system".into()),
+            ("error_id".into(), "err-123".into()),
+        ]);
+        assert!(pairs(&error_filter, ERROR_QUERY).is_ok());
     }
 
     #[test]

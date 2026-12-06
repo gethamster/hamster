@@ -4,6 +4,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 
 pub(super) const BOUNDS_MS: [u128; 6] = [10, 50, 100, 500, 1_000, 5_000];
+// ponytail: Signals refuses reports with more than 512 errors; cap failure-record id entries at
+// 64 per window per process and merged reports at 512 total errors.
+pub(super) const MAX_ID_ERRORS_PER_WINDOW: usize = 64;
+pub(super) const MAX_ERRORS_PER_WINDOW: usize = 512;
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) struct Dimension {
@@ -34,6 +38,8 @@ pub(super) struct ErrorRecord {
     pub error_type: String,
     pub fingerprint: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stacktrace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,11 +107,26 @@ impl Window {
     pub fn error(&mut self, mut error: ErrorRecord) {
         let key = error_key(&error);
         if let Some(prior) = self.errors.get_mut(&key) {
-            if error.trace_id.is_none() {
+            if error.trace_id.is_none() && error.error_id.is_none() {
                 prior.count = prior.count.saturating_add(1).min(1_000_000);
                 prior.last_seen = error.last_seen;
             }
         } else {
+            if error.error_id.is_some()
+                && self
+                    .errors
+                    .values()
+                    .filter(|existing| existing.error_id.is_some())
+                    .count()
+                    >= MAX_ID_ERRORS_PER_WINDOW
+            {
+                tracing::debug!(
+                    error_id = ?error.error_id,
+                    limit = MAX_ID_ERRORS_PER_WINDOW,
+                    "dropping platform telemetry failure record above per-window cap"
+                );
+                return;
+            }
             error.stacktrace = error.stacktrace.take().filter(|value| !value.is_empty());
             self.errors.insert(key, error);
         }
@@ -113,6 +134,9 @@ impl Window {
 }
 
 fn error_key(error: &ErrorRecord) -> String {
+    if let Some(error_id) = &error.error_id {
+        return format!("id:{error_id}");
+    }
     match &error.trace_id {
         Some(trace) => format!("{}:{trace}", error.fingerprint),
         None => error.fingerprint.clone(),
@@ -208,10 +232,45 @@ pub(super) fn error_record(
         error_type,
         fingerprint,
         message,
+        error_id: None,
         stacktrace: None,
         trace_id: trace
             .filter(|id| id.len() == 32 && id.bytes().all(|ch| ch.is_ascii_hexdigit()))
             .map(str::to_ascii_lowercase),
+        source_revision: source_revision(),
+        release: None,
+        track: None,
+        count: 1,
+        first_seen: now,
+        last_seen: now,
+    }
+}
+
+pub(super) fn failure_error_record(
+    error_id: &str,
+    component: &str,
+    code: &str,
+    reason: &str,
+) -> ErrorRecord {
+    let component = identifier(component, 64);
+    let operation = "failure_record".to_owned();
+    let error_code = identifier(code, 128);
+    let error_type = "user_visible.failure".to_owned();
+    let message = sanitized(reason, 300);
+    let fingerprint = hex::encode(Sha256::digest(format!(
+        "{component}\n{operation}\n{error_code}\n{error_type}\n{message}"
+    )));
+    let now = Utc::now();
+    ErrorRecord {
+        component,
+        operation,
+        error_code,
+        error_type,
+        fingerprint,
+        message,
+        error_id: Some(error_id.to_owned()),
+        stacktrace: None,
+        trace_id: None,
         source_revision: source_revision(),
         release: None,
         track: None,
@@ -273,7 +332,7 @@ pub(super) fn merge(summaries: impl IntoIterator<Item = Summary>) -> Option<Summ
                     summary.track
                 ))
                 .and_modify(|prior| {
-                    prior.count = if error.trace_id.is_some() {
+                    prior.count = if error.trace_id.is_some() || error.error_id.is_some() {
                         prior.count.max(error.count)
                     } else {
                         prior.count.saturating_add(error.count)
@@ -286,7 +345,31 @@ pub(super) fn merge(summaries: impl IntoIterator<Item = Summary>) -> Option<Summ
     }
     result.map(|mut result| {
         result.rows = rows.into_values().collect();
-        result.errors = errors.into_values().collect();
+        let mut id_errors = Vec::new();
+        let mut other_errors = Vec::new();
+        for error in errors.into_values() {
+            if error.error_id.is_some() {
+                id_errors.push(error);
+            } else {
+                other_errors.push(error);
+            }
+        }
+        let total = id_errors.len() + other_errors.len();
+        if total > MAX_ERRORS_PER_WINDOW {
+            tracing::debug!(
+                total,
+                kept = MAX_ERRORS_PER_WINDOW,
+                "truncating merged platform telemetry errors to Signals window limit"
+            );
+            if id_errors.len() > MAX_ERRORS_PER_WINDOW {
+                id_errors.truncate(MAX_ERRORS_PER_WINDOW);
+                other_errors.clear();
+            } else {
+                other_errors.truncate(MAX_ERRORS_PER_WINDOW - id_errors.len());
+            }
+        }
+        id_errors.extend(other_errors);
+        result.errors = id_errors;
         result
     })
 }

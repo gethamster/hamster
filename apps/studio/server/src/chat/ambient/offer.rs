@@ -997,6 +997,7 @@ pub(crate) async fn handle_click(
 
     // 4. Atomically claim the open offer AND create the thread inside one transaction so
     //    row-level locking prevents double creation while rolling back cleanly on failure.
+    let external = crate::chat::audience::conversation_is_external(install, &conversation_id).await;
     let slack_link = slack_thread_permalink(&workspace_id, &conversation_id, &slack_thread_id);
     let idea = format!("{brief}\n\nSlack thread: {slack_link}");
     let mut tx = state.pool.begin().await?;
@@ -1128,8 +1129,8 @@ pub(crate) async fn handle_click(
     // its live status card and review-worthy activity post there, and replies come back as
     // comments (`origin_mirror`, `worker::origin_comment`). The first origin of a Slack thread stays.
     sqlx::query(
-        "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) \
-         SELECT $1,$2,$3,$4 || ':' || $5,t.id,$7,ARRAY[$7]::uuid[],t.phase || ':' || t.revision,$4,$5 \
+        "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread,external) \
+         SELECT $1,$2,$3,$4 || ':' || $5,t.id,$7,ARRAY[$7]::uuid[],t.phase || ':' || t.revision,$4,$5,$8 \
          FROM workspace_threads t WHERE t.id=$6 ON CONFLICT DO NOTHING",
     )
     .bind(org_id)
@@ -1139,6 +1140,7 @@ pub(crate) async fn handle_click(
     .bind(&slack_thread_id)
     .bind(thread_id)
     .bind(active.actor_id)
+    .bind(external)
     .execute(&mut *tx)
     .await?;
 

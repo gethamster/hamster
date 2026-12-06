@@ -151,6 +151,9 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    // No chat-origin guard is needed here: `/mcp` authenticates a member's own OAuth Grant
+    // with no chat origin, whereas Chief and delivery agents call Studio via `ExecutionContext`
+    // (`/internal/agent/conversations/{id}/operations`), which enforces the chat-origin guard.
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     if ![SUGGESTIONS, START, ERROR].contains(&operation) {
         require_signals(state, grant).await?;
