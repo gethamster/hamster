@@ -64,7 +64,7 @@ fn load_one(
     Ok(image)
 }
 
-pub(super) fn load(cli: &Path, openshell: &Path) -> Result<(String, String)> {
+pub(crate) fn load(cli: &Path, openshell: &Path) -> Result<(String, String)> {
     let directory = openshell.join("runtime-images");
     let index: Value = serde_json::from_slice(
         &fs::read(directory.join("images.json"))

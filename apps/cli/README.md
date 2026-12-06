@@ -103,13 +103,15 @@ Setting the identity variables (`SYSTEM_*_IDENTITY_FILE` and the
 `STUDIO_ZITADEL_*`/`STUDIO_OIDC_*` settings from another helper's `backend.env`)
 in your shell or `.env` uses that identity service instead.
 
-Requires Docker (OrbStack or Docker Desktop) and Node. It downloads
-OpenShell 0.1.11-system.1 on first run (the CLI, the gateway and the Docker
-compute driver the gateway starts from its own directory), verifying the
-published archive digests.
+Requires Docker (OrbStack or Docker Desktop) and Node. On first run it downloads
+the signed native OpenShell 0.1.11-system.17 component that local installs use
+(Mac arm64 and Linux x86_64), verifying its catalog digest. It carries the CLI,
+the P384 gateway, the Docker compute driver the gateway starts from its own
+directory, and the verified sandbox and supervisor runtime images, which the
+launcher loads into Docker, so no registry login is needed.
 The tools live in a versioned state directory. `SUPABUILD_OPENSHELL_BIN` can select
-an explicit directory containing all three tools at that qualified version; an
-older binary on `PATH` is not selected.
+an explicit directory containing all three tools at that qualified version and
+its `runtime-images` bundle; an older binary on `PATH` is not selected.
 For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
 binary independently while keeping the pinned CLI; put a matching
 `openshell-driver-docker` beside it. The launcher reports its actual development

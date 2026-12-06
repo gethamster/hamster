@@ -10,7 +10,7 @@
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) mod crypto;
 mod crypto_sessions;
-mod runtime_images;
+pub(crate) mod runtime_images;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

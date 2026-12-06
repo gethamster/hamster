@@ -15,10 +15,9 @@ use std::{
 /// Hamster OSS turns OpenShell's upstream telemetry off on every gateway it starts.
 pub const OPENSHELL_TELEMETRY: (&str, &str) = ("OPENSHELL_TELEMETRY_ENABLED", "false");
 
-// The base workload and retained managed sandbox runtime images.
+// The base workload image. The sandbox and supervisor runtime images come from
+// the verified bundle in the pinned OpenShell component, as on native installs.
 pub(super) const DEFAULT_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu@sha256:d9461f428eea54e553add3a5158a0f245c6e1ea73efc59fff8e98e3d4a38e378";
-const RUNTIME_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-sandbox@sha256:86159446aadd2f49b189f75d51b366487829da39ffdae38595b9be1330e2f59f";
-const SUPERVISOR_IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/oss-releases/openshell-supervisor@sha256:1f272456384169f04546a785814d8e0331dcc42fa21531eb537bb6f4a0e124cf";
 
 fn generate_pki(layout: &Layout, dir: &str) -> Result<()> {
     let output = layout.path(dir);
@@ -196,8 +195,14 @@ pub fn write_config(layout: &Layout) -> Result<()> {
     let tls = layout.path("tls");
     let tls = tls.display();
     let gateway = slot().gateway();
-    let supervisor_image = std::env::var("SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE")
-        .unwrap_or_else(|_| SUPERVISOR_IMAGE.to_owned());
+    let tools = layout
+        .openshell
+        .parent()
+        .context("the OpenShell CLI has no directory")?;
+    let (runtime_image, supervisor_image) =
+        crate::native_sandbox::runtime_images::load(std::path::Path::new("docker"), tools)?;
+    let supervisor_image =
+        std::env::var("SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE").unwrap_or(supervisor_image);
     let mut config = format!(
         r#"[openshell]
 version = 2
@@ -239,7 +244,7 @@ sandbox_label = "{gateway}"
 supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:{port}"
 default_image = "{DEFAULT_IMAGE}"
-sandbox_runtime_image = "{RUNTIME_IMAGE}"
+sandbox_runtime_image = "{runtime_image}"
 supervisor_image = {supervisor_image}
 enable_bind_mounts = false
 "#,
