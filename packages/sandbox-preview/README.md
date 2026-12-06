@@ -106,11 +106,15 @@ enrolled `thread-minion` image as Access derives it:
 
 With `SANDBOX_PREVIEW_CONFIG` unset and `SANDBOX_PREVIEW_SOURCE=tenant-env`, the
 service builds one hosted tenant from env, with prefix `pv-<tenant id>`. Its
-tenant origin stays on `tryhamster.dev`; its preview hosts are
-`pv-<tenant id>-<32 hex>.tryhamster.io`, a different site from every tenant
-origin, so app code never shares a site with Studio. The preview domain is fixed
-and a tenant origin on it is refused. No new Secret is needed, but the preview
-pod must be given these inputs: the tuple and owner keys come from the tenant's
+tenant origin defaults to a host under `tryhamster.dev`; its preview hosts default
+to `pv-<tenant id>-<32 hex>.tryhamster.io`. Operators can set
+`SANDBOX_PREVIEW_TENANT_DOMAIN` and `SANDBOX_PREVIEW_DOMAIN` for another installation.
+The bases must be canonical DNS names on different registrable domains, checked
+against the bundled Public Suffix List (including private suffixes), so app code
+never shares a site with Studio. The signed tenant origin must be exactly one
+host label beneath the configured tenant domain; a tenant origin on the preview
+domain is refused. File-based and standalone configuration are unchanged.
+No new Secret is needed, but the preview pod must be given these inputs: the tuple and owner keys come from the tenant's
 `native-env` Secret, the runtime identity and `platform-ca` are the mounts the
 native agent uses, and the rest are literals in the pod spec:
 
@@ -122,7 +126,9 @@ native agent uses, and the rest are literals in the pod spec:
 | `SYSTEM_AGENT_OPENSHELL_IMAGE`, `_WORKLOAD_TEMPLATE`, `_WORKLOAD_TEMPLATE_VERSION` | Native workload tuple |
 | `SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE`, `_DOCKER_WORKLOAD_TEMPLATE`, `_DOCKER_WORKLOAD_TEMPLATE_VERSION` | Optional Docker tuple, all or none |
 | `SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` | Optional JSON owner tuples |
-| `SYSTEM_SERVICE_IDENTITY_FILE` | Runtime identity; its issuer is the tenant origin `https://<host label>.tryhamster.dev` |
+| `SYSTEM_SERVICE_IDENTITY_FILE` | Runtime identity; its issuer is the tenant origin `https://<host label>.<tenant domain>` |
+| `SANDBOX_PREVIEW_TENANT_DOMAIN` | Optional trusted tenant base domain; defaults to `tryhamster.dev` |
+| `SANDBOX_PREVIEW_DOMAIN` | Optional untrusted preview base domain; defaults to `tryhamster.io`; must be on a different registrable domain |
 | `SANDBOX_PREVIEW_STUDIO_CA_FILE` | Studio CA PEM |
 | `SANDBOX_PREVIEW_SNAPSHOT_REGISTRY` | Optional snapshot prefix override |
 

@@ -901,6 +901,93 @@ fn the_tenant_env_source_takes_its_origin_from_the_host_label() {
 }
 
 #[test]
+fn the_tenant_env_source_accepts_separate_configured_sites() {
+    let mut source = TenantSource::new("https://team-a.work.example.com");
+    source.env.extend([
+        ("SANDBOX_PREVIEW_TENANT_DOMAIN", "work.example.com".into()),
+        ("SANDBOX_PREVIEW_DOMAIN", "preview.example.net".into()),
+        (
+            "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+            "https://sandbox-access.internal.work.example.com".into(),
+        ),
+    ]);
+    let config = source.load().expect("separate sites");
+    assert_eq!(config.preview_domain, "preview.example.net");
+    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    assert_eq!(
+        config
+            .tenant("team-a.work.example.com")
+            .expect("signed issuer")
+            .origin,
+        "https://team-a.work.example.com"
+    );
+    assert!(config.tenant("tenant-a.work.example.com").is_none());
+    for (domain, allowed) in [("preview.example.net", true), ("work.example.com", false)] {
+        assert_eq!(
+            crate::policy::preview_host(
+                &format!("pv-tenant-a-{}.{domain}", "0".repeat(32)),
+                &config.preview_domain,
+                &config.preview_host_prefix,
+            ),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn the_tenant_env_source_rejects_same_site_and_invalid_bases() {
+    for (tenant, preview) in [
+        ("work.example.com", "preview.example.com"),
+        ("work.example.co.uk", "preview.example.co.uk"),
+        ("work.team.github.io", "preview.team.github.io"),
+        ("work.example.com", "work.example.com"),
+        ("work.example.com", "com"),
+        ("work.example.com", "https://preview.example.net"),
+        ("work.example.com", "preview.example.net:443"),
+        ("work.example.com", "preview.example.net/path"),
+        ("work.example.com", "preview.example.net."),
+        ("work.example.com", "*.preview.example.net"),
+        ("work.example.com", "preview..example.net"),
+        ("work.example.com", "PREVIEW.example.net"),
+        ("work.example.com", "127.0.0.1"),
+        ("work..example.com", "preview.example.net"),
+    ] {
+        let mut source = TenantSource::new(&format!("https://team-a.{tenant}"));
+        source.env.extend([
+            ("SANDBOX_PREVIEW_TENANT_DOMAIN", tenant.into()),
+            ("SANDBOX_PREVIEW_DOMAIN", preview.into()),
+            (
+                "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+                format!("https://sandbox-access.internal.{tenant}"),
+            ),
+        ]);
+        assert!(source.load().is_err(), "{tenant} / {preview}");
+    }
+}
+
+#[test]
+fn configured_tenant_domains_preserve_exact_origin_placement() {
+    for issuer in [
+        "https://work.example.com",
+        "https://nested.team-a.work.example.com",
+        "https://team-a.work.example.com.attacker.net",
+        "https://team-a.preview.example.net",
+        "https://pv-team-a.work.example.com",
+    ] {
+        let mut source = TenantSource::new(issuer);
+        source.env.extend([
+            ("SANDBOX_PREVIEW_TENANT_DOMAIN", "work.example.com".into()),
+            ("SANDBOX_PREVIEW_DOMAIN", "preview.example.net".into()),
+            (
+                "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+                "https://sandbox-access.internal.work.example.com".into(),
+            ),
+        ]);
+        assert!(source.load().is_err(), "{issuer}");
+    }
+}
+
+#[test]
 fn the_tenant_env_source_starts_without_a_thread_owner_and_refuses_thread_images() {
     let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
     source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
