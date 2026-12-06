@@ -60,6 +60,7 @@ export function ChiefGitHubCard({
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picking, setPicking] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
   const [repoName, setRepoName] = useState("");
   const [baseBranch, setBaseBranch] = useState("main");
@@ -238,6 +239,8 @@ export function ChiefGitHubCard({
     ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
     ...current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []),
   ];
+  // Nothing shared yet: GitHub's install page also shares more repositories with an installed app.
+  const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
   const newRepository = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
 
   async function save(chosen: PickedRepository[]) {
@@ -249,7 +252,7 @@ export function ChiefGitHubCard({
     });
     const saved = await selectProjectRepositories(orgId, projectId, repositories);
     await refresh();
-    if (mounted.current) setPicking(false);
+    if (mounted.current) { setPicking(false); setAdding(false); }
     return saved.repositories.length ? `Saved ${saved.repositories.join(", ")}.` : "No repositories selected.";
   }
 
@@ -260,19 +263,23 @@ export function ChiefGitHubCard({
   const description = needsInstallation ? `Install the GitHub app on the account that owns your code${canConnect ? ", then connect it" : ""}.`
     : data.linkToListRepositories ? "Connect your own GitHub account to list the repositories you can push to."
     : ready ? current.map(r => `${r.fullName} · ${r.baseBranch ?? r.defaultBranch}`).join(", ")
-    : !choices.length && !data.repositoriesUnavailable ? "No repositories are shared with the GitHub app yet."
+    : noneShared ? "No repositories are shared with the GitHub app yet. Share some on GitHub, or install the app on another account."
     : null;
   const status = ready ? (picking ? undefined : <><Connected />{canPick && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setError(""); setPicking(true); }}>Change</Button>}</>)
     : data.linkToListRepositories ? <Button type="button" size="sm" disabled={busy} onClick={linkAccount}>Connect</Button>
     : undefined;
 
+  /** Installs the GitHub app (or shares more repositories with it) and connects installations: the same actions wherever they show. */
+  const installActions = (hint?: string) => <Section className="flex flex-wrap items-center gap-2">
+    {hint && <p className="m-0 w-full text-xs text-muted-foreground">{hint}</p>}
+    {data.installUrl && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => install(data.installUrl!)}>Install on GitHub<ExternalLink aria-hidden /></Button>}
+    {canConnect ? <Button type="button" size="sm" disabled={busy} onClick={connectInstallations}>Connect installations</Button>
+      : <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>}
+  </Section>;
+
   return <Card busy={busy} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
-    {needsInstallation && !approvals.length && <Section className="flex flex-wrap items-center gap-2">
-      {data.installUrl && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => install(data.installUrl!)}>Install on GitHub<ExternalLink aria-hidden /></Button>}
-      {canConnect ? <Button type="button" size="sm" disabled={busy} onClick={connectInstallations}>Connect installations</Button>
-        : <span className="text-xs text-muted-foreground">An organization admin connects GitHub installations.</span>}
-    </Section>}
+    {(needsInstallation || noneShared) && !approvals.length && installActions()}
     {warnings.length > 0 && <Section>{warnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}</Section>}
     {picker && canPick && <Section>
       <RepositoryPicker legend="GitHub repositories for this project" busy={busy}
@@ -280,10 +287,12 @@ export function ChiefGitHubCard({
         initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
         compatible={(chosen, next) => owner(chosen) === owner(next)}
         notes={<p className="m-0 text-xs text-muted-foreground">Repositories for one project come from one GitHub account. Don’t see a repository?{" "}
-          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button></p>}
+          <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button>
+          {!adding && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => setAdding(true)}>add another account</Button></>}.</p>}
         onSave={chosen => void act(() => save(chosen), "chief-github:select")}
-        onCancel={() => { setPicking(false); setError(""); }} />
+        onCancel={() => { setPicking(false); setAdding(false); setError(""); }} />
     </Section>}
+    {picker && canPick && adding && !approvals.length && installActions(`Install the GitHub app on the other account${canConnect ? ", then connect it" : ""}.`)}
     {(picker || (!ready && !needsInstallation && !data.linkToListRepositories)) && newRepository.length > 0 && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span>Starting fresh?</span>
       {newRepository.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
