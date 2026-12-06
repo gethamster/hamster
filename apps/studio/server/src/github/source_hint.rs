@@ -1,0 +1,293 @@
+//! `POST .../projects/{project}/chief/source-hint`: whether Web Chief shows the GitHub card the
+//! moment a person presses Send, before Chief's own turn reaches a Source tool.
+//!
+//! The browser asks in parallel with posting the message and shows nothing when the answer is
+//! late, refused or missing; Chief's own Source result places the card as before. The answer
+//! comes, in order, from:
+//!
+//! 1. the project's Source state in the database alone (no GitHub or sandbox access call): a
+//!    project that already has repositories never gets an early card;
+//! 2. the message's words: no source noun is no card, a setup verb near one is a card;
+//! 3. for a source noun without a clear phrase, one Jev yes/no question through the model
+//!    broker, under a short limit, failing closed.
+//!
+//! The answer names no repository, account or installation.
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    chat::ambient::{
+        decide::{Answer, Question},
+        provider::{self, Kind},
+        settings,
+    },
+    error::{AppError, AppResult},
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    future::Future,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+/// The words that name a project's code. The veto and the phrase share them, so a clear phrase
+/// is never vetoed.
+const SOURCE_NOUNS: &str = r"github|git|repos?|repositor(?:y|ies)|codebase|code";
+const SETUP_VERBS: &str = r"(?:connect|link|install|add|import|choose|select|pick|create|authori[sz]e)(?:s|es|ed|d|ing)?|set(?:s|ting)?[\s-]?up|hook(?:s|ed|ing)?[\s-]?up";
+/// How many words may stand between the setup verb and the source noun, in one sentence.
+const NEAR_WORDS: usize = 4;
+/// The time the Jev question may take, settings lookup included. Shorter than the shared
+/// decision timeout: a late card is no better than Chief's own.
+pub(crate) const DECISION_LIMIT: Duration = Duration::from_millis(800);
+/// Jev's default engage threshold.
+const DECISION_THRESHOLD: f64 = 0.75;
+const QUESTION_KEY: &str = "wants_source_setup";
+/// The composer's own limit (`CHIEF_MESSAGE_LIMIT_BYTES`).
+const TEXT_LIMIT_BYTES: usize = 32_000;
+const DECISION_TEXT_CHARS: usize = 2_000;
+
+static NOUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)\b(?:{SOURCE_NOUNS})\b")).expect("static regex"));
+static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    // A gap between words never crosses the end of a sentence or a line.
+    Regex::new(&format!(
+        r"(?i)\b(?:{SETUP_VERBS})\b(?:[^\w.!?\n]+\w+){{0,{NEAR_WORDS}}}?[^\w.!?\n]+(?:{SOURCE_NOUNS})\b"
+    ))
+    .expect("static regex")
+});
+
+/// What the message's words say about connecting code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Intent {
+    /// Names no source noun.
+    None,
+    /// A setup verb near a source noun.
+    Clear,
+    /// Names a source noun without a clear phrase.
+    Unclear,
+}
+
+pub(crate) fn intent(text: &str) -> Intent {
+    if !NOUN.is_match(text) {
+        Intent::None
+    } else if PHRASE.is_match(text) {
+        Intent::Clear
+    } else {
+        Intent::Unclear
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Hint {
+    text: String,
+}
+
+pub(super) async fn hint(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(Hint { text }): Json<Hint>,
+) -> AppResult<Json<Value>> {
+    if text.len() > TEXT_LIMIT_BYTES {
+        return Err(AppError::Invalid(
+            "Keep the message to 32,000 bytes or fewer.".into(),
+        ));
+    }
+    let started = Instant::now();
+    let reason = card_reason(&state, user.user_id, org, project, &text).await?;
+    tracing::info!(target: "studio::timing", phase = "chief_source_hint", %org, %project,
+        card = reason.unwrap_or("none"), elapsed_ms = started.elapsed().as_millis() as u64);
+    Ok(Json(json!({
+        "card": reason.map(|reason| json!({"kind": "github", "projectId": project, "reason": reason})),
+    })))
+}
+
+/// Why the card shows now (`phrase` or `decision`), or `None`. Refuses a caller who cannot read
+/// the project, as Chief's own `source_readiness` does.
+pub(crate) async fn card_reason(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    text: &str,
+) -> AppResult<Option<&'static str>> {
+    state.authz.check(actor, org, project, "read").await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
+            .bind(project)
+            .bind(org)
+            .fetch_one(&state.pool)
+            .await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    if crate::source::readiness::has_source(&state.pool, org, project).await? {
+        return Ok(None);
+    }
+    Ok(match intent(text) {
+        Intent::None => None,
+        Intent::Clear => Some("phrase"),
+        Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
+            .await
+            .then_some("decision"),
+    })
+}
+
+/// Whether `decision` answers yes at or above the threshold before `limit`. A late answer, an
+/// error or a low probability are all no.
+pub(crate) async fn within_limit(
+    limit: Duration,
+    decision: impl Future<Output = Result<f64, String>>,
+) -> bool {
+    let started = Instant::now();
+    let outcome = tokio::time::timeout(limit, decision).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(Ok(probability)) => {
+            tracing::info!(target: "studio::timing", phase = "chief_source_hint_decision", probability, elapsed_ms);
+            probability >= DECISION_THRESHOLD
+        }
+        Ok(Err(message)) => {
+            tracing::info!(target: "studio::timing", phase = "chief_source_hint_decision", outcome = "error", %message, elapsed_ms);
+            false
+        }
+        Err(_) => {
+            tracing::info!(target: "studio::timing", phase = "chief_source_hint_decision", outcome = "timeout", elapsed_ms);
+            false
+        }
+    }
+}
+
+/// Jev's probability that the message asks for the project's code to be connected. Only Jev
+/// through the model broker is asked: an organization with a direct decision provider gets no
+/// early card for an unclear message.
+async fn ask_jev(state: &AppState, org: Uuid, project: Uuid, text: &str) -> Result<f64, String> {
+    let resolved = settings::resolve(&state.pool, org, Some(project))
+        .await
+        .map_err(|failure| failure.message)?;
+    if resolved.provider.kind() != Kind::Typesafe {
+        return Err("not_configured: the decision provider is not Jev".into());
+    }
+    let excerpt: String = text.chars().take(DECISION_TEXT_CHARS).collect();
+    let decision = provider::decide(
+        resolved.provider.as_ref(),
+        resolved.key.as_ref().map(|key| key.as_str()),
+        &format!(
+            "A person wrote this to their team's assistant. The project has no code repository connected yet.\n\nMessage: {excerpt}"
+        ),
+        &[question()],
+        json!({"organization": org, "project": project, "channel": "web_chief", "tier": "source_hint"}),
+    )
+    .await?;
+    match decision.answers.get(QUESTION_KEY) {
+        Some(Answer::YesNo(probability)) => Ok(*probability),
+        _ => Err("no answer".into()),
+    }
+}
+
+fn question() -> Question {
+    Question::YesNo {
+        key: QUESTION_KEY.into(),
+        instructions: "Does the message ask to connect GitHub or code, install the GitHub app, choose or create a repository, or ask why the assistant cannot reach the code?".into(),
+        criteria: Some((
+            "It asks for the project's code or GitHub to be connected or reachable.".into(),
+            "It only mentions GitHub, a repository or a link while asking about something else."
+                .into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_decide_clear_unclear_or_none() {
+        for (text, expected) in [
+            ("connect github", Intent::Clear),
+            ("Connect my GitHub repo", Intent::Clear),
+            ("let's hook up our repo", Intent::Clear),
+            ("can you set up the repository for this project?", Intent::Clear),
+            ("please add the acme/web repository", Intent::Clear),
+            ("install the GitHub app", Intent::Clear),
+            ("connect our code", Intent::Clear),
+            ("I want to pick which repos you work on", Intent::Clear),
+            ("what's the GitHub URL for X?", Intent::Unclear),
+            ("can you see my repo?", Intent::Unclear),
+            ("why can't you read our code", Intent::Unclear),
+            // The verb and the noun sit in different sentences.
+            ("Connect me with Max. The repo is fine.", Intent::Unclear),
+            // Too many words between the verb and the noun.
+            ("add a note about the release plan for our codebase", Intent::Unclear),
+            ("summarize yesterday's decisions", Intent::None),
+            // Words that only contain a noun or a verb.
+            ("decode the digit address", Intent::None),
+            ("send the address to the team", Intent::None),
+        ] {
+            assert_eq!(intent(text), expected, "{text}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn decision_fails_closed() {
+        let limit = Duration::from_millis(800);
+        assert!(within_limit(limit, async { Ok(0.9) }).await);
+        assert!(within_limit(limit, async { Ok(DECISION_THRESHOLD) }).await);
+        assert!(!within_limit(limit, async { Ok(0.74) }).await);
+        assert!(!within_limit(limit, async { Err("not_configured: no broker authority".into()) }).await);
+        // A decision that answers yes after the limit is no.
+        let late = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok(1.0)
+        };
+        assert!(!within_limit(limit, late).await);
+    }
+
+    /// The route reads Source state from the database only and refuses a stranger to the
+    /// project. A clear phrase shows the card without any decision provider.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_source_hint_is_state_gated() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chief_source_hint", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let (project, stranger) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Hint','hint')")
+                .bind(project).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(owner).execute(&pool).await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Fixture stranger')").bind(stranger).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(org).bind(stranger).execute(&pool).await?;
+
+            let refused = card_reason(&state, stranger, org, project, "connect github").await;
+            assert!(matches!(refused, Err(AppError::Forbidden | AppError::NotFound)), "{refused:?}");
+            let elsewhere = card_reason(&state, owner, org, Uuid::new_v4(), "connect github").await;
+            assert!(matches!(elsewhere, Err(AppError::Forbidden | AppError::NotFound)), "{elsewhere:?}");
+
+            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, Some("phrase"));
+            assert_eq!(card_reason(&state, owner, org, project, "summarize yesterday").await?, None);
+            // No broker in tests: the unclear band fails closed.
+            assert_eq!(card_reason(&state, owner, org, project, "can you see my repo?").await?, None);
+
+            // A connected installation with a chosen repository: no early card.
+            sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'acme','Organization')")
+                .bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,7,'acme/web','main')")
+                .bind(project).bind(org).execute(&pool).await?;
+            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, None);
+            // Disconnecting the installation drops its repositories: the card shows again.
+            sqlx::query("DELETE FROM github_installations WHERE org_id=$1").bind(org).execute(&pool).await?;
+            assert_eq!(card_reason(&state, owner, org, project, "connect github").await?, Some("phrase"));
+            Ok(())
+        })
+        .await
+    }
+}

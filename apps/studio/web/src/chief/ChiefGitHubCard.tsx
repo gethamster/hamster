@@ -37,7 +37,8 @@ function waitingLine(repository: GitHubProjectRepository) {
  * The GitHub step Chief points to, done in the chat: install and connect the GitHub app, link the
  * viewer's own account, and choose the project's repositories. It reads and saves through the same
  * endpoints as Source settings, as the person viewing it, and refreshes when the page gets focus
- * back, as when an authorization popup closes.
+ * back, as when an authorization popup closes, and when Chief's turn returns another Source
+ * result (`revision`).
  */
 export function ChiefGitHubCard({
   orgId,
@@ -45,12 +46,14 @@ export function ChiefGitHubCard({
   provider,
   sourceReady,
   ourGitCreationAvailable,
+  revision,
 }: {
   orgId: string;
   projectId: string;
   provider?: string;
   sourceReady?: boolean;
   ourGitCreationAvailable?: boolean;
+  revision?: number;
 }) {
   const { session } = useAuth();
   const canConnect = !!session.organizations.find(org => org.id === orgId)?.canManageOrganization;
@@ -103,7 +106,8 @@ export function ChiefGitHubCard({
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [orgId, projectId, provider]);
+  // A new `revision` (another Source result in the turn) reads again in place, keeping the card mounted.
+  }, [orgId, projectId, provider, revision]);
 
   async function act(operation: () => Promise<string | void>, toastId: string) {
     if (pending.current) return;

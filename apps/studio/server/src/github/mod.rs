@@ -16,6 +16,7 @@ mod device_store;
 mod flows;
 mod own_app;
 pub(crate) mod repositories;
+mod source_hint;
 pub mod tokens;
 
 use crate::AppState;
@@ -70,6 +71,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/github",
             get(repositories::project_overview),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/chief/source-hint",
+            post(source_hint::hint),
         )
         .route(
             "/api/v1/admin/organizations/{org}/github/installations",

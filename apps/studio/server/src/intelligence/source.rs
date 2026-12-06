@@ -56,8 +56,9 @@ pub async fn execute(
         _ => return Err(AppError::Invalid("Unknown source capability.".into())),
     };
     let mut result = for_chief(&source);
-    // The web app's GitHub card shows this project.
+    // The web app's inline card slot draws the GitHub card for this project.
     result["projectId"] = json!(member.project_id);
+    result["card"] = json!({"kind": "github", "projectId": member.project_id});
     Ok(result)
 }
 
