@@ -106,7 +106,7 @@ pub fn validate_catalog(catalog: &Value, release: &ReleaseManifest) -> Result<()
 }
 /// The one-time sandbox key migration cannot be undone by selecting an older catalog.
 /// Keep its signed initializer as the compatibility witness for the retained key format.
-fn admit_sandbox_key_migration(current: &Value, next: &Value) -> Result<()> {
+pub(super) fn admit_sandbox_key_migration(current: &Value, next: &Value) -> Result<()> {
     let migrates_keys = |catalog: &Value| {
         catalog["initialise"]
             .as_array()
