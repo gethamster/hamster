@@ -631,7 +631,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "webhooks": webhooks,
         "messageDelivery": message_delivery,
         "events": {
-            "thread.updated": "A thread's delivery started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held.",
+            "thread.updated": "A thread's delivery started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change became available to submit for review, was submitted for approval, approved or merged, or is held. On project-wide subscriptions, source-change steps (submitted, approved, merged, held) go to members with a stake (followers, requester, or named reviewer), plus one first submitted notice to project approvers for newly raised changes, and drop duplicate merged/non-reviewer submitted copies already sent on thread.activity.",
             "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
             "message.updated": "A teammate sent you a message or replied, or acknowledged one you sent.",
