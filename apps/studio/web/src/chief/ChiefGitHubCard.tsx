@@ -241,6 +241,8 @@ export function ChiefGitHubCard({
   ];
   // Nothing shared yet: GitHub's install page also shares more repositories with an installed app.
   const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
+  // Another account's install and connect, offered from the picker while no other GitHub step is on screen.
+  const canAdd = !needsInstallation && !approvals.length;
   const newRepository = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
 
   async function save(chosen: PickedRepository[]) {
@@ -288,11 +290,11 @@ export function ChiefGitHubCard({
         compatible={(chosen, next) => owner(chosen) === owner(next)}
         notes={<p className="m-0 text-xs text-muted-foreground">Repositories for one project come from one GitHub account. Don’t see a repository?{" "}
           <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button>
-          {!adding && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => setAdding(true)}>add another account</Button></>}.</p>}
+          {canAdd && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" aria-expanded={adding} disabled={busy} onClick={() => setAdding(!adding)}>add another account</Button></>}.</p>}
         onSave={chosen => void act(() => save(chosen), "chief-github:select")}
         onCancel={() => { setPicking(false); setAdding(false); setError(""); }} />
     </Section>}
-    {picker && canPick && adding && !approvals.length && installActions(`Install the GitHub app on the other account${canConnect ? ", then connect it" : ""}.`)}
+    {picker && canPick && adding && canAdd && installActions(`Install the GitHub app on the other account${canConnect ? ", then connect it" : ""}.`)}
     {(picker || (!ready && !needsInstallation && !data.linkToListRepositories)) && newRepository.length > 0 && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span>Starting fresh?</span>
       {newRepository.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"
