@@ -1186,9 +1186,10 @@ async fn a_skipped_id_is_shown_escaped_on_one_line() {
     let skipped = logs.lines("tenant_skipped");
     assert_eq!(skipped.len(), 2, "{skipped:#?}");
     assert_eq!(
-        logs.lines("").len(),
+        logs.lines("system_model_broker::reload:").len(),
         3,
-        "one loaded line and one per skipped entry"
+        "one reload line and one per skipped entry: {:?}",
+        logs.lines("")
     );
     assert!(skipped[0].contains(r"tenant=two\n2026"), "{skipped:#?}");
 }

@@ -1687,3 +1687,55 @@ async fn bedrock_stream_uses_signed_workload_credentials_and_retains_usage() {
         }
     }
 }
+
+#[test]
+fn anthropic_metadata_accepts_only_a_bounded_safety_digest() {
+    let request = |metadata| {
+        serde_json::to_vec(&json!({
+            "model":"us.anthropic.claude-sonnet-4-6", "messages":[],
+            "stream":true, "max_tokens":16, "metadata":metadata
+        }))
+        .unwrap()
+    };
+    assert!(
+        policy::inspect(
+            "anthropic.messages",
+            &request(json!({"user_id":"a".repeat(64)}))
+        )
+        .is_ok()
+    );
+    for metadata in [
+        json!({"user_id":"arbitrary"}),
+        json!({"user_id":null}),
+        json!({"userId":"a".repeat(64)}),
+        json!({}),
+        json!({"user_id":"a".repeat(64),"extra":"value"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(metadata)).is_err());
+    }
+}
+
+#[test]
+fn anthropic_prompt_cache_markers_preserve_stateless_tool_boundaries() {
+    let request = |cache| {
+        serde_json::to_vec(&json!({
+            "model":"us.anthropic.claude-sonnet-4-6", "stream":true, "max_tokens":16,
+            "system":[{"type":"text","text":"hello","cache_control":cache}],
+            "messages":[{"role":"user","content":"hi"}]
+        }))
+        .unwrap()
+    };
+    for cache in [
+        json!({"type":"ephemeral"}),
+        json!({"type":"ephemeral","ttl":"1h"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(cache)).is_ok());
+    }
+    for cache in [
+        json!({"type":"persistent"}),
+        json!({"type":"ephemeral","ttl":"1d"}),
+        json!({"type":"ephemeral","source":"external"}),
+    ] {
+        assert!(policy::inspect("anthropic.messages", &request(cache)).is_err());
+    }
+}
