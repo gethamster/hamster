@@ -117,7 +117,9 @@ pub(crate) use member_link::{
     LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
     issue_for as issue_member_links_for,
 };
-pub(crate) use read::{Rendition, Served, Streamed, read, readable, stream_original};
+pub(crate) use read::{
+    Rendition, Served, Streamed, read, readable, stream_original, stream_slack_image,
+};
 pub(crate) use store::{Imported, NewMedia, create, create_with_id, finish, import};
 pub use sweep::run;
 pub(crate) use sweep::sweep;

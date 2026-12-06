@@ -2538,6 +2538,7 @@ struct Reply {
     videos: Vec<VideoRef>,
     actor_name: String,
     video_only: bool,
+    native_images: bool,
     key: String,
     kind: ReplyKind,
 }
@@ -2569,6 +2570,7 @@ fn build_activity_reply_with_videos(
             videos: Vec::new(),
             actor_name: actor_name.clone(),
             video_only: false,
+            native_images: false,
             key: activity_key(event),
             kind: ReplyKind::GroupedImages {
                 actor_key,
@@ -2590,6 +2592,7 @@ fn build_activity_reply_with_videos(
             videos: Vec::new(),
             actor_name,
             video_only: false,
+            native_images: false,
             key: activity_key(event),
             kind: ReplyKind::RawMrkdwn,
         });
@@ -2625,6 +2628,7 @@ fn build_activity_reply_with_videos(
             videos,
             actor_name,
             video_only,
+            native_images: false,
             key: activity_key(event),
             kind: ReplyKind::Formatted {
                 blocks: rendered.blocks.unwrap_or_default(),
@@ -2648,6 +2652,7 @@ fn build_activity_reply_with_videos(
         videos,
         actor_name,
         video_only,
+        native_images: false,
         key: activity_key(event),
         kind: ReplyKind::Standard,
     })
@@ -2768,9 +2773,10 @@ async fn show_in_list_with_cache(
     if is_activity {
         let (mut images, mut videos, mut other) =
             activity_images(state, install, &event["data"]).await;
-        if !videos.is_empty()
-            && !may_upload_videos_to_channel(state, install, list_channel, thread_id).await
-        {
+        let can_upload_files = super::slack::writes_files(install.app_version)
+            && (!images.is_empty() || !videos.is_empty())
+            && may_upload_videos_to_channel(state, install, list_channel, thread_id).await;
+        if !videos.is_empty() && !can_upload_files {
             other.push_str(&video_fallback_links(&public, &videos));
             videos.clear();
         }
@@ -2779,11 +2785,12 @@ async fn show_in_list_with_cache(
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        let Some(reply) =
+        let Some(mut reply) =
             build_activity_reply_with_videos(event, &public, project_id, images, videos, &other)
         else {
             return Ok(());
         };
+        reply.native_images = can_upload_files && !reply.images.is_empty();
         replies.push(reply);
     } else if event["data"]["change"].as_str() == Some("question") {
         let Some(questions) = event["data"]["questions"].as_array() else {
@@ -2834,6 +2841,7 @@ async fn show_in_list_with_cache(
                 videos: Vec::new(),
                 actor_name: String::new(),
                 video_only: false,
+                native_images: false,
                 key,
                 kind: ReplyKind::RawMrkdwn,
             });
@@ -2851,6 +2859,7 @@ async fn show_in_list_with_cache(
             videos: Vec::new(),
             actor_name: String::new(),
             video_only: false,
+            native_images: false,
             key,
             kind: ReplyKind::RawMrkdwn,
         });
@@ -2903,23 +2912,71 @@ async fn show_in_list_with_cache(
                 actor_key,
                 actor_name,
             } => {
-                let stopped = send_grouped_images(
-                    state,
-                    install,
-                    list_channel,
-                    thread_id,
-                    card,
-                    &hash,
-                    &public,
-                    &mut parent_ts,
-                    &mut active_media_group,
-                    &actor_key,
-                    &actor_name,
-                    &reply.images,
-                )
-                .await?;
-                if stopped {
-                    return Ok(());
+                if reply.native_images {
+                    let header = grouped_image_header(&actor_name, reply.images.len());
+                    match upload_images_to_thread(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &mut parent_ts,
+                        &header,
+                        &reply.images,
+                    )
+                    .await?
+                    {
+                        ImageUploadOutcome::Stopped => return Ok(()),
+                        ImageUploadOutcome::Done {
+                            uploaded_count,
+                            fallback_images,
+                        } => {
+                            if uploaded_count > 0 {
+                                clear_last_media_group(&state.pool, install.id, thread_id).await?;
+                                active_media_group = None;
+                            }
+                            if !fallback_images.is_empty() {
+                                let stopped = send_grouped_images(
+                                    state,
+                                    install,
+                                    list_channel,
+                                    thread_id,
+                                    card,
+                                    &hash,
+                                    &public,
+                                    &mut parent_ts,
+                                    &mut active_media_group,
+                                    &actor_key,
+                                    &actor_name,
+                                    &fallback_images,
+                                )
+                                .await?;
+                                if stopped {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let stopped = send_grouped_images(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &public,
+                        &mut parent_ts,
+                        &mut active_media_group,
+                        &actor_key,
+                        &actor_name,
+                        &reply.images,
+                    )
+                    .await?;
+                    if stopped {
+                        return Ok(());
+                    }
                 }
             }
             ReplyKind::RawMrkdwn | ReplyKind::Standard | ReplyKind::Formatted { .. } => {
@@ -2928,7 +2985,94 @@ async fn show_in_list_with_cache(
                     ReplyKind::Formatted { blocks } => Some(blocks.as_slice()),
                     _ => None,
                 };
-                if !(reply.video_only && !reply.videos.is_empty()) {
+                let mut post_images = reply.images;
+                let mut delivered_comment = false;
+                if !raw_mrkdwn && reply.native_images && !post_images.is_empty() {
+                    match upload_images_to_thread(
+                        state,
+                        install,
+                        list_channel,
+                        thread_id,
+                        card,
+                        &hash,
+                        &mut parent_ts,
+                        &reply.text,
+                        &post_images,
+                    )
+                    .await?
+                    {
+                        ImageUploadOutcome::Stopped => return Ok(()),
+                        ImageUploadOutcome::Done {
+                            uploaded_count,
+                            fallback_images,
+                        } => {
+                            post_images = fallback_images;
+                            if uploaded_count > 0 {
+                                delivered_comment = true;
+                                if !post_images.is_empty() {
+                                    let header = grouped_image_header(
+                                        &reply.actor_name,
+                                        post_images.len(),
+                                    );
+                                    let fallback =
+                                        fallback_reply_text(&public, &header, &post_images, "");
+                                    let fallback_ts = match post_reply(
+                                        install,
+                                        list_channel,
+                                        &parent_ts,
+                                        &header,
+                                        &fallback,
+                                        &post_images,
+                                    )
+                                    .await
+                                    {
+                                        Ok(ts) => ts,
+                                        Err(error) if super::slack::api::lost_thread(&error) => {
+                                            parent_ts = fresh_parent(
+                                                state,
+                                                install,
+                                                list_channel,
+                                                thread_id,
+                                                card,
+                                                &hash,
+                                            )
+                                            .await?;
+                                            post_reply(
+                                                install,
+                                                list_channel,
+                                                &parent_ts,
+                                                &header,
+                                                &fallback,
+                                                &post_images,
+                                            )
+                                            .await?
+                                        }
+                                        Err(error)
+                                            if posting_problem(&error.to_string()).is_some() =>
+                                        {
+                                            tracing::warn!(%error, "thread list stopped posting");
+                                            return Ok(());
+                                        }
+                                        Err(error) => return Err(error),
+                                    };
+                                    record_mirrored_images(
+                                        &state.pool,
+                                        install.id,
+                                        thread_id,
+                                        list_channel,
+                                        &fallback_ts,
+                                        true,
+                                        None,
+                                        Some(&reply.actor_name),
+                                        &post_images,
+                                    )
+                                    .await?;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !delivered_comment && !(reply.video_only && !reply.videos.is_empty()) {
                     let send: AppResult<Option<String>> = if raw_mrkdwn {
                         super::slack::api::post_in_thread_raw_mrkdwn(
                             &install.token,
@@ -2956,7 +3100,7 @@ async fn show_in_list_with_cache(
                             &parent_ts,
                             &reply.text,
                             &reply.fallback_text,
-                            &reply.images,
+                            &post_images,
                         )
                         .await
                         .map(Some)
@@ -3004,7 +3148,7 @@ async fn show_in_list_with_cache(
                                             &parent_ts,
                                             &reply.text,
                                             &reply.fallback_text,
-                                            &reply.images,
+                                            &post_images,
                                         )
                                         .await?,
                                     )
@@ -3018,7 +3162,7 @@ async fn show_in_list_with_cache(
                         }
                     };
                     if let Some(ts) = posted_ts
-                        && !reply.images.is_empty()
+                        && !post_images.is_empty()
                     {
                         record_mirrored_images(
                             &state.pool,
@@ -3029,7 +3173,7 @@ async fn show_in_list_with_cache(
                             false,
                             Some(&reply.text),
                             None,
-                            &reply.images,
+                            &post_images,
                         )
                         .await?;
                     }
@@ -3441,6 +3585,292 @@ async fn upload_video_to_thread(
         initial_comment: &initial_comment,
     };
     super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await
+}
+
+/// Safe per-message file batch size for `files.completeUploadExternal`.
+const MAX_EXTERNAL_FILES_PER_MESSAGE: usize = 10;
+
+/// Maximum image size uploaded natively to Slack (larger images fall back to signed `image_url`).
+const MAX_SLACK_IMAGE_UPLOAD_BYTES: u64 = 20 << 20;
+
+/// Builds a Slack-safe filename for a natively uploaded image with its extension.
+fn image_filename(caption: &str, id: Uuid, extension: &str) -> String {
+    let first_line = caption.lines().next().unwrap_or("").trim();
+    let stem = first_line
+        .strip_suffix(&format!(".{extension}"))
+        .or_else(|| first_line.strip_suffix(&format!(".{}", extension.to_ascii_uppercase())))
+        .unwrap_or(first_line);
+    let mut slug = String::with_capacity(48);
+    let mut last_dash = false;
+    for ch in stem.chars() {
+        if slug.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        let short = &id.simple().to_string()[..8];
+        format!("image-{short}.{extension}")
+    } else {
+        format!("{slug}.{extension}")
+    }
+}
+
+/// Single-line title for a natively uploaded image in `files.completeUploadExternal`.
+fn image_title(caption: &str) -> String {
+    let line: String = caption
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let line = line.trim();
+    if line.is_empty() {
+        "Image".to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
+struct StagedImage {
+    media_id: Uuid,
+    file_id: String,
+    title: String,
+    original: super::media::Image,
+}
+
+enum ImageUploadOutcome {
+    Stopped,
+    Done {
+        uploaded_count: usize,
+        fallback_images: Vec<super::media::Image>,
+    },
+}
+
+async fn cleanup_staged_files(token: &str, staged: &[StagedImage]) {
+    for item in staged {
+        if let Err(error) = super::slack::api::delete_file(token, &item.file_id).await {
+            tracing::warn!(
+                %error,
+                file_id = %item.file_id,
+                media = %item.media_id,
+                "failed to clean up staged Slack image file"
+            );
+        }
+    }
+}
+
+async fn stage_image_for_slack(
+    state: &AppState,
+    install: &super::Install,
+    image: &super::media::Image,
+) -> AppResult<StagedImage> {
+    let media_id = image.media_id.ok_or_else(|| {
+        AppError::Unavailable("Image is missing a Hamster media id for native upload.".into())
+    })?;
+    let item = crate::media::item(state, media_id).await?;
+    if item.state != crate::media::State::Ready
+        || !matches!(item.kind, crate::media::Kind::Image | crate::media::Kind::Html)
+    {
+        return Err(AppError::NotFound);
+    }
+    let streamed = crate::media::stream_slack_image(state, &item).await?;
+    if streamed.size == 0 {
+        return Err(AppError::Unavailable("Image file is empty.".into()));
+    }
+    if streamed.size > MAX_SLACK_IMAGE_UPLOAD_BYTES {
+        return Err(AppError::Unavailable(format!(
+            "Image exceeds Slack native upload limit ({} bytes).",
+            streamed.size
+        )));
+    }
+    let caption = if image.caption.trim().is_empty() {
+        item.caption.as_str()
+    } else {
+        image.caption.as_str()
+    };
+    let filename = image_filename(caption, media_id, streamed.media_type.extension());
+    let title = image_title(caption);
+    let alt_txt = (!caption.trim().is_empty()).then_some(caption.trim());
+    let file_id = super::slack::api::stage_external_file(
+        &install.token,
+        &super::slack::api::StagedUpload {
+            filename: &filename,
+            content_type: streamed.media_type.as_str(),
+            length: streamed.size,
+            alt_txt,
+        },
+        streamed.stream,
+    )
+    .await?;
+    Ok(StagedImage {
+        media_id,
+        file_id,
+        title,
+        original: image.clone(),
+    })
+}
+
+/// Uploads one or more thread images natively into a Slack 2-way sync thread via
+/// `files.getUploadURLExternal` + streamed binary `POST` + batched `files.completeUploadExternal`
+/// (up to [`MAX_EXTERNAL_FILES_PER_MESSAGE`] files per call). Preserves ordering, captions, and
+/// `initial_comment`; skips already-detached images and cleans up orphans on DB or Slack errors.
+/// Any images that cannot be uploaded natively are returned in `fallback_images` so callers can
+/// fall back to signed `image_url` blocks without silently dropping media.
+#[allow(clippy::too_many_arguments)]
+async fn upload_images_to_thread(
+    state: &AppState,
+    install: &super::Install,
+    list_channel: &str,
+    thread_id: Uuid,
+    parent_card: &super::thread_card::ThreadCard,
+    parent_hash: &str,
+    parent_ts: &mut String,
+    initial_comment: &str,
+    images: &[super::media::Image],
+) -> AppResult<ImageUploadOutcome> {
+    let mut staged: Vec<StagedImage> = Vec::with_capacity(images.len());
+    let mut fallback_images: Vec<super::media::Image> = Vec::new();
+
+    for (idx, image) in images.iter().enumerate() {
+        if let Some(media_id) = image.media_id
+            && !is_media_active_on_thread(&state.pool, thread_id, media_id).await?
+        {
+            continue;
+        }
+        match stage_image_for_slack(state, install, image).await {
+            Ok(item) => staged.push(item),
+            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                tracing::warn!(%error, "thread list stopped posting");
+                cleanup_staged_files(&install.token, &staged).await;
+                return Ok(ImageUploadOutcome::Stopped);
+            }
+            Err(error) if error.to_string().contains("missing_scope") => {
+                tracing::warn!(
+                    %error,
+                    install = %install.id,
+                    "Slack install lacks files:write for native image upload; falling back to image_url"
+                );
+                cleanup_staged_files(&install.token, &staged).await;
+                for prev in staged.drain(..) {
+                    fallback_images.push(prev.original);
+                }
+                fallback_images.extend(images[idx..].iter().cloned());
+                break;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    media = ?image.media_id,
+                    "thread list native image upload failed; falling back to image_url"
+                );
+                fallback_images.push(image.clone());
+            }
+        }
+    }
+
+    if staged.is_empty() {
+        return Ok(ImageUploadOutcome::Done {
+            uploaded_count: 0,
+            fallback_images,
+        });
+    }
+
+    let mut uploaded_count = 0usize;
+    let total_chunks = staged.len().div_ceil(MAX_EXTERNAL_FILES_PER_MESSAGE);
+    for chunk_idx in 0..total_chunks {
+        let start = chunk_idx * MAX_EXTERNAL_FILES_PER_MESSAGE;
+        let end = (start + MAX_EXTERNAL_FILES_PER_MESSAGE).min(staged.len());
+        let chunk = &staged[start..end];
+        let completed_files: Vec<super::slack::api::CompletedExternalFile> = chunk
+            .iter()
+            .map(|item| super::slack::api::CompletedExternalFile {
+                id: item.file_id.clone(),
+                title: item.title.clone(),
+            })
+            .collect();
+        let comment = if chunk_idx == 0 { initial_comment } else { "" };
+
+        let complete_res = super::slack::api::complete_external_uploads(
+            &install.token,
+            list_channel,
+            parent_ts,
+            &completed_files,
+            comment,
+        )
+        .await;
+        let final_res = match complete_res {
+            Ok(()) => Ok(()),
+            Err(error) if super::slack::api::lost_thread(&error) => {
+                *parent_ts = fresh_parent(
+                    state,
+                    install,
+                    list_channel,
+                    thread_id,
+                    parent_card,
+                    parent_hash,
+                )
+                .await?;
+                super::slack::api::complete_external_uploads(
+                    &install.token,
+                    list_channel,
+                    parent_ts,
+                    &completed_files,
+                    comment,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+
+        match final_res {
+            Ok(()) => {
+                for item in chunk {
+                    persist_or_cleanup_uploaded_video(
+                        state,
+                        install,
+                        thread_id,
+                        item.media_id,
+                        list_channel,
+                        &item.file_id,
+                    )
+                    .await?;
+                }
+                uploaded_count += chunk.len();
+            }
+            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                tracing::warn!(%error, "thread list stopped posting");
+                cleanup_staged_files(&install.token, &staged[start..]).await;
+                return Ok(ImageUploadOutcome::Stopped);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    count = chunk.len(),
+                    "thread list files.completeUploadExternal failed for images; falling back to image_url"
+                );
+                cleanup_staged_files(&install.token, &staged[start..]).await;
+                for item in &staged[start..] {
+                    fallback_images.push(item.original.clone());
+                }
+                break;
+            }
+        }
+    }
+
+    Ok(ImageUploadOutcome::Done {
+        uploaded_count,
+        fallback_images,
+    })
 }
 
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
@@ -11865,6 +12295,695 @@ See [`submission:e091ebce`](https://foundry.tryhamster.dev/changes/e091ebce) for
             match prev_secret {
                 Some(v) => std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", v),
                 None => std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET"),
+            }
+            match prev_s3_ep {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT"),
+            }
+            match prev_s3_bucket {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_BUCKET"),
+            }
+            match prev_s3_key {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY"),
+            }
+            match prev_s3_sec {
+                Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", v),
+                None => std::env::remove_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn image_filename_and_title_sanitize_and_bound() {
+        let id = Uuid::parse_str("12345678-90ab-cdef-1234-567890abcdef").unwrap();
+        assert_eq!(image_filename("Before: broken image.png", id, "png"), "before-broken-image.png");
+        assert_eq!(image_filename("   \n  ", id, "jpg"), "image-12345678.jpg");
+        assert_eq!(image_filename("After\tfix!\nsecond line", id, "png"), "after-fix.png");
+        assert_eq!(image_title("Before: broken image\nsecond line"), "Before: broken image");
+        assert_eq!(image_title("   "), "Image");
+        let long = "a".repeat(250);
+        assert_eq!(image_title(&long).chars().count(), 200);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_native_image_upload_and_fallbacks() -> anyhow::Result<()> {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::{post, put},
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
+
+        type CallLog = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+        let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: Arc<Mutex<Vec<(String, Option<String>, Vec<u8>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let s3_objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let ts_seq = Arc::new(AtomicUsize::new(100));
+        let file_seq = Arc::new(AtomicUsize::new(0));
+        let fail_upload_missing_scope = Arc::new(AtomicBool::new(false));
+        let fail_upload_server_err = Arc::new(AtomicBool::new(false));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let app = Router::new()
+            .route(
+                "/test-bucket/{*key}",
+                put({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>, body: Bytes| {
+                        let s3 = s3.clone();
+                        async move {
+                            s3.lock().unwrap().insert(key, body.to_vec());
+                            (
+                                StatusCode::OK,
+                                [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                            )
+                        }
+                    }
+                })
+                .get({
+                    let s3 = s3_objects.clone();
+                    move |Path(key): Path<String>| {
+                        let s3 = s3.clone();
+                        async move {
+                            match s3.lock().unwrap().get(&key).cloned() {
+                                Some(bytes) => Ok((
+                                    StatusCode::OK,
+                                    [("etag", "\"mock-etag\""), ("x-amz-version-id", "v1")],
+                                    bytes,
+                                )),
+                                None => Err(StatusCode::NOT_FOUND),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload/v1/{fid}",
+                post({
+                    let bin_uploads = bin_uploads.clone();
+                    let fail_upload_server_err = fail_upload_server_err.clone();
+                    move |Path(fid): Path<String>, headers: HeaderMap, body: Bytes| {
+                        let bin_uploads = bin_uploads.clone();
+                        let fail_upload_server_err = fail_upload_server_err.clone();
+                        async move {
+                            if fail_upload_server_err.load(Ordering::SeqCst) {
+                                return (StatusCode::INTERNAL_SERVER_ERROR, "upload boom");
+                            }
+                            let auth = headers
+                                .get(axum::http::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            bin_uploads.lock().unwrap().push((fid, auth, body.to_vec()));
+                            (StatusCode::OK, "OK")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{method}",
+                post({
+                    let calls = calls.clone();
+                    let ts_seq = ts_seq.clone();
+                    let file_seq = file_seq.clone();
+                    let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                    move |Path(method): Path<String>, body: String| {
+                        let calls = calls.clone();
+                        let ts_seq = ts_seq.clone();
+                        let file_seq = file_seq.clone();
+                        let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+                        async move {
+                            let fields: HashMap<String, String> =
+                                url::form_urlencoded::parse(body.as_bytes())
+                                    .into_owned()
+                                    .collect();
+                            calls.lock().unwrap().push((method.clone(), fields.clone()));
+                            match method.as_str() {
+                                "conversations.info" => {
+                                    let ch = fields.get("channel").map(String::as_str).unwrap_or("");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": {
+                                                "id": ch,
+                                                "name": "priv-sync",
+                                                "is_private": true,
+                                                "is_archived": false,
+                                                "is_mpim": false,
+                                                "is_member": true,
+                                                "is_ext_shared": false
+                                            }
+                                        })),
+                                    )
+                                }
+                                "conversations.members" => (
+                                    StatusCode::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "members": ["UBOT", "U_OWNER"],
+                                        "response_metadata": { "next_cursor": "" }
+                                    })),
+                                ),
+                                "chat.postMessage" => {
+                                    let n = ts_seq.fetch_add(1, Ordering::SeqCst);
+                                    let ch = fields.get("channel").cloned().unwrap_or_default();
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "channel": ch,
+                                            "ts": format!("1700.{n}")
+                                        })),
+                                    )
+                                }
+                                "files.getUploadURLExternal" => {
+                                    if fail_upload_missing_scope.load(Ordering::SeqCst) {
+                                        return (
+                                            StatusCode::OK,
+                                            Json(json!({ "ok": false, "error": "missing_scope" })),
+                                        );
+                                    }
+                                    let n = file_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                    let fid = format!("F_IMG_{n}");
+                                    (
+                                        StatusCode::OK,
+                                        Json(json!({
+                                            "ok": true,
+                                            "upload_url": format!("http://{addr}/upload/v1/{fid}"),
+                                            "file_id": fid
+                                        })),
+                                    )
+                                }
+                                "files.completeUploadExternal" | "files.delete" => {
+                                    (StatusCode::OK, Json(json!({ "ok": true })))
+                                }
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cli = fake_secret_cli();
+        let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
+        let prev_gcloud = std::env::var("STUDIO_PROJECT_SECRETS_GCLOUD").ok();
+        let prev_project = std::env::var("STUDIO_PROJECT_SECRETS_PROJECT").ok();
+        let prev_s3_ep = std::env::var("SYSTEM_KNOWLEDGE_S3_ENDPOINT").ok();
+        let prev_s3_bucket = std::env::var("SYSTEM_KNOWLEDGE_S3_BUCKET").ok();
+        let prev_s3_key = std::env::var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY").ok();
+        let prev_s3_sec = std::env::var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY").ok();
+        unsafe {
+            std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", format!("http://{addr}"));
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "test-bucket");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "test-key");
+            std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "test-secret");
+        }
+
+        let result = studio_db::test_util::isolated("slack_native_img_upload", |pool| {
+            let calls = calls.clone();
+            let bin_uploads = bin_uploads.clone();
+            let fail_upload_missing_scope = fail_upload_missing_scope.clone();
+            let fail_upload_server_err = fail_upload_server_err.clone();
+            async move {
+                let state = test_state(pool.clone()).await;
+                let owner = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,email,name) VALUES($1,$2,'Edwin Chow')")
+                    .bind(owner)
+                    .bind(format!("{owner}@example.test"))
+                    .execute(&pool)
+                    .await?;
+                let org = state.authz.bootstrap_org(owner).await?;
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(format!("sync-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                let thread_id = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)",
+                )
+                .bind(thread_id)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+
+                let install_id = Uuid::new_v4();
+                let token_ref = format!("system-project-{install_id}-{}", Uuid::new_v4());
+                sqlx::query(
+                    "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) \
+                     VALUES($1,$2,'slack','T1','UBOT',$3,9,$4,'C_SYNC')",
+                )
+                .bind(install_id)
+                .bind(org)
+                .bind(&token_ref)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+
+                let owner_conn = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) \
+                     VALUES($1,$2,$3,$4,'slack','Owner Slack','h1',now() + interval '1 day')",
+                )
+                .bind(owner_conn)
+                .bind(org)
+                .bind(project)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) \
+                     VALUES($1,$2,'U_OWNER',$3,$4)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(install_id)
+                .bind(owner)
+                .bind(owner_conn)
+                .execute(&pool)
+                .await?;
+
+                let storage = crate::knowledge_files::Storage::configured()?;
+                let insert_png = |pool: sqlx::PgPool,
+                                  storage: crate::knowledge_files::Storage,
+                                  caption: String,
+                                  bytes: Vec<u8>| async move {
+                    let mid = Uuid::new_v4();
+                    let key = format!("media/{org}/{project}/{mid}");
+                    let len = bytes.len() as i64;
+                    let obj = storage.put(&key, bytes).await?;
+                    let sha = obj.sha256().to_owned();
+                    let obj_json = serde_json::to_value(&obj)?;
+                    sqlx::query(
+                        "INSERT INTO media(id,org_id,project_id,uploader_id,kind,media_type,size,sha256,caption,object,state,ready_at) \
+                         VALUES($1,$2,$3,$4,'image','image/png',$5,$6,$7,$8,'ready',now())",
+                    )
+                    .bind(mid)
+                    .bind(org)
+                    .bind(project)
+                    .bind(owner)
+                    .bind(len)
+                    .bind(&sha)
+                    .bind(&caption)
+                    .bind(&obj_json)
+                    .execute(&pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO media_attachments(id,media_id,target_kind,target_id,source,attached_by) \
+                         VALUES($1,$2,'thread',$3,'upload',$4)",
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(mid)
+                    .bind(thread_id.to_string())
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                    Ok::<Uuid, anyhow::Error>(mid)
+                };
+
+                let m1 = insert_png(pool.clone(), storage.clone(), "First screenshot".into(), b"png-1".to_vec()).await?;
+                let m2 = insert_png(pool.clone(), storage.clone(), "Second screenshot".into(), b"png-2".to_vec()).await?;
+                let m3 = insert_png(pool.clone(), storage.clone(), "Standalone shot".into(), b"png-3".to_vec()).await?;
+
+                let install_v9 = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-native-img".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE,
+                };
+                let thread_link = format!("https://foundry.tryhamster.dev/#thread={thread_id}");
+                let parent_card = channel_parent_card(
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &ParentMeta {
+                        starter: Some("Edwin Chow".into()),
+                        ..Default::default()
+                    },
+                );
+
+                // 1. Multi-image comment on manifest v9+: ONE files.completeUploadExternal call
+                //    preserving both images in order, captions as titles, and attribution + body.
+                let multi_comment = json!({
+                    "eventId": "evt-multi-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-multi-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Here are both screenshots",
+                        "line": "Edwin Chow commented: Here are both screenshots",
+                        "media": [
+                            {
+                                "id": m1.to_string(),
+                                "kind": "image",
+                                "caption": "First screenshot",
+                                "access": true,
+                                "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                                "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                            },
+                            {
+                                "id": m2.to_string(),
+                                "kind": "image",
+                                "caption": "Second screenshot",
+                                "access": true,
+                                "url": format!("http://localhost/m/{m2}/original/999/sig2"),
+                                "previewUrl": format!("http://localhost/m/{m2}/preview/999/sig2")
+                            }
+                        ]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &multi_comment,
+                )
+                .await?;
+
+                {
+                    let log = calls.lock().unwrap();
+                    let get_urls: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.getUploadURLExternal")
+                        .collect();
+                    let completes: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.completeUploadExternal")
+                        .collect();
+                    let reply_posts: Vec<_> = log
+                        .iter()
+                        .filter(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .collect();
+                    assert_eq!(get_urls.len(), 2, "expected 2 staged uploads: {log:?}");
+                    assert_eq!(
+                        get_urls[0].1.get("alt_txt").map(String::as_str),
+                        Some("First screenshot")
+                    );
+                    assert_eq!(
+                        get_urls[1].1.get("alt_txt").map(String::as_str),
+                        Some("Second screenshot")
+                    );
+                    assert_eq!(completes.len(), 1, "expected 1 batched completeUploadExternal: {log:?}");
+                    assert!(
+                        reply_posts.is_empty(),
+                        "native upload must not duplicate comment via chat.postMessage: {reply_posts:?}"
+                    );
+                    assert_eq!(completes[0].1.get("channel_id").map(String::as_str), Some("C_SYNC"));
+                    assert_eq!(completes[0].1.get("thread_ts").map(String::as_str), Some("1700.100"));
+                    let comment_text = completes[0]
+                        .1
+                        .get("initial_comment")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    assert!(
+                        comment_text.contains("Edwin Chow") && comment_text.contains("Here are both screenshots"),
+                        "initial_comment must preserve attribution and comment body: {comment_text}"
+                    );
+                    let files_json: Value = serde_json::from_str(
+                        completes[0].1.get("files").map(String::as_str).unwrap_or("[]"),
+                    )?;
+                    assert_eq!(
+                        files_json,
+                        json!([
+                            {"id": "F_IMG_1", "title": "First screenshot"},
+                            {"id": "F_IMG_2", "title": "Second screenshot"}
+                        ])
+                    );
+                }
+                {
+                    let bins = bin_uploads.lock().unwrap();
+                    assert_eq!(bins.len(), 2);
+                    assert!(bins[0].1.is_none(), "no auth header on upload_url");
+                    assert_eq!(bins[0].2, b"png-1");
+                    assert!(bins[1].1.is_none(), "no auth header on upload_url");
+                    assert_eq!(bins[1].2, b"png-2");
+                }
+                // Tracking rows persisted so cleanup_mirrored_media calls files.delete.
+                let tracked: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM slack_thread_list_media \
+                     WHERE resource_id=$1 AND slack_file_id IN ('F_IMG_1', 'F_IMG_2')",
+                )
+                .bind(thread_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(tracked, 2, "both uploaded images must be tracked for cleanup");
+
+                // 2. Standalone image-only upload on manifest v9+: uploaded natively with header.
+                calls.lock().unwrap().clear();
+                bin_uploads.lock().unwrap().clear();
+                let solo_event = json!({
+                    "eventId": "evt-solo-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-solo-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image to the thread: “Standalone shot”",
+                        "media": [{
+                            "id": m3.to_string(),
+                            "kind": "image",
+                            "caption": "Standalone shot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m3}/original/999/sig3"),
+                            "previewUrl": format!("http://localhost/m/{m3}/preview/999/sig3")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &solo_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let completes: Vec<_> = log
+                        .iter()
+                        .filter(|(m, _)| m == "files.completeUploadExternal")
+                        .collect();
+                    assert_eq!(completes.len(), 1, "expected native upload for standalone image: {log:?}");
+                    assert_eq!(
+                        completes[0].1.get("initial_comment").map(String::as_str),
+                        Some("Edwin Chow shared an image")
+                    );
+                }
+
+                // 3. Fallback when files:write is absent (manifest v8): uses signed image_url blocks.
+                calls.lock().unwrap().clear();
+                let install_v8 = Install {
+                    id: install_id,
+                    provider: Provider::Slack,
+                    app_user_id: "UBOT".into(),
+                    token: "xoxb-native-img".into(),
+                    project_id: Some(project),
+                    app_version: super::super::slack::MANIFEST_VERSION_FILES_WRITE - 1,
+                };
+                let v8_event = json!({
+                    "eventId": "evt-v8-1",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-v8-1",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Legacy app without files:write",
+                        "line": "Edwin Chow commented: Legacy app without files:write",
+                        "media": [{
+                            "id": m1.to_string(),
+                            "kind": "image",
+                            "caption": "First screenshot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                            "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v8,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &v8_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    assert!(
+                        !log.iter().any(|(m, _)| m.starts_with("files.")),
+                        "manifest v8 must not call files.* APIs: {log:?}"
+                    );
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("expected chat.postMessage fallback");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                    assert!(blocks[1]["image_url"].as_str().unwrap().contains("/preview/"));
+                }
+
+                // 4. Failure fallback when files.getUploadURLExternal returns missing_scope or upload POST fails.
+                calls.lock().unwrap().clear();
+                fail_upload_missing_scope.store(true, Ordering::SeqCst);
+                let missing_scope_event = json!({
+                    "eventId": "evt-fail-scope",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-fail-scope",
+                        "threadId": thread_id.to_string(),
+                        "change": "comment",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "body": "Fallback on missing_scope",
+                        "line": "Edwin Chow commented: Fallback on missing_scope",
+                        "media": [{
+                            "id": m1.to_string(),
+                            "kind": "image",
+                            "caption": "First screenshot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m1}/original/999/sig1"),
+                            "previewUrl": format!("http://localhost/m/{m1}/preview/999/sig1")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &missing_scope_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("missing_scope must fall back to chat.postMessage");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                }
+
+                calls.lock().unwrap().clear();
+                fail_upload_missing_scope.store(false, Ordering::SeqCst);
+                fail_upload_server_err.store(true, Ordering::SeqCst);
+                let server_err_event = json!({
+                    "eventId": "evt-fail-500",
+                    "name": "thread.activity",
+                    "data": {
+                        "entryId": "entry-fail-500",
+                        "threadId": thread_id.to_string(),
+                        "change": "media",
+                        "by": { "memberId": owner.to_string(), "name": "Edwin Chow" },
+                        "line": "Edwin Chow added an image to the thread: “Standalone shot”",
+                        "media": [{
+                            "id": m3.to_string(),
+                            "kind": "image",
+                            "caption": "Standalone shot",
+                            "access": true,
+                            "url": format!("http://localhost/m/{m3}/original/999/sig3"),
+                            "previewUrl": format!("http://localhost/m/{m3}/preview/999/sig3")
+                        }]
+                    }
+                });
+                show_in_list(
+                    &state,
+                    &install_v9,
+                    "C_SYNC",
+                    thread_id,
+                    Some(project),
+                    "Native images",
+                    "building",
+                    &thread_link,
+                    &parent_card,
+                    &server_err_event,
+                )
+                .await?;
+                {
+                    let log = calls.lock().unwrap();
+                    let post = log
+                        .iter()
+                        .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
+                        .expect("upload POST 500 must fall back to chat.postMessage");
+                    let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[1]["type"], "image");
+                }
+
+                Ok(())
+            }
+        })
+        .await;
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(cli.parent().unwrap());
+        unsafe {
+            match prev_slack {
+                Some(v) => std::env::set_var("STUDIO_SLACK_API_URL", v),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+            match prev_gcloud {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_GCLOUD"),
+            }
+            match prev_project {
+                Some(v) => std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", v),
+                None => std::env::remove_var("STUDIO_PROJECT_SECRETS_PROJECT"),
             }
             match prev_s3_ep {
                 Some(v) => std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", v),

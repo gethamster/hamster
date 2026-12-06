@@ -895,6 +895,22 @@ pub(crate) async fn post_private_blocks(
         .map_err(|error| slack_refused("chat.postEphemeral", error))
 }
 
+/// Parameters for staging a single file with Slack's external upload flow
+/// (`files.getUploadURLExternal` → streamed binary `POST` to `upload_url`).
+pub(crate) struct StagedUpload<'a> {
+    pub(crate) filename: &'a str,
+    pub(crate) content_type: &'a str,
+    pub(crate) length: u64,
+    pub(crate) alt_txt: Option<&'a str>,
+}
+
+/// One staged Slack file to share via `files.completeUploadExternal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompletedExternalFile {
+    pub(crate) id: String,
+    pub(crate) title: String,
+}
+
 /// Parameters for Slack's 3-step external file upload flow (`files.getUploadURLExternal` →
 /// streamed binary `POST` to `upload_url` → `files.completeUploadExternal`).
 pub(crate) struct ExternalUpload<'a> {
@@ -922,7 +938,7 @@ fn allowed_upload_url(raw: &str) -> bool {
     }
 }
 
-/// Dedicated longer-timeout HTTP client for streaming large video uploads (up to 50 MiB) to
+/// Dedicated longer-timeout HTTP client for streaming large file uploads (up to 50 MiB) to
 /// Slack's pre-authenticated `upload_url`.
 fn external_upload_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -941,42 +957,47 @@ fn external_upload_client() -> &'static reqwest::Client {
     })
 }
 
-/// Uploads a file stream directly into a Slack thread via `files.getUploadURLExternal`, a
-/// streamed binary `POST` to `upload_url` without a Slack `Authorization` header, and
-/// `files.completeUploadExternal`. Returns Slack's `file_id`.
-pub(crate) async fn upload_external_file<S, E>(
+/// Stages a single file via `files.getUploadURLExternal` and a streamed binary `POST` to
+/// `upload_url` without a Slack `Authorization` header. Returns Slack's `file_id`, which must be
+/// finalized via [`complete_external_uploads`].
+pub(crate) async fn stage_external_file<S, E>(
     token: &str,
-    upload: &ExternalUpload<'_>,
+    upload: &StagedUpload<'_>,
     stream: S,
 ) -> AppResult<String>
 where
     S: futures::TryStream<Ok = axum::body::Bytes, Error = E> + Send + 'static,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    let mut start_body = serde_json::Map::new();
+    start_body.insert("filename".to_owned(), json!(upload.filename));
+    start_body.insert("length".to_owned(), json!(upload.length));
+    if let Some(alt_txt) = upload.alt_txt.map(str::trim).filter(|v| !v.is_empty()) {
+        let bounded: String = alt_txt.chars().take(1000).collect();
+        let redacted = redact_text(&bounded);
+        start_body.insert("alt_txt".to_owned(), json!(redacted.as_ref()));
+    }
     let start = call(
         token,
         "files.getUploadURLExternal",
-        json!({
-            "filename": upload.filename,
-            "length": upload.length,
-        }),
+        Value::Object(start_body),
     )
     .await?;
     let upload_url = start["upload_url"]
         .as_str()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            AppError::Unavailable("Slack did not return an upload URL for the video.".into())
+            AppError::Unavailable("Slack did not return an upload URL for the file.".into())
         })?;
     let file_id = start["file_id"]
         .as_str()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            AppError::Unavailable("Slack did not return a file id for the video.".into())
+            AppError::Unavailable("Slack did not return a file id for the file.".into())
         })?;
     if !allowed_upload_url(upload_url) {
         return Err(AppError::Unavailable(
-            "Slack returned an unsupported upload URL for the video.".into(),
+            "Slack returned an unsupported upload URL for the file.".into(),
         ));
     }
 
@@ -990,24 +1011,42 @@ where
         .await
         .map_err(|error| {
             tracing::warn!(%error, file_id, "slack external upload POST failed");
-            AppError::Unavailable("Hamster could not upload the video to Slack.".into())
+            AppError::Unavailable("Hamster could not upload the file to Slack.".into())
         })?;
     if !uploaded.status().is_success() {
         return Err(slack_refused("external file upload", uploaded.status()));
     }
 
-    let mut complete_body = serde_json::Map::new();
-    let title = redact_text(upload.title);
-    complete_body.insert(
-        "files".to_owned(),
-        json!([{ "id": file_id, "title": title.as_ref() }]),
-    );
-    complete_body.insert("channel_id".to_owned(), json!(upload.channel_id));
-    if !upload.thread_ts.is_empty() {
-        complete_body.insert("thread_ts".to_owned(), json!(upload.thread_ts));
+    Ok(file_id.to_owned())
+}
+
+/// Shares one or more staged Slack files into a channel/thread in a single message via
+/// `files.completeUploadExternal`, preserving file ordering and per-file titles.
+pub(crate) async fn complete_external_uploads(
+    token: &str,
+    channel_id: &str,
+    thread_ts: &str,
+    files: &[CompletedExternalFile],
+    initial_comment: &str,
+) -> AppResult<()> {
+    if files.is_empty() {
+        return Ok(());
     }
-    if !upload.initial_comment.is_empty() {
-        let comment = redact_text(upload.initial_comment);
+    let mut complete_body = serde_json::Map::new();
+    let files_json: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let title = redact_text(&file.title);
+            json!({ "id": file.id, "title": title.as_ref() })
+        })
+        .collect();
+    complete_body.insert("files".to_owned(), Value::Array(files_json));
+    complete_body.insert("channel_id".to_owned(), json!(channel_id));
+    if !thread_ts.is_empty() {
+        complete_body.insert("thread_ts".to_owned(), json!(thread_ts));
+    }
+    if !initial_comment.is_empty() {
+        let comment = redact_text(initial_comment);
         complete_body.insert("initial_comment".to_owned(), json!(comment.as_ref()));
     }
     call(
@@ -1016,7 +1055,44 @@ where
         Value::Object(complete_body),
     )
     .await?;
-    Ok(file_id.to_owned())
+    Ok(())
+}
+
+/// Uploads a single file stream directly into a Slack thread via `files.getUploadURLExternal`, a
+/// streamed binary `POST` to `upload_url` without a Slack `Authorization` header, and
+/// `files.completeUploadExternal`. Returns Slack's `file_id`.
+pub(crate) async fn upload_external_file<S, E>(
+    token: &str,
+    upload: &ExternalUpload<'_>,
+    stream: S,
+) -> AppResult<String>
+where
+    S: futures::TryStream<Ok = axum::body::Bytes, Error = E> + Send + 'static,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let file_id = stage_external_file(
+        token,
+        &StagedUpload {
+            filename: upload.filename,
+            content_type: upload.content_type,
+            length: upload.length,
+            alt_txt: None,
+        },
+        stream,
+    )
+    .await?;
+    complete_external_uploads(
+        token,
+        upload.channel_id,
+        upload.thread_ts,
+        &[CompletedExternalFile {
+            id: file_id.clone(),
+            title: upload.title.to_owned(),
+        }],
+        upload.initial_comment,
+    )
+    .await?;
+    Ok(file_id)
 }
 
 /// Outcome of a best-effort Slack deletion (`files.delete` or `chat.delete`).
@@ -1893,6 +1969,188 @@ mod tests {
             other => panic!("unexpected files field: {other:?}"),
         };
         assert_eq!(files_val, json!([{"id": "FVIDEO1", "title": "Demo clip"}]));
+    }
+
+    #[tokio::test]
+    async fn stage_and_complete_multiple_external_files_preserves_order_titles_and_alt_txt() {
+        use axum::{
+            Json, Router,
+            body::Bytes,
+            http::{HeaderMap, StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let _env_guard = SLACK_API_URL_LOCK.lock().await;
+        let api_calls: Arc<Mutex<Vec<(String, Option<String>, Value)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let bin_uploads: Arc<Mutex<Vec<(String, Option<String>, Option<String>, Vec<u8>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let seq = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let recorded_api = api_calls.clone();
+        let recorded_bin = bin_uploads.clone();
+        let seq_handler = seq.clone();
+        let base_for_handler = base_url.clone();
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+            let recorded_api = recorded_api.clone();
+            let recorded_bin = recorded_bin.clone();
+            let seq_handler = seq_handler.clone();
+            let base_for_handler = base_for_handler.clone();
+            async move {
+                let path = uri.path().to_owned();
+                let auth = headers
+                    .get(reqwest::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                if path.starts_with("/upload/v1/") {
+                    let ct = headers
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    recorded_bin
+                        .lock()
+                        .unwrap()
+                        .push((path, auth, ct, body.to_vec()));
+                    return (StatusCode::OK, "OK").into_response();
+                }
+                let method = path.trim_start_matches('/').to_owned();
+                let text = String::from_utf8_lossy(&body);
+                let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+                    let map: serde_json::Map<String, Value> =
+                        url::form_urlencoded::parse(text.as_bytes())
+                            .into_owned()
+                            .map(|(k, v)| (k, Value::String(v)))
+                            .collect();
+                    Value::Object(map)
+                });
+                recorded_api
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), auth, payload));
+                match method.as_str() {
+                    "files.getUploadURLExternal" => {
+                        let n = seq_handler.fetch_add(1, Ordering::SeqCst) + 1;
+                        let fid = format!("FIMG{n}");
+                        Json(json!({
+                            "ok": true,
+                            "upload_url": format!("{base_for_handler}/upload/v1/{fid}"),
+                            "file_id": fid,
+                        }))
+                        .into_response()
+                    }
+                    "files.completeUploadExternal" => Json(json!({"ok": true})).into_response(),
+                    _ => Json(json!({"ok": false, "error": "unknown_method"})).into_response(),
+                }
+            }
+        });
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let b1 = Bytes::from_static(b"png-bytes-one");
+        let f1 = stage_external_file(
+            "xoxb-img",
+            &StagedUpload {
+                filename: "before.png",
+                content_type: "image/png",
+                length: b1.len() as u64,
+                alt_txt: Some("Before fix"),
+            },
+            futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(b1)]),
+        )
+        .await
+        .unwrap();
+
+        let b2 = Bytes::from_static(b"jpg-bytes-two");
+        let f2 = stage_external_file(
+            "xoxb-img",
+            &StagedUpload {
+                filename: "after.jpg",
+                content_type: "image/jpeg",
+                length: b2.len() as u64,
+                alt_txt: None,
+            },
+            futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(b2)]),
+        )
+        .await
+        .unwrap();
+
+        complete_external_uploads(
+            "xoxb-img",
+            "CPRIV2",
+            "1700.99",
+            &[
+                CompletedExternalFile {
+                    id: f1.clone(),
+                    title: "Before fix".into(),
+                },
+                CompletedExternalFile {
+                    id: f2.clone(),
+                    title: "After fix".into(),
+                },
+            ],
+            "Edwin Chow commented:\n> Before and after screenshots",
+        )
+        .await
+        .unwrap();
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert_eq!(f1, "FIMG1");
+        assert_eq!(f2, "FIMG2");
+
+        let api_calls = api_calls.lock().unwrap();
+        assert_eq!(api_calls.len(), 3);
+        assert_eq!(api_calls[0].0, "files.getUploadURLExternal");
+        assert_eq!(api_calls[0].2["alt_txt"].as_str(), Some("Before fix"));
+        assert_eq!(api_calls[1].0, "files.getUploadURLExternal");
+        assert!(api_calls[1].2.get("alt_txt").is_none());
+
+        let bin_uploads = bin_uploads.lock().unwrap();
+        assert_eq!(bin_uploads.len(), 2);
+        assert!(bin_uploads[0].1.is_none(), "no auth header on upload_url");
+        assert_eq!(bin_uploads[0].2.as_deref(), Some("image/png"));
+        assert_eq!(bin_uploads[0].3, b"png-bytes-one");
+        assert!(bin_uploads[1].1.is_none(), "no auth header on upload_url");
+        assert_eq!(bin_uploads[1].2.as_deref(), Some("image/jpeg"));
+        assert_eq!(bin_uploads[1].3, b"jpg-bytes-two");
+
+        assert_eq!(api_calls[2].0, "files.completeUploadExternal");
+        assert_eq!(api_calls[2].2["channel_id"].as_str(), Some("CPRIV2"));
+        assert_eq!(api_calls[2].2["thread_ts"].as_str(), Some("1700.99"));
+        assert_eq!(
+            api_calls[2].2["initial_comment"].as_str(),
+            Some("Edwin Chow commented:\n> Before and after screenshots")
+        );
+        let files_val = match &api_calls[2].2["files"] {
+            Value::Array(arr) => Value::Array(arr.clone()),
+            Value::String(s) => serde_json::from_str(s).expect("files JSON string"),
+            other => panic!("unexpected files field: {other:?}"),
+        };
+        assert_eq!(
+            files_val,
+            json!([
+                {"id": "FIMG1", "title": "Before fix"},
+                {"id": "FIMG2", "title": "After fix"}
+            ])
+        );
     }
 
     #[tokio::test]
