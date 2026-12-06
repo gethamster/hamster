@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -517,14 +517,32 @@ test("a history read again over the stream keeps a turn that started after Chief
   assert.equal(chiefResponsePresentation(reread,chiefContact,1_000).working,true);
 });
 
-test("Chief's latest Source result places the one GitHub card, in its reply or after the ask",()=>{
+test("Chief's latest Source result places the one Source card, in its reply or after the ask",()=>{
   const result=(toolName,output)=>({type:"action.result",data:{turnId:"turn_0",result:{toolName,output}}});
-  const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false});
+  const readiness=result("source_readiness",{projectId:"proj-1",provider:"github",githubConnected:false,sourceReady:false,ourGitCreationAvailable:true});
   const beforeReply=projectAgentConversation([readiness]);
-  assert.deepEqual(beforeReply.sourceCard,{assistantId:undefined,precedingId:null,projectId:"proj-1",provider:"github",revision:1});
+  assert.deepEqual(beforeReply.sourceCard,{assistantId:undefined,precedingId:null,projectId:"proj-1",provider:"github",sourceReady:false,ourGitCreationAvailable:true,revision:1});
   const listed=result("source_repositories_list",{projectId:"proj-1",provider:"github"});
-  const afterReply=projectAgentConversation([readiness,listed,reply("Use the GitHub card below.")]);
+  const afterReply=projectAgentConversation([readiness,listed,reply("Use the Source card below.")]);
   assert.equal(afterReply.sourceCard?.assistantId,afterReply.messages[0].id);
   assert.equal(afterReply.sourceCard?.revision,2);
   assert.equal(projectAgentConversation([result("team_status",{projectId:"proj-1"})]).sourceCard,null);
+});
+
+test("tool events surface readable per-tool progress labels matching MCP phrases",()=>{
+  assert.equal(toolProgressLabel("research_search"),"Searching your project’s code…");
+  assert.equal(toolProgressLabel("system_research_read"),"Reading your project’s code…");
+  assert.equal(toolProgressLabel("orient"),"Reading your project to get oriented…");
+  assert.equal(toolProgressLabel("source_readiness"),"Checking your project’s repositories…");
+  assert.equal(toolProgressLabel("unknown_internal_tool"),null);
+  const events=[
+    chiefSession,
+    chiefTurn,
+    {type:"action.input.appended",data:{turnId:"turn:opaque",toolName:"research_search"}},
+  ];
+  assert.equal(chiefView(events).label,"Searching your project’s code…");
+  events.push({type:"action.started",data:{turnId:"turn:opaque",name:"decisions_list"}});
+  assert.equal(chiefView(events).label,"Checking your team’s existing decisions…");
+  events.push({type:"action.result",data:{turnId:"turn:opaque",result:{toolName:"decisions_list"}}});
+  assert.equal(chiefView(events).label,AGENT_WORKING_LABEL);
 });

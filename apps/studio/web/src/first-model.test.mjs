@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chiefModelChosen, needsModelChoice, skipModelChoice, skippedModelChoice } from './first-model.mjs'
+import { chiefModelChosen, needsModelChoice, noModelNoticeMessage, skipModelChoice, skippedModelChoice } from './first-model.mjs'
 
 const connection = (overrides = {}) => ({ id: 'c1', state: 'active', selected: true, usable: true, scope: 'instance', ...overrides })
 const settings = (overrides = {}) => ({
@@ -57,4 +57,13 @@ test('skipping is remembered per member and survives missing storage', () => {
   const broken = { get localStorage() { throw new Error('blocked') } }
   skipModelChoice('u1', broken)
   assert.equal(skippedModelChoice('u1', broken), false)
+})
+
+test('no-model notice names administrators for non-admins when available', () => {
+  assert.equal(noModelNoticeMessage('admin', ['Alice']), 'Chief has no model yet.')
+  assert.equal(noModelNoticeMessage('member', []), 'Chief has no model yet. Ask an administrator to choose one.')
+  assert.equal(noModelNoticeMessage('member', ['Alice']), 'Chief has no model yet. Ask Alice to choose one.')
+  assert.equal(noModelNoticeMessage('member', ['Alice', 'Bob']), 'Chief has no model yet. Ask Alice or Bob to choose one.')
+  assert.equal(noModelNoticeMessage('member', ['Alice', 'Bob', 'Carol']), 'Chief has no model yet. Ask Alice, Bob, or Carol to choose one.')
+  assert.equal(noModelNoticeMessage('member', ['Alice', 'Bob', 'Carol', 'Dan']), 'Chief has no model yet. Ask Alice, Bob, or another administrator to choose one.')
 })

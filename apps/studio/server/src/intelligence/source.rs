@@ -128,6 +128,7 @@ const FACTS: &[&str] = &[
     "githubLogin",
     "canConfigure",
     "repositoriesComplete",
+    "ourGitCreationAvailable",
 ];
 const LISTS: &[(&str, &[&str])] = &[
     ("repositories", &["fullName", "baseBranch"]),
@@ -161,18 +162,37 @@ fn for_chief(source: &Value) -> Value {
     result
 }
 
-const CARD: &str = "In the web app, a GitHub card under your reply shows the live state and does each step in the chat. Point to it in one short sentence. Do not list its buttons, paste links or send the person to Settings. In Slack or another chat no card shows: say they finish this in a Chief conversation in the web app.";
+const CARD: &str = "In the web app, a Source card under your reply shows the live state and does each step in the chat. Point to it in one short sentence. Do not list its buttons, paste links or send the person to Settings. In Slack or another chat no card shows: say they finish this in a Chief conversation in the web app.";
 
 fn next_step(source: &Value) -> String {
     if source["provider"] == "our_git" {
+        if source["sourceReady"] == false {
+            return format!(
+                "This project keeps its code in {PRODUCT_NAME} Built-in Git, but its repository is currently unavailable. Ask an organization admin to check its status."
+            );
+        }
         return format!(
             "This project keeps its code in {PRODUCT_NAME} Built-in Git, not GitHub. Nothing needs connecting."
         );
     }
+    let our_git_creation = source["ourGitCreationAvailable"] == true;
+    let our_git_option = format!(
+        " This project can also keep its code in {PRODUCT_NAME} Built-in Git with no GitHub account required. For GitLab, Bitbucket, or Gitea, keep the code in Built-in Git and export to that host."
+    );
     if source["githubUnavailable"] == true {
+        if our_git_creation && source["sourceReady"] != true {
+            return format!(
+                "GitHub cannot be reached now. Ask the person to try again in a minute.{our_git_option} {CARD}"
+            );
+        }
         return "GitHub cannot be reached now. Ask the person to try again in a minute.".into();
     }
     if source["appConfigured"] == false {
+        if our_git_creation {
+            return format!(
+                "This {PRODUCT_NAME} installation has no usable GitHub app, so GitHub cannot connect yet.{our_git_option} {CARD}"
+            );
+        }
         return format!(
             "This {PRODUCT_NAME} installation has no usable GitHub app, so GitHub cannot connect yet. An installation administrator sets it up. Say this in one sentence."
         );
@@ -188,7 +208,12 @@ fn next_step(source: &Value) -> String {
     } else {
         "A member who manages this project's repositories chooses them; this member cannot."
     };
-    format!("{step} {CARD}")
+    let built_in_git = if our_git_creation && source["sourceReady"] != true {
+        our_git_option.as_str()
+    } else {
+        ""
+    };
+    format!("{step}{built_in_git} {CARD}")
 }
 
 #[cfg(test)]
@@ -201,6 +226,7 @@ mod tests {
         let source = json!({
             "provider": "github", "sourceReady": false, "githubConnected": true,
             "appConfigured": true, "canConfigure": true, "githubLogin": "octo",
+            "ourGitCreationAvailable": true,
             "sourceMissing": ["Choose the repositories available to this project."],
             "studioUrl": "https://h.test/#settings/projects/p/source",
             "nextStep": "Call update github/installations, or send the Settings link.",
@@ -221,6 +247,7 @@ mod tests {
             assert!(!text.contains(leak), "{leak} in {text}");
         }
         assert_eq!(chief["githubLogin"], "octo");
+        assert_eq!(chief["ourGitCreationAvailable"], true);
         assert_eq!(chief["available"][0]["fullName"], "a/c");
         assert_eq!(chief["waiting"][0], json!({"fullName": "a/b", "reason": "binder_gone"}));
         assert_eq!(chief["newRepository"][0]["createUrl"], "https://github.com/new?owner=a");
@@ -229,19 +256,45 @@ mod tests {
     #[test]
     fn every_next_step_avoids_settings() {
         for source in [
-            json!({"provider": "our_git"}),
+            json!({"provider": "our_git", "sourceReady": true}),
+            json!({"provider": "our_git", "sourceReady": false}),
             json!({"provider": "github", "githubUnavailable": true}),
+            json!({"provider": "github", "githubUnavailable": true, "ourGitCreationAvailable": true}),
             json!({"provider": "github", "appConfigured": false}),
+            json!({"provider": "github", "appConfigured": false, "ourGitCreationAvailable": true}),
             json!({"provider": "github", "appConfigured": true, "githubConnected": false}),
+            json!({"provider": "github", "appConfigured": true, "githubConnected": false, "ourGitCreationAvailable": true}),
             json!({"provider": "github", "githubConnected": true, "mustConnectGitHub": true}),
             json!({"provider": "github", "githubConnected": true, "sourceReady": true}),
             json!({"provider": "github", "githubConnected": true, "canConfigure": true}),
+            json!({"provider": "github", "githubConnected": true, "canConfigure": true, "ourGitCreationAvailable": true}),
             json!({"provider": "github", "githubConnected": true, "canConfigure": false}),
         ] {
             let step = next_step(&source);
             assert!(!step.contains("#settings") && !step.contains("Studio"), "{step}");
             assert!(!step.contains("go to Settings") && !step.contains("in Settings"), "{step}");
         }
+    }
+
+    #[test]
+    fn built_in_git_next_step_handles_unavailable_and_creation_available() {
+        let unavailable = next_step(&json!({"provider": "our_git", "sourceReady": false}));
+        assert!(!unavailable.contains("Nothing needs connecting"), "{unavailable}");
+        assert!(unavailable.contains("unavailable"), "{unavailable}");
+
+        let empty_with_our_git = next_step(&json!({
+            "provider": "github", "sourceReady": false, "appConfigured": true,
+            "githubConnected": false, "ourGitCreationAvailable": true
+        }));
+        assert!(empty_with_our_git.contains("Built-in Git"), "{empty_with_our_git}");
+        assert!(empty_with_our_git.contains("GitLab"), "{empty_with_our_git}");
+
+        let no_github_app = next_step(&json!({
+            "provider": "github", "sourceReady": false, "appConfigured": false,
+            "ourGitCreationAvailable": true
+        }));
+        assert!(no_github_app.contains("Built-in Git"), "{no_github_app}");
+        assert!(no_github_app.contains("Source card"), "{no_github_app}");
     }
 
     /// Chief reads only what its member may, and a shared conversation never shows the

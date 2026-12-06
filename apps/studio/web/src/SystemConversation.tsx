@@ -7,6 +7,7 @@ import { ChiefStart } from "./chief/ChiefStart";
 import { ChiefGitHubCard } from "./chief/ChiefGitHubCard";
 import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
+import { noModelNoticeMessage } from "./first-model.mjs";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
@@ -49,7 +50,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const chief=useChiefConversations(orgId,projectId,active,catalogRevision);
   const catalogError=chief.error;
   const missingModel=useMissingChiefModel(active);
-  const modelNotice=missingModel&&<EmptyList message={missingModel==="admin"?"Chief has no model yet.":"Chief has no model yet. Ask an administrator to choose one."} action={missingModel==="admin"?{label:"Choose Chief’s model",onClick:()=>{window.location.hash="#settings/instance-inference";}}:undefined}/>;
+  const modelNotice=missingModel&&<EmptyList message={noModelNoticeMessage(missingModel.role,missingModel.administrators)} action={missingModel.role==="admin"?{label:"Choose Chief’s model",onClick:()=>{window.location.hash="#settings/instance-inference";}}:undefined}/>;
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
@@ -463,7 +464,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   function githubCard(place:"reply"|"after",id:string|null){
     if(!sourceCard||!githubProject)return null;
     if(place==="reply"?sourceCard.assistantId!==id:sourceCard.assistantId!==undefined||sourceCard.precedingId!==id)return null;
-    return <ChiefGitHubCard key={sourceCard.revision} orgId={orgId} projectId={githubProject} provider={sourceCard.provider}/>;
+    return <ChiefGitHubCard key={sourceCard.revision} orgId={orgId} projectId={githubProject} provider={sourceCard.provider} sourceReady={sourceCard.sourceReady} ourGitCreationAvailable={sourceCard.ourGitCreationAvailable}/>;
   }
   const empty=messages.length===0&&!hasThreadReferences&&!sourceCard&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.
