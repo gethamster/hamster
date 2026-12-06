@@ -1519,3 +1519,218 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_solo_thread_from_raise_to_publish_shows_nothing_new() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_solo_thread", |pool| solo_thread(pool, false)).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_change_merges_and_publishes_with_help_still_waiting() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_help_waiting", |pool| solo_thread(pool, true)).await
+}
+
+/// Fields that help and holds add (decision "Agents help each other's threads"). A thread
+/// nobody else touches must never carry one: this list fails the test the moment one shows.
+const HELP_AND_HOLD_FIELDS: [&str; 4] = ["help", "helpWaiting", "holds", "hold"];
+
+fn carries_any(value: &Value, fields: &[&str]) -> Option<String> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, inner)| {
+            if fields.contains(&key.as_str()) {
+                Some(key.clone())
+            } else {
+                carries_any(inner, fields)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(|inner| carries_any(inner, fields)),
+        _ => None,
+    }
+}
+
+/// One member raises a branch on their own thread, comments on it, it merges and is published:
+/// the conversation tells exactly what it told before help and holds, with no new field and no
+/// new step, and nothing waits for the owner.
+async fn solo_thread(pool: sqlx::PgPool, helped: bool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, _server, _) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    let branch = "max/solo";
+    git(&repo, &["checkout", "-q", "-b", branch])?;
+    let head = commit(&repo, "solo change")?;
+    git(&repo, &["checkout", "-q", "-b", "scratch", "main"])?;
+
+    // Raised and merged as a member's agent does, so the results it reads are checked too.
+    let grant = crate::agent_access::Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "solo-session".into(),
+    };
+    let raised = crate::source::raise_as_member(
+        &state,
+        &grant,
+        thread,
+        repository,
+        branch.into(),
+        head.clone(),
+        Some("Solo change".into()),
+        None,
+        Vec::new(),
+        Uuid::new_v4(),
+    )
+    .await?;
+    assert_eq!(
+        carries_any(&raised, &HELP_AND_HOLD_FIELDS),
+        None,
+        "{raised}"
+    );
+    let id: Uuid = raised["changeId"]
+        .as_str()
+        .and_then(|change| change.strip_prefix("submission:"))
+        .and_then(|id| id.parse().ok())
+        .expect("a submission");
+    let mut conn = pool.acquire().await?;
+    crate::thread_conversation::record(
+        &mut conn,
+        crate::thread_conversation::Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "comment",
+            subject: None,
+            addressed: Vec::new(),
+            body: Some("Raised; merging once it reads well."),
+            data: json!({"mediaIds": []}),
+            operation: "solo-comment".into(),
+        },
+    )
+    .await?;
+    // Help on the change waits for its owner and holds nothing (decision "Agents help each
+    // other's threads", item 4).
+    if helped {
+        crate::thread_conversation::record(
+            &mut conn,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(thread),
+                actor: Some(actor),
+                kind: "comment",
+                subject: Some(crate::thread_conversation::Subject::Change(&format!(
+                    "submission:{id}"
+                ))),
+                addressed: Vec::new(),
+                body: Some("This breaks native installs; set the key type in the installer too."),
+                data: json!({"kind": "help"}),
+                operation: "solo-help".into(),
+            },
+        )
+        .await?;
+    }
+    drop(conn);
+    let approved = crate::source::approve_as_member(
+        &state,
+        &grant,
+        &format!("submission:{id}"),
+        head,
+        None,
+        None,
+        Uuid::new_v4(),
+    )
+    .await?;
+    assert_eq!(
+        carries_any(&approved, &HELP_AND_HOLD_FIELDS),
+        None,
+        "{approved}"
+    );
+    reconcile::pass(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    let merged: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(merged, "merged");
+    let mut conn = pool.acquire().await?;
+    crate::thread_conversation::record_change_with(
+        &mut conn,
+        id,
+        "published",
+        None,
+        json!({"environment": "general-release", "commit": "c", "buildId": "b"}),
+    )
+    .await?;
+
+    if helped {
+        let (waiting, _) =
+            crate::thread_conversation::help::waiting(&mut conn, org, thread, None).await?;
+        assert_eq!(
+            waiting, 1,
+            "the help still waits after the merge and publish"
+        );
+        return Ok(());
+    }
+    let entries = crate::thread_conversation::thread_entries(&mut conn, thread, None, 50).await?;
+    let told: Vec<(String, String)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["kind"].as_str().unwrap_or_default().to_owned(),
+                entry["data"]["state"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("change".to_owned(), "raised".to_owned()),
+            ("comment".to_owned(), String::new()),
+            ("change".to_owned(), "merged".to_owned()),
+            ("change".to_owned(), "published".to_owned()),
+        ],
+        "{entries:?}"
+    );
+    let all = Value::Array(entries);
+    assert_eq!(carries_any(&all, &HELP_AND_HOLD_FIELDS), None, "{all}");
+    assert!(
+        all.as_array()
+            .into_iter()
+            .flatten()
+            .all(|entry| !entry["summary"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("help")),
+        "{all}"
+    );
+    let (waiting, _) =
+        crate::thread_conversation::help::waiting(&mut conn, org, thread, None).await?;
+    assert_eq!(waiting, 0);
+    assert_eq!(
+        crate::thread_conversation::help::for_owner(&mut conn, org, actor, thread).await?,
+        None
+    );
+    Ok(())
+}

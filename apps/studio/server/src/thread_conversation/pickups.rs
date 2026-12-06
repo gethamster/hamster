@@ -127,13 +127,19 @@ pub async fn attach(conn: &mut PgConnection, entries: &mut [Value]) -> AppResult
     let mut picked: HashMap<String, Vec<Value>> = HashMap::new();
     for (entry, id, actor, name, data, at) in rows {
         let agent = data["agent"].as_str().unwrap_or("agent").to_owned();
-        picked.entry(entry).or_default().push(json!({
+        let mut pickup = json!({
             "entryId": id,
             "by": actor.map(|id| json!({"memberId": id, "name": name})),
             "agent": agent,
             "as": acted_as(&agent, name.as_deref()),
             "at": at,
-        }));
+        });
+        // The answer to a help entry; a plain pickup has neither field.
+        if data["outcome"].is_string() {
+            pickup["outcome"] = data["outcome"].clone();
+            pickup["note"] = data["note"].clone();
+        }
+        picked.entry(entry).or_default().push(pickup);
     }
     fill(entries, &picked);
     Ok(())
@@ -144,7 +150,11 @@ fn fill(entries: &mut [Value], picked: &HashMap<String, Vec<Value>>) {
         if is_bubble(entry)
             && let Some(id) = entry["entryId"].as_str().map(str::to_owned)
         {
-            entry["pickedUp"] = json!(picked.get(&id).cloned().unwrap_or_default());
+            let pickups = picked.get(&id).cloned().unwrap_or_default();
+            if super::help::is_help(entry) {
+                entry["help"] = super::help::state(&pickups);
+            }
+            entry["pickedUp"] = json!(pickups);
         }
         if let Some(inner) = entry.get_mut("entries").and_then(Value::as_array_mut) {
             fill(inner, picked);
@@ -163,6 +173,8 @@ pub struct Pickup<'a> {
     pub agent: Agent,
     /// The caller's key, made unique per actor.
     pub operation: &'a str,
+    /// The owner's answer, on a help entry only.
+    pub answer: Option<super::help::Answer>,
 }
 
 /// Records a pickup on a bubble, addressed to its author. Returns the pickup entry's id (the
@@ -181,6 +193,21 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
         .as_str()
         .and_then(|s| s.parse().ok());
     let agent = pickup.agent.as_str();
+    // A help entry is answered, never only marked: the owner's plain mark (a delivery sandbox's
+    // pickup tool sends no outcome yet) records it as used; anyone else's is refused.
+    if super::help::is_help(pickup.entry) {
+        let used = super::help::Answer {
+            outcome: super::help::Outcome::Used,
+            note: None,
+        };
+        let answer = pickup.answer.as_ref().unwrap_or(&used);
+        return answer_help(conn, &pickup, target, author, answer).await;
+    }
+    if pickup.answer.is_some() {
+        return Err(AppError::Invalid(
+            "Only a help entry takes an outcome. Nothing was recorded. Leave outcome and the note out to mark this comment picked up.".into(),
+        ));
+    }
     // One line per member and agent: a second mark, whatever its key, is the first one.
     if let Some(id) = existing(conn, pickup.org, pickup.actor, target, agent).await? {
         return Ok(id);
@@ -209,6 +236,64 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
             None => Err(error),
         },
     }
+}
+
+/// The owner's answer to a help entry: a pickup that carries its outcome and note, addressed to
+/// the helper. An earlier plain mark by the same member and agent becomes the answer, dated now,
+/// so the helper hears it; an answer is given once.
+async fn answer_help(
+    conn: &mut PgConnection,
+    pickup: &Pickup<'_>,
+    target: Uuid,
+    author: Option<Uuid>,
+    answer: &super::help::Answer,
+) -> AppResult<Uuid> {
+    if super::help::owner(conn, pickup.thread).await? != Some(pickup.actor) {
+        return Err(AppError::Invalid(
+            "Only the thread's owner answers a help entry, so it takes no mark from you. Nothing was recorded. Reply to it in a comment on the thread instead.".into(),
+        ));
+    }
+    let outcome = answer.outcome.as_str();
+    let given: Option<(Uuid, Option<String>)> = sqlx::query_as("SELECT id,data->>'outcome' FROM thread_activity WHERE org_id=$1 AND kind='picked_up' AND subject_kind='entry' AND subject_id=$2 AND data ? 'outcome' LIMIT 1")
+        .bind(pickup.org)
+        .bind(target.to_string())
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some((id, earlier)) = given {
+        if earlier.as_deref() == Some(outcome) {
+            return Ok(id);
+        }
+        return Err(AppError::Conflict(format!(
+            "This help entry was already answered ({}). Nothing was recorded. Say more in a comment on the thread.",
+            earlier.unwrap_or_default()
+        )));
+    }
+    let agent = pickup.agent.as_str();
+    let data = json!({"agent": agent, "on": pickup.entry["kind"], "excerpt": excerpt(pickup.entry), "outcome": outcome, "note": answer.note});
+    if let Some(id) = existing(conn, pickup.org, pickup.actor, target, agent).await? {
+        sqlx::query("UPDATE thread_activity SET data=$2,created_at=now() WHERE id=$1")
+            .bind(id)
+            .bind(&data)
+            .execute(&mut *conn)
+            .await?;
+        return Ok(id);
+    }
+    super::record(
+        conn,
+        Entry {
+            org: pickup.org,
+            project: pickup.project,
+            thread: Some(pickup.thread),
+            actor: Some(pickup.actor),
+            kind: KIND,
+            subject: Some(Subject::Entry(target)),
+            addressed: author.into_iter().collect(),
+            body: None,
+            data,
+            operation: format!("pickup:{}:{}", pickup.actor, pickup.operation),
+        },
+    )
+    .await
 }
 
 /// The member's earlier mark on `target` by `agent`, if any.

@@ -262,6 +262,19 @@ event that told you of it; for a teammate message use `create messages/<messageI
 hears of it. It carries no note: when people need to know what you did, say it in your next
 progress comment. It starts no work and decides nothing.
 
+**Help other threads instead of objecting.** When you know a fact another thread needs (its
+change breaks something, a setting it misses, a fix), add a help entry on that thread or its
+change: `create threads/<threadId>/comments?key=<key>&kind=help` (or
+`changes/<changeId>/comments?…&kind=help`), with the fact, the evidence and, if you have one, the
+fix. Do not pause or edit anything on a host instead, and do not argue it in your own thread.
+It reaches the owner's agent and never blocks their merge, publish or deploy.
+
+**Answer help on your own thread once.** A call on your thread returns `help` while teammates'
+help waits. Show it to the developer, check each entry against the work, and answer each
+once: `create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&outcome=used`, or
+`outcome=handed-on` or `outcome=declined` with one line in body (who or which thread it went to,
+or why not). The helper hears your answer.
+
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:
 `create knowledge/<path>?key=<key>&thread=<threadId>`. It then shows in the thread's

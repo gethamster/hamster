@@ -1677,6 +1677,64 @@ async fn queue_follow_up(
         .bind(Uuid::new_v4()).bind(thread).bind(message).bind(actor).bind(origin_grant).bind(op).execute(&mut **tx).await?;
     Ok(())
 }
+/// A help entry reaches the thread's running delivery as a steering message (decision "Agents
+/// help each other's threads", item 2). The helper needs only `comment` on the thread: the
+/// message is framed as a teammate's help to check, and the delivery still runs as its owner,
+/// whose standing is checked as for any message. A thread with no delivery, or one blocked or
+/// ended, takes nothing and the help stays on the thread. Returns whether it was queued.
+pub(crate) async fn steer_with_help(
+    state: &AppState,
+    thread: Uuid,
+    helper: Uuid,
+    entry: Uuid,
+    message: &str,
+) -> AppResult<bool> {
+    let running: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED})"
+    ))
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    if !running {
+        return Ok(false);
+    }
+    let owner = recheck_owner(state, thread).await;
+    let Some(owner_id) = owner.grant else {
+        return Ok(false);
+    };
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    let operation = format!("help:{entry}");
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND operation_id=$2)",
+    )
+    .bind(thread)
+    .bind(&operation)
+    .fetch_one(&mut *tx)
+    .await?;
+    // Each path ends its transaction itself: a replay is already queued, and a delivery that
+    // is blocked or ended changed nothing and takes nothing.
+    if queued {
+        tx.commit().await?;
+        return Ok(true);
+    }
+    if wake_for_follow_up(&mut tx, thread).await?.is_some() {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    if let Err(error) = owner_can_run(state, owner, owner_id, thread).await {
+        tx.rollback().await?;
+        return Err(error);
+    }
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,NULL,$5)")
+        .bind(Uuid::new_v4()).bind(thread).bind(message).bind(helper).bind(&operation)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
 /// Narrow dedicated shared-work sessions to project files and explicit shared progress.
 pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> AppResult<()> {
     let Some(conversation) = context.conversation_id else {

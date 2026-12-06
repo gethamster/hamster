@@ -839,11 +839,47 @@ impl SystemMcp {
                     return Ok(refused);
                 }
                 let outcome = self.with_listed_media(&call, access, outcome).await;
+                let outcome = self.with_waiting_help(&call, access, outcome).await;
                 let result = tools::outcome_recorded(&self.state.pool, &access.grant, &call, outcome).await;
                 let result = self.with_walkthrough(&call, access, result).await;
                 self.with_delivery_offer(&call, access, result).await
             }
         })
+    }
+
+    /// Help waiting on the thread reaches its owner's local session in the result of its next
+    /// call on that thread (decision "Agents help each other's threads", item 2), the way the
+    /// evidence check comes back on a raise. Nothing is added for anyone else, or when no help
+    /// waits; a failed read adds nothing and never fails the call.
+    async fn with_waiting_help(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        outcome: Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        let Ok(mut body) = outcome else {
+            return outcome;
+        };
+        let thread = match call.arguments["threadId"].as_str().map(str::parse::<uuid::Uuid>) {
+            Some(Ok(thread)) if tools::SERVES_HELP.contains(&call.operation()) => thread,
+            _ => return Ok(body),
+        };
+        let help = async {
+            let mut conn = self.state.pool.acquire().await?;
+            crate::thread_conversation::help::for_owner(
+                &mut conn,
+                access.grant.org_id,
+                access.grant.actor_id,
+                thread,
+            )
+            .await
+        };
+        match help.await {
+            Ok(Some(help)) if body.is_object() => body["help"] = help,
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, %thread, "waiting help could not be read for the call result"),
+        }
+        Ok(body)
     }
 
     /// Work still running, or teammates' messages read, sent or answered, while this connection

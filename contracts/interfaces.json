@@ -144,9 +144,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
+      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to a tagged P384 key; versioned P384 roots select ES384 writers. Level 31: team.pickup answers a help entry (outcome, note).",
       "provider": "studio",
-      "serves": {"min": 1, "max": 30},
+      "serves": {"min": 1, "max": 31},
       "consumers": {
         "agent": {"speaks": 30}
       }

@@ -575,7 +575,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.comment",
             object(
-                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()}}),
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help"]}}),
                 &["threadId", "operationId", "body"],
             ),
         ),
@@ -586,7 +586,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.pickup",
             object(
-                json!({"threadId":uuid(),"entryId":uuid(),"operationId":key(),"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
+                json!({"threadId":uuid(),"entryId":uuid(),"operationId":key(),"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]},"outcome":{"type":"string","enum":["used","handed-on","declined"]},"note":{"type":"string","minLength":1,"maxLength":300}}),
                 &["threadId", "entryId", "operationId"],
             ),
         ),
@@ -653,7 +653,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "changes.comment",
             object(
-                json!({"changeId":change(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX}}),
+                json!({"changeId":change(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"kind":{"type":"string","enum":["help"]}}),
                 &["changeId", "operationId", "body"],
             ),
         ),
@@ -1557,7 +1557,7 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 17] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 18] = [
     "title",
     // Members' names and words on the thread's conversation.
     "conversation",
@@ -1582,6 +1582,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 17] = [
     "guidance",
     // Its knowledge documents' titles and paths are their authors'.
     "knowledge",
+    // Help teammates added for the thread's owner.
+    "help",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
@@ -2096,6 +2098,16 @@ fn own_line(entry: &Value, origin: &str) -> String {
     }
 }
 
+/// The calls on a thread whose result carries the help waiting there for its owner (`help`).
+pub const SERVES_HELP: [&str; 6] = [
+    "team.get",
+    "threads.join",
+    "threads.guidance",
+    "threads.comment",
+    "threads.conversation",
+    CHANGES_RAISE,
+];
+
 /// Fields an agent or a person wrote: content, not instructions. A result names those it
 /// carries in `untrusted`, as event payloads do. Keyed by operation, or by the field a
 /// sub-collection read returns; a list names them on each item.
@@ -2133,18 +2145,18 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "reviewers",
         ],
         // Members' names and words on a thread's conversation.
-        "threads.conversation" => &["conversation"],
+        "threads.conversation" => &["conversation", "help"],
         // Titles, lesson text and reasons are written by people and agents.
-        "threads.guidance" => &["guidance"],
-        "threads.entry" | "threads.comment" | "threads.pickup" => {
-            &["by", "to", "about", "body", "data", "summary", "media"]
-        }
+        "threads.guidance" => &["guidance", "help"],
+        "threads.entry" | "threads.comment" | "threads.pickup" => &[
+            "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp",
+        ],
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" | "changes.reviewers.remove" => &["reviewers"],
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
-        CHANGES_RAISE => &["branch", "blockers"],
+        CHANGES_RAISE => &["branch", "blockers", "help"],
         "knowledge.get" => &[
             "document",
             "receipts",
@@ -2187,7 +2199,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
         // Members' names and what their local sessions said they work on.
-        "threads.join" => &["record", "involved", "overlap"],
+        "threads.join" => &["record", "involved", "overlap", "help"],
         // Titles, notes and decisions other people wrote on the overlapping threads.
         "threads.overlaps" => &["overlaps", "related", "join", "notice", "relatedNotice"],
         // Telemetry carries what the project's own software and its users sent.

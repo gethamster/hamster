@@ -419,8 +419,15 @@ export function exchangeMessages(thread) {
       ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
       // Which agents acted on it, under the bubble (`pickups.rs`).
       ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),
+      // A help entry: waiting until the thread's owner answers it (`help.rs`). Plain comments have none.
+      ...(entry.help?.state ? { help: entry.help } : {}),
     };
   });
+}
+
+/** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */
+export function helpWaiting(thread) {
+  return (thread?.conversation ?? []).filter(entry => entry?.kind === 'comment' && entry.help?.state === 'waiting').length;
 }
 
 /** "Max published a lesson", or "Published a lesson" without a name. */

@@ -167,6 +167,8 @@ struct CommentThread {
     body: String,
     media_ids: Option<Vec<Uuid>>,
     recipient_ids: Option<Vec<Uuid>>,
+    /// `help` for a help entry (`super::help`).
+    kind: Option<String>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -180,6 +182,15 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "threadId",
     )
     .await?;
+    let help = super::help::requested(input.kind.as_deref())?;
+    let mut payload = json!({
+        "text": input.body,
+        "mediaIds": input.media_ids.unwrap_or_default(),
+        "recipientIds": input.recipient_ids.unwrap_or_default(),
+    });
+    if help {
+        payload["kind"] = json!(super::help::KIND);
+    }
     Box::pin(crate::workspace::execute_command(
         state,
         grant.actor_id,
@@ -188,11 +199,7 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
             operation_id: input.operation_id.clone(),
             expected_version: None,
             action: "comment".into(),
-            payload: json!({
-                "text": input.body,
-                "mediaIds": input.media_ids.unwrap_or_default(),
-                "recipientIds": input.recipient_ids.unwrap_or_default(),
-            }),
+            payload,
         },
     ))
     .await?;
@@ -214,10 +221,54 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         },
     )
     .await?;
-    read["guidance"] = json!(
-        "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
-    );
+    if help {
+        let steered = steer_help(state, grant, thread, id, &input.body).await;
+        read["delivery"] = json!(if steered { "steered" } else { "none" });
+        read["guidance"] = json!(help_guidance(steered));
+    } else {
+        read["guidance"] = json!(
+            "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
+        );
+    }
     Ok(read)
+}
+
+/// What a helper is told after adding help.
+fn help_guidance(steered: bool) -> String {
+    let reach = if steered {
+        "The thread's running delivery got it as a steering message."
+    } else {
+        "The thread has no running delivery, so the owner's agent gets it in the result of its next call on the thread."
+    };
+    format!(
+        "Your help is on the thread as help waiting, and its followers hear of it. {reach} The owner's agent answers it once (used, handed on or declined, with a line) and you hear the answer. It never holds a merge, publish or deploy."
+    )
+}
+
+/// Sends a help entry to the thread's running delivery. Help never fails because a delivery
+/// could not take it: a refusal is logged, and the entry stays waiting on the thread.
+async fn steer_help(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    entry: Uuid,
+    body: &str,
+) -> bool {
+    let helper: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(grant.actor_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let message =
+        super::help::steering_message(helper.as_deref().unwrap_or("A teammate"), entry, body);
+    match crate::team_work::steer_with_help(state, thread, grant.actor_id, entry, &message).await {
+        Ok(steered) => steered,
+        Err(error) => {
+            tracing::warn!(%error, %thread, %entry, "help entry could not steer the thread's delivery; it stays waiting on the thread");
+            false
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -227,6 +278,11 @@ struct PickUp {
     entry_id: Uuid,
     operation_id: String,
     agent: Option<String>,
+    /// The answer to a help entry: used, handed-on or declined, with its one-line note.
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// An agent says it acted on a comment or a thread message: "Picked up by …" shows under the
@@ -234,6 +290,7 @@ struct PickUp {
 /// no work.
 async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
     refuse_agent_only_labels(input.agent.as_deref())?;
+    let answer = super::help::Answer::parse(input.outcome.as_deref(), input.note.as_deref())?;
     // Who acted is this connection, not what the caller says (`connection_agent`).
     let agent = connection_agent(state, grant).await?;
     let thread = external_agents::target(
@@ -260,6 +317,7 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
             project,
             agent,
             operation: &input.operation_id,
+            answer: answer.clone(),
         },
     )
     .await?;
@@ -273,9 +331,11 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
         },
     )
     .await?;
-    read["guidance"] = json!(
+    read["guidance"] = json!(if answer.is_some() {
+        "Your answer shows under the help entry for everyone who reads the thread, and its helper hears it once. It starts no work and decides nothing."
+    } else {
         "Picked up by you shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
-    );
+    });
     Ok(read)
 }
 
@@ -329,6 +389,11 @@ struct NativePickUp {
     thread_id: Option<Uuid>,
     entry_id: Uuid,
     operation_id: String,
+    /// The answer to a help entry (studio-agent-api level 31).
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as
@@ -341,6 +406,7 @@ pub(crate) async fn native_pickup(
     args: &Value,
 ) -> AppResult<Value> {
     let input: NativePickUp = parse(args)?;
+    let answer = super::help::Answer::parse(input.outcome.as_deref(), input.note.as_deref())?;
     let own: Option<Uuid> = match context.conversation_id {
         Some(conversation) => sqlx::query_scalar(
             "SELECT thread_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3",
@@ -384,6 +450,7 @@ pub(crate) async fn native_pickup(
             project,
             agent,
             operation: &input.operation_id,
+            answer,
         },
     )
     .await?;
@@ -491,6 +558,8 @@ async fn pick_up_message(
                     entry_id,
                     operation_id: input.operation_id,
                     agent: input.agent,
+                    outcome: None,
+                    note: None,
                 },
             )
             .await?;
@@ -938,6 +1007,8 @@ struct CommentChange {
     change_id: String,
     operation_id: String,
     body: String,
+    /// `help` for a help entry about the change (`super::help`).
+    kind: Option<String>,
 }
 
 /// A change the member can read, with its thread and whoever raised it.
@@ -982,6 +1053,11 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         .authz
         .check(grant.actor_id, grant.org_id, thread, "comment")
         .await?;
+    let help = super::help::requested(input.kind.as_deref())?;
+    let mut data = json!({"title": change["title"], "headSha": change["headSha"]});
+    if help {
+        data["kind"] = json!(super::help::KIND);
+    }
     let mut tx = state.pool.begin().await?;
     let id = super::record(
         &mut tx,
@@ -994,7 +1070,7 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
             subject: Some(Subject::Change(&input.change_id)),
             addressed: raiser.into_iter().collect(),
             body: Some(&input.body),
-            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            data,
             operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
         },
     )
@@ -1010,9 +1086,13 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
     let discussion =
         super::subject_entries(&mut tx, grant.org_id, Subject::Change(&input.change_id)).await?;
     tx.commit().await?;
-    Ok(
-        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion}),
-    )
+    let mut read = json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion});
+    if help {
+        let steered = steer_help(state, grant, thread, id, &input.body).await;
+        read["delivery"] = json!(if steered { "steered" } else { "none" });
+        read["guidance"] = json!(help_guidance(steered));
+    }
+    Ok(read)
 }
 
 #[derive(Deserialize)]

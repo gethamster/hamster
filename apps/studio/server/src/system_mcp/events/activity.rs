@@ -582,6 +582,223 @@ mod postgres {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_help_reaches_the_owner_is_answered_once_and_the_helper_hears()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_help", help).await
+    }
+
+    /// Bob adds help to Ana's thread (decision "Agents help each other's threads", items 1-4):
+    /// it shows as waiting, reaches Ana's agent in her next call's help, only Ana answers it,
+    /// once, with a line, and Bob hears that answer.
+    async fn help(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Make the stronger key type mandatory".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let bob_hears = hook(&state, &bob).await?;
+        run(
+            &state,
+            &bob,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "bob-follows"}),
+        )
+        .await;
+
+        // An unknown kind posts nothing.
+        let refused = external_agents::execute(
+            &state,
+            &bob,
+            "threads.comment",
+            &json!({"threadId": thread, "operationId": "odd", "body": "x", "kind": "review"}),
+        )
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        let added = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-1", "kind": "help", "body": "Native installs fail with the new key type: the installer still writes RSA. Fix: write P-384 in the installer too."})).await;
+        assert_eq!(added["help"], json!({"state": "waiting"}), "{added}");
+        assert_eq!(added["delivery"], "none", "{added}");
+        assert_eq!(added["summary"], "Bob added help to the thread", "{added}");
+        let entry = added["entryId"].as_str().unwrap().to_owned();
+        let thread_id: uuid::Uuid = thread.parse()?;
+        let mut conn = pool.acquire().await?;
+        use crate::thread_conversation::help;
+        let served = help::for_owner(&mut conn, ana.org_id, ana.actor_id, thread_id)
+            .await?
+            .expect("Ana's agent is told");
+        assert_eq!(served["waiting"], 1, "{served}");
+        assert_eq!(served["entries"][0]["entryId"], entry.as_str(), "{served}");
+        assert!(
+            served["entries"][0]["body"]
+                .as_str()
+                .unwrap()
+                .contains("P-384")
+        );
+        assert_eq!(
+            help::for_owner(&mut conn, bob.org_id, bob.actor_id, thread_id).await?,
+            None,
+            "only the owner's agent is served help"
+        );
+        drop(conn);
+
+        // Only the owner answers, and an answer needs its line.
+        let pickup = |key: &str, outcome: &str, note: Option<&str>| json!({"threadId": thread, "entryId": entry, "operationId": key, "outcome": outcome, "note": note});
+        let not_owner =
+            external_agents::execute(&state, &bob, "threads.pickup", &pickup("b", "used", None))
+                .await;
+        assert!(not_owner.is_err(), "{not_owner:?}");
+        let no_line = external_agents::execute(
+            &state,
+            &ana,
+            "threads.pickup",
+            &pickup("a0", "declined", None),
+        )
+        .await;
+        assert!(no_line.is_err(), "{no_line:?}");
+        let answered = run(
+            &state,
+            &ana,
+            "threads.pickup",
+            pickup(
+                "a1",
+                "declined",
+                Some("Already fixed on main by the installer change"),
+            ),
+        )
+        .await;
+        assert_eq!(answered["help"]["state"], "declined", "{answered}");
+        assert_eq!(
+            answered["help"]["note"], "Already fixed on main by the installer change",
+            "{answered}"
+        );
+        // The same answer again is the first; another one is refused.
+        run(
+            &state,
+            &ana,
+            "threads.pickup",
+            pickup(
+                "a2",
+                "declined",
+                Some("Already fixed on main by the installer change"),
+            ),
+        )
+        .await;
+        let again =
+            external_agents::execute(&state, &ana, "threads.pickup", &pickup("a3", "used", None))
+                .await;
+        assert!(again.is_err(), "{again:?}");
+        let mut conn = pool.acquire().await?;
+        assert_eq!(
+            help::for_owner(&mut conn, ana.org_id, ana.actor_id, thread_id).await?,
+            None
+        );
+        drop(conn);
+
+        // A plain comment takes no outcome, and keeps no help field.
+        let plain = run(
+            &state,
+            &bob,
+            "threads.comment",
+            json!({"threadId": thread, "operationId": "plain", "body": "Thanks!"}),
+        )
+        .await;
+        assert!(plain.get("help").is_none(), "{plain}");
+        let plain_answer = external_agents::execute(&state, &ana, "threads.pickup", &json!({"threadId": thread, "entryId": plain["entryId"], "operationId": "p", "outcome": "used"})).await;
+        assert!(plain_answer.is_err(), "{plain_answer:?}");
+
+        // Only the owner marks help: Bob's plain mark is refused, and Ana's plain mark (all a
+        // delivery sandbox's tool sends today) counts as used.
+        let second = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-2", "kind": "help", "body": "The release check needs the tunnel setting on Linux hosts."})).await;
+        let bob_marks = external_agents::execute(
+            &state,
+            &bob,
+            "threads.pickup",
+            &json!({"threadId": thread, "entryId": second["entryId"], "operationId": "bm"}),
+        )
+        .await;
+        assert!(bob_marks.is_err(), "{bob_marks:?}");
+        let marked = run(
+            &state,
+            &ana,
+            "threads.pickup",
+            json!({"threadId": thread, "entryId": second["entryId"], "operationId": "am"}),
+        )
+        .await;
+        assert_eq!(marked["help"]["state"], "used", "{marked}");
+
+        // A plain mark made before help had answers becomes the answer, dated now, so the
+        // helper hears it.
+        let third = run(&state, &bob, "threads.comment", json!({"threadId": thread, "operationId": "help-3", "kind": "help", "body": "Hosted tenants need the same key type."})).await;
+        sqlx::query("INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,addressed,data,operation_id,created_at) VALUES($1,$2,$3,$4,'picked_up','entry',$5,ARRAY[$6]::uuid[],'{\"agent\":\"agent\",\"on\":\"comment\"}',$7,now()-interval '1 hour')")
+            .bind(ana.org_id).bind(ana.project_id).bind(thread_id).bind(ana.actor_id)
+            .bind(third["entryId"].as_str().unwrap()).bind(bob.actor_id).bind("pickup:legacy-mark")
+            .execute(&pool).await?;
+        let replaced = run(&state, &ana, "threads.pickup", json!({"threadId": thread, "entryId": third["entryId"], "operationId": "a3x", "outcome": "declined", "note": "Handled in the hosted rollout change"})).await;
+        assert_eq!(replaced["help"]["state"], "declined", "{replaced}");
+        assert_eq!(
+            replaced["pickedUp"].as_array().unwrap().len(),
+            1,
+            "the earlier mark became the answer: {replaced}"
+        );
+
+        // Bob hears each answer, with its line.
+        tests::sweep_and_settle(&state).await?;
+        let mut told = Vec::new();
+        for _ in 0..100 {
+            told = bob_hears
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, body, _)| body["name"] == THREAD_ACTIVITY)
+                .map(|(_, body, _)| {
+                    body["data"]["summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>();
+            if told
+                .iter()
+                .any(|line| line.contains("Handled in the hosted rollout change"))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for heard in [
+            "Already fixed on main",
+            "Handled in the hosted rollout change",
+        ] {
+            assert!(
+                told.iter()
+                    .any(|line| line.contains("declined Bob's help") && line.contains(heard)),
+                "{heard}: {told:?}"
+            );
+        }
+        assert!(
+            told.iter().any(|line| line.contains("used Bob's help")),
+            "{told:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_thread_carries_its_conversation_to_followers() -> anyhow::Result<()> {
         with_secret();
         studio_db::test_util::isolated("thread_conversation", conversation).await
