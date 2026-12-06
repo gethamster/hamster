@@ -11106,7 +11106,7 @@ pub(super) mod tests {
                                                 "is_archived": false,
                                                 "is_mpim": false,
                                                 "is_member": true,
-                                                "is_ext_shared": ch == "CCONNECT"
+                                                "is_ext_shared": ch == "CCONNECT" || ch == "CEXTERNAL"
                                             }
                                         })),
                                     )
@@ -11115,7 +11115,11 @@ pub(super) mod tests {
                                     StatusCode::OK,
                                     Json(json!({
                                         "ok": true,
-                                        "members": ["UOWNER"],
+                                        "members": if fields.get("channel").map(String::as_str) == Some("CEXTERNAL") {
+                                            json!(["UOWNER", "UEXTERNAL"])
+                                        } else {
+                                            json!(["UOWNER"])
+                                        },
                                         "response_metadata": { "next_cursor": "" }
                                     })),
                                 ),
@@ -11338,11 +11342,16 @@ pub(super) mod tests {
                 project(&state, &slack_echo).await?;
                 assert!(calls.lock().unwrap().is_empty(), "via=slack comment must not echo");
 
-                // 1b. A thread started in a channel shared with another organization (Slack
-                //     Connect) gets exactly what a thread started in one of our own private
-                //     channels gets for the same activity.
+                // 1b. The origin conversation sees the content whoever is in it: one of our own
+                //     private channels, a channel shared with another organization (Slack
+                //     Connect), and a shared channel with an unlinked outside member all get the
+                //     same full post for the same activity.
                 let mut posted = Vec::new();
-                for (channel, ts) in [("CPRIVATE", "1800.0001"), ("CCONNECT", "1800.0002")] {
+                for (channel, ts) in [
+                    ("CPRIVATE", "1800.0001"),
+                    ("CCONNECT", "1800.0002"),
+                    ("CEXTERNAL", "1800.0003"),
+                ] {
                     let thread = insert_thread(pool.clone(), "Shared channel thread").await?;
                     sqlx::query(
                         "INSERT INTO intelligence_channel_threads \
@@ -11365,7 +11374,7 @@ pub(super) mod tests {
                             "entryId": Uuid::new_v4().to_string(),
                             "change": "change",
                             "by": { "id": owner.to_string(), "name": "Edwin Chow" },
-                            "line": "Edwin Chow raised a change",
+                            "line": "Edwin Chow raised the change Update the empty state",
                             "about": { "id": Uuid::new_v4().to_string(), "title": "Update the empty state" }
                         }
                     })
@@ -11385,6 +11394,12 @@ pub(super) mod tests {
                     ));
                 }
                 assert_eq!(posted[0], posted[1], "a shared channel gets what our own channel gets");
+                assert_eq!(posted[0], posted[2], "an unlinked outside member changes nothing");
+                assert!(
+                    format!("{:?}", posted[2]).contains("Update the empty state"),
+                    "the origin conversation sees the change's content, not the one-line form: {:?}",
+                    posted[2]
+                );
                 calls.lock().unwrap().clear();
 
                 // 2. In-flight delegation from CSYNC before remember_deliveries commits.

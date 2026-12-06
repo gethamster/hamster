@@ -7,13 +7,13 @@
 //! review: images, a change raised and a decision proposal. Text-only progress comments and
 //! other timeline lines stay off Slack.
 //!
-//! What a post shows depends on who reads the conversation, with the inline-media check
-//! ([`super::audience`]): a DM, or a private conversation where every person is a linked member
-//! who reads the thread, sees images and titles; any other conversation gets one line with the
-//! thread's sign-in link. Each entry posts once per origin (`slack_thread_list_events`, keyed
+//! Every post shows its content (titles, images, the change or proposal) to everyone in the
+//! origin conversation, unlinked and outside members included (Max's decision of 6 Dec 2026):
+//! the person who started the thread there chose that audience. The inline-media check
+//! ([`super::audience`]) still governs every other conversation. Each entry posts once per origin (`slack_thread_list_events`, keyed
 //! [`origin_key`]), and an entry that came from Slack never posts back. A Closed thread gets
 //! nothing. A conversation shared with other organizations (Slack Connect) is treated as any
-//! other: its people from the other organization are checked like everyone else.
+//! other origin conversation.
 use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
@@ -111,7 +111,7 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         return Ok(());
     }
     let Some(owner) = sqlx::query(
-        "SELECT r.org_id, r.project_id, \
+        "SELECT r.project_id, \
                 EXISTS(SELECT 1 FROM thread_closures k WHERE k.thread_id=r.id AND k.state='closed') \
                   OR COALESCE(t.phase='closed', false) AS closed \
          FROM resources r LEFT JOIN workspace_threads t ON t.id=r.id WHERE r.id=$1",
@@ -126,7 +126,6 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
     if owner.get::<bool, _>("closed") {
         return Ok(());
     }
-    let org: Uuid = owner.get("org_id");
     let project: Option<Uuid> = owner.get("project_id");
     let key = origin_key(entry);
     for origin in origins {
@@ -140,25 +139,9 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
         if !list::remember_event(&state.pool, install.id, thread, &key).await? {
             continue;
         }
-        let full = match project {
-            Some(project) => {
-                super::audience::may_inline_in_project(
-                    state,
-                    &install,
-                    org,
-                    project,
-                    &origin.channel,
-                    &[thread],
-                )
-                .await
-            }
-            None => false,
-        };
-        let posted = if full {
-            post_full(state, &install, &origin, item, thread, project, data).await
-        } else {
-            post_short(state, &install, &origin, item, thread, data).await
-        };
+        // The person who started the thread in this conversation chose its audience, so
+        // everyone there sees the content, unlinked and outside members included.
+        let posted = post_full(state, &install, &origin, item, thread, project, data).await;
         if let Err(error) = posted {
             if list::is_permanent_list_error(&error) || super::slack::api::lost_thread(&error) {
                 tracing::warn!(%error, install = %install.id, "origin conversation skipped a post");
@@ -192,48 +175,6 @@ fn actor_name(data: &Value) -> String {
     } else {
         name
     }
-}
-
-/// The line a conversation that may not see the thread's content gets: who did what, and the
-/// thread's sign-in link. No title, caption, body or image.
-pub(crate) fn short_line(item: Item, data: &Value, thread_url: &str) -> String {
-    let name = actor_name(data);
-    let what = match item {
-        Item::Media => {
-            let count = data["media"]
-                .as_array()
-                .map(Vec::len)
-                .filter(|count| *count > 0)
-                .or_else(|| data["data"]["mediaIds"].as_array().map(Vec::len))
-                .unwrap_or(1);
-            if count == 1 {
-                "shared an image or video on the thread".to_owned()
-            } else {
-                format!("shared {count} images or videos on the thread")
-            }
-        }
-        Item::Change => "raised a change on the thread".to_owned(),
-        Item::Proposal => "published a decision proposal on the thread".to_owned(),
-    };
-    format!("{name} {what} · <{thread_url}|Open in Hamster>")
-}
-
-async fn post_short(
-    state: &AppState,
-    install: &super::Install,
-    origin: &Origin,
-    item: Item,
-    thread: Uuid,
-    data: &Value,
-) -> AppResult<()> {
-    let url = list::thread_url_for_origin(&super::public_origin(state), thread);
-    super::slack::api::post_in_thread_raw_mrkdwn(
-        &install.token,
-        &origin.channel,
-        &origin.thread,
-        &short_line(item, data, &url),
-    )
-    .await
 }
 
 /// The text over a media post: who shared what, the comment's own words quoted.
@@ -338,21 +279,6 @@ mod tests {
     fn a_reply_from_slack_never_posts_back() {
         let linked_reply = json!({"change": "comment", "data": {"mediaIds": ["m"], "via": "slack"}});
         assert_eq!(item(&linked_reply), None);
-    }
-
-    #[test]
-    fn a_short_line_carries_no_content() {
-        let data = json!({
-            "change": "comment", "body": "secret words",
-            "by": {"name": "Max"}, "media": [{"id": "a", "caption": "secret caption"}, {"id": "b"}],
-        });
-        let line = short_line(Item::Media, &data, "https://h.example/#thread=t");
-        assert_eq!(
-            line,
-            "Max shared 2 images or videos on the thread · <https://h.example/#thread=t|Open in Hamster>"
-        );
-        let change = json!({"change": "change", "by": {"name": "Max"}, "about": {"title": "Secret title"}});
-        assert!(!short_line(Item::Change, &change, "u").contains("Secret"));
     }
 
     #[test]
