@@ -38,52 +38,90 @@ static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
 pub(crate) struct Config {
     pub(crate) url: String,
     pub(crate) service: String,
+    /// Shared pooled client for hosted calls to this broker (or sandbox relay), with
+    /// [`RecordConnect`] attached so [`send`] distinguishes pre-connect failures from
+    /// post-connect interruptions without building a new client per call.
     pub(crate) client: reqwest::Client,
-    /// The broker's TLS roots, so each call can build its own [`call_client`].
-    roots: Vec<reqwest::Certificate>,
 }
 
-/// The broker transport: no proxy, no redirects, and only the given TLS roots.
+/// The broker transport: no proxy, no redirects, pooled keep-alive connections,
+/// [`RecordConnect`] for per-call connect-failure tracking, and only the given TLS roots.
 fn transport(roots: &[reqwest::Certificate]) -> reqwest::ClientBuilder {
     roots.iter().fold(
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(3))
-            .tls_built_in_root_certs(false),
+            // Below the broker proxy's 75 s keep-alive (nginx's default), so the client drops
+            // an idle connection before the broker closes it under a new call; a call that
+            // raced that close would end with an unknown outcome instead of a fresh connect.
+            .pool_idle_timeout(Duration::from_secs(50))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tls_built_in_root_certs(false)
+            .connector_layer(RecordConnect),
         |builder, root| builder.add_root_certificate(root.clone()),
     )
 }
 
-/// A client for one hosted call that sets `connected` once its connection to the broker
-/// (or the sandbox relay) is made. Before that nothing was written, so a failure is a
-/// call never sent; after it the broker may have the call. The relay owner draws the
-/// same line with `is_connect` (`sandbox_owner::model_relay`). Adam reports both as one
-/// network error, so the call needs its own client to tell them apart.
-fn call_client(
-    roots: &[reqwest::Certificate],
-    connected: Arc<AtomicBool>,
-) -> reqwest::Result<reqwest::Client> {
-    transport(roots)
-        .connector_layer(RecordConnect(connected))
-        .build()
+tokio::task_local! {
+    /// Set to `true` when the current hosted call fails before a connection is made.
+    ///
+    /// Reused pooled connections never invoke [`RecordedConnect`], so this stays `false`
+    /// (connected). If a new connect attempt fails or is dropped before completing
+    /// (for example when `reqwest`'s outer `connect_timeout` layer fires), [`ConnectGuard`]
+    /// marks it `true` in the caller's task. A speculative connect that hyper moves to a
+    /// background task after a pooled checkout wins runs outside this task-local scope and
+    /// cannot overwrite the caller's state.
+    static CALL_CONNECT_FAILED: Arc<AtomicBool>;
 }
 
+fn set_connect_failed(failed_now: bool) {
+    let _ = CALL_CONNECT_FAILED.try_with(|failed| {
+        failed.store(failed_now, Ordering::SeqCst);
+    });
+}
+
+struct ConnectGuard {
+    finished: bool,
+}
+
+impl ConnectGuard {
+    fn new() -> Self {
+        Self { finished: false }
+    }
+
+    fn finish(&mut self, ok: bool) {
+        self.finished = true;
+        set_connect_failed(!ok);
+    }
+}
+
+impl Drop for ConnectGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            set_connect_failed(true);
+        }
+    }
+}
+
+/// Connector layer for the pooled broker client that records whether a call's connection
+/// attempt failed before reaching the broker (or sandbox relay). Before connect succeeds,
+/// nothing was written so a failure is a call never sent; after it (or on a reused pooled
+/// connection), the broker may have the call. The relay owner draws the same line with
+/// `is_connect` (`sandbox_owner::model_relay`). Adam reports both as one network error,
+/// so [`send`] scopes [`CALL_CONNECT_FAILED`] per call to tell them apart while sharing
+/// one connection pool.
 #[derive(Clone)]
-struct RecordConnect(Arc<AtomicBool>);
+struct RecordConnect;
 impl<S> tower::Layer<S> for RecordConnect {
     type Service = RecordedConnect<S>;
     fn layer(&self, inner: S) -> Self::Service {
-        RecordedConnect {
-            inner,
-            connected: self.0.clone(),
-        }
+        RecordedConnect { inner }
     }
 }
 #[derive(Clone)]
 struct RecordedConnect<S> {
     inner: S,
-    connected: Arc<AtomicBool>,
 }
 impl<S, R> tower::Service<R> for RecordedConnect<S>
 where
@@ -94,16 +132,19 @@ where
     type Error = S::Error;
     type Future = BoxFuture<'static, Result<S::Response, S::Error>>;
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
-        self.inner.poll_ready(cx)
+        let ready = self.inner.poll_ready(cx);
+        if matches!(ready, Poll::Ready(Err(_))) {
+            // The connector refused before connecting: nothing was sent.
+            set_connect_failed(true);
+        }
+        ready
     }
     fn call(&mut self, request: R) -> Self::Future {
-        let connected = self.connected.clone();
         let connecting = self.inner.call(request);
         Box::pin(async move {
+            let mut guard = ConnectGuard::new();
             let connection = connecting.await;
-            if connection.is_ok() {
-                connected.store(true, Ordering::SeqCst);
-            }
+            guard.finish(connection.is_ok());
             connection
         })
     }
@@ -177,7 +218,6 @@ pub(crate) fn configure() -> Result<(), String> {
             client: transport(&[])
                 .build()
                 .map_err(|_| "Sandbox model relay is unavailable.")?,
-            roots: Vec::new(),
         })
     } else {
         if relay.is_some() {
@@ -274,7 +314,6 @@ impl Config {
             client: transport(&roots)
                 .build()
                 .map_err(|_| "Model broker TLS transport unavailable.")?,
-            roots,
         })
     }
     /// A plain-HTTP configuration for a test server.
@@ -283,8 +322,7 @@ impl Config {
         Self {
             url,
             service,
-            client: reqwest::Client::new(),
-            roots: Vec::new(),
+            client: transport(&[]).build().expect("plain test broker transport"),
         }
     }
 }
@@ -832,10 +870,7 @@ async fn reserve_and_send_with(
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
     let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
-    // Built before reserving, so a client that cannot be built spends no permit.
-    let connected = Arc::new(AtomicBool::new(false));
-    let client = call_client(&config.roots, connected.clone())
-        .map_err(|_| Attempt::Failed(broker_unavailable()))?;
+    let client = config.client.clone();
     let reserved = match reservation {
         Reservation::Turn => budgets::execute("budget.reserve", args)
             .await
@@ -918,7 +953,7 @@ async fn reserve_and_send_with(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    let stream = send(remote, request, &abort, deadline, &connected).await?;
+    let stream = send(remote, request, &abort, deadline).await?;
     observation.headers();
     Ok(observation.stream(stream))
 }
@@ -936,18 +971,30 @@ async fn reserve_and_send_with(
 /// broker forwards it and ends the body cleanly) and keeps the provider's classification:
 /// the harness retries an overload, and reissues a failure nobody classified, in a
 /// conversation and in a task run alike. A Google continuation Adam could not send was
-/// done and is never made again ([`continuation_error`]). `connected` comes from the
-/// call's [`call_client`].
+/// done and is never made again ([`continuation_error`]). Connect failures are tracked
+/// per call via [`CALL_CONNECT_FAILED`] on the pooled [`Config::client`].
 async fn send(
     remote: SharedModel,
     request: ModelRequest,
     abort: &CancelToken,
     deadline: Duration,
-    connected: &AtomicBool,
 ) -> Result<ModelStream, Attempt> {
     use futures::StreamExt;
-    let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
-        .map_err(|error| broker_error(error, connected.load(Ordering::SeqCst)))?;
+    let connect_failed = Arc::new(AtomicBool::new(false));
+    let stream = CALL_CONNECT_FAILED
+        .scope(connect_failed.clone(), async {
+            tokio::select! {
+                biased;
+                _ = abort.cancelled() => Err(ModelError::Aborted),
+                _ = tokio::time::sleep(deadline) => {
+                    abort.cancel();
+                    Err(ModelError::Aborted)
+                }
+                result = remote.stream(request) => result,
+            }
+        })
+        .await
+        .map_err(|error| broker_error(error, !connect_failed.load(Ordering::SeqCst)))?;
     Ok(Box::pin(stream.map(move |part| match part {
         Err(error @ ModelError::Network { .. }) => {
             tracing::warn!(%error, "hosted model stream interrupted");
@@ -2393,7 +2440,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     /// final (`Ending::DropsBeforeHeaders` above).
     #[tokio::test]
     async fn a_direct_call_that_never_connected_is_waited_out() {
-        let connected = Arc::new(AtomicBool::new(false));
+        let client = transport(&[]).build().unwrap();
         let remote: SharedModel = Arc::new(
             AnthropicModel::new(
                 "claude-test",
@@ -2403,18 +2450,16 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 "http://{}/anthropic/v1",
                 super::stream_fixture::REFUSED
             ))
-            .with_http_client(call_client(&[], connected.clone()).unwrap()),
+            .with_http_client(client),
         );
         let attempt = send(
             remote,
             ModelRequest::default(),
             &CancelToken::new(),
             Duration::from_secs(30),
-            &connected,
         )
         .await;
         assert!(matches!(attempt, Err(Attempt::Unavailable(_))));
-        assert!(!connected.load(Ordering::SeqCst));
     }
     /// Google ends a long generation with `CONTINUATION` and a token, and Adam asks for
     /// the rest with a second request on the same, already spent permit. The broker
@@ -2718,6 +2763,290 @@ mod tls_tests {
             assert!(crate::model_selection::attached_model(&instance).is_err());
         }
     }
+
+    #[tokio::test]
+    async fn pooled_client_reuses_tls_connection_across_sequential_calls() {
+        use http_body_util::Full;
+        use hyper::{Request, Response, body::Bytes, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use std::sync::atomic::AtomicUsize;
+
+        let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let tls_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.signing_key.serialize_der())),
+        )
+        .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted_conns = Arc::new(AtomicUsize::new(0));
+        let served_reqs = Arc::new(AtomicUsize::new(0));
+        let accepted_c = accepted_conns.clone();
+        let served_c = served_reqs.clone();
+
+        let server = tokio::spawn(async move {
+            let body = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                let accepted_c = accepted_c.clone();
+                let served_c = served_c.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(socket).await else {
+                        return;
+                    };
+                    accepted_c.fetch_add(1, Ordering::SeqCst);
+                    let io = TokioIo::new(tls);
+                    let svc = service_fn(move |_req: Request<hyper::body::Incoming>| {
+                        served_c.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            Ok::<_, hyper::Error>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/event-stream")
+                                    .body(Full::new(Bytes::from_static(body.as_bytes())))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(true)
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let root = format!("https://localhost:{port}");
+        let configured = Config::parse(&root, "a".repeat(64), leaf.cert.pem().as_bytes()).unwrap();
+        let n = 20usize;
+        for _ in 0..n {
+            let remote: SharedModel = Arc::new(
+                AnthropicModel::new(
+                    "claude-test",
+                    ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+                )
+                .with_base_url(format!("{root}/anthropic/v1"))
+                .with_http_client(configured.client.clone())
+                .with_header(
+                    "x-model-service-authorization",
+                    format!("Bearer {}", configured.service),
+                ),
+            );
+            let mut stream = send(
+                remote,
+                ModelRequest::default(),
+                &CancelToken::new(),
+                Duration::from_secs(30),
+            )
+            .await
+            .ok()
+            .unwrap();
+            while let Some(part) = stream.next().await {
+                part.unwrap();
+            }
+        }
+        let conns = accepted_conns.load(Ordering::SeqCst);
+        let reqs = served_reqs.load(Ordering::SeqCst);
+        server.abort();
+        assert_eq!(reqs, n);
+        assert_eq!(
+            conns, 1,
+            "pooled client must reuse 1 TLS connection across {n} calls"
+        );
+    }
+
+    #[tokio::test]
+    async fn pooled_client_preserves_connect_vs_post_connect_error_classification() {
+        use std::sync::atomic::AtomicUsize;
+
+        // 1) A warm pooled connection that drops before headers on call #2 must classify
+        // as Failed(outcome_unknown_error()), NOT Unavailable, even though RecordConnect
+        // did not run for the reused connection.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_c = accepted.clone();
+        let server = tokio::spawn(async move {
+            let body = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+            let (mut socket, _) = listener.accept().await.unwrap();
+            accepted_c.fetch_add(1, Ordering::SeqCst);
+            // Read request #1 and reply with keep-alive.
+            let mut buf = vec![0_u8; 8192];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            // Read request #2 on the SAME pooled connection, then drop before headers.
+            let _ = socket.read(&mut buf).await.unwrap();
+            drop(socket);
+        });
+
+        let client = transport(&[]).build().unwrap();
+        let make_remote = |base_url: String| -> SharedModel {
+            Arc::new(
+                AnthropicModel::new(
+                    "claude-test",
+                    ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+                )
+                .with_base_url(base_url)
+                .with_http_client(client.clone()),
+            )
+        };
+
+        let mut stream = send(
+            make_remote(format!("http://{addr}/anthropic/v1")),
+            ModelRequest::default(),
+            &CancelToken::new(),
+            Duration::from_secs(30),
+        )
+        .await
+        .ok()
+        .unwrap();
+        while let Some(part) = stream.next().await {
+            part.unwrap();
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        // Call #2 reuses the pooled connection; server reads the request and drops before headers.
+        let second = send(
+            make_remote(format!("http://{addr}/anthropic/v1")),
+            ModelRequest::default(),
+            &CancelToken::new(),
+            Duration::from_secs(30),
+        )
+        .await;
+        match second {
+            Err(Attempt::Failed(err)) => {
+                assert_eq!(err.to_string(), outcome_unknown_error().to_string());
+            }
+            Err(Attempt::Unavailable(err)) => {
+                panic!("reused-connection drop after request must not be Unavailable: {err}");
+            }
+            Err(Attempt::RateLimited { error, .. }) => {
+                panic!("unexpected rate limit: {error}");
+            }
+            Ok(_) => panic!("expected post-connect drop to fail"),
+        }
+        server.await.unwrap();
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        // 2) Now the server is gone: call #3 on the SAME pooled client cannot connect and
+        // must classify as Unavailable.
+        let third = send(
+            make_remote(format!("http://{addr}/anthropic/v1")),
+            ModelRequest::default(),
+            &CancelToken::new(),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(
+            matches!(third, Err(Attempt::Unavailable(_))),
+            "connect-refused on pooled client must classify as Unavailable"
+        );
+
+        // 3) Connect timeout (reqwest's outer TimeoutLayer drops the RecordConnect future)
+        // must also classify as Unavailable, not Failed(outcome_unknown).
+        let slow_tls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = slow_tls.local_addr().unwrap();
+        let slow_server = tokio::spawn(async move {
+            // Accept TCP but never complete the TLS handshake so connect_timeout fires.
+            let (_socket, _) = slow_tls.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let short_timeout_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_millis(100))
+            .tls_built_in_root_certs(false)
+            .connector_layer(RecordConnect)
+            .build()
+            .unwrap();
+        let timed_out_remote: SharedModel = Arc::new(
+            AnthropicModel::new(
+                "claude-test",
+                ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+            )
+            .with_base_url(format!("https://{slow_addr}/anthropic/v1"))
+            .with_http_client(short_timeout_client),
+        );
+        let timed_out = send(
+            timed_out_remote,
+            ModelRequest::default(),
+            &CancelToken::new(),
+            Duration::from_secs(30),
+        )
+        .await;
+        slow_server.abort();
+        assert!(
+            matches!(timed_out, Err(Attempt::Unavailable(_))),
+            "connect timeout must classify as Unavailable"
+        );
+    }
+
+    /// The broker's proxy closes a kept-alive connection once it has been idle. The next
+    /// call must see that close, connect again and succeed, not reuse the dead connection.
+    #[tokio::test]
+    async fn pooled_client_reconnects_after_the_broker_closes_an_idle_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let body = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-test\",\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0_u8; 8192];
+                let _ = socket.read(&mut buf).await.unwrap();
+                socket.write_all(response.as_bytes()).await.unwrap();
+                // Idle close: the connection stays open briefly, then the server ends it.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let client = transport(&[]).build().unwrap();
+        for _ in 0..2 {
+            let remote: SharedModel = Arc::new(
+                AnthropicModel::new(
+                    "claude-test",
+                    ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+                )
+                .with_base_url(format!("http://{addr}/anthropic/v1"))
+                .with_http_client(client.clone()),
+            );
+            let mut stream = send(
+                remote,
+                ModelRequest::default(),
+                &CancelToken::new(),
+                Duration::from_secs(30),
+            )
+            .await
+            .ok()
+            .expect("a call after an idle close connects again");
+            while let Some(part) = stream.next().await {
+                part.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        // Two accepts means the second call opened a new connection.
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 /// A hosted model call driven through Adam's model step and its retry rule, against a
@@ -2838,10 +3167,11 @@ pub(crate) mod stream_fixture {
     }
 
     /// The broker-backed model, sent the way `reserve_and_send` sends an admitted call:
-    /// each call builds its own remote on its own [`call_client`].
+    /// all calls share one pooled [`reqwest::Client`] built by [`transport`].
     struct Hosted {
         descriptor: SharedModel,
         remote: fn(&str, reqwest::Client) -> SharedModel,
+        client: reqwest::Client,
         url: String,
     }
     impl LanguageModel for Hosted {
@@ -2853,14 +3183,11 @@ pub(crate) mod stream_fixture {
         }
         fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
             Box::pin(async move {
-                let connected = Arc::new(AtomicBool::new(false));
-                let client = call_client(&[], connected.clone()).unwrap();
                 send(
-                    (self.remote)(&self.url, client),
+                    (self.remote)(&self.url, self.client.clone()),
                     request,
                     &CancelToken::new(),
                     Duration::from_secs(30),
-                    &connected,
                 )
                 .await
                 .map_err(
@@ -2872,9 +3199,11 @@ pub(crate) mod stream_fixture {
         }
     }
     fn hosted_with(url: &str, remote: fn(&str, reqwest::Client) -> SharedModel) -> SharedModel {
+        let client = transport(&[]).build().unwrap();
         Arc::new(Hosted {
-            descriptor: remote(url, reqwest::Client::new()),
+            descriptor: remote(url, client.clone()),
             remote,
+            client,
             url: url.to_owned(),
         })
     }
