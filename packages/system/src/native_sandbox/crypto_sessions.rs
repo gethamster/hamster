@@ -80,25 +80,31 @@ impl Client {
     }
 
     fn get(&self, row: &Value) -> Result<Value> {
-        let value: Value = serde_json::from_slice(
-            &self.call(
-                row["workspace"]
-                    .as_str()
-                    .context("sandbox workspace missing")?,
-                &[
-                    "get",
-                    row["name"].as_str().context("sandbox name missing")?,
-                    "--output",
-                    "json",
-                ],
-            )?,
-        )?;
+        let value: Value = serde_json::from_slice(&self.call(
+            workspace(row)?,
+            &[
+                "get",
+                row["name"].as_str().context("sandbox name missing")?,
+                "--output",
+                "json",
+            ],
+        )?)?;
         ensure!(
             value["id"] == row["id"],
             "local sandbox identity changed during key migration"
         );
         Ok(value)
     }
+}
+
+// OpenShell's workspace-column migration backfills legacy rows to `default`,
+// while their retained protobuf payload can still report an empty workspace.
+// Select that established scope for calls without rewriting the saved identity.
+fn workspace(row: &Value) -> Result<&str> {
+    let name = row["workspace"]
+        .as_str()
+        .context("sandbox workspace missing")?;
+    Ok(if name.is_empty() { "default" } else { name })
 }
 
 /// This initializer runs before the stopped local owner starts again. It retains
@@ -162,9 +168,7 @@ pub(super) fn migrate(options: &Options) -> Result<Value> {
         .len();
     for index in 0..count {
         let row = state["sandboxes"][index].clone();
-        let workspace = row["workspace"]
-            .as_str()
-            .context("sandbox workspace missing")?;
+        let workspace = workspace(&row)?;
         let name = row["name"].as_str().context("sandbox name missing")?;
         if row["rotated"] != true {
             let current = client.get(&row)?;
@@ -220,7 +224,8 @@ mod tests {
             "fail_start_once": true,
             "rows": [
                 {"id":"id-a", "name":"a", "workspace":"system-local", "phase":"Ready", "rotations":0},
-                {"id":"id-b", "name":"b", "workspace":"other", "phase":"Stopped", "rotations":0}
+                {"id":"id-b", "name":"b", "workspace":"other", "phase":"Stopped", "rotations":0},
+                {"id":"id-c", "name":"c", "workspace":"", "stored_workspace":"default", "phase":"Stopped", "rotations":0}
             ]
         })).unwrap()).unwrap();
         let script = format!(
@@ -231,7 +236,7 @@ d=json.loads(p.read_text());args=sys.argv[sys.argv.index('sandbox')+1:];op=args[
 if op=='list':
  print(json.dumps({{'sandboxes':d['rows'],'next_page_token':''}}));sys.exit(0)
 w=sys.argv[sys.argv.index('--workspace')+1]
-r=next(r for r in d['rows'] if r['name']==args[1] and r['workspace']==w)
+r=next(r for r in d['rows'] if r['name']==args[1] and r.get('stored_workspace',r['workspace'])==w)
 if op=='get':print(json.dumps(r));sys.exit(0)
 if op=='stop':r['phase']='Stopped'
 elif op=='rotate-ssh-host-key':
@@ -276,7 +281,9 @@ p.write_text(json.dumps(d))
         let observed: Value = serde_json::from_slice(&fs::read(tracker).unwrap()).unwrap();
         assert_eq!(observed["rows"][0]["phase"], "Ready");
         assert_eq!(observed["rows"][1]["phase"], "Stopped");
-        for (index, id) in [(0, "id-a"), (1, "id-b")] {
+        assert_eq!(observed["rows"][2]["phase"], "Stopped");
+        assert_eq!(observed["rows"][2]["workspace"], "");
+        for (index, id) in [(0, "id-a"), (1, "id-b"), (2, "id-c")] {
             assert_eq!(observed["rows"][index]["id"], id);
             assert_eq!(observed["rows"][index]["rotations"], 1);
         }
