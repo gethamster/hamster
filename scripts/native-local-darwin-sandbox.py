@@ -128,6 +128,10 @@ def add_sandbox_services(result, platform):
     initialise.append({**helper, "service": "studio",
                        "arguments": ["sandbox", "enroll", *ports],
                        "unlessExists": "config/sandbox/enrolled.json"})
+    initialise.append({**helper, "service": "sandbox-owner",
+                       "arguments": ["sandbox", "migrate-keys", *ports,
+                                     "--openshell", "{artifact:openshell}"],
+                       "unlessExists": "config/sandbox/p384-key-migration-complete"})
     result["initialise"] = initialise
     result["readiness"]["openshell-gateway"] = {"tcpPort": "http"}
     result["readiness"]["sandbox-access"] = {"http": "http://127.0.0.1:{port:sandbox-access/http}/ready"}

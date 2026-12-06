@@ -254,7 +254,8 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs, *, 
 
 
 def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output,
-                     *, system_source=None, identity_version=None):
+                     *, system_source=None, identity_version=None, runtime_images=None):
+    producer.require(runtime_images is None or name == 'openshell', 'Runtime image bundle belongs only to OpenShell')
     regular(receipt_path, 8 * 1024**2)
     producer.require(re.fullmatch('[a-f0-9]{64}', receipt_sha256) is not None
                      and producer.sha(receipt_path) == receipt_sha256, 'Controller receipt SHA256 differs')
@@ -319,6 +320,11 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                     drivers.append((executable, measured(driver_name)))
                     inputs[-1].update(role=executable.removeprefix('openshell-'), asset=driver_name)
                 normalize_openshell(root, gateway, drivers)
+                if runtime_images is not None:
+                    runtime_spec = importlib.util.spec_from_file_location('managed_local_runtime_images', Path(__file__).with_name('native-runtime-images.py'))
+                    runtime = importlib.util.module_from_spec(runtime_spec)
+                    runtime_spec.loader.exec_module(runtime)
+                    inputs.append(runtime.attach(root, runtime_images, platform))
         else:
             producer.require(name == 'releases' and artifact_name == 'releases', 'Expected a native component archive')
             (root / 'bin').mkdir()
@@ -359,10 +365,11 @@ def main():
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--system-source', type=Path, help='Accepted clean System checkout for Agent verification or identity runtime helpers')
     parser.add_argument('--identity-version', help='Selected identity component version; does not rebuild the binary')
+    parser.add_argument('--runtime-images', type=Path, help='Verified retained local runtime bundle for OpenShell')
     args = parser.parse_args()
     import_component(producer.load(args.plan), args.component, Path(args.receipt), args.receipt_sha256,
                      Path(args.artifacts), args.artifact_name, Path(args.output),
-                     system_source=args.system_source, identity_version=args.identity_version)
+                     system_source=args.system_source, identity_version=args.identity_version, runtime_images=args.runtime_images)
 
 
 if __name__ == '__main__':
