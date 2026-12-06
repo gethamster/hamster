@@ -517,6 +517,7 @@ fn activity(tool: &str) -> String {
         "create_thread" => "starting a thread for the work".into(),
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
+        "signals_lookup_error" => "looking up an error record".into(),
         other => format!("using its {} tool", other.replace('_', " ")),
     }
 }

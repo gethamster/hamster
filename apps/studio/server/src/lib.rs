@@ -15,6 +15,7 @@ pub mod db_watch;
 pub mod delivery_settings;
 pub mod dependency_preparations;
 pub mod evidence_support;
+pub(crate) mod failure_records;
 pub mod github;
 pub mod integrations;
 pub mod intelligence;
@@ -483,6 +484,10 @@ pub fn router(state: AppState) -> Router {
         .merge(workspace::router())
         .merge(web_routes(&state.config.web_dir))
         .layer(compression_layer())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            failure_records::observe_http,
+        ))
         .layer(axum::middleware::from_fn(telemetry_http::observe))
         .layer(axum::middleware::from_fn(http::boundary))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))

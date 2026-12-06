@@ -367,7 +367,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 146] = [
+pub(super) static ROUTES: [Route; 147] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1602,6 +1602,17 @@ pub(super) static ROUTES: [Route; 146] = [
         ],
         ..base(&[Seg::Lit("signals"), Seg::Lit("errors")], signals::ERRORS)
     },
+    base(
+        &[
+            Seg::Lit("signals"),
+            Seg::Lit("errors"),
+            Seg::Name {
+                name: "errorId",
+                arg: "errorId",
+            },
+        ],
+        signals::ERROR,
+    ),
     base(
         &[Seg::Lit("signals"), Seg::Lit("inference")],
         signals::INFERENCE,

@@ -16,6 +16,7 @@ pub const TRACE: &str = "signals.trace";
 pub const METRICS: &str = "signals.metrics";
 pub const SERIES: &str = "signals.series";
 pub const ERRORS: &str = "signals.errors";
+pub const ERROR: &str = "signals.error";
 pub const INFERENCE: &str = "signals.inference";
 pub const ISSUES: &str = "signals.issues";
 pub const ISSUE: &str = "signals.issue";
@@ -38,7 +39,7 @@ const CREDENTIAL_FIELDS: [&str; 6] = [
     "last_received_at",
 ];
 
-pub const OPERATIONS: [&str; 16] = [
+pub const OPERATIONS: [&str; 17] = [
     ISSUES,
     CREDENTIALS,
     REVOKE,
@@ -48,6 +49,7 @@ pub const OPERATIONS: [&str; 16] = [
     METRICS,
     SERIES,
     ERRORS,
+    ERROR,
     INFERENCE,
     ISSUE,
     SUGGESTIONS,
@@ -89,7 +91,7 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/traces/{trace}", Parity::Mcp(&[TRACE])),
     ("/metrics", Parity::Mcp(&[METRICS])),
     ("/metrics/series", Parity::Mcp(&[SERIES])),
-    ("/errors", Parity::Mcp(&[ERRORS])),
+    ("/errors", Parity::Mcp(&[ERRORS, ERROR])),
     ("/issues/{issue}", Parity::Mcp(&[ISSUE])),
     ("/incidents/{incident}", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/work", Parity::Mcp(&[INCIDENT])),
@@ -150,7 +152,7 @@ pub(super) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
-    if ![SUGGESTIONS, START].contains(&operation) {
+    if ![SUGGESTIONS, START, ERROR].contains(&operation) {
         require_signals(state, grant).await?;
     }
     let id = |name: &str| {
@@ -181,6 +183,10 @@ pub(super) async fn execute(
         METRICS => browse(Browse::Metrics).await,
         SERIES => browse(Browse::MetricSeries).await,
         ERRORS => browse(Browse::Errors).await,
+        ERROR => {
+            let error_id = args["errorId"].as_str().unwrap_or_default();
+            crate::failure_records::lookup_for_mcp(state, grant, error_id).await
+        }
         INFERENCE => items("inference").await,
         ISSUES => items("issues").await,
         ISSUE => telemetry::issue(state, actor, org, project, id("issueId")?).await,
