@@ -67,6 +67,10 @@
     "sandboxes",
     "scripts/dev-dependency-preparation.py",
     "scripts/local-dependency-preparation.py",
+    "scripts/native-host-amd64.py",
+    "scripts/native-host-amd64-test.py",
+    "scripts/native-local-darwin-sandbox.py",
+    "scripts/native-local-darwin-test.py",
     "scripts/package-helper.py",
     "scripts/preparation-python.py",
     "signals"
