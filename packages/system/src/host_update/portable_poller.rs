@@ -129,6 +129,30 @@ pub(super) fn register(engine: &Engine<'_>, scope: &str, config: Option<&Path>) 
     register_launcher(&engine.config.state_dir, scope, config, &launcher, digest)
 }
 
+// A headless login has a user domain without a GUI login domain. Keep this
+// installation's existing registration when a GUI login later appears, so
+// the same poller is not loaded into both domains.
+fn registration_domain(
+    uid: u32,
+    label: &str,
+    mut exists: impl FnMut(&str) -> Result<bool>,
+) -> Result<String> {
+    let domains = [format!("gui/{uid}"), format!("user/{uid}")];
+    for domain in &domains {
+        if exists(&format!("{domain}/{label}"))? {
+            return Ok(domain.clone());
+        }
+    }
+    for domain in domains {
+        if exists(&domain)? {
+            return Ok(domain);
+        }
+    }
+    anyhow::bail!(
+        "launchd user domain unavailable; sign in again before installing automatic updates"
+    )
+}
+
 pub(super) fn register_launcher(
     state: &Path,
     scope: &str,
@@ -168,7 +192,14 @@ pub(super) fn register_launcher(
         );
     }
     let path = agents.join(format!("{label}.plist"));
-    let target = format!("gui/{}/{label}", unsafe { libc::geteuid() });
+    let domain = registration_domain(unsafe { libc::geteuid() }, &label, |target| {
+        Ok(Command::new("launchctl")
+            .args(["print", target])
+            .output()?
+            .status
+            .success())
+    })?;
+    let target = format!("{domain}/{label}");
     let registered = Command::new("launchctl")
         .args(["print", &target])
         .output()?
@@ -188,7 +219,6 @@ pub(super) fn register_launcher(
         );
     }
     super::portable::write_private(&path, plist.as_bytes())?;
-    let domain = format!("gui/{}", unsafe { libc::geteuid() });
     ensure!(
         Command::new("launchctl")
             .args(["bootstrap", &domain])
@@ -203,6 +233,51 @@ pub(super) fn register_launcher(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn headless_install_uses_existing_user_domain_without_creating_a_gui_login() -> Result<()> {
+        let mut probes = Vec::new();
+        let domain = registration_domain(502, "owned", |target| {
+            probes.push(target.to_owned());
+            Ok(target == "user/502")
+        })?;
+        assert_eq!(domain, "user/502");
+        assert_eq!(
+            probes,
+            ["gui/502/owned", "user/502/owned", "gui/502", "user/502"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gui_install_preserves_its_login_domain_and_existing_headless_job_stays_unique() -> Result<()>
+    {
+        assert_eq!(
+            registration_domain(501, "owned", |target| Ok(
+                target == "gui/501" || target == "user/501"
+            ))?,
+            "gui/501"
+        );
+        assert_eq!(
+            registration_domain(502, "owned", |target| Ok(matches!(
+                target,
+                "gui/502" | "user/502" | "user/502/owned"
+            )))?,
+            "user/502"
+        );
+        assert_eq!(
+            registration_domain(501, "owned", |target| Ok(target == "gui/501/owned"))?,
+            "gui/501"
+        );
+        assert!(registration_domain(502, "owned", |_| Ok(false)).is_err());
+        assert!(
+            registration_domain(502, "owned", |_| anyhow::bail!(
+                "launchctl could not execute"
+            ))
+            .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn legacy_registration_retains_exact_anchor_after_later_helper_updates() -> Result<()> {
         let state = Path::new("/Users/test/state & work");
