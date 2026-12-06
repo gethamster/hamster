@@ -27,6 +27,8 @@ pub(super) mod admission;
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod delivery_lock_smoke;
+#[cfg(test)]
 pub(crate) mod fake_harness;
 pub(crate) mod host_context;
 pub(crate) mod questions;
@@ -1142,16 +1144,19 @@ async fn send_upstream_once(
     dispatch: operations::Dispatch,
 ) -> AppResult<Upstream> {
     let clients = Clients::configured(conversation.org)?;
-    // Serializes creation and delivery decisions. The upstream delivery IDs are durable
-    // and remain unchanged after response loss or a Studio process restart.
+    // Serializes creation and delivery decisions for this conversation only. The upstream
+    // delivery IDs are durable and remain unchanged after response loss or a Studio process
+    // restart.
+    //
+    // This transaction stays open while the agent is reached, which can wait for a starting
+    // agent. It must not lock the organization row: revocations and model admissions lock that
+    // row `FOR UPDATE`, so one waiting delivery would hold every one of them back across the
+    // organization. Access is checked before dispatch; the agent's own reads and model calls
+    // are checked again as they happen.
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("agent-send:{}", conversation.id))
         .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(conversation.org)
-        .fetch_one(&mut *tx)
         .await?;
     state
         .authz
@@ -1248,8 +1253,8 @@ async fn send_upstream_once(
                 })?
                 .to_owned();
             // Commit the binding before sending a message so native tool resolvers
-            // on another Pg connection can verify it. The outer conversation and
-            // organization policy locks remain held throughout dispatch.
+            // on another Pg connection can verify it. The conversation's send lock
+            // remains held throughout dispatch.
             let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
             if updated != 1 {
                 return Err(AppError::Conflict(
