@@ -5,6 +5,11 @@ import {useEffect,useId,useRef,useState} from 'react';
 import {request} from './api';
 import {useAuth} from './auth/AuthBoundary';
 import {GitHubProject} from './GitHubSettings';
+import {loadGitHubProject} from './github';
+import {rememberSettings,settingsKey} from './settings-cache';
+import {firstView} from './source-first-view.mjs';
+import {Tabs,TabsContent,TabsList,TabsTrigger} from './components/ui/tabs';
+import {Badge} from './components/ui/badge';
 import {Button} from './components/ui/button';
 import {Input} from './components/ui/input';
 import {PillPicker} from './components/PillPicker';
@@ -28,6 +33,7 @@ type Connected = {repositoryId:string;fullName:string;displayName?:string;baseBr
 type Source = {exportAvailable?:boolean;exports?:SourceExportState[];provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string;cloneUrl?:string}[]};
 type Available = {repositories:{fullName:string}[]};
 const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Built-in Git'};
+const providerHint:Record<Provider,string> = {github:'Connect repositories through the GitHub app',our_git:`Host repositories in ${PRODUCT_NAME}, or import a copy`};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
 
 export function SourceSettings(props:ProjectSettingsProps) {
@@ -36,31 +42,42 @@ export function SourceSettings(props:ProjectSettingsProps) {
  </ProjectSettings>;
 }
 
-/** A project with no repository yet opens on Our Git where this installation can create one: GitHub is a choice, not a requirement. */
-const firstView=(source:Source):Provider=>source.provider==='github'&&!source.repositories.length&&!!source.ourGitAvailable&&!!source.ourGitCreationAvailable?'our_git':source.provider;
-
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  // Contributors choose, create and connect the project’s repositories. Pasted tokens and exports stay with the organization’s admins.
  const {session}=useAuth();
  const canAdminister=!!session.organizations.find(org=>org.id===orgId)?.canManageOrganization;
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
- const [view,setView]=useState<Provider|null>(null);const [refused,setRefused]=useState(false);
+ const [view,setView]=useState<Provider|null>(null);const [refused,setRefused]=useState(false);const [githubReady,setGitHubReady]=useState(false);
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
- const refresh=async(report?:(failure:unknown)=>void)=>{try{const next=await request<Source>(path(orgId,projectId));setSource(next);setView(current=>current??firstView(next));setError('');setRefused(false);return true}catch(e){if(isAccessRefusal(e)){setSource(null);setError(userMessage(e));setRefused(true)}else report?.(e);return false}};
- useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
+ const refresh=async(report?:(failure:unknown)=>void)=>{try{const next=await request<Source>(path(orgId,projectId));setSource(next);setView(current=>current??firstView(next,githubReady));setError('');setRefused(false);return true}catch(e){if(isAccessRefusal(e)){setSource(null);setError(userMessage(e));setRefused(true)}else report?.(e);return false}};
+ useEffect(()=>{const control=new AbortController();const {signal}=control;
+  // The project's GitHub read decides only the first view, and fills the GitHub view's cache. A failed read counts as GitHub not set up.
+  const github=loadGitHubProject(orgId,projectId,signal).then(data=>{rememberSettings(settingsKey('github',orgId,projectId),data);return data.configured&&!data.unusable},()=>false);
+  void github.then(ready=>{if(!control.signal.aborted)setGitHubReady(ready)});
+  // Only an empty project's first view depends on GitHub, so only that case waits for its read.
+  request<Source>(path(orgId,projectId),{signal}).then(next=>firstView(next,true)===firstView(next,false)?{next,first:firstView(next,false)}:github.then(ready=>({next,first:firstView(next,ready)}))).then(({next,first})=>{if(control.signal.aborted)return;setSource(next);setView(first)}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
  if(error)return <div className="grid gap-3"><p role="alert" className="text-sm text-destructive">{error}</p>{!refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setError('');void refresh(failure=>setError(userMessage(failure)))}}>Try again</Button>}</div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
- return <div className="grid gap-5">
-  {/* An installation without Our Git has one provider, so it offers no choice. */}
-  {(source.ourGitAvailable||active==='our_git')&&<DividedList as="div" card><SettingsRow label="Provider" control={<PillPicker ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} />} /></DividedList>}
+ // An installation without Built-in Git has one provider, so it offers no choice.
+ const choice=source.ourGitAvailable||active==='our_git';
+ const inUse=(value:Provider)=>value===active&&source.repositories.length>0;
+ // One warning per save: the source's only when the GitHub reload did not already warn.
+ const content=view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} githubReady={githubReady} canAdminister={canAdminister} refresh={refresh}/>;
+ if(!choice)return content;
+ return <Tabs value={view} onValueChange={value=>setView(value as Provider)} className="gap-5">
+  <TabsList variant="option" aria-label="Source provider" className="grid-cols-1 sm:grid-cols-2">
+   {(['github','our_git'] as const).map(value=><TabsTrigger key={value} value={value}>
+    <span className="flex w-full min-w-0 items-center gap-2"><span className="truncate">{providerLabel[value]}</span>{inUse(value)&&<Badge variant="outline">In use</Badge>}</span>
+    <span className="w-full truncate text-xs font-normal text-muted-foreground" title={providerHint[value]}>{providerHint[value]}</span>
+   </TabsTrigger>)}
+  </TabsList>
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
-  {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} canAdminister={canAdminister} refresh={refresh}/>}
- </div>;
+  <TabsContent value={view}>{content}</TabsContent>
+ </Tabs>;
 }
 
-function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;project:string;source:Source;canAdminister:boolean;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
+function OurGit({org,project,source:data,githubReady,canAdminister,refresh}:{org:string;project:string;source:Source;githubReady:boolean;canAdminister:boolean;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'create'|'import'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [hostKind,setHostKind]=useState<ExportKind>('github');const [remote,setRemote]=useState('');const [keepUpdated,setKeepUpdated]=useState(true);
@@ -144,12 +161,13 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <SettingsActions busy={busy} submitLabel="Create and use repository" busyLabel="Creating…" />
   </form>}
   {form==='import'&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
+   <p className="text-sm text-muted-foreground">{PRODUCT_NAME} copies a branch from another Git host into a new repository hosted here.{githubReady&&' To use a GitHub repository without copying it, choose GitHub above.'}</p>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
-   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={hostKind} onChange={value=>{setHostKind(value as ExportKind);setOperation(crypto.randomUUID())}} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
+   <Field label="Copy from"><PillPicker variant="field" ariaLabel="Git host" value={hostKind} onChange={value=>{setHostKind(value as ExportKind);setOperation(crypto.randomUUID())}} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
-   <p className="text-sm text-muted-foreground">{PRODUCT_NAME} copies this branch into a new repository hosted on this instance. The token needs read access. {PRODUCT_NAME} keeps it only if you connect the remote repository below.</p>
+   <p className="text-sm text-muted-foreground">The token needs read access. {PRODUCT_NAME} keeps it only if you connect the remote repository below.</p>
    {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep the remote repository connected</label><p id="import-keep-hint" className="text-sm text-muted-foreground">{PRODUCT_NAME} opens a remote pull request when a thread submits a change for review. Merges here update its base branch. Changes on the remote are not read back. The token must write repository contents and pull requests.</p></div>}
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
    <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" />

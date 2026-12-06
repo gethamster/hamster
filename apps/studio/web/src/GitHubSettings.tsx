@@ -406,10 +406,12 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
   const repositoriesUnavailable = data?.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>;
   const project = data?.projects.find(item => item.id === projectId);
   const canOpen = !!project && !data?.repositoriesUnavailable && choices(project.id).length > 0;
-  const reconnect = data && !data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => {
+  /** Links the member's own GitHub account in the authorization popup, then reads again: the same flow as Settings → Personal → Source and Chief's GitHub card. */
+  function linkAccount(toastId: string) {
     const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
-    void act(async () => { await flow; }, 'github-installations:reconnect');
-  }}>Reconnect GitHub</Button> to refresh what you can choose.</p>;
+    void act(async () => { await flow; }, toastId);
+  }
+  const reconnect = data && !data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => linkAccount('github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     {!projectId && <PanelContentHeader title="Source" actions={data?.configured && canConnect && !waiting && <PanelAddAction label="Add source" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); }} />} />}
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
@@ -447,7 +449,9 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
         {installActions}
       </div>}
       {repositoriesUnavailable}
-      {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
+      {data.linkToListRepositories && <DividedList card><DetailRow icon={<GitBranch size={16} />} title="Connect your GitHub account"
+        meta="Connect your own GitHub account (or reconnect it once) to list the repositories you can push to."
+        actions={<Button size="sm" disabled={busy} onClick={() => linkAccount('github-installations:account')}>Connect</Button>} /></DividedList>}
       {!canOpen && reconnect}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the app installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in {PRODUCT_NAME}, so these repositories get no GitHub access. To bind a repository to yourself, use Select repositories and save with that repository selected; you need write access to it on GitHub.</p>}

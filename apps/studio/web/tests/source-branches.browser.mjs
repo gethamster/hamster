@@ -94,6 +94,8 @@ async function capture(name){
 }
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
+  // The project holds Built-in Git repositories, so Source opens on Built-in Git; GitHub is one tab away.
+  await page.getByRole('tab',{name:/^GitHub/}).click();
   await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/repo',exact:true}).check();
   const branch=page.getByLabel('example/repo base branch',{exact:true});
@@ -117,8 +119,7 @@ try{
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   assert.equal(await page.getByRole('alert').count(),0);
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor();
-  await page.getByRole('combobox',{name:'Source provider settings'}).click();
-  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
+  await page.getByRole('tab',{name:/^Built-in Git/}).click();
   await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   await page.getByRole('checkbox',{name:'example/second',exact:true}).check();
@@ -196,13 +197,10 @@ try{
   await page.reload();
   const repositories=page.getByRole('region',{name:'Repositories',exact:true});
   for(const name of ['Select repositories','Create repository','Import repository'])await repositories.getByRole('button',{name,exact:true}).waitFor();
-  const provider=page.getByRole('combobox',{name:'Source provider settings'});
-  const alignment=await provider.evaluate(control=>{
-    const row=control.closest('[data-settings-row]');
-    return {gap:row.getBoundingClientRect().right-control.getBoundingClientRect().right,inset:parseFloat(getComputedStyle(row).paddingRight),width:control.getBoundingClientRect().width};
-  });
-  assert.ok(Math.abs(alignment.gap-alignment.inset)<1,'provider control aligns with the row’s right inset');
-  assert.ok(alignment.width<200,'provider uses a compact picker');
+  // Both providers show side by side; the one in use says so, and the selected tab is the view on screen.
+  const providers=page.getByRole('tablist',{name:'Source provider',exact:true});
+  assert.equal(await providers.getByRole('tab').count(),2);
+  assert.equal(await providers.getByRole('tab',{name:/^Built-in Git.*In use/,selected:true}).count(),1);
   await capture('source-selected');
   await repositories.getByRole('button',{name:'Select repositories',exact:true}).click();
   await repositories.getByLabel('example/first base branch',{exact:true}).waitFor();
