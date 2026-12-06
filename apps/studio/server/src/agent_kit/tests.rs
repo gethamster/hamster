@@ -235,7 +235,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "codex",
-            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp` and then `codex mcp login hamster-acme`",
+            "codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp`: it starts the sign-in itself",
         ),
         (
             "cursor",

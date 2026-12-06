@@ -125,7 +125,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let mcp_url = &kit.instance.mcp_url;
     let server = server_name(&kit.instance.name);
     let hooks = format!("python3 {HOME}/current/scripts/hooks.py");
-    let fetch = studio_core::agent_connect::kit_fetch_command(&kit.bundle_url(), &kit.sha256, &folder);
+    let fetch =
+        studio_core::agent_connect::kit_fetch_command(&kit.bundle_url(), &kit.sha256, &folder);
     let install = format!("python3 {folder}/scripts/hooks.py install --client {flag}");
     let writes = match flag {
         "codex" => format!(
@@ -146,7 +147,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     let mcp = if flag == "codex" {
         let cmd = studio_core::agent_connect::codex_command(&server, mcp_url);
         format!(
-            "When `codex mcp list` has no server with {mcp_url}, run `{cmd}` and then `codex mcp login {server}`; the person signs in in the browser. A server already set up for {mcp_url} under any other name stays as it is."
+            "When `codex mcp list` has no server with {mcp_url}, run `{cmd}`: it starts the sign-in itself and waits, so give the person its link to approve in the browser. Run `codex mcp login {server}` only when the add did not start a sign-in. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else if flag == "cursor" {
         format!(

@@ -126,10 +126,9 @@ pub fn connect_guide_markdown(mcp_url: &str, kit: &AgentKitGuide<'_>) -> String 
          ### Codex\n\
          ```bash\n\
          {codex_cmd}\n\
-         codex mcp login {server}\n\
          python3 {folder}/scripts/hooks.py install --client codex\n\
          ```\n\
-         The person finishes the sign-in in the browser. Restart: start a new Codex session and approve the four Hamster OSS hooks in `/hooks` once.\n\
+         `codex mcp add` starts the sign-in itself and waits: give the person its link to approve in the browser. Run `codex mcp login {server}` only when the add did not start a sign-in. Restart: start a new Codex session and approve the four Hamster OSS hooks in `/hooks` once.\n\
          \n\
          ### Cursor\n\
          Merge this entry into the `mcpServers` object in `~/.cursor/mcp.json` (keep the other servers; do not overwrite the file):\n\
@@ -200,11 +199,11 @@ mod tests {
         assert!(md.contains(kit.bundle_url), "{md}");
         assert!(md.contains(kit.sha256), "{md}");
         assert!(md.contains("'User-Agent':'hamster-oss-agent-kit'"), "{md}");
-        assert!(md.contains("`https://acme.tryhamster.dev/git` only"), "{md}");
         assert!(
-            md.contains("2. **Ask once.** In one message"),
+            md.contains("`https://acme.tryhamster.dev/git` only"),
             "{md}"
         );
+        assert!(md.contains("2. **Ask once.** In one message"), "{md}");
         assert!(
             md.contains("claude mcp add --scope user --transport http hamster-acme https://acme.tryhamster.dev/mcp"),
             "{md}"
@@ -221,13 +220,20 @@ mod tests {
             md.contains("codex mcp add hamster-acme --url https://acme.tryhamster.dev/mcp"),
             "{md}"
         );
-        assert!(md.contains("codex mcp login hamster-acme"), "{md}");
+        assert!(
+            md.contains(
+                "Run `codex mcp login hamster-acme` only when the add did not start a sign-in."
+            ),
+            "{md}"
+        );
         assert!(
             md.contains("python3 ~/.hamster-oss/agent-kit/dev+deadbeef/scripts/hooks.py install --client codex"),
             "{md}"
         );
         assert!(
-            md.contains("Restart: start a new Codex session and approve the four Hamster OSS hooks"),
+            md.contains(
+                "Restart: start a new Codex session and approve the four Hamster OSS hooks"
+            ),
             "{md}"
         );
         assert!(
@@ -266,9 +272,19 @@ mod tests {
             md.contains("When a server for `https://acme.tryhamster.dev/mcp` is already set up under any name, skip adding it"),
             "{md}"
         );
-        assert!(md.contains("when a step in it failed, tell the person what failed"), "{md}");
-        assert_eq!(md.matches("Restart:").count(), 4, "one restart per client: {md}");
-        assert!(!md.contains("start a new session (or restart"), "Session 2 asks for no second restart: {md}");
+        assert!(
+            md.contains("when a step in it failed, tell the person what failed"),
+            "{md}"
+        );
+        assert_eq!(
+            md.matches("Restart:").count(),
+            4,
+            "one restart per client: {md}"
+        );
+        assert!(
+            !md.contains("start a new session (or restart"),
+            "Session 2 asks for no second restart: {md}"
+        );
         assert!(md.contains("Claude, ChatGPT, Grok, Grok Bot"), "{md}");
         assert!(md.contains("agent-kit?client=grok-bot"), "{md}");
         assert!(
