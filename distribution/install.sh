@@ -221,16 +221,17 @@ except (KeyError, TypeError) as error:
     ) from error
 # The P384 signing rollover left these two historical track helpers unable to
 # read the live catalog. Bootstrap them with this fixed, previously authenticated
-# reader release. This changes only the CLI; system install still uses TRACK.
+# reader release, including byte-identical retained trust during updates.
+# This changes only the CLI; system install still uses TRACK.
 # Exact old digests keep future track helpers and other platforms untouched.
 reader_bridge = {'local-linux-x86_64': {'supersedes': '35d73d808a2d5b8a7927b9b539d6bfd9550746ee814bce074dab8f3a2f88aaa8',
-                        'artifact': {'bytes': 6126358,
-                                     'sha256': 'd671e185b823e534b69207d07ab45663d936b565e9044161e3f52ab206e190ff',
-                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/b760f73299fa8c0ed1a5b7a3bfb8500061b3caa6/d671e185b823e534b69207d07ab45663d936b565e9044161e3f52ab206e190ff/system-native-local-linux-x86_64-system-helper-d671e185b823e534.tar.gz'}},
+                        'artifact': {'bytes': 6136392,
+                                     'sha256': '50bb2c58dfe26e6085f7493f6a05fe38db7c3db32428384abc2668f3fc3997cc',
+                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/9b4f1aeee9ac5d1e7d6c96fe721a1f4248c4200e/50bb2c58dfe26e6085f7493f6a05fe38db7c3db32428384abc2668f3fc3997cc/system-native-local-linux-x86_64-system-helper-50bb2c58dfe26e60.tar.gz'}},
  'local-darwin-arm64': {'supersedes': 'f3528b425cde5d3e15346842aa8f76a6687a007b5f06b68d033567ebb3facdd8',
-                        'artifact': {'bytes': 5415181,
-                                     'sha256': '1e3c540b0a81e74571f3af37785a7e60e2b39c1b0173810604f7ef196903a8aa',
-                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-darwin-arm64/b760f73299fa8c0ed1a5b7a3bfb8500061b3caa6/1e3c540b0a81e74571f3af37785a7e60e2b39c1b0173810604f7ef196903a8aa/system-native-local-darwin-arm64-system-helper-1e3c540b0a81e745.tar.gz'}}}
+                        'artifact': {'bytes': 5420978,
+                                     'sha256': 'cd307d6d142e60e99cdc2050e5f0571105e8c562e8d85c01361e8509d2d3ebeb',
+                                     'uri': 'https://dl.tryhamster.dev/releases/components/system-helper/local-darwin-arm64/9b4f1aeee9ac5d1e7d6c96fe721a1f4248c4200e/cd307d6d142e60e99cdc2050e5f0571105e8c562e8d85c01361e8509d2d3ebeb/system-native-local-darwin-arm64-system-helper-cd307d6d142e60e9.tar.gz'}}}
 bridge = reader_bridge.get(target)
 if bridge is not None and artifact.get("sha256") == bridge["supersedes"]:
     artifact = bridge["artifact"]
