@@ -2840,6 +2840,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "p256",
+ "p384",
  "percent-encoding",
  "regex",
  "reqwest",

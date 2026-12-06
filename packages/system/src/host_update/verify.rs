@@ -12,14 +12,68 @@ pub fn verify_envelope(bytes: &[u8], public_key_pem: &str) -> Result<ReleaseMani
 
 use anyhow::Context;
 
+const MAX_TRUST_KEYS: usize = 4;
+const MAX_SIGNATURE_BASE64: usize = 140;
+
+#[derive(PartialEq, Eq)]
+enum TrustedKey {
+    P256(p256::ecdsa::VerifyingKey),
+    P384(p384::ecdsa::VerifyingKey),
+}
+
+pub(super) fn trusted_subset(current: &str, authority: &str) -> Result<bool> {
+    let current = trusted_keys(current)?;
+    let authority = trusted_keys(authority)?;
+    Ok(current.iter().all(|key| authority.contains(key)))
+}
+
+fn trusted_keys(pem: &str) -> Result<Vec<TrustedKey>> {
+    use anyhow::{Context, ensure};
+    use p256::pkcs8::DecodePublicKey as _;
+    use p384::pkcs8::DecodePublicKey as _;
+    const END: &str = "-----END PUBLIC KEY-----";
+    let mut keys = Vec::new();
+    for block in pem
+        .split_inclusive(END)
+        .filter(|part| !part.trim().is_empty())
+    {
+        let block = block.trim();
+        ensure!(
+            keys.len() < MAX_TRUST_KEYS
+                && block.starts_with("-----BEGIN PUBLIC KEY-----")
+                && block.ends_with(END),
+            "invalid release trust key bundle"
+        );
+        let key = match p256::ecdsa::VerifyingKey::from_public_key_pem(block) {
+            Ok(key) => TrustedKey::P256(key),
+            Err(_) => TrustedKey::P384(
+                p384::ecdsa::VerifyingKey::from_public_key_pem(block)
+                    .context("release trust key must use P256 or P384")?,
+            ),
+        };
+        keys.push(key);
+    }
+    ensure!(!keys.is_empty(), "release trust key bundle is empty");
+    Ok(keys)
+}
+
+impl TrustedKey {
+    fn verifies(&self, payload: &[u8], signature: &[u8]) -> bool {
+        use p256::ecdsa::signature::Verifier as _;
+        use p384::ecdsa::signature::Verifier as _;
+        match self {
+            Self::P256(key) => p256::ecdsa::Signature::from_der(signature)
+                .is_ok_and(|signature| key.verify(payload, &signature).is_ok()),
+            Self::P384(key) => p384::ecdsa::Signature::from_der(signature)
+                .is_ok_and(|signature| key.verify(payload, &signature).is_ok()),
+        }
+    }
+}
+
 /// Authenticate the exact payload before choosing its release protocol.
 pub(crate) fn verify_payload(bytes: &[u8], public_key_pem: &str) -> Result<Vec<u8>> {
     use anyhow::{Context, ensure};
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use p256::{
-        ecdsa::{Signature, VerifyingKey, signature::Verifier},
-        pkcs8::DecodePublicKey,
-    };
     ensure!(
         bytes.len() <= MAX_MANIFEST_BYTES,
         "release envelope is too large"
@@ -35,22 +89,21 @@ pub(crate) fn verify_payload(bytes: &[u8], public_key_pem: &str) -> Result<Vec<u
         "unsupported release envelope"
     );
     ensure!(
-        envelope.payload.len() <= MAX_MANIFEST_BYTES && envelope.signature.len() <= 128,
+        envelope.payload.len() <= MAX_MANIFEST_BYTES
+            && envelope.signature.len() <= MAX_SIGNATURE_BASE64,
         "invalid signed release size"
     );
     let payload = STANDARD
         .decode(envelope.payload)
         .context("invalid release payload encoding")?;
-    let signature = Signature::from_der(
-        &STANDARD
-            .decode(envelope.signature)
-            .context("invalid signature encoding")?,
-    )
-    .context("invalid release signature")?;
-    let key = VerifyingKey::from_public_key_pem(public_key_pem)
-        .context("invalid baked release trust key")?;
-    key.verify(&payload, &signature)
-        .context("release signature verification failed")?;
+    let signature = STANDARD
+        .decode(envelope.signature)
+        .context("invalid signature encoding")?;
+    let keys = trusted_keys(public_key_pem)?;
+    ensure!(
+        keys.iter().any(|key| key.verifies(&payload, &signature)),
+        "release signature verification failed"
+    );
     Ok(payload)
 }
 
@@ -105,5 +158,70 @@ mod tests {
         value["unsignedOverride"] = true.into();
         assert!(verify_envelope(&serde_json::to_vec(&value).expect("json"), &pem).is_err());
         assert!(verify_envelope(&vec![b' '; MAX_MANIFEST_BYTES + 1], &pem).is_err());
+    }
+
+    #[test]
+    fn accepts_p384_and_legacy_signatures_from_the_same_trusted_bundle() {
+        use p384::ecdsa::signature::Signer as _;
+        use p384::ecdsa::{Signature as P384Signature, SigningKey as P384SigningKey};
+        use p384::pkcs8::EncodePublicKey as _;
+        let (legacy, legacy_pem) = signed();
+        let key = P384SigningKey::from_bytes((&[9u8; 48]).into()).expect("fixture key");
+        let pem = key
+            .verifying_key()
+            .to_public_key_pem(p384::pkcs8::LineEnding::LF)
+            .expect("fixture public key");
+        let payload = b"exact release payload";
+        let signature: P384Signature = key.sign(payload);
+        let bytes = serde_json::to_vec(&json!({"schema_version":1,"key_id":"test-p384",
+            "payload":STANDARD.encode(payload),"signature":STANDARD.encode(signature.to_der().as_bytes())}))
+            .expect("fixture envelope");
+        let bundle = format!("{legacy_pem}{pem}");
+        assert_eq!(
+            verify_payload(&bytes, &bundle).expect("P384 signature"),
+            payload
+        );
+        assert!(verify_envelope(&legacy, &bundle).is_ok());
+        assert!(verify_payload(&bytes, &legacy_pem).is_err());
+        assert!(verify_envelope(&legacy, &pem).is_err());
+        let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).expect("envelope");
+        tampered["payload"] = STANDARD.encode(b"changed payload").into();
+        assert!(
+            verify_payload(&serde_json::to_vec(&tampered).expect("envelope"), &bundle).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversized_trust_bundles_before_accepting_a_signature() {
+        let (bytes, pem) = signed();
+        for bundle in [
+            String::new(),
+            format!("junk{pem}"),
+            format!("{pem}junk"),
+            format!("{pem}-----BEGIN PUBLIC KEY-----\nbad\n-----END PUBLIC KEY-----"),
+            format!(
+                "{pem}-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----"
+            ),
+            pem.repeat(MAX_TRUST_KEYS + 1),
+        ] {
+            assert!(
+                verify_envelope(&bytes, &bundle).is_err(),
+                "accepted invalid bundle"
+            );
+        }
+        assert!(verify_envelope(&bytes, &pem.repeat(MAX_TRUST_KEYS)).is_ok());
+    }
+
+    #[test]
+    fn release_authorities_remain_separate_during_rotation() {
+        let general = include_str!("../../../../distribution/native/release-public-key.pem");
+        let standalone =
+            include_str!("../../../../distribution/native/standalone-release-public-key.pem");
+        assert!(!trusted_subset(general, standalone).expect("valid release authorities"));
+        assert!(!trusted_subset(standalone, general).expect("valid release authorities"));
+        assert!(
+            !trusted_subset(&format!("{general}{standalone}"), general)
+                .expect("valid mixed authority bundle")
+        );
     }
 }

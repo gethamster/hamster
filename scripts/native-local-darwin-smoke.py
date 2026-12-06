@@ -25,6 +25,7 @@ import tempfile
 from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
+from release_signatures import verify_signature
 
 TARGET = "local-darwin-arm64"
 CHECKS = ["artifact-integrity", "installed-configuration", "service-health",
@@ -87,14 +88,8 @@ def envelope(path, public_key):
             and value["schema_version"] == 1, "signed envelope required")
     data = base64.b64decode(value["payload"], validate=True)
     signature = base64.b64decode(value["signature"], validate=True)
-    require(len(data) <= 2 * 1024 ** 2 and 8 <= len(signature) <= 80, "signed payload exceeds bounds")
-    with tempfile.TemporaryDirectory(prefix="native-smoke-signature-") as directory:
-        payload, sig = Path(directory) / "payload", Path(directory) / "signature"
-        payload.write_bytes(data)
-        sig.write_bytes(signature)
-        result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public_key),
-                                 "-signature", str(sig), str(payload)], capture_output=True)
-        require(result.returncode == 0, "release signature verification failed")
+    require(len(data) <= 2 * 1024 ** 2, "signed payload exceeds bounds")
+    verify_signature(data, signature, public_key)
     return decode(data)
 
 

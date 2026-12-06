@@ -121,6 +121,11 @@ cat >"$WORK/release-public-key.pem" <<'EOF'
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERsYMj6/Bh1zCVPhU84Lb9dW35Ebx
 ty1GYO6VQtI3cIWmtyZl60uJg4+CjS9GfbIr/eoXty/u07H6Sz4rHM/NOQ==
 -----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEl/murSjWmc69D0gjbLdQ1xdZXcwREIQo
+30RYHSWujxyMDrc3Ya4YnysWqqb3iS9Ceah9GlFDuilwj6pPiwTffQEBf13ayJDL
+4blPPa4HyGdKbxD3ukP4/4DCyhZ3n+Oh
+-----END PUBLIC KEY-----
 EOF
 
 curl --fail --silent --show-error --max-time 60 --max-filesize 2097152 "$ORIGIN/channels/tracks.json" -o "$WORK/catalog.json"
@@ -137,7 +142,7 @@ if set(value) == {'schema_version', 'key_id', 'payload', 'signature'}:
         raise SystemExit('install: unsupported signed catalog')
     payload = base64.b64decode(value['payload'], validate=True)
     signature = base64.b64decode(value['signature'], validate=True)
-    if not 0 < len(payload) <= 2097152 or not 8 <= len(signature) <= 72:
+    if not 0 < len(payload) <= 2097152 or not 8 <= len(signature) <= 104:
         raise SystemExit('install: signed catalog exceeds its limits')
     (root / 'tracks.json').write_bytes(payload)
     (root / 'tracks.json.sig').write_bytes(signature)
@@ -148,10 +153,44 @@ else:
     (root / 'tracks.json').write_bytes(raw)
 PYTHON
 if [ ! -f "$WORK/tracks.json.sig" ]; then
-  curl --fail --silent --show-error --max-time 60 --max-filesize 72 "$ORIGIN/channels/tracks.json.sig" -o "$WORK/tracks.json.sig"
+  curl --fail --silent --show-error --max-time 60 --max-filesize 104 "$ORIGIN/channels/tracks.json.sig" -o "$WORK/tracks.json.sig"
 fi
-openssl dgst -sha256 -verify "$WORK/release-public-key.pem" -signature "$WORK/tracks.json.sig" "$WORK/tracks.json" >/dev/null ||
-  { echo "install: the release catalog signature is invalid" >&2; exit 1; }
+python3 - "$WORK" <<'PYTHON'
+from pathlib import Path
+import re
+import subprocess
+import sys
+root = Path(sys.argv[1])
+raw = (root / 'release-public-key.pem').read_bytes()
+pattern = re.compile(rb'-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----')
+blocks = pattern.findall(raw)
+if len(raw) > 16384 or not 1 <= len(blocks) <= 4 or pattern.sub(b'', raw).strip():
+    raise SystemExit('install: invalid release trust keys')
+size = (root / 'tracks.json.sig').stat().st_size
+if not 8 <= size <= 104:
+    raise SystemExit('install: invalid release signature size')
+keys = []
+for index, block in enumerate(blocks):
+    path = root / ('release-key-' + str(index) + '.pem')
+    path.write_bytes(block + b'\n')
+    result = subprocess.run(['openssl', 'pkey', '-pubin', '-in', str(path), '-text_pub', '-noout'],
+                            capture_output=True)
+    if result.returncode:
+        raise SystemExit('install: invalid release trust key')
+    if b'ASN1 OID: prime256v1' in result.stdout:
+        keys.append((path, 'sha256', 72))
+    elif b'ASN1 OID: secp384r1' in result.stdout:
+        keys.append((path, 'sha384', 104))
+    else:
+        raise SystemExit('install: unsupported release trust key')
+for path, digest, bound in keys:
+    if size <= bound and subprocess.run(['openssl', 'dgst', '-' + digest, '-verify', str(path),
+                                        '-signature', str(root / 'tracks.json.sig'),
+                                        str(root / 'tracks.json')], capture_output=True).returncode == 0:
+        break
+else:
+    raise SystemExit('install: the release catalog signature is invalid')
+PYTHON
 
 python3 - "$WORK/tracks.json" "$TRACK" "$TARGET" "$PLATFORM" "$ORIGIN" >"$WORK/selection" <<'PYTHON'
 import json

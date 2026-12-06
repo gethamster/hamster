@@ -238,6 +238,27 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// The caller holds the maintenance lease. An updated reader may extend only
+// its own authority, after the installed selection verifies with the old keys.
+fn extend_trust_locked(engine: &mut Engine<'_>, authority: &str) -> Result<()> {
+    let current = String::from_utf8(private_read(&engine.config.trusted_public_key)?)?;
+    ensure!(
+        current == engine.pem,
+        "native update trust changed during verification"
+    );
+    if current == authority {
+        return Ok(());
+    }
+    ensure!(
+        super::verify::trusted_subset(&current, authority)?,
+        "native update trust anchor differs from this System release"
+    );
+    engine.controller_catalog_locked()?;
+    write_private(&engine.config.trusted_public_key, authority.as_bytes())?;
+    engine.pem = authority.to_owned();
+    Ok(())
+}
+
 fn engine_config(state: &Path, config: &Configuration) -> Result<UpdateConfig> {
     ensure!(
         config.schema_version == 1 && identifier(&config.baseline_release),
@@ -475,10 +496,6 @@ pub(crate) fn refresh_install(
         "native update scope differs from the installed scope"
     );
     let engine_config = engine_config(state, &config)?;
-    ensure!(
-        private_read(&engine_config.trusted_public_key)? == PUBLIC_KEY.as_bytes(),
-        "native update trust anchor differs from this System release"
-    );
     let private_config = input
         .config
         .as_ref()
@@ -491,7 +508,12 @@ pub(crate) fn refresh_install(
         scope: &input.scope,
         private_config: private_config.as_deref(),
     };
-    Engine::new(engine_config, &source, &host)?.maybe_apply_track()
+    let mut engine = Engine::new(engine_config, &source, &host)?;
+    {
+        let _lease = MaintenanceLease::acquire(state)?;
+        extend_trust_locked(&mut engine, PUBLIC_KEY)?;
+    }
+    engine.maybe_apply_track()
 }
 
 fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Result<()> {
@@ -587,22 +609,19 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         None => GithubStorage::public(&scope)?,
     };
     let config = engine_config(&state, &config)?;
-    ensure!(
-        private_read(&config.trusted_public_key)? == PUBLIC_KEY.as_bytes(),
-        "native update trust anchor differs from this System release"
-    );
     let host = PortableHost {
         state: &state,
         scope: &scope,
         private_config: None,
     };
-    let engine = Engine::new(config, &source, &host)?;
+    let mut engine = Engine::new(config, &source, &host)?;
     // The background poll never queues behind a person's command; the next one retries.
     let lease = if action == "update" && args.iter().any(|arg| arg == "--poll") {
         MaintenanceLease::try_acquire(&state)?
     } else {
         MaintenanceLease::acquire(&state)?
     };
+    extend_trust_locked(&mut engine, PUBLIC_KEY)?;
     let selected = engine.controller_catalog_locked()?;
     let baseline: Value = serde_json::from_slice(&fs::read(&engine.config.catalog_path)?)?;
     // Legacy baseline helpers predate portable updates; the bootstrap remains their controller.
@@ -698,10 +717,6 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
         "native update scope differs from the installed scope"
     );
     let engine_config = engine_config(&state, &config)?;
-    ensure!(
-        private_read(&engine_config.trusted_public_key)? == public_key.as_bytes(),
-        "native update trust anchor differs from this System release"
-    );
     let host = PortableHost {
         state: &state,
         scope: &options.scope,
@@ -710,7 +725,11 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
             .as_deref()
             .or(config.private_config.as_deref()),
     };
-    let engine = Engine::new(engine_config, &source, &host)?;
+    let mut engine = Engine::new(engine_config, &source, &host)?;
+    {
+        let _lease = MaintenanceLease::acquire(&state)?;
+        extend_trust_locked(&mut engine, public_key)?;
+    }
     if options.update.action == Action::InstallReader {
         return engine.install_reader(
             options

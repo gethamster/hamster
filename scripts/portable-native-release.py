@@ -19,6 +19,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from native_catalog import DROPPED_ARTIFACTS, DROPPED_SERVICES, validate_port_references
+from release_signatures import verify_signature
 
 PREFIX = 'https://github.com/gethamster/system/releases/download/'
 IDENTIFIER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?\Z')
@@ -159,13 +160,10 @@ def verified_darwin_baseline(path, public_key):
         raw, signature = base64.b64decode(envelope['payload'], validate=True), base64.b64decode(envelope['signature'], validate=True)
     except (TypeError, ValueError) as error:
         raise ValueError('invalid native baseline encoding') from error
+    verify_signature(raw, signature, public_key)
     with tempfile.TemporaryDirectory(prefix='system-baseline-verify-') as temp:
-        payload, signed = Path(temp) / 'payload.json', Path(temp) / 'signature.der'
+        payload = Path(temp) / 'payload.json'
         payload.write_bytes(raw)
-        signed.write_bytes(signature)
-        result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(Path(public_key).resolve()),
-                                 '-signature', str(signed), str(payload)], capture_output=True, check=False)
-        require(result.returncode == 0, 'native baseline signature does not verify')
         baseline = load(payload)
     require(encode(baseline) == raw, 'native baseline payload is not canonical')
     require(baseline.get('platform') == 'darwin-arm64' and baseline.get('image') is None
@@ -292,15 +290,9 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
 def signed_envelope(payload, signature, public_key, key_id):
     require(identifier(key_id), 'invalid signing key identity')
     signature, public_key = Path(signature), Path(public_key)
-    require(signature.is_file() and not signature.is_symlink() and 8 <= signature.stat().st_size <= 80, 'invalid DER signature file')
+    require(signature.is_file() and not signature.is_symlink() and 8 <= signature.stat().st_size <= 104, 'invalid DER signature file')
     require(public_key.is_file() and not public_key.is_symlink() and public_key.stat().st_size <= 16384, 'invalid public key file')
-    key_check = subprocess.run(['openssl', 'pkey', '-pubin', '-in', str(public_key), '-text', '-noout'], capture_output=True, check=False)
-    require(key_check.returncode == 0 and b'ASN1 OID: prime256v1' in key_check.stdout, 'signature requires a P256 public key')
-    with tempfile.TemporaryDirectory(prefix='system-release-verify-') as temp:
-        path = Path(temp) / 'payload.json'
-        path.write_bytes(encode(payload))
-        result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public_key.resolve()), '-signature', str(signature.resolve()), str(path)], capture_output=True, check=False)
-        require(result.returncode == 0, 'signature does not verify the exact release payload')
+    verify_signature(encode(payload), signature.read_bytes(), public_key)
     return {'schema_version': 1, 'key_id': key_id, 'payload': base64.b64encode(encode(payload)).decode(), 'signature': base64.b64encode(signature.read_bytes()).decode()}
 
 

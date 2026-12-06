@@ -41,6 +41,7 @@ import tarfile
 import tempfile
 import urllib.error
 import urllib.request
+from release_signatures import verify_signature
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -160,13 +161,7 @@ def signed_payload(raw, public_key=PUBLIC_KEY):
     envelope = json.loads(raw)
     require(set(envelope) == {"schema_version", "key_id", "payload", "signature"}, "native envelope is malformed")
     payload, signature = (base64.b64decode(envelope[field], validate=True) for field in ("payload", "signature"))
-    with tempfile.TemporaryDirectory(prefix="system-mac-release-") as temporary:
-        payload_path, signature_path = Path(temporary) / "payload", Path(temporary) / "signature"
-        payload_path.write_bytes(payload)
-        signature_path.write_bytes(signature)
-        result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature",
-                                 str(signature_path), str(payload_path)], capture_output=True, check=False)
-    require(result.returncode == 0, "native envelope signature does not verify")
+    verify_signature(payload, signature, public_key)
     return json.loads(payload)
 
 
@@ -421,14 +416,13 @@ def metadata(release):
 
 def sign(release):
     """KMS-sign the exact payload bytes, then let the producer verify them and write the envelope."""
-    kms = release.tools_module("operator_config").kms_arguments()
+    signer = release.tools_module("native_release")
     for name, payload, command, _ in metadata(release):
         require(payload.is_file(), f"{payload} is missing; run the {name} step first")
         signature = release.path("signatures", name + ".der")
         if not signature.exists():
             signature.parent.mkdir(parents=True, exist_ok=True)
-            run(["gcloud", "kms", "asymmetric-sign", *kms, "--digest-algorithm=sha256",
-                 "--input-file=" + str(payload), "--signature-file=" + str(signature), "--quiet"])
+            signer.sign_detached(payload, PUBLIC_KEY, signature)
         run([*read_json(command), "--signature", signature], env=release.tools_environment() if name == "linux" else None)
 
 

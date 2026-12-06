@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publication_config
+from release_signatures import verify_signature
 
 
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
@@ -223,18 +224,7 @@ def verified_envelope(path, public_key):
             envelope["signature"], validate=True)
     except ValueError as error:
         raise ValueError("signed catalog envelope uses invalid base64") from error
-    with tempfile.TemporaryDirectory(prefix="supabuild-r2-verify-") as temporary:
-        root = Path(temporary)
-        payload_path, signature_path = root / "tracks.json", root / "tracks.json.sig"
-        payload_path.write_bytes(payload)
-        signature_path.write_bytes(signature)
-        result = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature",
-             str(signature_path), str(payload_path)],
-            capture_output=True,
-            check=False,
-        )
-        require(result.returncode == 0, "signed catalog signature does not verify")
+    verify_signature(payload, signature, public_key)
     return json.loads(payload), payload, signature
 
 
