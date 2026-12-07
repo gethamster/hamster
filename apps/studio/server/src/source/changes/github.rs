@@ -239,20 +239,56 @@ async fn list_repository(
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
-    Ok(list_pull_requests(app, repository, &token)
+    let mut seen = HashSet::new();
+    let mut changes: Vec<Change> = list_pull_requests(app, repository, &token)
         .await?
         .iter()
         .filter(|row| valid_pr(row, repository))
         .map(|row| {
             let mut change = project(row, repository, write);
-            if let Some(number) = row["number"].as_u64()
-                && let Some(link) = links.get(&(repository.binder.repository_id, number))
-            {
-                apply_link(&mut change, row, link);
+            if let Some(number) = row["number"].as_u64() {
+                seen.insert(number);
+                if let Some(link) = links.get(&(repository.binder.repository_id, number)) {
+                    apply_link(&mut change, row, link);
+                }
             }
             change
         })
-        .collect())
+        .collect();
+    // Open adopted stacked PRs target another branch in this repository, so they are absent from
+    // `list_pull_requests` (which filters by `base=repository.branch`). Include the most recent
+    // ones here, bounded so closed unmerged PRs cannot cause unbounded per-PR fan-out.
+    let mut extra_links: Vec<(u64, Link)> = links
+        .iter()
+        .filter_map(|((repo_id, number), link)| {
+            (*repo_id == repository.binder.repository_id
+                && link.merged_at.is_none()
+                && !seen.contains(number))
+            .then(|| (*number, link.clone()))
+        })
+        .collect();
+    extra_links.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    extra_links.truncate(20);
+    if !extra_links.is_empty() {
+        let fetched = stream::iter(extra_links)
+            .map(|(number, link)| {
+                let token = &token;
+                async move {
+                    let row = read_pr_raw(app, repository, number, token).await.ok()?;
+                    if !valid_adopted_pr(&row, repository) {
+                        return None;
+                    }
+                    let mut change = project(&row, repository, write);
+                    apply_link(&mut change, &row, &link);
+                    Some(change)
+                }
+            })
+            .buffered(4)
+            .collect::<Vec<_>>()
+            .await;
+        changes.extend(fetched.into_iter().flatten());
+    }
+    Ok(changes)
 }
 
 async fn list_pull_requests(
@@ -547,7 +583,12 @@ async fn thread_repository_changes(
                     return Err(error);
                 }
             };
-            if !valid_pr(&row, repository) {
+            let valid = if link.is_some() {
+                valid_adopted_pr(&row, repository)
+            } else {
+                valid_pr(&row, repository)
+            };
+            if !valid {
                 if let Some(link) = link {
                     let url = address(&row).or_else(|| {
                         Some(format!(
@@ -564,8 +605,8 @@ async fn thread_repository_changes(
                         &link.external_change_id,
                         url,
                         format!(
-                            "This pull request is not against {}, the project's base branch.",
-                            repository.branch
+                            "This pull request is no longer between branches in {}.",
+                            repository.binder.full_name
                         ),
                     ));
                 }
@@ -586,7 +627,15 @@ async fn thread_repository_changes(
                     ));
                 }
             }
-            attach_details(&app, repository, number, &token, &mut change).await?;
+            attach_details_for(
+                &app,
+                repository,
+                number,
+                &token,
+                &mut change,
+                link.is_some(),
+            )
+            .await?;
             Ok(change)
         }
         .await;
@@ -641,6 +690,30 @@ fn valid_pr(row: &Value, repository: &Repository) -> bool {
         && oid(row["head"]["sha"].as_str().unwrap_or_default())
 }
 
+/// Validates a same-repository pull request for external adoption, including stacked PRs whose
+/// `base.ref` is another branch in the same repository. Fork PRs, cross-repository bases,
+/// invalid branch names, and self-targeting (`base.ref == head.ref`) are refused.
+fn valid_adopted_pr(row: &Value, repository: &Repository) -> bool {
+    let repo_id = repository.binder.repository_id;
+    let Some(base_ref) = row["base"]["ref"]
+        .as_str()
+        .filter(|branch| crate::source::config::valid_branch(branch))
+    else {
+        return false;
+    };
+    let Some(head_ref) = row["head"]["ref"]
+        .as_str()
+        .filter(|branch| !branch.is_empty())
+    else {
+        return false;
+    };
+    row["base"]["repo"]["id"].as_i64() == Some(repo_id)
+        && row["head"]["repo"]["id"].as_i64() == Some(repo_id)
+        && base_ref != head_ref
+        && row["number"].as_u64().is_some_and(|number| number > 0)
+        && oid(row["head"]["sha"].as_str().unwrap_or_default())
+}
+
 fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -679,7 +752,11 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         repository_id: repository.binder.repository_id.to_string(),
         repository: repository.binder.full_name.clone(),
         branch: row["head"]["ref"].as_str().unwrap_or_default().into(),
-        base_branch: repository.branch.clone(),
+        base_branch: row["base"]["ref"]
+            .as_str()
+            .filter(|branch| !branch.is_empty())
+            .unwrap_or(&repository.branch)
+            .into(),
         head_sha: row["head"]["sha"].as_str().unwrap_or_default().into(),
         base_sha: row["base"]["sha"].as_str().map(str::to_owned),
         thread_id: None,
@@ -722,14 +799,30 @@ async fn read_pr_raw(
     .await
 }
 
+#[cfg(test)]
 async fn read_pr(
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
 ) -> AppResult<Value> {
+    read_pr_for(app, repository, number, token, false).await
+}
+
+async fn read_pr_for(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    adopted: bool,
+) -> AppResult<Value> {
     let row = read_pr_raw(app, repository, number, token).await?;
-    if !valid_pr(&row, repository) {
+    let valid = if adopted {
+        valid_adopted_pr(&row, repository)
+    } else {
+        valid_pr(&row, repository)
+    };
+    if !valid {
         return Err(AppError::NotFound);
     }
     Ok(row)
@@ -755,17 +848,12 @@ fn verify_adoption_row(
     requested_number: Option<u64>,
 ) -> AppResult<AdoptionCheck> {
     let full_name = &repository.binder.full_name;
-    let base = &repository.branch;
     let number = row["number"].as_u64().or(requested_number).unwrap_or(0);
-    if !valid_pr(&row, repository)
-        || row["head"]["repo"]["id"].as_i64() != Some(repository.binder.repository_id)
-    {
+    if !valid_adopted_pr(&row, repository) {
         return Err(AppError::ConflictWithRecovery {
-            message: format!(
-                "Pull request {number} is not one against {base} from a branch in {full_name}."
-            ),
+            message: format!("Pull request {number} is not between branches in {full_name}."),
             recovery: format!(
-                "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                "Open the pull request between branches in {full_name}, then raise again."
             ),
         });
     }
@@ -787,10 +875,12 @@ fn verify_adoption_row(
     if row["head"]["ref"].as_str() != Some(adopt.branch.as_str()) {
         return Err(AppError::ConflictWithRecovery {
             message: format!(
-                "Pull request {number} is not one against {base} from a branch in {full_name}."
+                "Pull request {number} is not from branch {} in {full_name}.",
+                adopt.branch
             ),
             recovery: format!(
-                "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                "Raise the pull request's head branch, or open a pull request from {} in {full_name} and raise again.",
+                adopt.branch
             ),
         });
     }
@@ -856,27 +946,24 @@ async fn verify_adoption_with(
     adopt: &Adopt,
 ) -> AppResult<Result<Verified, (u64, DateTime<Utc>, String, String)>> {
     let full_name = &repository.binder.full_name;
-    let base = &repository.branch;
     let (requested_number, row) = if let Some(num_str) = adopt.number.as_deref() {
-        let number = num_str.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
-            AppError::ConflictWithRecovery {
-                message: format!(
-                    "Pull request {num_str} is not one against {base} from a branch in {full_name}."
-                ),
+        let number = num_str
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| AppError::ConflictWithRecovery {
+                message: format!("Pull request {num_str} was not found in {full_name}."),
                 recovery: format!(
-                    "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                    "Check the pull request number in {full_name}, then raise again."
                 ),
-            }
-        })?;
+            })?;
         let row = match read_pr_raw(app, repository, number, token).await {
             Ok(row) => row,
             Err(AppError::NotFound) => {
                 return Err(AppError::ConflictWithRecovery {
-                    message: format!(
-                        "Pull request {number} is not one against {base} from a branch in {full_name}."
-                    ),
+                    message: format!("Pull request {number} was not found in {full_name}."),
                     recovery: format!(
-                        "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                        "Check the pull request number in {full_name}, then raise again."
                     ),
                 });
             }
@@ -887,10 +974,9 @@ async fn verify_adoption_with(
         let owner = full_name.split('/').next().unwrap_or_default();
         let head_query = format!("{owner}:{}", adopt.branch);
         let path = format!(
-            "{}/pulls?state=open&head={}&base={}&per_page=2",
+            "{}/pulls?state=open&head={}&per_page=2",
             repo_path(repository),
             crate::github::app::urlencode(&head_query),
-            crate::github::app::urlencode(base),
         );
         let rows = app.review_request(Method::GET, &path, token, None).await?;
         let rows: Vec<Value> = serde_json::from_value(rows).map_err(|_| {
@@ -904,7 +990,7 @@ async fn verify_adoption_with(
                 return Err(AppError::ConflictWithRecovery {
                     message: format!("{} has no open pull request in {full_name}.", adopt.branch),
                     recovery: format!(
-                        "Open one for {} against {base} as yourself, for example with `gh pr create`, then raise again.",
+                        "Open a pull request for {} in {full_name} as yourself, for example with `gh pr create`, then raise again.",
                         adopt.branch
                     ),
                 });
@@ -948,6 +1034,7 @@ async fn verify_adoption_with(
         number: number.to_string(),
         url,
         title: projected.title,
+        base_branch: projected.base_branch,
         body: truncated_body(&row),
         draft: row["draft"] == true,
         blockers: projected.blockers,
@@ -970,14 +1057,13 @@ pub(crate) async fn thread_merge(
     let repository = selected(state, org, project, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let pull = read_pr(&app, &repository, number, &token).await?;
+    let is_linked = change_link(&state.pool, project, id, number)
+        .await?
+        .is_some_and(|link| link.thread_id == thread);
+    let pull = read_pr_for(&app, &repository, number, &token, is_linked).await?;
     let is_delivery = pull["head"]["ref"]
         .as_str()
         .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread));
-    let is_linked = !is_delivery
-        && change_link(&state.pool, project, id, number)
-            .await?
-            .is_some_and(|link| link.thread_id == thread);
     if pull["number"].as_u64() != Some(number)
         || pull["merged_at"].as_str().is_none()
         || pull["head"]["repo"]["id"].as_i64() != Some(id)
@@ -1008,17 +1094,25 @@ pub(super) async fn detail(
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let row = read_pr(&app, &repository, number, &token).await?;
+    let link = change_link(&state.pool, project_id, id, number).await?;
+    let row = read_pr_for(&app, &repository, number, &token, link.is_some()).await?;
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut change = project(&row, &repository, write);
-    let link = change_link(&state.pool, project_id, id, number).await?;
     if let Some(link) = &link {
         apply_link(&mut change, &row, link);
     }
     if details {
-        attach_details(&app, &repository, number, &token, &mut change).await?;
+        attach_details_for(
+            &app,
+            &repository,
+            number,
+            &token,
+            &mut change,
+            link.is_some(),
+        )
+        .await?;
     }
     if let Some(link) = &link
         && change.state == "merged"
@@ -1082,12 +1176,24 @@ fn project_files(files: &Value) -> AppResult<Vec<Value>> {
     Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
 }
 
+#[cfg(test)]
 async fn attach_details(
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
     change: &mut Change,
+) -> AppResult<()> {
+    attach_details_for(app, repository, number, token, change, false).await
+}
+
+async fn attach_details_for(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    change: &mut Change,
+    adopted: bool,
 ) -> AppResult<()> {
     let path = repo_path(repository);
     let files_path = format!("{path}/pulls/{number}/files?per_page=100");
@@ -1111,9 +1217,10 @@ async fn attach_details(
         change.checks = vec![json!({"name":"GitHub checks","state":"pending"})];
     }
     // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
-    let current = read_pr(app, repository, number, token).await?;
+    let current = read_pr_for(app, repository, number, token, adopted).await?;
     if current["head"]["sha"] != json!(change.head_sha)
         || current["base"]["sha"] != json!(change.base_sha)
+        || current["base"]["ref"] != json!(change.base_branch)
     {
         return Err(stale());
     }
@@ -1385,7 +1492,15 @@ async fn approve_claimed(
         token,
         ..
     } = *context;
-    let current = read_pr(app, repository, number, token).await?;
+    let adopted = change_link(
+        &state.pool,
+        project_id,
+        repository.binder.repository_id,
+        number,
+    )
+    .await?
+    .is_some();
+    let current = read_pr_for(app, repository, number, token, adopted).await?;
     if current["merged"] == true {
         if current["head"]["sha"] != reviewed.head {
             return Err(stale());
@@ -1405,7 +1520,7 @@ async fn approve_claimed(
         return Err(stale());
     }
     let mut change = project(&current, repository, true);
-    attach_details(app, repository, number, token, &mut change).await?;
+    attach_details_for(app, repository, number, token, &mut change, adopted).await?;
     if !change.can_approve {
         return Err(AppError::Conflict(change.blockers.join(" ")));
     }
@@ -1417,8 +1532,11 @@ async fn approve_claimed(
         .execute(&state.pool)
         .await?;
     // Re-read immediately before the guarded merge. GitHub remains the branch-policy authority.
-    let current = read_pr(app, repository, number, token).await?;
-    if current["head"]["sha"] != reviewed.head || current["base"]["sha"] != reviewed.base {
+    let current = read_pr_for(app, repository, number, token, adopted).await?;
+    if current["head"]["sha"] != reviewed.head
+        || current["base"]["sha"] != reviewed.base
+        || current["base"]["ref"] != json!(change.base_branch)
+    {
         return Err(stale());
     }
     let merged = app
@@ -1442,7 +1560,7 @@ async fn approve_claimed(
         fresh: true,
     };
     record(context, reviewed, claim, outcome).await?;
-    let result = read_pr(app, repository, number, token).await?;
+    let result = read_pr_for(app, repository, number, token, adopted).await?;
     record_merge(state, project_id, repository, app, token, &result).await?;
     Ok(project(&result, repository, true))
 }
@@ -1542,13 +1660,17 @@ async fn record_merge(
     if object["sha"] != commit {
         return Err(stale());
     }
+    let base_branch = pull["base"]["ref"]
+        .as_str()
+        .filter(|branch| crate::source::config::valid_branch(branch))
+        .unwrap_or(&repository.branch);
     let _ = crate::source::revisions::record(
         &state.pool,
         project_id,
         &crate::source::revisions::Observation {
             provider: crate::source::Provider::Github,
             repository_id: repository.binder.repository_id.to_string(),
-            branch_ref: format!("refs/heads/{}", repository.branch),
+            branch_ref: format!("refs/heads/{base_branch}"),
             commit_sha: commit.into(),
             tree_sha: tree.into(),
             approval_reference: format!("github:{}", pull["number"].as_u64().ok_or_else(stale)?),
@@ -1764,21 +1886,55 @@ mod tests {
             Ok(AdoptionCheck::Ready { number: 7, .. })
         ));
 
-        // Wrong base branch is refused.
-        let mut wrong_base = base_row();
-        wrong_base["base"]["ref"] = json!("release");
+        // Stacked same-repo PR (base.ref != repository.branch) is accepted for adoption,
+        // surfaces its actual base.ref, and stays refused by non-adopted `valid_pr`.
+        let mut stacked = base_row();
+        stacked["base"]["ref"] = json!("feat/part-1");
+        assert!(!valid_pr(&stacked, &repo));
+        assert!(valid_adopted_pr(&stacked, &repo));
+        assert_eq!(project(&stacked, &repo, true).base_branch, "feat/part-1");
         assert!(matches!(
-            verify_adoption_row(wrong_base, &repo, &adopt, Some(7)),
-            Err(AppError::ConflictWithRecovery { .. })
+            verify_adoption_row(stacked, &repo, &adopt, Some(7)),
+            Ok(AdoptionCheck::Ready { number: 7, .. })
         ));
 
-        // Fork head is refused.
+        // Fork head is still strictly refused.
         let mut fork = base_row();
         fork["head"]["repo"]["id"] = json!(99);
+        assert!(!valid_adopted_pr(&fork, &repo));
         assert!(matches!(
             verify_adoption_row(fork, &repo, &adopt, Some(7)),
             Err(AppError::ConflictWithRecovery { .. })
         ));
+
+        // Cross-repo base is refused.
+        let mut cross_base = base_row();
+        cross_base["base"]["repo"]["id"] = json!(99);
+        assert!(!valid_adopted_pr(&cross_base, &repo));
+        assert!(matches!(
+            verify_adoption_row(cross_base, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+
+        // Self-targeting (base.ref == head.ref) is refused.
+        let mut self_target = base_row();
+        self_target["base"]["ref"] = json!("edwin/topic");
+        assert!(!valid_adopted_pr(&self_target, &repo));
+        assert!(matches!(
+            verify_adoption_row(self_target, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+
+        // Empty or invalid base.ref is refused.
+        for bad_base in ["", "../escape", "-leading-dash"] {
+            let mut bad = base_row();
+            bad["base"]["ref"] = json!(bad_base);
+            assert!(!valid_adopted_pr(&bad, &repo), "bad base: {bad_base}");
+            assert!(matches!(
+                verify_adoption_row(bad, &repo, &adopt, Some(7)),
+                Err(AppError::ConflictWithRecovery { .. })
+            ));
+        }
 
         // Head moved is refused.
         let mut moved = base_row();

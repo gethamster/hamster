@@ -381,7 +381,7 @@ lists documents in `published`, put each on the thread with
    When `read source` gives the repository `provider` other than `our_git` (an external
    Git host, GitHub today), push to that host with the developer's own credential for it,
    to the repository's `cloneUrl`. Then open or update the pull request as the developer
-   (GitHub: `gh pr create --base <baseBranch>`, with the thread's link in the body).
+   (GitHub: `gh pr create --base <baseBranch>` — or another branch in the same repository for a stacked pull request — with the thread's link in the body).
    Never use an installation credential, and never open the pull request as a bot.
 3. **Raise it as a change on the thread:**
    - **Our Git:** `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
