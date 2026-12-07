@@ -575,23 +575,50 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
     Some(blocks)
 }
 
+/// A primary URL button attached below a Chief ask reply in Slack (for example, opening a
+/// project's GitHub Source setup in Hamster).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AskActionButton {
+    pub(crate) action_id: &'static str,
+    pub(crate) label: String,
+    pub(crate) url: String,
+}
+
 /// Builds Block Kit blocks for a Chief ask reply: the markdown body, optional inline `images`,
-/// and an optional subtle `context` footer naming the project in multi-project organizations.
-/// Returns `None` when there are no images and no project cue, or when `text` exceeds Slack's
-/// `markdown` block limit (in which case callers post plain text with a subtle fallback cue).
+/// an optional primary URL `action` button (e.g. GitHub Source setup), and an optional subtle
+/// `context` footer naming the project in multi-project organizations.
+/// Returns `None` when there are no images, no action button, and no project cue, or when `text`
+/// exceeds Slack's `markdown` block limit (in which case callers post plain text with a safe
+/// fallback link and cue).
 pub(crate) fn ask_reply_blocks(
     text: &str,
     images: &[super::media::Image],
+    action: Option<&AskActionButton>,
     project_cue: Option<&str>,
 ) -> Option<Vec<Value>> {
     let cue = project_cue.map(str::trim).filter(|s| !s.is_empty());
-    if (images.is_empty() && cue.is_none())
+    let action = action.filter(|button| {
+        !button.label.trim().is_empty() && !button.url.trim().is_empty()
+    });
+    if (images.is_empty() && action.is_none() && cue.is_none())
         || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX
     {
         return None;
     }
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
     blocks.extend(images.iter().map(image_block));
+    if let Some(button) = action {
+        blocks.push(json!({
+            "type": "actions",
+            "elements": [{
+                "type": "button",
+                "action_id": button.action_id,
+                "style": "primary",
+                "text": {"type": "plain_text", "text": cut(button.label.trim(), LABEL_MAX)},
+                "url": button.url.trim(),
+            }],
+        }));
+    }
     if let Some(project) = cue {
         blocks.push(context(format!("Project: {}", escaped(project))));
     }
@@ -2688,5 +2715,59 @@ mod tests {
             }
         });
         assert!(reaction_added(&file_item).is_none());
+    }
+
+    #[test]
+    fn ask_reply_blocks_renders_primary_url_button_only_when_action_present() {
+        assert!(
+            ask_reply_blocks("No card here.", &[], None, None).is_none(),
+            "plain reply without images, action, or project cue stays text-only"
+        );
+
+        let url = "https://foundry.tryhamster.dev/#settings/projects/11111111-1111-1111-1111-111111111111/source";
+        let action = AskActionButton {
+            action_id: "open_link",
+            label: format!("Connect GitHub in {PRODUCT_NAME}"),
+            url: url.to_owned(),
+        };
+        let blocks = ask_reply_blocks(
+            "Connect GitHub to choose repositories for this project.",
+            &[],
+            Some(&action),
+            Some("System"),
+        )
+        .expect("reply with action builds Block Kit payload");
+
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["type"], "markdown");
+        assert_eq!(
+            blocks[0]["text"],
+            "Connect GitHub to choose repositories for this project."
+        );
+        assert_eq!(blocks[1]["type"], "actions");
+        assert_eq!(
+            blocks[1]["elements"],
+            json!([{
+                "type": "button",
+                "action_id": "open_link",
+                "style": "primary",
+                "text": {"type": "plain_text", "text": format!("Connect GitHub in {PRODUCT_NAME}")},
+                "url": url,
+            }])
+        );
+        assert_eq!(blocks[2]["type"], "context");
+        assert_eq!(blocks[2]["elements"][0]["text"], "Project: System");
+
+        // Blank action fields do not emit an invalid empty button block.
+        let blank = AskActionButton {
+            action_id: "open_link",
+            label: "   ".into(),
+            url: url.to_owned(),
+        };
+        assert!(ask_reply_blocks("Plain.", &[], Some(&blank), None).is_none());
+
+        // Oversized markdown falls back to None so the caller sends plain fallback text.
+        let huge = "x".repeat(api::MARKDOWN_TEXT_MAX + 1);
+        assert!(ask_reply_blocks(&huge, &[], Some(&action), None).is_none());
     }
 }

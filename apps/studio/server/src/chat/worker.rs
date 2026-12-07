@@ -2100,6 +2100,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Some("completed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
+            let action = github_source_action(&result, grant.project_id, state.config.origin());
             let text = format!("{}{}", answer(&result), media.text);
             ask.post_once_with(
                 state,
@@ -2108,6 +2109,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 "answered",
                 &text,
                 &media.images,
+                action.as_ref(),
                 project_cue.as_deref(),
             )
             .await?
@@ -2123,6 +2125,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
                 "failed",
                 &text,
                 &media.images,
+                None,
                 project_cue.as_deref(),
             )
             .await?;
@@ -2253,6 +2256,72 @@ fn status_line(progress: &Value) -> String {
     adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
+/// Builds a safe primary URL button when Chief's completed turn produced a GitHub source card
+/// (`card.kind == "github"`). Points only to the project's `#settings/projects/<projectId>/source`
+/// URL in Hamster — never any user-specific OAuth state or secret — so it is safe in both DMs and
+/// shared channels.
+fn github_source_action(
+    result: &Value,
+    default_project_id: Uuid,
+    origin: &str,
+) -> Option<super::slack::AskActionButton> {
+    let card = result.get("card")?;
+    if card["kind"].as_str() != Some("github") || card["provider"].as_str() == Some("our_git") {
+        return None;
+    }
+    let origin = origin.trim().trim_end_matches('/');
+    if !(origin.starts_with("https://") || origin.starts_with("http://")) {
+        return None;
+    }
+    let project_id = card["projectId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .unwrap_or(default_project_id);
+    let url = crate::source::readiness::settings_url(origin, project_id);
+    let label = if card["openPicker"] == true {
+        format!("Select repositories in {PRODUCT_NAME}")
+    } else if card["githubConnected"] == false || card["mustConnectGitHub"] == true {
+        format!("Connect GitHub in {PRODUCT_NAME}")
+    } else if card["sourceReady"] == false {
+        if card["githubConnected"] == true {
+            format!("Select repositories in {PRODUCT_NAME}")
+        } else {
+            format!("Connect GitHub in {PRODUCT_NAME}")
+        }
+    } else {
+        format!("Select repositories in {PRODUCT_NAME}")
+    };
+    Some(super::slack::AskActionButton {
+        action_id: "open_link",
+        label,
+        url,
+    })
+}
+
+/// Plain-text/markdown fallback for an ask reply when Block Kit blocks cannot be used (e.g.
+/// legacy pre-interactivity Slack apps, messages exceeding Slack's markdown block limit, or
+/// refused blocks).
+fn ask_reply_fallback(
+    text: &str,
+    action: Option<&super::slack::AskActionButton>,
+    project_cue: Option<&str>,
+) -> String {
+    let mut out = text.to_owned();
+    if let Some(button) =
+        action.filter(|b| !b.label.trim().is_empty() && !b.url.trim().is_empty())
+    {
+        out.push_str(&format!(
+            "\n\n[{}]({})",
+            button.label.trim(),
+            button.url.trim()
+        ));
+    }
+    if let Some(project) = project_cue.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\n\n_Project: {project}_"));
+    }
+    out
+}
+
 /// Posts an ask's answer into `thread`. A missing parent does not stay as a channel root.
 async fn post_ask(
     install: &Install,
@@ -2260,21 +2329,30 @@ async fn post_ask(
     thread: &str,
     text: &str,
     images: &[super::media::Image],
+    action: Option<&super::slack::AskActionButton>,
     project_cue: Option<&str>,
 ) -> AppResult<()> {
-    if let Some(blocks) = super::slack::ask_reply_blocks(text, images, project_cue) {
-        match super::slack::api::post_in_thread(&install.token, conversation, thread, text, blocks)
+    let block_action = buttons(install).then_some(action).flatten();
+    if let Some(blocks) = super::slack::ask_reply_blocks(text, images, block_action, project_cue) {
+        // When interactivity is unavailable on an older Slack app, keep the safe markdown link
+        // in the body fallback instead of silently dropping it.
+        if action.is_none() || block_action.is_some() {
+            match super::slack::api::post_in_thread(
+                &install.token,
+                conversation,
+                thread,
+                text,
+                blocks,
+            )
             .await
-        {
-            Ok(()) => return Ok(()),
-            Err(error) if super::slack::refused_blocks(&error) => {}
-            Err(error) => return Err(error),
+            {
+                Ok(()) => return Ok(()),
+                Err(error) if super::slack::refused_blocks(&error) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
-    let fallback = match project_cue.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(project) => format!("{text}\n\n_Project: {project}_"),
-        None => text.to_owned(),
-    };
+    let fallback = ask_reply_fallback(text, action, project_cue);
     super::slack::api::post_in_thread(&install.token, conversation, thread, &fallback, Vec::new())
         .await
 }
@@ -2304,12 +2382,13 @@ impl Ask {
         to: &str,
         text: &str,
     ) -> AppResult<()> {
-        self.post_once_with(state, install, from, to, text, &[], None)
+        self.post_once_with(state, install, from, to, text, &[], None, None)
             .await
     }
 
-    /// [`Ask::post_once`] with `images` shown inline below the text and an optional subtle
-    /// `project_cue` footer in multi-project organizations.
+    /// [`Ask::post_once`] with `images` shown inline below the text, an optional primary URL
+    /// `action` button (e.g. GitHub Source setup), and an optional subtle `project_cue` footer
+    /// in multi-project organizations.
     #[allow(clippy::too_many_arguments)]
     async fn post_once_with(
         &self,
@@ -2319,13 +2398,22 @@ impl Ask {
         to: &str,
         text: &str,
         images: &[super::media::Image],
+        action: Option<&super::slack::AskActionButton>,
         project_cue: Option<&str>,
     ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let mut thread = self.thread.clone();
-            let posted =
-                post_ask(install, &self.conversation, &thread, text, images, project_cue).await;
+            let posted = post_ask(
+                install,
+                &self.conversation,
+                &thread,
+                text,
+                images,
+                action,
+                project_cue,
+            )
+            .await;
             if let Err(error) = posted {
                 if super::slack::api::lost_thread(&error) {
                     // The parent is gone, so Slack would have made a channel root. That
@@ -2362,6 +2450,7 @@ impl Ask {
                                 &thread,
                                 text,
                                 images,
+                                action,
                                 project_cue,
                             )
                             .await
@@ -3603,5 +3692,147 @@ pub(in crate::chat) mod tests {
         .await;
         server.abort();
         res
+    }
+
+    #[test]
+    fn github_source_action_maps_card_states_to_safe_url_buttons() {
+        use super::PRODUCT_NAME;
+        let default_project = Uuid::new_v4();
+        let card_project = Uuid::new_v4();
+        let origin = "https://foundry.tryhamster.dev/";
+        let expected_url =
+            format!("https://foundry.tryhamster.dev/#settings/projects/{card_project}/source");
+
+        // Needs GitHub connect -> "Connect GitHub in Hamster"
+        let connect = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "github",
+                    "projectId": card_project,
+                    "provider": "github",
+                    "sourceReady": false,
+                    "githubConnected": false
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("connect button");
+        assert_eq!(connect.action_id, "open_link");
+        assert_eq!(connect.label, format!("Connect GitHub in {PRODUCT_NAME}"));
+        assert_eq!(connect.url, expected_url);
+
+        // Org connected, member must link GitHub -> "Connect GitHub in Hamster"
+        let member_link = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "github",
+                    "projectId": card_project,
+                    "provider": "github",
+                    "sourceReady": false,
+                    "githubConnected": true,
+                    "mustConnectGitHub": true
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("member link button");
+        assert_eq!(
+            member_link.label,
+            format!("Connect GitHub in {PRODUCT_NAME}")
+        );
+
+        // openPicker -> "Select repositories in Hamster"
+        let picker = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "github",
+                    "projectId": card_project,
+                    "provider": "github",
+                    "sourceReady": false,
+                    "githubConnected": true,
+                    "openPicker": true
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("picker button");
+        assert_eq!(
+            picker.label,
+            format!("Select repositories in {PRODUCT_NAME}")
+        );
+        assert_eq!(picker.url, expected_url);
+
+        // Connected org, no repos selected yet (no openPicker) -> "Select repositories in Hamster"
+        let choose = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "github",
+                    "provider": "github",
+                    "sourceReady": false,
+                    "githubConnected": true
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("choose repos button with default project");
+        assert_eq!(
+            choose.label,
+            format!("Select repositories in {PRODUCT_NAME}")
+        );
+        assert_eq!(
+            choose.url,
+            format!("https://foundry.tryhamster.dev/#settings/projects/{default_project}/source")
+        );
+
+        // Built-in Git, missing card, non-github card, or non-HTTP origin -> None
+        assert!(
+            super::github_source_action(
+                &json!({"card": {"kind": "github", "projectId": card_project, "provider": "our_git", "sourceReady": true}}),
+                default_project,
+                origin,
+            )
+            .is_none()
+        );
+        assert!(
+            super::github_source_action(&json!({"result": {"text": "Done."}}), default_project, origin)
+                .is_none()
+        );
+        assert!(
+            super::github_source_action(
+                &json!({"card": {"kind": "other", "projectId": card_project}}),
+                default_project,
+                origin,
+            )
+            .is_none()
+        );
+        assert!(
+            super::github_source_action(
+                &json!({"card": {"kind": "github", "projectId": card_project, "sourceReady": false}}),
+                default_project,
+                "javascript:alert(1)",
+            )
+            .is_none()
+        );
+
+        // Fallback text includes safe markdown link and optional project cue.
+        let fallback = super::ask_reply_fallback(
+            "Connect GitHub to share repositories.",
+            Some(&connect),
+            Some("System"),
+        );
+        assert_eq!(
+            fallback,
+            format!(
+                "Connect GitHub to share repositories.\n\n[Connect GitHub in {PRODUCT_NAME}]({expected_url})\n\n_Project: System_"
+            )
+        );
+        assert_eq!(
+            super::ask_reply_fallback("Plain reply.", None, None),
+            "Plain reply."
+        );
     }
 }
