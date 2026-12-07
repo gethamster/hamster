@@ -838,44 +838,104 @@ fn display_name_validation_trims_and_rejects_unsafe_input() {
         );
     }
 
-    // Preserves non-placeholder givenName/familyName from ZITADEL.
-    let existing = json!({
-        "user": {
-            "human": {
-                "profile": {
-                    "givenName": "Edwin",
-                    "familyName": "Chow",
-                    "displayName": "Old Name"
-                }
-            }
-        }
-    });
+    // Splits multi-word display names into givenName, familyName, and displayName so
+    // ZITADEL emails ({{.FirstName}} {{.LastName}}) stay in sync with displayName.
     assert_eq!(
-        zitadel_profile_for_update(&existing, "Ed Chow"),
-        json!({"givenName": "Edwin", "familyName": "Chow", "displayName": "Ed Chow"})
+        zitadel_profile_for_update("Edwin Chow"),
+        json!({"givenName": "Edwin", "familyName": "Chow", "displayName": "Edwin Chow"})
+    );
+    assert_eq!(
+        zitadel_profile_for_update("  Edwin   C. Chow  "),
+        json!({"givenName": "Edwin", "familyName": "C. Chow", "displayName": "Edwin   C. Chow"})
     );
 
-    // Replaces synthetic placeholder ("Member") with member_profile(name).
-    let synthetic = json!({
-        "user": {
-            "human": {
-                "profile": {
-                    "givenName": "Old Name",
-                    "familyName": "Member",
-                    "displayName": "Old Name"
-                }
-            }
-        }
-    });
+    // Mononyms populate both givenName and familyName (matching dashboard-auth human_profile).
     assert_eq!(
-        zitadel_profile_for_update(&synthetic, "Ed Chow"),
-        json!({"givenName": "Ed Chow", "familyName": "Member", "displayName": "Ed Chow"})
+        zitadel_profile_for_update("Edwin"),
+        json!({"givenName": "Edwin", "familyName": "Edwin", "displayName": "Edwin"})
+    );
+    assert_eq!(
+        zitadel_profile_for_update("  Cher  "),
+        json!({"givenName": "Cher", "familyName": "Cher", "displayName": "Cher"})
+    );
+}
+
+#[test]
+fn hosted_account_profile_url_reflects_hosted_mode_and_validates_origin() {
+    use super::federation::config::{FederationConfig, Mode};
+    use super::hosted_account_profile_url;
+
+    let off = FederationConfig::default();
+
+    // Non-hosted local installs never report a hosted account.
+    assert_eq!(
+        hosted_account_profile_url(&off, false, "oidc", Some("https://account.example.test")),
+        (false, None)
     );
 
-    // Falls back to member_profile when existing profile is missing.
+    // Local recovery accounts on a hosted instance are managed locally, not on the account site.
     assert_eq!(
-        zitadel_profile_for_update(&json!({}), "Ed Chow"),
-        json!({"givenName": "Ed Chow", "familyName": "Member", "displayName": "Ed Chow"})
+        hosted_account_profile_url(
+            &off,
+            true,
+            "recovery",
+            Some("https://account.example.test")
+        ),
+        (false, None)
+    );
+
+    // Hosted OIDC sessions expose the normalized /settings/profile link from env origin.
+    assert_eq!(
+        hosted_account_profile_url(
+            &off,
+            true,
+            "oidc",
+            Some("  https://account.example.test/  ")
+        ),
+        (
+            true,
+            Some("https://account.example.test/settings/profile".into())
+        )
+    );
+
+    // Loopback HTTP origins are allowed for local eval stacks.
+    assert_eq!(
+        hosted_account_profile_url(&off, true, "oidc", Some("http://127.0.0.1:18400")),
+        (
+            true,
+            Some("http://127.0.0.1:18400/settings/profile".into())
+        )
+    );
+
+    // Invalid or unsafe origins omit the link while still marking the session as hosted.
+    for bad in [
+        "",
+        "   ",
+        "javascript:alert(1)",
+        "http://insecure.example.test",
+        "https://account.example.test/extra-path",
+        "https://account.example.test?foo=bar",
+        "https://account.example.test#frag",
+    ] {
+        assert_eq!(
+            hosted_account_profile_url(&off, true, "oidc", Some(bad)),
+            (true, None),
+            "expected unsafe origin {bad:?} to be rejected"
+        );
+    }
+
+    // Legacy tenant federation mode uses federation.dashboard_origin.
+    let tenant = FederationConfig {
+        mode: Mode::Tenant,
+        dashboard_origin: Some("https://platform.example.test".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        hosted_account_profile_url(&tenant, false, "tenant", None),
+        (
+            true,
+            Some("https://platform.example.test/settings/profile".into())
+        )
     );
 }
 

@@ -14,3 +14,16 @@ export function validateDisplayName(raw) {
   }
   return null;
 }
+
+/** Validates an external account-profile URL before rendering it as an anchor href. */
+export function safeAccountProfileUrl(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const url = new URL(raw.trim());
+    const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}

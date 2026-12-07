@@ -967,26 +967,17 @@ pub(crate) fn validate_display_name(raw: &str) -> AppResult<String> {
 }
 
 /// Builds the ZITADEL v2 `SetHumanProfile` payload for a display name update.
-/// Preserves existing non-placeholder `givenName`/`familyName` when present; otherwise
-/// falls back to `member_profile(name)`.
-pub(crate) fn zitadel_profile_for_update(existing_user: &Value, name: &str) -> Value {
-    let profile = existing_user.pointer("/user/human/profile");
-    let given = profile
-        .and_then(|p| p.get("givenName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let family = profile
-        .and_then(|p| p.get("familyName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    match (given, family) {
-        (Some(given), Some(family)) if family != "Member" => {
-            json!({"givenName": given, "familyName": family, "displayName": name})
-        }
-        _ => member_profile(name),
-    }
+/// Splits `name` on the first whitespace into `givenName` and `familyName` (matching
+/// `dashboard-auth::zitadel::human_profile`), falling back to `(name, name)` for mononyms,
+/// so ZITADEL emails using `{{.FirstName}} {{.LastName}}` stay in sync with `displayName`.
+pub(crate) fn zitadel_profile_for_update(name: &str) -> Value {
+    let name = name.trim();
+    let (given, family) = name
+        .split_once(char::is_whitespace)
+        .map(|(given, family)| (given, family.trim()))
+        .filter(|(_, family)| !family.is_empty())
+        .unwrap_or((name, name));
+    json!({"givenName": given, "familyName": family, "displayName": name})
 }
 
 /// Self-service display name update for the signed-in member.
@@ -1010,14 +1001,7 @@ async fn update_profile(
         .fetch_optional(&s.pool)
         .await?;
         if let Some(sub) = sub {
-            let existing = z
-                .request(
-                    HttpMethod::GET,
-                    &format!("/v2/users/{}", segment(&sub)?),
-                    None,
-                )
-                .await?;
-            let profile = zitadel_profile_for_update(&existing, &name);
+            let profile = zitadel_profile_for_update(&name);
             z.request(
                 HttpMethod::PUT,
                 &format!("/v2/users/human/{}", segment(&sub)?),
