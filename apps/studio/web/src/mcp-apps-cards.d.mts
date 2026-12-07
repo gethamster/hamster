@@ -174,6 +174,7 @@ export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
+export function isChatGPTHost(openai: unknown): boolean;
 export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function hostShowsTitle(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function isEntrypoint(tool: string, input: unknown, result: ToolResultLike | null | undefined): boolean;
@@ -184,6 +185,7 @@ export function answerPath(card: CaptureCard, requestId: string, optionId: strin
 export type ActionOutcome = { done: boolean; message: string; retry: boolean; refresh: boolean; studioUrl?: string; calm?: boolean; host?: boolean };
 export function answerOutcome(result: ToolResultLike): ActionOutcome;
 export function hostRefused(): ToolResultLike;
+export function isHostRefusal(card: Card | null): boolean;
 export function toolCancelled(studioUrl?: string): ToolResultLike;
 export function decisionLabel(document: { status: string; standing: string }): string;
 /** A list row's meta line: its text, what a screen reader says for it, and the person it names (for their avatar). */
@@ -205,6 +207,7 @@ export const CARD_WORDS: {
   awaitingYourDecisionBy: (actor: string) => string;
   appliesTo: string;
   allDecisions: string;
+  openAll: (total: number) => string;
   why: string;
   relations: string;
   activity: string;

@@ -8,11 +8,12 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
+import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, remainingWork, shownMessages, timelineEvents, timelinePlacements, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
 import { PickupNotes } from "./components/PickupNotes";
 import { foldedNodes } from "./TimelineFold";
 import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { HelpLabel } from "./components/HelpLabel";
+import { ClaimLabel, RemainingWork } from "./components/RemainingWork";
 import { ThreadStanding } from "./components/HoldBadge";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
@@ -159,7 +160,7 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout;pickedUp?:Pickup[];help?:HelpState})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout;pickedUp?:Pickup[];help?:HelpState;claim?:string})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
@@ -764,6 +765,7 @@ export function Detail({
             }
           />
           {conversation.id === thread.id && <ThreadStanding help={helpWaiting(thread)} holds={activeHolds(thread)} />}
+          {conversation.id === thread.id && <RemainingWork items={remainingWork(thread)} />}
           {conversation.id === thread.id && <FollowsFrom from={thread.followsFrom} />}
           {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>
@@ -790,8 +792,9 @@ export function Detail({
                   <MessageBubble
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
-                    about={m.about || m.help ? <>
+                    about={m.about || m.help || m.claim ? <>
                       {m.help ? <HelpLabel help={m.help} /> : null}
+                      {m.claim ? <ClaimLabel item={m.claim} /> : null}
                       {m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : null}
                     </> : undefined}
                     // Which agents acted on a comment or message, quietly under its bubble.

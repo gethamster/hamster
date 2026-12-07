@@ -583,7 +583,9 @@ impl Engine<'_> {
             .as_ref()
             .context("no prior verified release exists")?;
         self.verify_receipt(old)?;
-        self.verify_active_sources(old)?;
+        if journal.phase != "applying" {
+            self.verify_active_sources(old)?;
+        }
         // A partially applied key migration is durable too. Retain its recovery
         // journal instead of launching a prior gateway against the new key format.
         plan::admit_sandbox_key_migration(&self.host.installed()?, &old.catalog)?;
@@ -652,6 +654,13 @@ impl Engine<'_> {
             if journal.phase == "applying"
                 && serde_json::to_value(self.state.selection()?)?
                     == serde_json::to_value(Self::committed_selection(&journal))?
+            {
+                self.verify_receipt(&journal.proposed)?;
+                return self.roll_forward(&journal);
+            }
+            if journal.phase == "applying"
+                && let Some(old) = &journal.before.current
+                && plan::admit_sandbox_key_migration(&self.host.installed()?, &old.catalog).is_err()
             {
                 self.verify_receipt(&journal.proposed)?;
                 return self.roll_forward(&journal);

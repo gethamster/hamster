@@ -15,6 +15,7 @@ pub(crate) mod device;
 pub use device::run as run_device_codes;
 mod device_store;
 mod flows;
+pub(crate) mod jwks;
 mod own_app;
 pub(crate) mod repositories;
 mod source_hint;

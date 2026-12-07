@@ -660,6 +660,14 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     if !holds.is_empty() {
         result["holds"] = json!(holds);
     }
+    // Its list of remaining work with who claimed what (`thread_conversation::remaining`);
+    // absent unless its "more coming" line is a list.
+    {
+        let mut conn = state.pool.acquire().await?;
+        if let Some(list) = crate::thread_conversation::remaining::list(&mut conn, org, id).await? {
+            result["moreComing"] = list.json();
+        }
+    }
     if thread_data["backend"].is_object() {
         result["backend"] = thread_data["backend"].clone();
     }

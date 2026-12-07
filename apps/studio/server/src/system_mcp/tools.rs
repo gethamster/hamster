@@ -575,7 +575,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.comment",
             object(
-                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help"]}}),
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
                 &["threadId", "operationId", "body"],
             ),
         ),
@@ -759,7 +759,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_RAISE,
             object(
-                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()}}),
+                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
                 &[
                     "threadId",
                     "repositoryId",
@@ -1582,8 +1582,10 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 19] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 20] = [
     "title",
+    // The owner's list of remaining work and the names of who claimed what.
+    "moreComing",
     // Members' names and words on the thread's conversation.
     "conversation",
     "results",
@@ -2176,7 +2178,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // Titles, lesson text and reasons are written by people and agents.
         "threads.guidance" => &["guidance", "help"],
         "threads.entry" | "threads.comment" | "threads.pickup" => &[
-            "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp",
+            "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp", "item",
         ],
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         // A hold's reason and holder are a member's words and name.
@@ -2189,7 +2191,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         // `scope`: titles, progress comments and help other people wrote on the linked threads.
-        CHANGES_RAISE => &["branch", "blockers", "help", "scope"],
+        CHANGES_RAISE => &["branch", "blockers", "help", "scope", "item"],
         CHANGES_SUBMIT => &["scope"],
         "knowledge.get" => &[
             "document",

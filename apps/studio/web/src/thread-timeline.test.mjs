@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, remainingWork, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -458,4 +458,46 @@ test('a thread shows the holds in force that its read lists', () => {
   assert.deepEqual(activeHolds({ conversation: thread.conversation }), []);
   assert.deepEqual(activeHolds(null), []);
   assert.equal(timelineEvents(thread).filter(e => e.entry === 'hold').length, 3);
+});
+
+test("a thread's list of remaining work shows who claimed what, and a claim names its item", () => {
+  const thread = {
+    viewerId: 'ana',
+    moreComing: { line: '- Rotate the old keys\n- Remove the fallback', items: [
+      { item: 1, text: 'Rotate the old keys', claimedBy: { memberId: 'bob', name: 'Bob' }, change: { id: 'submission:1', title: 'Rotate keys', state: 'pending' } },
+      { item: 2, text: 'Remove the fallback', claimedBy: null, change: null },
+    ] },
+    conversation: [
+      { entryId: 'c1', kind: 'comment', at: '2026-12-07T09:00:00Z', by: { memberId: 'bob', name: 'Bob' }, body: "I'll rotate the old keys this week.", data: { kind: 'claim', item: { n: 1, text: 'Rotate the old keys' }, mediaIds: [] } },
+      { entryId: 'c2', kind: 'comment', at: '2026-12-07T09:05:00Z', by: { memberId: 'ana', name: 'Ana' }, body: 'Thanks.', data: { mediaIds: [] } },
+    ],
+  };
+  assert.deepEqual(remainingWork(thread), [
+    { item: 1, text: 'Rotate the old keys', claimedBy: 'Bob', change: { id: 'submission:1', title: 'Rotate keys', state: 'pending' } },
+    { item: 2, text: 'Remove the fallback', claimedBy: null, change: null },
+  ]);
+  const [claim, plain] = exchangeMessages(thread);
+  assert.equal(claim.claim, 'Rotate the old keys');
+  assert.equal(claim.text, "I'll rotate the old keys this week.");
+  assert.equal(plain.claim, undefined);
+  // A claim whose member has no name is still a claim, not an open item.
+  assert.equal(remainingWork({ moreComing: { items: [{ item: 1, text: 'Remove the fallback', claimedBy: { memberId: 'cho', name: null } }] } })[0].claimedBy, 'Someone');
+  // A thread without a list, or with a plain line, shows nothing.
+  assert.deepEqual(remainingWork({ conversation: [] }), []);
+  assert.deepEqual(remainingWork({ moreComing: undefined }), []);
+  assert.deepEqual(remainingWork(null), []);
+});
+
+test('a change raised for an item of the remaining work names it beside its status', () => {
+  const change = { id: 'submission:f', state: 'pending', requestedBy: 'Bob', raisedAt: '2026-12-08T01:35:00Z', updatedAt: '2026-12-08T01:35:00Z', headSha: 'a', branch: 'rotate' };
+  const thread = (conversation, state = {}) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [{ ...change, ...state }] }, conversation });
+  const line = (...args) => timelineEvents(thread(...args)).find(event => event.kind === 'change');
+  const raised = { kind: 'change', at: '2026-12-08T01:35:00Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'raised', item: { n: 2, text: 'Rotate the old keys' } } };
+  assert.equal(line([raised]).status, 'Awaiting review · For “Rotate the old keys”');
+  // Folded into the change's merged line, the item still shows.
+  const merged = { approvedBy: 'Max', approvedAt: '2026-12-08T02:00:00Z', state: 'merged' };
+  assert.equal(line([{ ...raised, data: { state: 'merged', item: raised.data.item, release: { state: 'published' } } }], merged).status, 'Published · For “Rotate the old keys”');
+  // A change raised for no item reads exactly as before.
+  assert.equal(line([{ ...raised, data: { state: 'raised' } }]).status, 'Awaiting review');
+  assert.equal(line([{ ...raised, data: { state: 'merged' } }], merged).status, null);
 });

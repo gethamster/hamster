@@ -123,9 +123,9 @@ or set `SYSTEM_TRACK=<name>`, `SYSTEM_PREFIX=<dir>` (default `~/.local`),
 `SYSTEM_SKIP_INSTALL=1` (install only the CLI), or `SYSTEM_NO_OPEN=1` (keep the
 browser closed).
 
-Open a new terminal (or run `~/.local/bin/system` directly) if `system` is not
-on your `PATH` yet. Run `system status`, `system stop` and `system start` to
-manage the installation afterwards. Data and configuration live in
+If `system` is not on your `PATH` yet, follow the installer's PATH note or run
+`~/.local/bin/system` directly. Run `system status`, `system stop` and
+`system start` to manage the installation afterwards. Data and configuration live in
 `~/.local/share/hamster-system/local`. To uninstall, on a Mac first run
 `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.hamster.system.updates.*.plist`
 and delete that file. Then run `system stop`, remove

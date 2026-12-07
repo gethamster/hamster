@@ -644,3 +644,736 @@ async fn postgres_github_webhook_merges_stacked_pr_and_rejects_fork_or_cross_rep
     })
     .await
 }
+
+mod hosted_jwt_tests {
+    use super::*;
+    use crate::auth::federation::config::{FederationConfig, Mode};
+    use crate::github::jwks::{FRESH, JwksCache, JwksError, MAX_STALE, UNKNOWN_KID_THROTTLE, parse_es256_keys};
+    use axum::{Router, http::StatusCode, routing::get};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    struct TestEcKey {
+        kid: String,
+        encoding: EncodingKey,
+        jwk: Value,
+    }
+
+    impl TestEcKey {
+        fn generate(kid: &str) -> Self {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+                .expect("generate P-256 key");
+            let pair = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                pkcs8.as_ref(),
+                &rng,
+            )
+            .expect("parse P-256 key");
+            let pub_bytes = pair.public_key().as_ref();
+            assert_eq!(pub_bytes.len(), 65);
+            assert_eq!(pub_bytes[0], 0x04);
+            let x = URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]);
+            let y = URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]);
+            let jwk = json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "use": "sig",
+                "alg": "ES256",
+                "kid": kid,
+                "x": x,
+                "y": y,
+            });
+            Self {
+                kid: kid.to_owned(),
+                encoding: EncodingKey::from_ec_der(pkcs8.as_ref()),
+                jwk,
+            }
+        }
+
+        fn jwks_bytes(&self) -> Vec<u8> {
+            serde_json::to_vec(&json!({ "keys": [self.jwk] })).unwrap()
+        }
+
+        fn sign_event(&self, claims: &Value) -> String {
+            let mut header = Header::new(Algorithm::ES256);
+            header.typ = Some(EVENT_TOKEN_TYP.to_owned());
+            header.kid = Some(self.kid.clone());
+            encode(&header, claims, &self.encoding).expect("sign event token")
+        }
+    }
+
+    fn sample_event_claims(origin: &str, tenant_id: &str, now: i64, jti: &str) -> Value {
+        json!({
+            "iss": origin,
+            "aud": format!("hamster-tenant:{tenant_id}"),
+            "iat": now,
+            "exp": now + 90,
+            "jti": jti,
+            "event": {
+                "type": "pull_request",
+                "action": "synchronize",
+                "installation_id": 42,
+                "repository_id": 9,
+                "number": 7,
+                "head_sha": "a".repeat(40),
+                "before": "b".repeat(40),
+                "merged": false,
+                "merged_at": null,
+                "closed_at": null
+            }
+        })
+    }
+
+    async fn spawn_jwks_server(
+        body: Arc<tokio::sync::RwLock<(StatusCode, Vec<u8>)>>,
+        hits: Arc<AtomicUsize>,
+    ) -> String {
+        let app = Router::new().route(
+            "/.well-known/jwks.json",
+            get(move || {
+                let body = body.clone();
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let (status, bytes) = body.read().await.clone();
+                    (status, bytes)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn resolve_hosted_config_handles_tenant_zitadel_standalone_and_invalid_inputs() {
+        let empty_env = |_: &str| None;
+
+        // 1. Mode::Tenant via FederationConfig (trims single trailing slash).
+        let tenant_cfg = FederationConfig {
+            mode: Mode::Tenant,
+            dashboard_origin: Some("https://tryhamster.dev/".into()),
+            tenant_id: Some("tenant-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_hosted_config(&tenant_cfg, empty_env),
+            Some(HostedWebhookConfig {
+                origin: "https://tryhamster.dev".into(),
+                tenant_id: "tenant-1".into(),
+            })
+        );
+
+        // 2. Zitadel identity environment: FederationConfig::default() (Mode::Off), vars only in env.
+        let zitadel_env = |name: &str| match name {
+            "STUDIO_FEDERATION_DASHBOARD_ORIGIN" => Some("https://tryhamster.dev".into()),
+            "STUDIO_FEDERATION_TENANT_ID" => Some("z-tenant-42".into()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_hosted_config(&FederationConfig::default(), zitadel_env),
+            Some(HostedWebhookConfig {
+                origin: "https://tryhamster.dev".into(),
+                tenant_id: "z-tenant-42".into(),
+            })
+        );
+
+        // 3. Standalone (neither config nor env) -> None (fail closed).
+        assert_eq!(
+            resolve_hosted_config(&FederationConfig::default(), empty_env),
+            None
+        );
+
+        // 4. Invalid origins and tenant ids are rejected.
+        for bad_origin in [
+            "http://tryhamster.dev",
+            "https://tryhamster.dev/path",
+            "https://tryhamster.dev?x=1",
+            "https://user:pass@tryhamster.dev",
+            "https://tryhamster.dev//",
+        ] {
+            let env = |name: &str| match name {
+                "STUDIO_FEDERATION_DASHBOARD_ORIGIN" => Some(bad_origin.into()),
+                "STUDIO_FEDERATION_TENANT_ID" => Some("tenant-1".into()),
+                _ => None,
+            };
+            assert_eq!(
+                resolve_hosted_config(&FederationConfig::default(), env),
+                None,
+                "expected origin {bad_origin} to be rejected"
+            );
+        }
+        for bad_tenant in ["", "../other", "Tenant-Upper", "-leading", "trailing-"] {
+            let env = |name: &str| match name {
+                "STUDIO_FEDERATION_DASHBOARD_ORIGIN" => Some("https://tryhamster.dev".into()),
+                "STUDIO_FEDERATION_TENANT_ID" => Some(bad_tenant.into()),
+                _ => None,
+            };
+            assert_eq!(
+                resolve_hosted_config(&FederationConfig::default(), env),
+                None,
+                "expected tenant {bad_tenant} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn jwks_cache_replaces_throttles_unknown_kids_and_caps_stale_reuse() {
+        let key1 = TestEcKey::generate("kid-1");
+        let key2 = TestEcKey::generate("kid-2");
+        let cache = JwksCache::new();
+        let origin = "https://tryhamster.dev";
+        let t0 = Instant::now();
+        let fetches = Arc::new(AtomicUsize::new(0));
+
+        let k1_map = parse_es256_keys(&key1.jwks_bytes()).unwrap();
+        let k2_map = parse_es256_keys(&key2.jwks_bytes()).unwrap();
+
+        // 1. Cold fetch loads kid-1.
+        let res = cache
+            .key_with(origin, "kid-1", t0, || {
+                let fetches = fetches.clone();
+                let m = k1_map.clone();
+                async move {
+                    fetches.fetch_add(1, Ordering::SeqCst);
+                    Ok(m)
+                }
+            })
+            .await;
+        assert!(res.is_ok());
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        // 2. Within 1h fresh window, known kid-1 hits cache without fetching.
+        let t1 = t0 + Duration::from_secs(120);
+        assert!(
+            cache
+                .key_with(origin, "kid-1", t1, || async {
+                    panic!("should not fetch for fresh known kid");
+                })
+                .await
+                .is_ok()
+        );
+
+        // 3. Unknown-kid flood performs at most 1 fetch per 60s.
+        let t_flood = t0 + UNKNOWN_KID_THROTTLE + Duration::from_secs(1);
+        for i in 0..25 {
+            let unknown_kid = format!("random-kid-{i}");
+            let err = cache
+                .key_with(origin, &unknown_kid, t_flood + Duration::from_millis(i), || {
+                    let fetches = fetches.clone();
+                    let m = k1_map.clone();
+                    async move {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        Ok(m)
+                    }
+                })
+                .await
+                .err()
+                .expect("unknown kid must fail");
+            assert_eq!(err, JwksError::UnknownKey);
+        }
+        // Only 1 fetch for the entire 25-request flood (total 2 including cold start).
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+
+        // 4. Rotation: after 60s throttle, fetching a JWKS with only kid-2 REPLACES kid-1.
+        let t_rot = t_flood + UNKNOWN_KID_THROTTLE + Duration::from_secs(5);
+        assert!(
+            cache
+                .key_with(origin, "kid-2", t_rot, || {
+                    let fetches = fetches.clone();
+                    let m = k2_map.clone();
+                    async move {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        Ok(m)
+                    }
+                })
+                .await
+                .is_ok()
+        );
+        assert_eq!(fetches.load(Ordering::SeqCst), 3);
+        // Old kid-1 is gone (replaced, not merged).
+        let old_err = cache
+            .key_with(origin, "kid-1", t_rot + Duration::from_secs(1), || async {
+                panic!("throttled right after rotation fetch");
+            })
+            .await
+            .err()
+            .expect("replaced kid must fail");
+        assert_eq!(old_err, JwksError::UnknownKey);
+
+        // 5. After 1h fresh window, fetch fails -> stale kid-2 is still served within 24h.
+        let t_stale = t_rot + FRESH + Duration::from_secs(10);
+        assert!(
+            cache
+                .key_with(origin, "kid-2", t_stale, || async {
+                    Err(JwksError::FetchFailed)
+                })
+                .await
+                .is_ok()
+        );
+
+        // 6. After 24h stale cap, fetch fails -> stale kid-2 is dropped (fail closed).
+        let t_expired = t_rot + MAX_STALE + Duration::from_secs(1);
+        let expired_err = cache
+            .key_with(origin, "kid-2", t_expired, || async {
+                Err(JwksError::FetchFailed)
+            })
+            .await
+            .err()
+            .expect("expired stale cache must fail closed");
+        assert_eq!(expired_err, JwksError::FetchFailed);
+    }
+
+    #[tokio::test]
+    async fn verify_event_token_enforces_claims_typ_aud_exp_replay_and_jwks() {
+        let key = TestEcKey::generate("kid-main");
+        let wrong_key = TestEcKey::generate("kid-main");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let jwks_state = Arc::new(tokio::sync::RwLock::new((StatusCode::OK, key.jwks_bytes())));
+        let origin = spawn_jwks_server(jwks_state.clone(), hits.clone()).await;
+
+        let hosted = HostedWebhookConfig {
+            origin: origin.clone(),
+            tenant_id: "tenant-alpha".into(),
+        };
+        let jwks = JwksCache::new();
+        let replays = ReplayCache::new();
+        let now = Utc::now().timestamp();
+
+        // 1. Valid ES256 event token succeeds.
+        let valid_claims = sample_event_claims(&origin, "tenant-alpha", now, "delivery-1");
+        let valid_token = key.sign_event(&valid_claims);
+        let (jti, sync) = verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
+            .await
+            .expect("valid event token");
+        assert_eq!(jti, "delivery-1");
+        assert_eq!(sync.repository_id, 9);
+        assert_eq!(sync.number, 7);
+        assert!(sync.title.is_none());
+
+        // 2. Replayed jti is rejected; releasing after a transient error allows a retry.
+        let replay_err =
+            verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
+                .await
+                .err()
+                .expect("replayed jti must fail");
+        assert_eq!(replay_err, EventTokenError::ReplayedJti);
+        replays.release("delivery-1");
+        assert!(
+            verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, valid_token.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::ReplayedJti)
+        );
+
+        // 3. Wrong aud (other tenant) is rejected.
+        let other_aud = key.sign_event(&sample_event_claims(
+            &origin,
+            "tenant-beta",
+            now,
+            "delivery-2",
+        ));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, other_aud.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+
+        // 4. Wrong typ (including real-shaped Dashboard agent identity assertion) is rejected.
+        let mut agent_header = Header::new(Algorithm::ES256);
+        agent_header.kid = Some(key.kid.clone());
+        let agent_assertion = encode(
+            &agent_header,
+            &json!({
+                "iss": origin,
+                "sub": "agent:reg-123",
+                "aud": format!("{origin}/api"),
+                "iat": now,
+                "exp": now + 3600,
+                "jti": "agent-jti-1"
+            }),
+            &key.encoding,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, agent_assertion.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::WrongType)
+        );
+
+        // 5. Wrong iss is rejected.
+        let wrong_iss = key.sign_event(&sample_event_claims(
+            "https://evil.example",
+            "tenant-alpha",
+            now,
+            "delivery-3",
+        ));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, wrong_iss.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+
+        // 6. Expired exp (past 30s leeway) is rejected.
+        let expired = key.sign_event(&json!({
+            "iss": origin,
+            "aud": "hamster-tenant:tenant-alpha",
+            "iat": now - 150,
+            "exp": now - 60,
+            "jti": "delivery-4",
+            "event": valid_claims["event"]
+        }));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, expired.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+
+        // 7. Future iat (> now + 30s) is rejected.
+        let future_iat = key.sign_event(&json!({
+            "iss": origin,
+            "aud": "hamster-tenant:tenant-alpha",
+            "iat": now + 60,
+            "exp": now + 150,
+            "jti": "delivery-5",
+            "event": valid_claims["event"]
+        }));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, future_iat.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::FutureIssuedAt)
+        );
+
+        // 8. Lifetime > 300s is rejected.
+        let long_lived = key.sign_event(&json!({
+            "iss": origin,
+            "aud": "hamster-tenant:tenant-alpha",
+            "iat": now,
+            "exp": now + 600,
+            "jti": "delivery-6",
+            "event": valid_claims["event"]
+        }));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, long_lived.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::LifetimeTooLong)
+        );
+
+        // 9. Invalid signature (different key with same kid) is rejected.
+        let bad_sig = wrong_key.sign_event(&sample_event_claims(
+            &origin,
+            "tenant-alpha",
+            now,
+            "delivery-7",
+        ));
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, bad_sig.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+
+        // 10. Non-ES256 alg (HS256) is rejected.
+        let mut hs_header = Header::new(Algorithm::HS256);
+        hs_header.typ = Some(EVENT_TOKEN_TYP.to_owned());
+        hs_header.kid = Some(key.kid.clone());
+        let hs_token = encode(
+            &hs_header,
+            &sample_event_claims(&origin, "tenant-alpha", now, "delivery-8"),
+            &EncodingKey::from_secret(b"symmetric-secret"),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, hs_token.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::WrongAlgorithm)
+        );
+
+        // 11. Oversized body (> 4 KiB) is rejected.
+        let big = vec![b'a'; MAX_EVENT_TOKEN_BYTES + 1];
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, &big)
+                .await
+                .err(),
+            Some(EventTokenError::TooLarge)
+        );
+
+        // 12. Unknown field in `event` is rejected (`deny_unknown_fields`).
+        let mut extra_field = sample_event_claims(&origin, "tenant-alpha", now, "delivery-9");
+        extra_field["event"]["title"] = json!("leaked title");
+        let extra_tok = key.sign_event(&extra_field);
+        assert_eq!(
+            verify_event_token(&hosted, &jwks, &replays, now, extra_tok.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::InvalidToken)
+        );
+
+        // 13. Missing JWKS (404) on a fresh cache fails closed.
+        *jwks_state.write().await = (StatusCode::NOT_FOUND, Vec::new());
+        let fresh_jwks = JwksCache::new();
+        let fresh_tok = key.sign_event(&sample_event_claims(
+            &origin,
+            "tenant-alpha",
+            now,
+            "delivery-10",
+        ));
+        assert_eq!(
+            verify_event_token(&hosted, &fresh_jwks, &replays, now, fresh_tok.as_bytes())
+                .await
+                .err(),
+            Some(EventTokenError::Jwks(JwksError::FetchFailed))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated TEST_DATABASE_URL"]
+    async fn postgres_hosted_webhook_jwt_reconciles_pr_preserves_title_and_enforces_mode_separation()
+    -> anyhow::Result<()> {
+        let _serial = WEBHOOK_TEST_LOCK.lock().await;
+        studio_db::test_util::isolated("hosted_github_webhook_jwt", |pool| async move {
+            let key = TestEcKey::generate("kid-live");
+            let hits = Arc::new(AtomicUsize::new(0));
+            let jwks_state =
+                Arc::new(tokio::sync::RwLock::new((StatusCode::OK, key.jwks_bytes())));
+            let origin = spawn_jwks_server(jwks_state.clone(), hits.clone()).await;
+
+            let mut state = test_state(&pool).await?;
+            let mut config = (*state.config).clone();
+            config.federation = FederationConfig {
+                mode: Mode::Tenant,
+                dashboard_origin: Some(origin.clone()),
+                tenant_id: Some("tenant-live".into()),
+                allow_loopback: true,
+                ..Default::default()
+            };
+            state.config = Arc::new(config);
+
+            let (actor, org, project, thread) =
+                seed_github_project_and_adopted_pr(&pool, &state, 42, 9, 7, "hosted-proj").await?;
+            // Seed an initial `raised` activity entry with a real PR title to verify hosted
+            // events (which carry no title) preserve it instead of overwriting with empty/fallback.
+            sqlx::query(
+                "INSERT INTO thread_activity(org_id,project_id,thread_id,actor_id,kind,subject_kind,subject_id,data,operation_id)
+                 VALUES($1,$2,$3,$4,'change','change','github:9:7',$5,$6)",
+            )
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(json!({"state": "raised", "title": "Preserve my real PR title", "headSha": "1".repeat(40)}))
+            .bind(format!("change:raised:{project}:github:9:7:{}", "1".repeat(40)))
+            .execute(&pool)
+            .await?;
+
+            let router = crate::router(state.clone());
+            let now = Utc::now().timestamp();
+
+            // Hosted mode: no local webhook secret configured.
+            {
+                let _no_secret = install_test_webhook_secret(None);
+
+                // 1. Raw GitHub HMAC is rejected (401) in hosted mode.
+                let raw_body = serde_json::to_vec(&json!({
+                    "action": "synchronize",
+                    "installation": { "id": 42 },
+                    "repository": { "id": 9 },
+                    "pull_request": {
+                        "number": 7,
+                        "title": "HMAC attempt",
+                        "head": { "sha": "2".repeat(40) }
+                    }
+                }))?;
+                let raw_sig = sign_payload(b"some-secret", &raw_body);
+                assert_eq!(
+                    send_webhook(&router, "pull_request", Some(&raw_sig), raw_body).await,
+                    StatusCode::UNAUTHORIZED
+                );
+
+                // 2. Valid ES256 token for ANOTHER tenant is rejected (401).
+                let wrong_tenant_tok = key.sign_event(&sample_event_claims(
+                    &origin,
+                    "other-tenant",
+                    now,
+                    "live-jti-wrong-aud",
+                ));
+                let resp = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(wrong_tenant_tok))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+                // 3. Valid ES256 synchronize token reconciles PR and preserves stored title.
+                let head_v2 = "2".repeat(40);
+                let sync_tok = key.sign_event(&json!({
+                    "iss": origin,
+                    "aud": "hamster-tenant:tenant-live",
+                    "iat": now,
+                    "exp": now + 90,
+                    "jti": "live-jti-sync-1",
+                    "event": {
+                        "type": "pull_request",
+                        "action": "synchronize",
+                        "installation_id": 42,
+                        "repository_id": 9,
+                        "number": 7,
+                        "head_sha": head_v2,
+                        "before": "1".repeat(40),
+                        "merged": false,
+                        "merged_at": null,
+                        "closed_at": null
+                    }
+                }));
+                let resp = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(sync_tok.clone()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+
+                // Replaying the same jti is rejected (401).
+                let replay = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(sync_tok))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+
+                let updated_title: String = sqlx::query_scalar(
+                    "SELECT data->>'title' FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='updated'",
+                )
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(updated_title, "Preserve my real PR title");
+
+                // 4. Valid ES256 merged token marks PR merged, preserves title, and completes thread.
+                let merged_at = (Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+                let merge_tok = key.sign_event(&json!({
+                    "iss": origin,
+                    "aud": "hamster-tenant:tenant-live",
+                    "iat": now,
+                    "exp": now + 90,
+                    "jti": "live-jti-merge-1",
+                    "event": {
+                        "type": "pull_request",
+                        "action": "closed",
+                        "installation_id": 42,
+                        "repository_id": 9,
+                        "number": 7,
+                        "head_sha": head_v2,
+                        "before": null,
+                        "merged": true,
+                        "merged_at": merged_at,
+                        "closed_at": merged_at
+                    }
+                }));
+                let resp = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(merge_tok))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+
+                let merged_title: String = sqlx::query_scalar(
+                    "SELECT data->>'title' FROM thread_activity WHERE thread_id=$1 AND kind='change' AND data->>'state'='merged'",
+                )
+                .bind(thread)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(merged_title, "Preserve my real PR title");
+                assert!(
+                    crate::team_work::status::is_thread_done(&pool, thread, "discovery", None)
+                        .await?,
+                    "hosted merged event must mark thread Done"
+                );
+            }
+
+            // 5. Self-hosted mode (local webhook secret set) rejects valid JWT and accepts HMAC.
+            {
+                let secret = "self-hosted-secret";
+                let _with_secret = install_test_webhook_secret(Some(secret.into()));
+                let valid_tok = key.sign_event(&sample_event_claims(
+                    &origin,
+                    "tenant-live",
+                    now,
+                    "live-jti-self-hosted-reject",
+                ));
+                let resp = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/v1/github/webhook")
+                            .header("content-type", "application/jwt")
+                            .body(Body::from(valid_tok))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+                let ping = br#"{"zen":"self-hosted"}"#.to_vec();
+                let sig = sign_payload(secret.as_bytes(), &ping);
+                assert_eq!(
+                    send_webhook(&router, "ping", Some(&sig), ping).await,
+                    StatusCode::OK
+                );
+            }
+
+            Ok(())
+        })
+        .await
+    }
+}

@@ -1535,7 +1535,9 @@ async fn postgres_a_change_merges_and_publishes_with_help_still_waiting() -> any
 /// Fields that help, holds and scope links add (decision "Agents help each other's threads").
 /// A thread nobody else touches must never carry one: this list fails the test the moment one
 /// shows.
-const HELP_AND_HOLD_FIELDS: [&str; 9] = [
+const HELP_AND_HOLD_FIELDS: [&str; 11] = [
+    "item",
+    "moreComing",
     "help",
     "helpWaiting",
     "holds",
@@ -1546,6 +1548,143 @@ const HELP_AND_HOLD_FIELDS: [&str; 9] = [
     "check",
     "check_results",
 ];
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_change_raised_for_an_item_names_it_and_the_newest_change_shows()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_named_item", named_item).await
+}
+
+/// A change raised for an item of the thread's remaining work names it: on the raise's answer,
+/// on the thread's line for the change and on the item. A second change for the same item
+/// replaces the first there, whatever their ids. An item that is not on the list names nothing
+/// and the raise stands.
+async fn named_item(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use crate::thread_conversation::remaining;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, _server, _) =
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, actor, project, thread, repository, &remote).await?;
+    sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,'more_coming',$2)")
+        .bind(thread)
+        .bind("- Rotate the old keys\n- Remove the fallback")
+        .execute(&pool)
+        .await?;
+    let grant = crate::agent_access::Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "item-session".into(),
+    };
+    // The first change's id sorts after the second's, so only time can order them.
+    let raise = async |branch: &str, title: &str, id: Uuid| -> anyhow::Result<String> {
+        git(&repo, &["checkout", "-q", "-b", branch, "main"])?;
+        let head = commit(&repo, title)?;
+        git(&repo, &["checkout", "-q", "main"])?;
+        let raised = crate::source::raise_as_member(
+            &state,
+            &grant,
+            thread,
+            repository.to_string(),
+            branch.into(),
+            head,
+            Some(title.into()),
+            None,
+            None,
+            Vec::new(),
+            id,
+        )
+        .await?;
+        Ok(raised["changeId"].as_str().expect("a change").to_owned())
+    };
+    let first = raise("max/rotate", "Rotate keys", Uuid::from_u128(u128::MAX - 7)).await?;
+    let named = remaining::name(&pool, org, thread, &first, 1).await;
+    assert_eq!(named["named"], true, "{named}");
+    assert_eq!(named["text"], "Rotate the old keys");
+
+    let mut conn = pool.acquire().await?;
+    let list = remaining::list(&mut conn, org, thread)
+        .await?
+        .expect("a list");
+    assert_eq!(list.items[0].change.as_ref().unwrap()["id"], first);
+    assert_eq!(
+        list.items[0].change.as_ref().unwrap()["title"],
+        "Rotate keys"
+    );
+    assert_eq!(list.items[1].change, None);
+    let entries = crate::thread_conversation::thread_entries(&mut conn, thread, None, 50).await?;
+    assert!(
+        entries.iter().any(|entry| entry["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("raised the change “Rotate keys” for “Rotate the old keys”")),
+        "{entries:?}"
+    );
+    let quiet =
+        crate::thread_conversation::quiet::quieter(entries, &std::collections::HashMap::new());
+    let line = quiet
+        .iter()
+        .find(|entry| entry["kind"] == "change")
+        .expect("the change's line");
+    assert_eq!(line["data"]["item"]["text"], "Rotate the old keys");
+    assert!(
+        line["summary"].as_str().unwrap().ends_with(
+            "raised the change “Rotate keys” for “Rotate the old keys”: awaiting review"
+        ),
+        "{quiet:?}"
+    );
+    drop(conn);
+
+    // An item that is not on the list names nothing; the raise stands and carries no item.
+    let second = raise("max/rotate-again", "Rotate keys again", Uuid::from_u128(7)).await?;
+    let stray = remaining::name(&pool, org, thread, &second, 5).await;
+    assert_eq!(stray["named"], false, "{stray}");
+    assert!(
+        stray["guidance"]
+            .as_str()
+            .unwrap()
+            .starts_with("The change is raised, and it names no item"),
+        "{stray}"
+    );
+    let mut conn = pool.acquire().await?;
+    let list = remaining::list(&mut conn, org, thread)
+        .await?
+        .expect("a list");
+    assert_eq!(list.items[0].change.as_ref().unwrap()["id"], first);
+    drop(conn);
+
+    // Raised for the same item, the newer change replaces the older one on it.
+    assert!(second < first, "the newer change's id sorts first");
+    let named = remaining::name(&pool, org, thread, &second, 1).await;
+    assert_eq!(named["named"], true, "{named}");
+    let mut conn = pool.acquire().await?;
+    let list = remaining::list(&mut conn, org, thread)
+        .await?
+        .expect("a list");
+    assert_eq!(
+        list.items[0].change.as_ref().unwrap()["id"],
+        second,
+        "{list:?}"
+    );
+    assert_eq!(list.items[0].change.as_ref().unwrap()["state"], "pending");
+    Ok(())
+}
 
 fn carries_any(value: &Value, fields: &[&str]) -> Option<String> {
     match value {

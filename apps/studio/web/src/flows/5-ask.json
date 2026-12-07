@@ -96,58 +96,6 @@
             ]
           },
           {
-            "card": "search/results",
-            "data": {
-              "query": "EU-Frankfurt Resolve week 25% 100% Marcus hold rollout",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000501",
-                  "path": "decisions/a1.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000501"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000502",
-                  "path": "decisions/a2.md",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000502"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000503",
-                  "path": "decisions/a3.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000503"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000504",
-                  "path": "decisions/a4.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000504"
-                }
-              ]
-            }
-          },
-          {
             "chat": [
               {
                 "from": "bot",
@@ -181,58 +129,6 @@
                 "text": "Did Marcus get back to us?"
               }
             ]
-          },
-          {
-            "card": "search/results",
-            "data": {
-              "query": "Marcus Frankfurt hold Resolve week 25% 100%",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000501",
-                  "path": "decisions/a1.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000501"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000502",
-                  "path": "decisions/a2.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000502"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000503",
-                  "path": "decisions/a3.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000503"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000504",
-                  "path": "decisions/a4.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000504"
-                }
-              ]
-            }
           },
           {
             "chat": [
@@ -489,58 +385,6 @@
                 "text": "Check with Marcus whether we can take EU-Frankfurt to 100% during Resolve week."
               }
             ]
-          },
-          {
-            "card": "search/results",
-            "data": {
-              "query": "EU-Frankfurt rollout 100% Resolve week",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000502",
-                  "path": "decisions/a2.md",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000502"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000501",
-                  "path": "decisions/a1.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000501"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000503",
-                  "path": "decisions/a3.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000503"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000504",
-                  "path": "decisions/a4.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000504"
-                }
-              ]
-            }
           },
           {
             "chat": [
