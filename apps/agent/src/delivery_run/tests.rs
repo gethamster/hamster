@@ -75,6 +75,8 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     /// Parts Studio already holds when an upload begins (a retried upload).
     held_parts: Vec<u64>,
+    /// Studio already holds the whole item: a retried `begin` answers `ready`.
+    media_ready: bool,
     /// What a refresh of /sandbox/media finds new.
     fresh_media: Vec<crate::sandbox_media::NewItem>,
     /// The session's outbox: files waiting, and where each moved.
@@ -396,10 +398,9 @@ impl Effects for Fake {
                     arguments["size"],
                     arguments["caption"].as_str().unwrap_or("-"),
                 ));
-                Ok(
-                    json!({"mediaId":"m-1","state":"uploading","partBytes":1 << 20,
-                    "received": self.held_parts}),
-                )
+                let state = if self.media_ready { "ready" } else { "uploading" };
+                Ok(json!({"mediaId":"m-1","state":state,"partBytes":1 << 20,
+                    "received": self.held_parts}))
             }
             "part" => {
                 use base64::Engine;
@@ -3322,6 +3323,69 @@ async fn a_video_in_the_report_reaches_the_thread_in_parts() {
         summary.contains("missing.webm: could not read"),
         "{summary}"
     );
+}
+
+/// Text output a sandbox saved as a page is the change's evidence, as a screenshot is: its
+/// id goes to the raise, on a first upload and on a retry Studio already holds. An image or
+/// a video in `media` stays on the thread only.
+#[tokio::test]
+async fn a_text_page_in_the_report_is_the_changes_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("tests.html"),
+        "<!doctype html><pre>test a ... ok</pre>",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("shot.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    std::fs::write(dir.path().join("flow.mp4"), b"\0\0\0\x20ftypisom-rest").unwrap();
+    let report = |files: &[&str]| {
+        let media: Vec<Value> = files
+            .iter()
+            .map(|file| json!({"path": dir.path().join(file), "caption": "cargo test -p store"}))
+            .collect();
+        Report::parse(
+            &json!({"status":"delivered","summary":"Done.","media": media,
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["cargo","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let fake = |media_ready| Fake {
+        screenshots: Some(dir.path().into()),
+        media_ready,
+        ..Fake::default()
+    };
+    let request = input("round-1", None);
+    for media_ready in [false, true] {
+        let fake = fake(media_ready);
+        let mut evidence = Vec::new();
+        let unattached = media::attach(
+            &fake,
+            &request,
+            &Progress::default(),
+            &report(&["tests.html"]),
+            &mut evidence,
+        )
+        .await;
+        assert!(unattached.is_empty(), "{unattached:?}");
+        assert_eq!(evidence, ["m-1"], "ready on begin: {media_ready}");
+        let calls = fake.calls();
+        assert!(calls[0].contains(":text/html:"), "{calls:?}");
+        // A retry Studio already holds sends no part again.
+        assert_eq!(calls.iter().any(|call| call == "media:finish"), !media_ready);
+    }
+    let fake = fake(false);
+    let mut evidence = Vec::new();
+    let unattached = media::attach(
+        &fake,
+        &request,
+        &Progress::default(),
+        &report(&["shot.png", "flow.mp4"]),
+        &mut evidence,
+    )
+    .await;
+    assert!(unattached.is_empty(), "{unattached:?}");
+    assert!(evidence.is_empty(), "{evidence:?}");
 }
 
 #[tokio::test]

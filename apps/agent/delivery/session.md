@@ -253,8 +253,9 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   touches, whether or not the task asks: a change to what people see on screen needs a
   screenshot before the change (from the base commit) and one after; a change that
   crosses a runtime boundary (a route, MCP, a migration, proxy or container config, a
-  webhook, a background job) needs one image of what it really did (a log, a
-  response, a terminal shot); any other change to code or configuration needs what
+  webhook, a background job) needs what it really did: a log or a response as a
+  text page in `media` (below), or a screenshot when the result shows on a screen,
+  never a screenshot of a terminal; any other change to code or configuration needs what
   running it printed (the test run, the benchmark or the program's own output),
   sent as a text page in `media` (below), never as a screenshot of a terminal; a
   change to only prose, tests or lock files needs none. Numbers in the summary are
