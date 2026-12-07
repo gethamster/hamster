@@ -658,7 +658,8 @@ class InstallScriptTests(unittest.TestCase):
         self.log = self.root / "urls"
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
-        payload = (b'#!/bin/sh\nif [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
+        payload = (b'#!/bin/sh\nif [ -n "$FAKE_SYSTEM_FAILS" ]; then echo "$FAKE_SYSTEM_FAILS" >&2; exit 1; fi\n'
+                   b'if [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
                    b'printf "%s\\n" "$*" >> "$0.args"\n')
         archive_root = self.root / "archive"
         (archive_root / "bin").mkdir(parents=True)
@@ -799,6 +800,15 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("installs the system CLI only", result.stdout)
         self.assertFalse((self.root / "home/.local/bin/system.args").exists())
+
+    def test_an_installed_cli_that_does_not_run_fails_the_install(self):
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_LANDLOCK_CHECK="1",
+                                  FAKE_SYSTEM_FAILS="version `GLIBC_2.39' not found")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("version `GLIBC_2.39' not found", result.stderr)
+        self.assertIn("does not run on this machine (exit status 1). Ubuntu 24.04 and Debian 13 are supported.",
+                      result.stderr)
+        self.assertNotIn("installs the system CLI only", result.stdout)
 
     def test_docker_check_can_be_skipped(self):
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")

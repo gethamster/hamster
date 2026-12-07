@@ -429,7 +429,15 @@ fi
 
 # The one-command install needs a CLI (0.1.12 or later) that downloads from the
 # public release origin and sets up local sandboxes. Older releases stop here.
-CLI_VERSION=$("$PREFIX/bin/system" --version 2>/dev/null | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+CLI_STATUS=0
+CLI_OUTPUT=$("$PREFIX/bin/system" --version 2>&1) || CLI_STATUS=$?
+if [ "$CLI_STATUS" -ne 0 ]; then
+  [ -z "$CLI_OUTPUT" ] || printf '%s\n' "$CLI_OUTPUT" >&2
+  if [ "$PLATFORM" = darwin-arm64 ]; then SUPPORTED=; else SUPPORTED=" Ubuntu 24.04 and Debian 13 are supported."; fi
+  echo "install: the installed CLI at $PREFIX/bin/system does not run on this machine (exit status $CLI_STATUS).$SUPPORTED" >&2
+  exit 1
+fi
+CLI_VERSION=$(printf '%s\n' "$CLI_OUTPUT" | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 if ! printf '%s\n' "$CLI_VERSION" | awk -F. 'NF == 3 && ($1 > 0 || $2 > 1 || ($2 == 1 && $3 >= 12)) { ok = 1 } END { exit !ok }'; then
   say "This release installs the system CLI only. The one-command install arrives with the next release."
   exit 0
