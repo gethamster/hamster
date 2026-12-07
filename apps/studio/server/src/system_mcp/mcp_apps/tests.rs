@@ -67,7 +67,8 @@ fn card_tools_are_complete_and_explicit() {
             "show_message"
         ]
     );
-    // Each says what it returns, then when to use it, then that card hosts show a card.
+    // Each says what it returns, then when to use it, then that card hosts show a card; the one
+    // that draws none says to answer in words and names show_decision for opening a match.
     let returns = [
         "Returns your team's decisions",
         "Returns the decision records that match",
@@ -86,15 +87,31 @@ fn card_tools_are_complete_and_explicit() {
         "Get guidance",
         "Open message",
     ];
-    for ((tool, start), title) in definitions.iter().zip(returns).zip(titles) {
+    for (((card, tool), start), title) in Card::ALL
+        .into_iter()
+        .zip(&definitions)
+        .zip(returns)
+        .zip(titles)
+    {
         let description = tool["description"].as_str().unwrap();
         let name = &tool["name"];
         assert!(description.starts_with(start), "{name}");
         let when = description.find(" Use this when ").expect("says when");
-        let card = description
-            .find(" Card hosts show ")
-            .expect("names the card");
-        assert!(when < card, "{name}");
+        if card.draws() {
+            let shown = description
+                .find(" Card hosts show ")
+                .expect("names the card");
+            assert!(when < shown, "{name}");
+        } else {
+            assert!(!description.contains("Card hosts show"), "{name}");
+            let words = description
+                .find(" answer from them in words")
+                .expect("says to answer in words");
+            assert!(
+                when < words && description.contains("use show_decision"),
+                "{name}"
+            );
+        }
         assert_eq!(tool["title"], title, "{name}");
     }
     for (card, tool) in Card::ALL.into_iter().zip(&definitions) {
@@ -120,8 +137,12 @@ fn card_tools_are_complete_and_explicit() {
                 "{name} {key}"
             );
         }
-        assert_eq!(meta["ui"]["resourceUri"], *VIEW_URI, "{name}");
-        assert_eq!(meta["ui"]["visibility"], json!(["model", "app"]), "{name}");
+        if card.draws() {
+            assert_eq!(meta["ui"]["resourceUri"], *VIEW_URI, "{name}");
+            assert_eq!(meta["ui"]["visibility"], json!(["model", "app"]), "{name}");
+        } else {
+            assert!(meta.get("ui").is_none(), "{name}: no card to draw");
+        }
         assert!(meta.get("openai/outputTemplate").is_none(), "{name}");
         assert!(meta.get("anthropic/alwaysLoad").is_none(), "{name}");
         let description = tool["description"].as_str().unwrap();
@@ -170,6 +191,16 @@ fn chatgpt_instructions_route_in_the_preview() {
         let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
         for card in Card::ALL {
             assert!(preview.contains(card.name()), "{}: {preview}", card.name());
+        }
+        // The first sentence routes the cards; find_decisions, which draws none, comes after.
+        let cards = preview.split(". ").next().unwrap();
+        for card in Card::ALL {
+            assert_eq!(
+                cards.contains(card.name()),
+                card.draws(),
+                "{}: {cards}",
+                card.name()
+            );
         }
         let plain = crate::system_mcp::server::instructions(managed);
         assert!(instructions.ends_with(plain.as_ref()), "managed {managed}");
@@ -523,7 +554,11 @@ fn card_results_follow_the_contract() {
         json!({"query":"checkout"}),
         json!({"revision":"r","results":[doc("Retry once","accepted")],"untrusted":["results"]}),
     );
-    assert_eq!(found["_meta"][CARD_META]["kind"], "decisions");
+    assert!(found.get("_meta").is_none(), "no card: {found}");
+    assert!(
+        found["structuredContent"].get("canDecide").is_none(),
+        "{found}"
+    );
     assert_eq!(found["structuredContent"]["query"], "checkout");
     assert_eq!(
         found["structuredContent"]["decisions"][0]["title"],
@@ -1517,7 +1552,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         [&json!(decision)],
         "only decisions, though goals match better: {found}"
     );
-    assert_eq!(found["_meta"][CARD_META]["kind"], "decisions");
+    assert!(found["_meta"][CARD_META].is_null(), "no card: {found}");
 
     let shown = call(&owner, "show_decision", json!({"document_id":decision})).await?;
     ok("show_decision", &shown);

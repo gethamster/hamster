@@ -58,7 +58,8 @@ Code: `apps/studio/server/src/system_mcp/` (`tools.rs`, `tools/route.rs`, `ontol
   accuracy.
 - Beside the five, card hosts list the seven MCP Apps card tools
   (`open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread`,
-  `get_guidance`, `show_message`), and the app-only person actions (`decide_proposal`,
+  `get_guidance`, `show_message`; `find_decisions` draws no card and the model answers
+  from its matches), and the app-only person actions (`decide_proposal`,
   `ChangeAction`). Each card tool already translates to one path call
   (`Card::request` in `mcp_apps.rs`). They stay tools because MCP Apps and the OpenAI
   Apps SDK bind a card to a whole tool, with no per-result opt-out: on `read`, every read
