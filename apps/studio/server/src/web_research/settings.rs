@@ -16,6 +16,27 @@ pub(super) struct Settings {
     pub owner: Uuid,
     pub secret: Option<String>,
 }
+// Hosted tenant admins do not own the network. Only operator-owned local placements
+// may use a private search server; the value is never supplied by a Settings request.
+pub(super) fn private_server_allowed(config: &crate::config::Config) -> bool {
+    config.local_container
+        || (config.bind.ip().is_loopback()
+            && (config.installation == "standalone"
+                || url::Url::parse(config.origin()).is_ok_and(|url| match url.host() {
+                    Some(url::Host::Domain(host)) => host == "localhost",
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                })))
+}
+fn canonical_provider(provider: &str) -> &str {
+    // Keep the already-published value readable/writable, but expose one choice.
+    if provider == "builtin" {
+        "auto"
+    } else {
+        provider
+    }
+}
 pub(super) async fn load(state: &AppState) -> AppResult<Settings> {
     load_on(&state.pool).await
 }
@@ -24,7 +45,7 @@ pub(super) async fn load_on<'e, E: sqlx::PgExecutor<'e>>(executor: E) -> AppResu
         .fetch_optional(executor).await?;
     Ok(match row {
         Some(row) => Settings {
-            provider: row.get("provider"),
+            provider: canonical_provider(row.get::<&str, _>("provider")).into(),
             server: row.get("server_url"),
             owner: row.get("secret_owner"),
             secret: row.get("secret_ref"),
@@ -64,14 +85,11 @@ async fn save(
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
     admin(&state, &user).await?;
-    if ![
-        "auto", "off", "brave", "tavily", "exa", "searxng", "builtin",
-    ]
-    .contains(&input.provider.as_str())
-    {
+    let provider = canonical_provider(&input.provider).to_owned();
+    if !["auto", "off", "brave", "tavily", "exa", "searxng"].contains(&provider.as_str()) {
         return Err(invalid("Choose a Web search provider."));
     }
-    let server = if input.provider == "searxng" {
+    let server = if provider == "searxng" {
         let raw = input.server_url.as_deref().unwrap_or("");
         let url =
             url::Url::parse(raw).map_err(|_| invalid("Enter your SearXNG server address."))?;
@@ -86,6 +104,9 @@ async fn save(
             return Err(invalid(
                 "Enter an HTTP or HTTPS SearXNG server address without credentials or a query.",
             ));
+        }
+        if !private_server_allowed(&state.config) {
+            super::transport::validate_hosted_server(&url).await?;
         }
         Some(url.to_string())
     } else {
@@ -102,7 +123,7 @@ async fn save(
     } else {
         old.owner
     };
-    let uses_key = ["brave", "tavily", "exa"].contains(&input.provider.as_str());
+    let uses_key = ["brave", "tavily", "exa"].contains(&provider.as_str());
     let key = zeroize::Zeroizing::new(input.api_key.unwrap_or_default());
     let secret = if uses_key && !key.is_empty() {
         if key.len() > 8192 || !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -110,7 +131,7 @@ async fn save(
         }
         let (keys, _) = sealed::ready()?;
         Some(sealed::store_with(&mut *tx, keys, owner, Uuid::new_v4(), &key, None).await?)
-    } else if uses_key && old.provider == input.provider {
+    } else if uses_key && old.provider == provider {
         old.secret.clone()
     } else {
         None
@@ -119,7 +140,7 @@ async fn save(
         return Err(invalid("Enter the provider’s API key."));
     }
     sqlx::query("INSERT INTO web_search_settings(singleton,secret_owner,provider,server_url,secret_ref) VALUES(true,$1,$2,$3,$4) ON CONFLICT(singleton) DO UPDATE SET provider=excluded.provider,server_url=excluded.server_url,secret_ref=excluded.secret_ref")
-        .bind(owner).bind(&input.provider).bind(&server).bind(&secret).execute(&mut *tx).await?;
+        .bind(owner).bind(&provider).bind(&server).bind(&secret).execute(&mut *tx).await?;
     if let Some(previous) = old
         .secret
         .filter(|previous| Some(previous) != secret.as_ref())
@@ -128,7 +149,7 @@ async fn save(
     }
     tx.commit().await?;
     Ok(Json(projection(&Settings {
-        provider: input.provider,
+        provider,
         server,
         owner,
         secret,
