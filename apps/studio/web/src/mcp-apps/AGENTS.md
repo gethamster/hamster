@@ -49,9 +49,10 @@ pins), then its configured provider, then its registered name (`registered_kind`
   is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
   `with_walkthrough`) and writes its own reply. Its frames are inline only (`availableDisplayModes: ["inline"]`), grow
   to the reported height, and carry a `window.openai` shim for Apps SDK views, so the view tells ChatGPT by its own
-  `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A call the view makes
-  before a click in the card can be refused ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps), so
-  an inline card draws nothing that needs one.
+  `setOpenInAppUrl` (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A write the view makes
+  needs a recent click in the card, and a read is documented to run without one
+  ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps); the fullscreen decisions page's own
+  `show_thread` read was still observed refused there.
   Grok Bot also hears MCP Events ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why
