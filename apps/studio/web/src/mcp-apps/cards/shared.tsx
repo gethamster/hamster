@@ -77,9 +77,12 @@ export function useCardAction(progress: string | ((key: string) => string), done
   return { run, busy, locked, exit, notice };
 }
 
-/** A list's overflow as a text action: every row, fullscreen, when the host offers it. */
-export function showAllAction(): Action | false {
-  return bridge.canExpand() && { label: "Show all", onClick: () => void bridge.expand() };
+/** A list's overflow as a text action: every row, fullscreen, when the host offers it; else in place (`inPlace`), with
+ * Show less to fold it back. */
+export function useShowAll(): { inPlace: boolean; action: Action } {
+  const [inPlace, setInPlace] = useState(false);
+  if (bridge.canExpand()) return { inPlace: false, action: { label: "Show all", onClick: () => void bridge.expand() } };
+  return { inPlace, action: { label: inPlace ? "Show less" : "Show all", onClick: () => setInPlace(!inPlace) } };
 }
 
 /** The host's fullscreen as a compact icon button at the heading's end; nothing when the host has none. */
@@ -176,13 +179,13 @@ export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", re
   </div>;
 }
 
-/** Inline lists show three rows, then eight with Show more. With `showAll` the rest is fullscreen when the host has it,
- * else no action: the card's Studio link leads to the rest. */
+/** Inline lists show three rows, then eight with Show more. With `showAll` they show three, then every row (`useShowAll`). */
 export function useRowLimit(count: number, showAll = false) {
   const [more, setMore] = useState(false);
+  const all = useShowAll();
+  if (showAll) return { limit: all.inPlace ? count : INLINE_ROWS, inPlace: all.inPlace, action: count > INLINE_ROWS && all.action };
   const limit = more ? MORE_ROWS : INLINE_ROWS;
-  const action = count > limit && (showAll ? showAllAction() : !more && { label: "Show more", onClick: () => setMore(true) });
-  return { limit, action };
+  return { limit, inPlace: false, action: count > limit && !more && { label: "Show more", onClick: () => setMore(true) } };
 }
 
 /** A loading card's placeholder, shaped like what loads: `lines` bars, or a decision card's title bar, pill, two

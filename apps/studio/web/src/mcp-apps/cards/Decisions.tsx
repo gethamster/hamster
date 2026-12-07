@@ -58,7 +58,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   </CardFrame>;
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
-    {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Hamster for the rest.</p>}
+    <Remainder shown={card.decisions.length} total={card.total} />
     {!isHostRefusal(threads) && <Section label="Threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
@@ -68,13 +68,18 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   </CardFrame>;
 }
 
+/** Under every row the server sent, when the team has more: where the rest are. */
+function Remainder({ shown, total }: { shown: number; total: number }) {
+  if (total <= shown) return null;
+  return <p className="mcp-apps-muted">Showing {shown} of {total}. Open Hamster for the rest.</p>;
+}
+
 export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }) {
-  const { limit, action } = useRowLimit(card.decisions.length, true);
+  const { limit, inPlace, action } = useRowLimit(card.decisions.length, true);
   if (full) return <DecisionsHome card={card} />;
-  const rows = card.decisions.slice(0, limit);
-  const rest = !action && card.total > rows.length;
   return <CardFrame full={false} studioUrl={card.studioUrl}>
-    <List card={card} rows={rows} />
-    <Actions actions={[studioAction(card.studioUrl, rest ? CARD_WORDS.openAll(card.total) : undefined), action]} />
+    <List card={card} rows={card.decisions.slice(0, limit)} />
+    {inPlace && <Remainder shown={card.decisions.length} total={card.total} />}
+    <Actions actions={[studioAction(card.studioUrl), action]} />
   </CardFrame>;
 }

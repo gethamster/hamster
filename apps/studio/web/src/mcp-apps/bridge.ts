@@ -206,11 +206,12 @@ export const bridge = {
     await guard(app.updateModelContext({ content: [{ type: "text", text }] }));
   },
 
-  /** Opens a Studio page. Studio URLs skip the host's link prompt through openExternal; anything else goes through ui/open-link. */
+  /** Opens a Studio page. On ChatGPT a Studio URL skips the link prompt through openExternal; anything else, and every
+   * other host (whose `window.openai` shim maps openExternal onto it anyway), goes through ui/open-link. */
   async open(url: string): Promise<void> {
     if (!url) return;
     const openai = window.openai;
-    if (isStudioUrl(url, studioOrigin) && openai?.openExternal) {
+    if (isStudioUrl(url, studioOrigin) && isChatGPTHost(openai) && openai?.openExternal) {
       await guard(Promise.resolve().then(() => openai.openExternal?.({ href: url, redirectUrl: false })));
       return;
     }
