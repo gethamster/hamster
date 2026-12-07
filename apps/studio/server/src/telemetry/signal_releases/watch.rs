@@ -31,8 +31,9 @@ use uuid::Uuid;
 pub const INTERVAL: Duration = Duration::from_secs(30);
 /// How long after its merge a change is watched for its release.
 const WATCH_FOR: &str = "24 hours";
-/// How long after its merge a change that is already live is still watched for a release
-/// check's result: a check runs after the build ships, so its verdict can come after "live".
+/// How long after it went live a change is still watched for a release check's result: a check
+/// runs after the build ships, so its verdict comes after "live". Counted from when the change
+/// went live, not from its merge, so a slow deploy still gets its check.
 const CHECKS_FOR: &str = "6 hours";
 /// Recent builds read per project each pass.
 const BUILDS: &str = "50";
@@ -83,12 +84,12 @@ async fn waiting(state: &AppState) -> AppResult<Vec<Waiting>> {
     Ok(sqlx::query_as(&format!(
         "SELECT s.id,s.project_id,p.org_id,p.backend_tenant_id,p.backend_project_id,r.repository_id,r.branch_ref,r.merged_at,
            EXISTS(SELECT 1 FROM thread_activity a WHERE a.org_id=p.org_id AND a.kind='change' AND a.subject_id='submission:'||s.id::text AND a.data->>'state'='published') AS published,
-           live.deployed
+           live.at IS NOT NULL AS deployed
          FROM {} JOIN projects p ON p.id=s.project_id
-         CROSS JOIN LATERAL (SELECT EXISTS(SELECT 1 FROM thread_activity a WHERE a.org_id=p.org_id AND a.kind='change' AND a.subject_id='submission:'||s.id::text AND a.data->>'state'='deployed') AS deployed) live
+         CROSS JOIN LATERAL (SELECT max(a.created_at) AS at FROM thread_activity a WHERE a.org_id=p.org_id AND a.kind='change' AND a.subject_id='submission:'||s.id::text AND a.data->>'state'='deployed') live
          WHERE s.state='merged' AND s.approved_by IS NOT NULL AND p.archived_at IS NULL
-           AND r.merged_at>now()-interval '{WATCH_FOR}'
-           AND (NOT live.deployed OR r.merged_at>now()-interval '{CHECKS_FOR}')
+           AND ((live.at IS NULL AND r.merged_at>now()-interval '{WATCH_FOR}')
+             OR live.at>now()-interval '{CHECKS_FOR}')
          ORDER BY s.project_id,r.merged_at",
         super::APPROVED_OUR_GIT
     ))
@@ -136,7 +137,7 @@ async fn watch_project(state: &AppState, waiting: &[Waiting]) -> AppResult<()> {
             .map_err(|_| invalid_receipt())?;
     let (reached, checked) = reached(state, &client, first.project_id, builds).await?;
     let mut conn = state.pool.acquire().await?;
-    tell_checks(&mut conn, first.org_id, waiting, &checked).await?;
+    let _ = tell_checks(&mut conn, first.org_id, waiting, &checked).await?;
     for change in waiting.iter().filter(|change| !change.deployed) {
         let place = (change.repository_id.clone(), change.branch_ref.clone());
         let covers = |stage: &'static str| {
@@ -193,6 +194,9 @@ struct Told {
     build: String,
     runs: u64,
     status: String,
+    /// When Studio recorded the merge that build was built from; unknown for an entry recorded
+    /// before entries kept it.
+    merged: Option<DateTime<Utc>>,
 }
 
 /// What one change's thread is told next, from the builds that contain it, oldest first:
@@ -204,6 +208,9 @@ struct Told {
 ///   the result it reran on the change's line.
 /// - Once a target passed for the change, later builds' results are about later changes.
 /// - The same verdict on a later build is not news; a different one is (a fix arrived).
+/// - A build older than the last one told for a target is past: its verdict, and a later rerun
+///   on it, tell nothing. So a pass that finds nothing new chooses nothing, whatever verdicts
+///   the builds hold.
 /// - `running` is never told.
 fn next_checks<'a>(
     builds: &[&'a CheckedBuild],
@@ -220,6 +227,13 @@ fn next_checks<'a>(
                 Some(last) if last.build == build.build => {
                     last.runs != result.runs || last.status != result.status
                 }
+                Some(last)
+                    if last.merged.is_some_and(|merged| {
+                        (build.merged, &build.build) < (merged, &last.build)
+                    }) =>
+                {
+                    false
+                }
                 Some(last) => last.status != "passed" && last.status != result.status,
             };
             if news {
@@ -229,6 +243,7 @@ fn next_checks<'a>(
                         build: build.build.clone(),
                         runs: result.runs,
                         status: result.status.clone(),
+                        merged: Some(build.merged),
                     },
                 );
                 next.push((*build, result));
@@ -239,16 +254,18 @@ fn next_checks<'a>(
 }
 
 /// Tells each waiting change's thread what the release checks found on the builds that
-/// contain it: its repository and branch, built from a merge at or after its own.
+/// contain it: its repository and branch, built from a merge at or after its own. Returns how
+/// many entries it recorded: none on a pass that finds nothing new.
 async fn tell_checks(
     conn: &mut sqlx::PgConnection,
     org: Uuid,
     waiting: &[Waiting],
     checked: &[CheckedBuild],
-) -> AppResult<()> {
+) -> AppResult<usize> {
     if checked.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    let mut recorded = 0;
     // What each change's thread was told before, oldest first.
     let subjects: Vec<String> = waiting
         .iter()
@@ -276,6 +293,10 @@ async fn tell_checks(
                     build: build.to_owned(),
                     runs: data["runs"].as_u64().unwrap_or(1),
                     status: status.to_owned(),
+                    merged: data["builtFrom"]
+                        .as_str()
+                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                        .map(|at| at.with_timezone(&Utc)),
                 },
             );
         }
@@ -289,7 +310,8 @@ async fn tell_checks(
                     && build.merged >= change.merged_at
             })
             .collect();
-        builds.sort_by_key(|build| build.merged);
+        // Oldest first; builds of one merge in a fixed order, so "older" means one thing.
+        builds.sort_by(|a, b| (a.merged, &a.build).cmp(&(b.merged, &b.build)));
         let told = told.entry(format!("submission:{}", change.id)).or_default();
         for (build, result) in next_checks(&builds, told) {
             // One entry per build, target, run and verdict: a pass that tells it again, or
@@ -312,13 +334,16 @@ async fn tell_checks(
                     "environment": build.environment,
                     "commit": build.commit,
                     "buildId": build.build,
+                    // When the merge the build was built from was recorded: orders builds.
+                    "builtFrom": build.merged.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
                 }),
                 Some(&key[..32]),
             )
             .await?;
+            recorded += 1;
         }
     }
-    Ok(())
+    Ok(recorded)
 }
 
 /// The newest merge each stage has shipped, per repository and branch, from the newest succeeded
@@ -406,7 +431,7 @@ async fn reached(
 pub(crate) async fn tell_for_test(
     state: &AppState,
     builds: &[(&str, &str, Value)],
-) -> AppResult<()> {
+) -> AppResult<usize> {
     let mut checked = Vec::new();
     for (build, commit, results) in builds {
         let (repository, branch, merged): (String, String, DateTime<Utc>) = sqlx::query_as(
@@ -426,10 +451,11 @@ pub(crate) async fn tell_for_test(
     }
     let waiting = waiting(state).await?;
     let mut conn = state.pool.acquire().await?;
+    let mut recorded = 0;
     for project in waiting.chunk_by(|a, b| a.project_id == b.project_id) {
-        tell_checks(&mut conn, project[0].org_id, project, &checked).await?;
+        recorded += tell_checks(&mut conn, project[0].org_id, project, &checked).await?;
     }
-    Ok(())
+    Ok(recorded)
 }
 
 #[cfg(test)]
@@ -506,6 +532,37 @@ mod tests {
         assert_eq!(
             told_as(next_checks(&[&ended], &mut told)),
             [("b1".to_owned(), "passed".to_owned(), 1)]
+        );
+    }
+
+    /// Edwin's case: two builds hold different verdicts that are not a pass. Each is told once;
+    /// the next pass, with what was told read back, chooses nothing, and a later rerun on the
+    /// older build tells nothing.
+    #[test]
+    fn a_pass_that_finds_nothing_new_chooses_nothing_whatever_the_builds_hold() {
+        let mut told = HashMap::new();
+        let failed = build("b1", 1, &[(TARGET, "failed", 1)]);
+        let held = build("b2", 2, &[(TARGET, "held", 1)]);
+        assert_eq!(
+            told_as(next_checks(&[&failed, &held], &mut told)),
+            [
+                ("b1".to_owned(), "failed".to_owned(), 1),
+                ("b2".to_owned(), "held".to_owned(), 1)
+            ]
+        );
+        // The next 30-second pass reads what was told (the newer build) and the same builds.
+        for _ in 0..3 {
+            assert_eq!(told_as(next_checks(&[&failed, &held], &mut told)), []);
+        }
+        assert_eq!(told[TARGET].build, "b2");
+        // The older build is checked again later: it is past, so nothing is told.
+        let old_rerun = build("b1", 1, &[(TARGET, "passed", 2)]);
+        assert_eq!(told_as(next_checks(&[&old_rerun, &held], &mut told)), []);
+        // A rerun on the newest build is still told.
+        let rerun = build("b2", 2, &[(TARGET, "passed", 2)]);
+        assert_eq!(
+            told_as(next_checks(&[&old_rerun, &rerun], &mut told)),
+            [("b2".to_owned(), "passed".to_owned(), 2)]
         );
     }
 

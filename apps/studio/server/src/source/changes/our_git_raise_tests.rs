@@ -1975,5 +1975,96 @@ async fn checked_build(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     // Every follower hears a check, the member who merged the change included.
     assert!(crate::thread_conversation::OUTCOMES.contains(&"checked"));
+
+    // A pass that finds nothing new does no work: it records nothing and touches no row,
+    // however often it runs.
+    let rows = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity")
+                .fetch_one(&pool)
+                .await
+        }
+    };
+    let before = rows().await?;
+    for _ in 0..3 {
+        assert_eq!(
+            tell(result("passed", None, 2)).await?,
+            0,
+            "nothing new to record"
+        );
+    }
+    assert_eq!(rows().await?, before);
+
+    // Two builds hold different verdicts that are not a pass: a second build of the same
+    // merge is held. It is told once, and after that neither build is chosen again: the
+    // earlier build is past, whatever it holds.
+    let second = "c".repeat(64);
+    let two = |first: Value, later: Value| {
+        let (state, build, second, commit) =
+            (state.clone(), build.clone(), second.clone(), commit.clone());
+        async move {
+            crate::telemetry::tell_checks_for_test(
+                &state,
+                &[(&build, &commit, first), (&second, &commit, later)],
+            )
+            .await
+        }
+    };
+    let held = |runs: u64| json!([{"deployment_target": target, "status": "held", "step": "waits for a host", "runs": runs}]);
+    assert_eq!(
+        two(
+            result("failed", Some("native install: first start"), 3),
+            held(1)
+        )
+        .await?,
+        4,
+        "the first build's third run and the second build's hold, on both threads"
+    );
+    let before = rows().await?;
+    for _ in 0..3 {
+        assert_eq!(
+            two(
+                result("failed", Some("native install: first start"), 3),
+                held(1)
+            )
+            .await?,
+            0,
+            "differing verdicts on two builds are not chosen again"
+        );
+    }
+    // A later rerun on the earlier build tells nothing: the threads were told a newer build.
+    assert_eq!(two(result("passed", None, 4), held(1)).await?, 0);
+    assert_eq!(rows().await?, before);
+
+    // A slow deploy still gets its check. The changes merged eight hours ago and went live
+    // just now: they are watched for six hours from going live, not from the merge.
+    sqlx::query("UPDATE source_merged_revisions SET merged_at=merged_at-interval '8 hours' WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    {
+        let mut conn = pool.acquire().await?;
+        for id in &merged {
+            crate::thread_conversation::record_change_with(
+                &mut conn,
+                *id,
+                "deployed",
+                None,
+                json!({"environment": "production", "commit": commit, "buildId": second}),
+            )
+            .await?;
+        }
+    }
+    assert_eq!(
+        two(result("passed", None, 4), held(2)).await?,
+        2,
+        "the check that ran after the slow deploy is told on both threads"
+    );
+    // Seven hours after going live the watch is over: a later result tells nothing.
+    sqlx::query("UPDATE thread_activity SET created_at=created_at-interval '7 hours' WHERE kind='change' AND data->>'state'='deployed'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(two(result("passed", None, 4), held(3)).await?, 0);
     Ok(())
 }
