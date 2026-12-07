@@ -658,6 +658,13 @@ impl Engine<'_> {
                 self.verify_receipt(&journal.proposed)?;
                 return self.roll_forward(&journal);
             }
+            if journal.phase == "applying"
+                && let Some(old) = &journal.before.current
+                && plan::admit_sandbox_key_migration(&self.host.installed()?, &old.catalog).is_err()
+            {
+                self.verify_receipt(&journal.proposed)?;
+                return self.roll_forward(&journal);
+            }
             return self.restore(&journal);
         }
         let selected = self.initialise()?;
