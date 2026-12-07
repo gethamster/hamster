@@ -1515,10 +1515,11 @@ mod tests {
     #[test]
     fn ask_reply_blocks_adds_subtle_project_cue_only_when_present() {
         assert!(
-            crate::chat::slack::ask_reply_blocks("All green.", &[], None).is_none(),
+            crate::chat::slack::ask_reply_blocks("All green.", &[], None, None).is_none(),
             "single-project reply without images uses plain text"
         );
-        let blocks = crate::chat::slack::ask_reply_blocks("All green.", &[], Some("Platform"))
+        let blocks =
+            crate::chat::slack::ask_reply_blocks("All green.", &[], None, Some("Platform"))
             .expect("multi-project reply builds blocks");
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "markdown");
