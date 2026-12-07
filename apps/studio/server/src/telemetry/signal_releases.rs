@@ -30,6 +30,26 @@ struct Build {
     state: String,
     source: BuildSource,
     configuration: Configuration,
+    /// What a release check reported on this build, one per deployment target
+    /// (`releases-check-results`, level 1). Absent on a build no check reported on, and from a
+    /// Releases that does not keep them.
+    #[serde(default)]
+    check_results: Vec<CheckResult>,
+}
+
+/// The fields of `contracts/v1/release-check-result.schema.json` the watcher tells a thread.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct CheckResult {
+    deployment_target: String,
+    status: String,
+    #[serde(default)]
+    step: Option<String>,
+    #[serde(default = "one")]
+    runs: u64,
+}
+
+fn one() -> u64 {
+    1
 }
 
 #[derive(Deserialize)]

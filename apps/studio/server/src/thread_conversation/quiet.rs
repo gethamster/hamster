@@ -46,10 +46,15 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
             };
             let group = &groups[&id];
             // Only the latest entry of the change stands; the others are inside it. Its release
-            // rides on it: the line stays where it merged.
+            // and its release checks ride on it: the line stays where it merged.
             let shipped =
                 |e: &&Value| matches!(e["data"]["state"].as_str(), Some("published" | "deployed"));
-            let standing = group.iter().rev().find(|e| !shipped(e)).or(group.last());
+            let checked = |e: &&Value| e["data"]["state"] == "checked";
+            let standing = group
+                .iter()
+                .rev()
+                .find(|e| !shipped(e) && !checked(e))
+                .or(group.last());
             if standing.map(|last| &last["entryId"]) != Some(&entry["entryId"]) {
                 return None;
             }
@@ -67,6 +72,26 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
                     "environment": release["data"]["environment"],
                     "at": release["at"],
                 });
+            }
+            // The newest check per deployment target: a rerun replaces the result it reran,
+            // and a later build's result replaces an earlier build's. A change no check
+            // reported on has no `checks`.
+            let mut checks: Vec<Value> = Vec::new();
+            for check in group.iter().filter(checked) {
+                let target = &check["data"]["deploymentTarget"];
+                checks.retain(|earlier| &earlier["deploymentTarget"] != target);
+                checks.push(json!({
+                    "check": check["data"]["check"],
+                    "step": check["data"]["step"],
+                    "deploymentTarget": target,
+                    "runs": check["data"]["runs"],
+                    "rerun": check["data"]["rerun"],
+                    "buildId": check["data"]["buildId"],
+                    "at": check["at"],
+                }));
+            }
+            if !checks.is_empty() {
+                line["data"]["checks"] = json!(checks);
             }
             line["summary"] = json!(change_summary(&line));
             if let Some(notes) = results.get(&id).filter(|notes| !notes.is_empty()) {
@@ -95,6 +120,7 @@ fn change_summary(entry: &Value) -> String {
         (Some("published"), _) => " · published".to_owned(),
         _ => String::new(),
     };
+    let shipped = format!("{shipped}{}", checked_suffix(&entry["data"]["checks"]));
     match entry["data"]["state"].as_str() {
         Some("merged") => format!("{who} merged the change{title}{shipped}"),
         Some("rejected") => format!("{who} dropped the change{title}"),
@@ -106,6 +132,32 @@ fn change_summary(entry: &Value) -> String {
             format!("The change{title} was updated to a new head: awaiting review")
         }
         _ => format!("{who} raised the change{title}: awaiting review"),
+    }
+}
+
+/// " · checked: passed", " · checked: failed at “<step>”", with ", rerun" when the check ran
+/// again on that build, and the deployment target when checks on more than one are told.
+/// Nothing for a change no check reported on.
+fn checked_suffix(checks: &Value) -> String {
+    let checks = checks.as_array().map(Vec::as_slice).unwrap_or_default();
+    let told: Vec<String> = checks
+        .iter()
+        .map(|check| {
+            let rerun = if check["rerun"] == true {
+                ", rerun"
+            } else {
+                ""
+            };
+            let target = match (checks.len(), check["deploymentTarget"].as_str()) {
+                (2.., Some(target)) => format!(" on {target}"),
+                _ => String::new(),
+            };
+            format!("{}{target}{rerun}", super::check_verdict(check))
+        })
+        .collect();
+    match told.is_empty() {
+        true => String::new(),
+        false => format!(" · checked: {}", told.join("; ")),
     }
 }
 
@@ -164,7 +216,8 @@ pub fn fold_summary(entries: &[Value]) -> String {
             "awaiting review",
             count(&|e| {
                 change(e)
-                    && !["merged", "rejected", "published", "deployed"].contains(&state(e).as_str())
+                    && !["merged", "rejected", "published", "deployed", "checked"]
+                        .contains(&state(e).as_str())
             }),
         ),
     ] {
@@ -383,6 +436,99 @@ mod tests {
         assert_eq!(
             line["summary"],
             "Edwin merged the change “s:f” · live in production"
+        );
+    }
+
+    fn checked(id: &str, at: &str, of: &str, check: &str, runs: u64, target: &str) -> Value {
+        let mut entry = change(id, at, "checked", of);
+        entry["by"] = Value::Null;
+        entry["data"]["check"] = json!(check);
+        entry["data"]["step"] = match check {
+            "passed" => Value::Null,
+            _ => json!("native install: first start"),
+        };
+        entry["data"]["deploymentTarget"] = json!(target);
+        entry["data"]["runs"] = json!(runs);
+        entry["data"]["rerun"] = json!(runs > 1);
+        entry["data"]["buildId"] = json!("b1");
+        entry
+    }
+
+    #[test]
+    fn a_release_check_rides_on_the_line_where_the_change_merged() {
+        const TARGET: &str = "standalone-linux-x86_64";
+        let mut published = change("p", "2026-12-07T09:01:00Z", "published", "s:k");
+        published["by"] = Value::Null;
+        let merged = vec![
+            change("r", "2026-12-07T08:55:00Z", "raised", "s:k"),
+            change("m", "2026-12-07T08:58:00Z", "merged", "s:k"),
+            published,
+        ];
+        // A change no check reported on reads exactly as before: no `checks`, no suffix.
+        let quiet = quieter(merged.clone(), &HashMap::new());
+        let line = quiet.iter().find(|e| e["kind"] == "change").unwrap();
+        assert!(line["data"].get("checks").is_none(), "{line}");
+        assert_eq!(line["summary"], "Edwin merged the change “s:k” · published");
+
+        // The check fails: the line stays where the change merged and says so with the step.
+        let mut entries = merged.clone();
+        entries.push(checked(
+            "c1",
+            "2026-12-07T09:10:00Z",
+            "s:k",
+            "failed",
+            1,
+            TARGET,
+        ));
+        let quiet = quieter(entries.clone(), &HashMap::new());
+        let line = quiet.iter().find(|e| e["kind"] == "change").unwrap();
+        assert_eq!(line["entryId"], "m");
+        assert_eq!(line["entryIds"], json!(["r", "m", "p", "c1"]));
+        assert_eq!(line["data"]["release"]["state"], "published");
+        assert_eq!(line["data"]["checks"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            line["summary"],
+            "Edwin merged the change “s:k” · published · checked: failed at “native install: first start”"
+        );
+
+        // A second run on that build replaces the result as a rerun: still one check.
+        entries.push(checked(
+            "c2",
+            "2026-12-07T09:40:00Z",
+            "s:k",
+            "passed",
+            2,
+            TARGET,
+        ));
+        let quiet = quieter(entries.clone(), &HashMap::new());
+        let line = quiet.iter().find(|e| e["kind"] == "change").unwrap();
+        let checks = line["data"]["checks"].as_array().unwrap();
+        assert_eq!(
+            checks.len(),
+            1,
+            "a rerun, never a second result: {checks:?}"
+        );
+        assert_eq!(checks[0]["check"], "passed");
+        assert_eq!(checks[0]["runs"], 2);
+        assert_eq!(
+            line["summary"],
+            "Edwin merged the change “s:k” · published · checked: passed, rerun"
+        );
+
+        // Another deployment target has its own result, and each is named.
+        entries.push(checked(
+            "c3",
+            "2026-12-07T09:45:00Z",
+            "s:k",
+            "held",
+            1,
+            "kubernetes-hosted",
+        ));
+        let quiet = quieter(entries, &HashMap::new());
+        let line = quiet.iter().find(|e| e["kind"] == "change").unwrap();
+        assert_eq!(
+            line["summary"],
+            "Edwin merged the change “s:k” · published · checked: passed on standalone-linux-x86_64, rerun; held at “native install: first start” on kubernetes-hosted"
         );
     }
 
