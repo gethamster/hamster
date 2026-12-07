@@ -1040,11 +1040,18 @@ def work_context(root, home=None):
 # hook keeps that count in the work file as `help-waiting`, so the next session starts by
 # showing it. A thread nobody helps never gets the field and its sessions hear nothing new.
 HELP_FIELD = "help-waiting"
+# The entries this session answered since that count, so a retried or repeated answer to one
+# entry counts once.
+ANSWERED_FIELD = "help-answered"
+# A path in another project the connection covers starts with `projects/<project>/`.
+PROJECT_PREFIX = r"^(?:projects/[^/?]+/)?"
 # The create calls whose result carries the thread's waiting help: a join, a comment or a raise.
-HELP_CALL = re.compile(r"^threads/([0-9a-fA-F-]{36})/(?:participants|comments|changes)(?:\?|$)")
+HELP_CALL = re.compile(
+    PROJECT_PREFIX + r"threads/([0-9a-fA-F-]{36})/(?:participants|comments|changes)(?:\?|$)")
 # An answer to one entry: a pickup that carries an outcome.
 HELP_ANSWER = re.compile(
-    r"^threads/([0-9a-fA-F-]{36})/conversation/[^/?]+/pickups\?(?:.*&)?outcome=[a-z-]+")
+    PROJECT_PREFIX
+    + r"threads/([0-9a-fA-F-]{36})/conversation/([^/?]+)/pickups\?(?:.*&)?outcome=[a-z-]+")
 
 
 def help_context(fields):
@@ -1087,24 +1094,31 @@ def waiting_help(value):
 
 def record_help(work, thread, event):
     """Keeps `help-waiting` in step with the owner's calls on the thread: the count a join,
-    comment or raise returned, one fewer for each answer. Writes nothing while no help
-    has been seen."""
+    comment or raise returned, one fewer for each entry answered since (`help-answered`), so
+    answering one entry again counts once. Writes nothing while no help has been seen."""
     if event[0] != "posted" or refused(event[2]):
         return
     path = event[1].lstrip("/")
-    current = work["fields"].get(HELP_FIELD)
+    fields = work["fields"]
+    current = fields.get(HELP_FIELD)
+    answered = [entry for entry in fields.get(ANSWERED_FIELD, "").split(",") if entry]
     called = HELP_CALL.match(path)
     if called and called.group(1) == thread:
-        waiting = waiting_help(event[2])
+        # A fresh count from Studio already leaves out every entry answered before it.
+        updates = {HELP_FIELD: str(waiting_help(event[2])), ANSWERED_FIELD: ""}
     else:
-        answered = HELP_ANSWER.match(path)
-        if not answered or answered.group(1) != thread or current is None:
+        answer = HELP_ANSWER.match(path)
+        if (not answer or answer.group(1) != thread or current is None
+                or answer.group(2) in answered):
             return
         waiting = max(0, int(current) - 1) if current.isdigit() else 0
-    if current is None and waiting == 0 or current == str(waiting):
+        updates = {HELP_FIELD: str(waiting), ANSWERED_FIELD: ",".join([*answered, answer.group(2)])}
+    if current is None and updates[HELP_FIELD] == "0":
+        return
+    if all(fields.get(name, "") == value for name, value in updates.items()):
         return
     try:
-        set_fields(work["path"], {HELP_FIELD: str(waiting)})
+        set_fields(work["path"], updates)
     except OSError:
         pass
 

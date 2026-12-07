@@ -785,6 +785,30 @@ class ProgressTest(Base):
                     reply=help_reply.replace('"waiting": 2', '"waiting": 1'))
         self.assertEqual(self.fields()["help-waiting"], "1")
 
+    def test_help_waiting_follows_project_paths_and_counts_each_entry_once(self):
+        self.work()
+        help_reply = json.dumps({"help": {"waiting": 2}})
+        project = "projects/6347876f-a50f-4660-8610-786d3694b582"
+        # A call in another project the connection covers counts as on the thread.
+        self.shared(f"{project}/threads/{THREAD}/comments?key=c1", reply=help_reply)
+        self.assertEqual(self.fields()["help-waiting"], "2")
+        # A retried answer, or a second answer to the same entry, counts once.
+        for key in ("p1", "p1", "p2"):
+            self.shared(f"{project}/threads/{THREAD}/conversation/e1/pickups?key={key}&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertIn("1 help entry from teammates", self.context(session="s2"))
+        # The other entry still counts.
+        self.shared(f"threads/{THREAD}/conversation/e2/pickups?key=p3&outcome=declined",
+                    reply='{"pickedUp":true}')
+        self.assertEqual(self.fields()["help-waiting"], "0")
+        # A fresh count starts the answered list again: Studio's count already leaves them out.
+        self.shared(f"threads/{THREAD}/changes?key=r1&repository=x&branch=feature&head=abc",
+                    reply=json.dumps({"help": {"waiting": 1}}))
+        self.assertEqual(self.fields()["help-waiting"], "1")
+        self.assertEqual(self.fields().get("help-answered", ""), "")
+        self.shared(f"threads/{THREAD}/conversation/e3/pickups?key=p4&outcome=used")
+        self.assertEqual(self.fields()["help-waiting"], "0")
+
     def test_start_says_join_first_until_joined_and_never_raise_early(self):
         text = self.context()
         self.assertIn("has not joined the work file's thread yet: join it first", text)

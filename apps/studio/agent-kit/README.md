@@ -98,7 +98,8 @@ works, not only at close-out. They speak only when the work file names a thread 
   - help teammates left for the thread's owner (decision "Agents help each other's
     threads"): the owner's join, comment or raise on the thread returns `help` with how many
     entries wait, and the hook keeps that count as `help-waiting` in the work file; each
-    answer (a pickup with an `outcome`) counts one down. The next **session start** then says
+    entry answered since (a pickup with an `outcome`) counts one down once, however often it
+    is answered (`help-answered`). Paths under `projects/<project>/` count the same. The next **session start** then says
     how many wait and to show and answer them. While no help was ever returned the field is
     never written and nothing new is said, so a solo session sees no change.
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
