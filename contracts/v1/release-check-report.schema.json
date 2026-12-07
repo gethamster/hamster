@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gethamster.com/contracts/v1/release-check-report.schema.json",
+  "title": "Release check report to Releases v1",
+  "description": "What a release check sends for one run on one build and deployment target: PUT /v1/managed/{tenant}/{project}/builds/{build_id}/check-results/{deployment_target}. Releases answers the build's one record for that target (release-check-result.schema.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "status",
+    "checker"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "run_id": {
+      "description": "Names this run of the check. The same run_id again updates that run and counts once; another run_id on the same build and target is a rerun and raises runs.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "enum": ["running", "passed", "failed", "held"]
+    },
+    "step": {
+      "description": "The failing or holding step, in words a person reads. Required with failed and held; null or absent with running and passed.",
+      "type": ["string", "null"],
+      "maxLength": 480
+    },
+    "checker": {
+      "description": "The check that sends it, for example a release check host; not a credential.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"status": {"enum": ["failed", "held"]}}
+      },
+      "then": {
+        "required": ["step"],
+        "properties": {"step": {"type": "string", "minLength": 1}}
+      },
+      "else": {
+        "properties": {"step": {"type": "null"}}
+      }
+    }
+  ]
+}

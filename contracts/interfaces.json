@@ -57,7 +57,7 @@
       "consumers": {}
     },
     "releases-check-results": {
-      "summary": "A release check writes one result per build and deployment target onto the Releases build, and the build read returns it; a second run on that build and target updates it as a rerun, never a second verdict. Level 1 is contracts/v1/release-check-result.schema.json; Studio ends a hold caused by that check when it passes.",
+      "summary": "A release check sends one result per build and deployment target to Releases (PUT /v1/managed/{tenant}/{project}/builds/{build_id}/check-results/{deployment_target}, release-check-report.schema.json); the build read returns them as check_results (release-check-result.schema.json). A second run updates the record as a rerun. Studio ends a hold caused by a passed check and tells the build's threads.",
       "provider": "releases",
       "consumers": {}
     },
