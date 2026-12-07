@@ -972,6 +972,7 @@ struct CaptureInput {
     statement: String,
     rationale: Option<String>,
     context: Option<String>,
+    key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1165,6 +1166,7 @@ impl Card {
                     "statement": text(4000, "The decision or intent in the person's words"),
                     "rationale": text(4000, "Why, as discussed"),
                     "context": text(8000, "What led here: options considered, constraints, who agreed"),
+                    "key": text(128, "Stable key for this capture. Reuse it with the same arguments to retry."),
                 }),
                 &["kind", "title", "statement"],
             ),
@@ -1284,7 +1286,7 @@ impl Card {
                 let message = capture.message();
                 (
                     Verb::Create,
-                    json!({"path": format!("discovery?key={}", capture.key(&message)), "body": message}),
+                    json!({"path": format!("discovery?key={}", tools::percent_encode(&capture.key(&message))), "body": message}),
                     Shape::Capture,
                 )
             }
@@ -1466,6 +1468,9 @@ impl CaptureInput {
     /// twice-approved capture is one ask. A changed wording, or a changed message template
     /// after a deploy, is a new ask rather than a conflict with the earlier key.
     fn key(&self, message: &str) -> String {
+        if let Some(key) = &self.key {
+            return key.clone();
+        }
         let kind = match self.kind {
             Record::Decision => "decision",
             Record::Intent => "intent",
@@ -1557,7 +1562,7 @@ pub(crate) fn rewrite_capture_for_match(
     }
     let message = input.message_for_match(existing);
     Some(json!({
-        "path": format!("discovery?key={}", input.key(&message)),
+        "path": format!("discovery?key={}", tools::percent_encode(&input.key(&message))),
         "body": message,
     }))
 }
