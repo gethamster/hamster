@@ -42,8 +42,7 @@ grantor's assistant offers only the role System resolves for that project, savin
 the grant after the grantor confirms. Settings > Access remains the other route.
 
 Internal access tokens support RSA signatures with keys of at least 3072 bits
-and P-384 signatures; Ed25519 verification remains available during signing-key
-rotation. Tokens carry an explicit issuer and audience, `iat`, `exp` and `jti`,
+and P-384 signatures. Tokens carry an explicit issuer and audience, `iat`, `exp` and `jti`,
 and a maximum lifetime of five minutes. Receivers verify signature and claims
 before using the principal. System also checks active token
 status with Zitadel and current database grants. A live-binding token is recorded
@@ -55,7 +54,7 @@ private host files. They never enter an agent workspace, tool arguments or guest
 environment. Service clients reread renewal credentials when obtaining a new
 token. Tokens and secrets are omitted from logs and ordinary debug output.
 
-Session context uses a separate, one-minute Ed25519 proof with type
+Session context uses a separate, one-minute P-384 (ES384) proof with type
 `system-session+jwt`. Its issuer and subject identify the actual signer; its
 audience selects the receiving service. Organization, conversation, acting
 member and delegation are signed context, not replacement principal IDs.
