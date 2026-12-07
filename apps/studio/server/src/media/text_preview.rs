@@ -1,0 +1,802 @@
+//! Pure-Rust synchronous preview rasterizer for text-output HTML media.
+//!
+//! When an HTML media item has no explicit `poster` and matches a text-output page (such as
+//! `media.py text` or a delivery sandbox `<pre>` dump with no interactive `<canvas>`, `<svg>`,
+//! or `<script>` elements), Studio renders a bounded light-theme monospace JPEG card directly
+//! at upload time so Slack and Studio show an inline preview immediately.
+
+use super::kind;
+use crate::team_work::screenshot::jpeg;
+use fontdue::{Font, FontSettings, Metrics};
+use image::{Rgb, RgbImage};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// Embedded JetBrains Mono Regular (SIL OFL 1.1; see `fonts/OFL.txt`).
+const FONT_BYTES: &[u8] = include_bytes!("fonts/JetBrainsMono-Regular.ttf");
+
+static FONT: LazyLock<Font> = LazyLock::new(|| {
+    Font::from_bytes(FONT_BYTES, FontSettings::default())
+        .expect("embedded JetBrainsMono-Regular.ttf must parse")
+});
+
+/// Fixed preview card width in pixels.
+const CARD_WIDTH: u32 = 1000;
+/// Maximum rendered body lines before truncating with a footer summary.
+const MAX_LINES: usize = 40;
+/// Maximum monospace columns per rendered body line.
+const MAX_COLS: usize = 100;
+/// Maximum header title characters before truncating with an ellipsis.
+const MAX_TITLE_CHARS: usize = 92;
+/// Minimum card height so one-line outputs still look like a balanced card.
+const MIN_CARD_HEIGHT: u32 = 120;
+
+const PAD_X: u32 = 34;
+const BODY_PAD_Y: u32 = 22;
+const HEADER_HEIGHT: u32 = 44;
+const LINE_HEIGHT: u32 = 22;
+const FOOTER_GAP: u32 = 8;
+
+const BODY_FONT_SIZE: f32 = 15.5;
+const HEADER_FONT_SIZE: f32 = 14.0;
+
+const BG_COLOR: Rgb<u8> = Rgb([255, 255, 255]);
+const HEADER_BG_COLOR: Rgb<u8> = Rgb([246, 248, 250]);
+const BORDER_COLOR: Rgb<u8> = Rgb([208, 215, 222]);
+const HEADER_TEXT_COLOR: Rgb<u8> = Rgb([36, 41, 47]);
+const BODY_TEXT_COLOR: Rgb<u8> = Rgb([31, 35, 40]);
+const FOOTER_TEXT_COLOR: Rgb<u8> = Rgb([87, 96, 106]);
+
+/// HTML tags that indicate an interactive, graphic, or non-plain-text page rather than a
+/// `<pre>` text-output dump. Checked case-insensitively on raw HTML tags.
+const NON_TEXT_TAGS: &[&str] = &[
+    "canvas", "svg", "script", "iframe", "video", "audio", "object", "embed", "table", "img",
+    "form",
+];
+
+/// Extracted text-output HTML content ready for bounded rasterization.
+#[derive(Debug, PartialEq, Eq)]
+struct ExtractedText {
+    title: Option<String>,
+    lines: Vec<String>,
+    omitted_lines: usize,
+}
+
+/// Renders a JPEG preview for a text-output HTML page, or returns `None` if the HTML is not a
+/// plain `<pre>` text page (for example, an interactive chart with `<canvas>`/`<svg>`/`<script>`)
+/// or has no visible text.
+pub(crate) fn render(html_bytes: &[u8], caption: &str) -> Option<Vec<u8>> {
+    let extracted = extract(html_bytes, caption)?;
+    let card = rasterize_card(&extracted);
+    let bounds = jpeg::Bounds {
+        width: kind::PREVIEW_SIDE,
+        height: kind::PREVIEW_SIDE,
+        decode_width: kind::MAX_IMAGE_SIDE,
+        decode_height: kind::MAX_IMAGE_SIDE,
+        decode_alloc: u64::from(kind::MAX_IMAGE_SIDE).pow(2) * 4,
+    };
+    match jpeg::fit_rgb_image(&card, &bounds, kind::PREVIEW_BYTES) {
+        Ok(fitted) => fitted,
+        Err(error) => {
+            tracing::warn!(%error, "Failed to encode text-HTML preview JPEG");
+            None
+        }
+    }
+}
+
+/// Detects a `<pre>` text-output HTML page and extracts a bounded set of wrapped lines plus an
+/// optional header title.
+fn extract(html_bytes: &[u8], caption: &str) -> Option<ExtractedText> {
+    let raw = std::str::from_utf8(html_bytes).ok()?;
+    let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+    if has_non_text_tag(html) {
+        return None;
+    }
+    let pre_body = extract_tag_inner(html, "pre")?;
+    let title = extract_title(html, caption);
+    let (lines, omitted_lines) = extract_bounded_lines(pre_body);
+    if lines.is_empty() || lines.iter().all(|line| line.trim().is_empty()) {
+        return None;
+    }
+    Some(ExtractedText {
+        title,
+        lines,
+        omitted_lines,
+    })
+}
+
+/// Returns `true` if `html` contains any raw opening tag from [`NON_TEXT_TAGS`].
+/// Escaped text inside `<pre>` uses `&lt;...&gt;` rather than raw `<`, so it is unaffected.
+fn has_non_text_tag(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        i += rel + 1;
+        if i >= bytes.len() {
+            break;
+        }
+        // Skip HTML comments (`<!-- ... -->`) so commented notes don't false-positive.
+        if bytes[i..].starts_with(b"!--") {
+            if let Some(end) = find_ascii_subslice(&bytes[i + 3..], b"-->") {
+                i += 3 + end + 3;
+                continue;
+            } else {
+                break;
+            }
+        }
+        for tag in NON_TEXT_TAGS {
+            let t = tag.as_bytes();
+            if bytes.len() >= i + t.len()
+                && bytes[i..i + t.len()].eq_ignore_ascii_case(t)
+                && matches!(
+                    bytes.get(i + t.len()),
+                    None | Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+                )
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extracts the inner slice between the first `<tag...>` and its matching `</tag>` (ASCII
+/// case-insensitive).
+fn extract_tag_inner<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    let bytes = html.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut i = 0;
+    let content_start = loop {
+        let rel = bytes[i..].iter().position(|&b| b == b'<')?;
+        i += rel + 1;
+        if bytes.len() >= i + tag_bytes.len()
+            && bytes[i..i + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+            && matches!(
+                bytes.get(i + tag_bytes.len()),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+            )
+        {
+            let close_rel = bytes[i + tag_bytes.len()..]
+                .iter()
+                .position(|&b| b == b'>')?;
+            break i + tag_bytes.len() + close_rel + 1;
+        }
+    };
+
+    let mut j = content_start;
+    while j < bytes.len() {
+        let rel = bytes[j..].iter().position(|&b| b == b'<')?;
+        let tag_start = j + rel;
+        let after_lt = tag_start + 1;
+        if bytes.get(after_lt) == Some(&b'/') {
+            let name_start = after_lt + 1;
+            if bytes.len() >= name_start + tag_bytes.len()
+                && bytes[name_start..name_start + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+            {
+                let mut k = name_start + tag_bytes.len();
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b'>') {
+                    return Some(&html[content_start..tag_start]);
+                }
+            }
+        }
+        j = after_lt;
+    }
+    None
+}
+
+fn find_ascii_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Chooses the header title: `<title>` if present and meaningful (not just the generic `"Output"`
+/// default when a more descriptive `caption` is available), otherwise `caption`.
+fn extract_title(html: &str, caption: &str) -> Option<String> {
+    let raw_title = extract_tag_inner(html, "title")
+        .map(|inner| split_utf8_prefix(inner, MAX_TITLE_CHARS * 12).0)
+        .map(|inner| decode_entities(&strip_inner_tags(inner)))
+        .map(|decoded| collapse_single_line(&decoded))
+        .filter(|s| !s.is_empty());
+    let clean_caption = collapse_single_line(caption);
+    let chosen = match raw_title {
+        Some(title) if !(title.eq_ignore_ascii_case("output") && !clean_caption.is_empty()) => {
+            title
+        }
+        _ if !clean_caption.is_empty() => clean_caption,
+        Some(title) => title,
+        None => return None,
+    };
+    Some(truncate_chars(&chosen, MAX_TITLE_CHARS))
+}
+
+fn collapse_single_line(input: &str) -> String {
+    let mut out = String::new();
+    let mut in_space = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !out.is_empty() {
+                in_space = true;
+            }
+        } else {
+            if in_space {
+                out.push(' ');
+                in_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let mut out = String::new();
+    for _ in 0..max_chars {
+        let Some(ch) = chars.next() else {
+            return out;
+        };
+        out.push(ch);
+    }
+    if chars.next().is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// Extracts up to [`MAX_LINES`] wrapped lines (each at most [`MAX_COLS`] characters) from the
+/// `<pre>` inner HTML, plus a fast count of remaining lines if truncated.
+fn extract_bounded_lines(pre_inner: &str) -> (Vec<String>, usize) {
+    let mut lines: Vec<String> = Vec::with_capacity(MAX_LINES);
+    let mut omitted_lines: usize = 0;
+
+    // Split on logical lines without allocating a full decoded copy of huge inputs.
+    // Strip a single leading newline immediately after `<pre>` (standard HTML `<pre>` behavior)
+    // and a single trailing newline so `\n`-terminated dumps don't count an extra empty line.
+    let trimmed_start = pre_inner
+        .strip_prefix("\r\n")
+        .or_else(|| pre_inner.strip_prefix('\n'))
+        .unwrap_or(pre_inner);
+    let trimmed = trimmed_start
+        .strip_suffix("\r\n")
+        .or_else(|| trimmed_start.strip_suffix('\n'))
+        .unwrap_or(trimmed_start);
+
+    let mut logical_iter = trimmed.split('\n');
+    while let Some(raw_line) = logical_iter.next() {
+        let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if lines.len() >= MAX_LINES {
+            // Count this logical line plus remaining logical lines without decoding/allocating.
+            omitted_lines += 1;
+            for rest in logical_iter {
+                let _ = rest;
+                omitted_lines += 1;
+            }
+            break;
+        }
+
+        // For a single huge line (e.g. 2 MiB minified output with no newlines), bound how much
+        // of the line we decode so we can never allocate megabytes or hang.
+        let remaining_slots = MAX_LINES - lines.len();
+        // Each character can be at most ~10 bytes as an HTML entity; cap decoded slice cleanly.
+        let decode_byte_budget = (remaining_slots + 1) * MAX_COLS * 12;
+        let (head, overflow_bytes) = split_utf8_prefix(raw_line, decode_byte_budget);
+        let stripped = strip_inner_tags(head);
+        let decoded = decode_entities(&stripped);
+        let expanded = expand_tabs_and_clean(&decoded);
+
+        if expanded.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+
+        let mut col = 0usize;
+        let mut current = String::with_capacity(MAX_COLS.min(expanded.len()));
+        let mut chars = expanded.chars();
+        let mut truncated_mid_line = false;
+        while let Some(ch) = chars.next() {
+            if col == MAX_COLS {
+                lines.push(std::mem::take(&mut current));
+                col = 0;
+                if lines.len() >= MAX_LINES {
+                    // Count remaining wrapped lines in this logical line.
+                    let remaining_chars = 1 + chars.count() + overflow_bytes;
+                    omitted_lines += remaining_chars.div_ceil(MAX_COLS);
+                    truncated_mid_line = true;
+                    break;
+                }
+            }
+            current.push(ch);
+            col += 1;
+        }
+        if !truncated_mid_line {
+            lines.push(current);
+            if overflow_bytes > 0 {
+                omitted_lines += overflow_bytes.div_ceil(MAX_COLS);
+                // Stop here rather than appending subsequent logical lines after a mid-line
+                // truncation; count all remaining logical lines for the footer.
+                for _ in logical_iter {
+                    omitted_lines += 1;
+                }
+                break;
+            }
+        }
+    }
+
+    // Trim trailing blank lines only when nothing was omitted.
+    if omitted_lines == 0 {
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+    }
+
+    (lines, omitted_lines)
+}
+
+/// Splits `s` at a UTF-8 char boundary at or before `max_bytes`, returning `(prefix, overflow_len)`.
+fn split_utf8_prefix(s: &str, max_bytes: usize) -> (&str, usize) {
+    if s.len() <= max_bytes {
+        return (s, 0);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], s.len() - end)
+}
+
+/// Strips raw HTML tags (`<tag...>`, `</tag>`, `<!--...-->`) inside `<pre>` while leaving
+/// escaped entities (`&lt;...&gt;`) and stray `<` comparisons intact. Strict O(N) even on
+/// adversarial unclosed `<a<a...` or `<!--<!--...` inputs.
+fn strip_inner_tags(input: &str) -> String {
+    if !input.contains('<') {
+        return input.to_owned();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut no_more_gt = false;
+    let mut no_more_comment_end = false;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        out.push_str(&input[i..i + rel]);
+        let start = i + rel;
+        let next = bytes.get(start + 1).copied();
+        let looks_like_tag =
+            next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
+        if looks_like_tag {
+            if bytes[start + 1..].starts_with(b"!--") {
+                if !no_more_comment_end {
+                    if let Some(end) = find_ascii_subslice(&bytes[start + 4..], b"-->") {
+                        i = start + 4 + end + 3;
+                        continue;
+                    }
+                    no_more_comment_end = true;
+                }
+            } else if !no_more_gt {
+                if let Some(end) = bytes[start + 1..].iter().position(|&b| b == b'>') {
+                    i = start + 1 + end + 1;
+                    continue;
+                }
+                no_more_gt = true;
+            }
+        }
+        out.push('<');
+        i = start + 1;
+    }
+    out
+}
+
+/// Decodes standard named and numeric HTML character references safely.
+fn decode_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'&') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        out.push_str(&input[i..i + rel]);
+        let amp = i + rel;
+        // Limit entity lookup window to 12 bytes (longest entity we decode is e.g. `&#x10FFFF;`).
+        let window_end = (amp + 12).min(bytes.len());
+        if let Some(semi_rel) = bytes[amp + 1..window_end].iter().position(|&b| b == b';') {
+            let entity = &input[amp + 1..amp + 1 + semi_rel];
+            if let Some(decoded) = decode_single_entity(entity) {
+                out.push(decoded);
+                i = amp + 1 + semi_rel + 1;
+                continue;
+            }
+        }
+        out.push('&');
+        i = amp + 1;
+    }
+    out
+}
+
+fn decode_single_entity(entity: &str) -> Option<char> {
+    match entity {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        _ => {
+            let num = entity.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                num.parse::<u32>().ok()?
+            };
+            let ch = char::from_u32(code)?;
+            // Never emit NUL or unsafe control characters other than tab/newline.
+            if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+                return None;
+            }
+            Some(ch)
+        }
+    }
+}
+
+/// Expands tabs to 4-column stops and removes stray control characters.
+fn expand_tabs_and_clean(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut col = 0usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let spaces = 4 - (col % 4);
+            for _ in 0..spaces {
+                out.push(' ');
+            }
+            col += spaces;
+        } else if !ch.is_control() {
+            out.push(ch);
+            col += 1;
+        }
+    }
+    out
+}
+
+/// Rasterizes the extracted text onto a light-theme card (`CARD_WIDTH` px wide).
+fn rasterize_card(extracted: &ExtractedText) -> RgbImage {
+    let has_header = extracted.title.is_some();
+    let has_footer = extracted.omitted_lines > 0;
+    let header_h = if has_header { HEADER_HEIGHT } else { 0 };
+    let body_h = (extracted.lines.len() as u32) * LINE_HEIGHT;
+    let footer_h = if has_footer {
+        FOOTER_GAP + LINE_HEIGHT
+    } else {
+        0
+    };
+    let card_height = (header_h + BODY_PAD_Y * 2 + body_h + footer_h).max(MIN_CARD_HEIGHT);
+
+    let mut img = RgbImage::from_pixel(CARD_WIDTH, card_height, BG_COLOR);
+
+    // Header strip background and divider.
+    if has_header {
+        fill_rect(&mut img, 0, 0, CARD_WIDTH, HEADER_HEIGHT, HEADER_BG_COLOR);
+        fill_rect(&mut img, 0, HEADER_HEIGHT - 1, CARD_WIDTH, 1, BORDER_COLOR);
+    }
+
+    // Subtle 1px card border.
+    fill_rect(&mut img, 0, 0, CARD_WIDTH, 1, BORDER_COLOR);
+    fill_rect(&mut img, 0, card_height - 1, CARD_WIDTH, 1, BORDER_COLOR);
+    fill_rect(&mut img, 0, 0, 1, card_height, BORDER_COLOR);
+    fill_rect(&mut img, CARD_WIDTH - 1, 0, 1, card_height, BORDER_COLOR);
+
+    let font = &*FONT;
+
+    // Render header title if present.
+    if let Some(title) = &extracted.title {
+        let mut header_cache: HashMap<char, (Metrics, Vec<u8>)> = HashMap::new();
+        let ascent = font
+            .horizontal_line_metrics(HEADER_FONT_SIZE)
+            .map(|m| m.ascent)
+            .unwrap_or(HEADER_FONT_SIZE * 0.8);
+        let baseline_y = ((HEADER_HEIGHT as f32 - HEADER_FONT_SIZE) * 0.5 + ascent).round() as i32;
+        draw_text_line(
+            &mut img,
+            font,
+            &mut header_cache,
+            title,
+            PAD_X as i32,
+            baseline_y,
+            HEADER_FONT_SIZE,
+            HEADER_TEXT_COLOR,
+            HEADER_BG_COLOR,
+        );
+    }
+
+    // Render body lines with a shared per-card glyph cache.
+    let mut body_cache: HashMap<char, (Metrics, Vec<u8>)> = HashMap::new();
+    let body_ascent = font
+        .horizontal_line_metrics(BODY_FONT_SIZE)
+        .map(|m| m.ascent)
+        .unwrap_or(BODY_FONT_SIZE * 0.8);
+    let body_top = header_h + BODY_PAD_Y;
+
+    for (idx, line) in extracted.lines.iter().enumerate() {
+        let baseline_y =
+            (body_top + (idx as u32) * LINE_HEIGHT) as i32 + body_ascent.round() as i32;
+        draw_text_line(
+            &mut img,
+            font,
+            &mut body_cache,
+            line,
+            PAD_X as i32,
+            baseline_y,
+            BODY_FONT_SIZE,
+            BODY_TEXT_COLOR,
+            BG_COLOR,
+        );
+    }
+
+    if has_footer {
+        let noun = if extracted.omitted_lines == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        let footer = format!("… (+{} more {noun})", extracted.omitted_lines);
+        let footer_y = (body_top + body_h + FOOTER_GAP) as i32 + body_ascent.round() as i32;
+        draw_text_line(
+            &mut img,
+            font,
+            &mut body_cache,
+            &footer,
+            PAD_X as i32,
+            footer_y,
+            BODY_FONT_SIZE,
+            FOOTER_TEXT_COLOR,
+            BG_COLOR,
+        );
+    }
+
+    img
+}
+
+fn fill_rect(img: &mut RgbImage, x: u32, y: u32, w: u32, h: u32, color: Rgb<u8>) {
+    let x_end = (x + w).min(img.width());
+    let y_end = (y + h).min(img.height());
+    for py in y..y_end {
+        for px in x..x_end {
+            img.put_pixel(px, py, color);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_line(
+    img: &mut RgbImage,
+    font: &Font,
+    cache: &mut HashMap<char, (Metrics, Vec<u8>)>,
+    text: &str,
+    start_x: i32,
+    baseline_y: i32,
+    font_size: f32,
+    fg: Rgb<u8>,
+    bg: Rgb<u8>,
+) {
+    let mut pen_x = start_x as f32;
+    let max_x = (img.width().saturating_sub(PAD_X)) as i32;
+    let img_w = img.width() as i32;
+    let img_h = img.height() as i32;
+
+    for raw_ch in text.chars() {
+        let ch = if raw_ch == ' ' || font.lookup_glyph_index(raw_ch) != 0 {
+            raw_ch
+        } else {
+            '?'
+        };
+        let (metrics, bitmap) = cache
+            .entry(ch)
+            .or_insert_with(|| font.rasterize(ch, font_size));
+
+        let gx_base = pen_x.round() as i32 + metrics.xmin;
+        let gy_base = baseline_y - metrics.height as i32 - metrics.ymin;
+
+        if gx_base >= max_x {
+            break;
+        }
+
+        if metrics.width > 0 && metrics.height > 0 {
+            for row in 0..metrics.height {
+                let py = gy_base + row as i32;
+                if py < 0 || py >= img_h {
+                    continue;
+                }
+                let row_offset = row * metrics.width;
+                for col in 0..metrics.width {
+                    let px = gx_base + col as i32;
+                    if px < 0 || px >= img_w {
+                        continue;
+                    }
+                    let cov = bitmap[row_offset + col];
+                    if cov == 0 {
+                        continue;
+                    }
+                    let blended = blend_pixel(bg, fg, cov);
+                    img.put_pixel(px as u32, py as u32, blended);
+                }
+            }
+        }
+
+        pen_x += metrics.advance_width;
+    }
+}
+
+#[inline]
+fn blend_pixel(bg: Rgb<u8>, fg: Rgb<u8>, alpha: u8) -> Rgb<u8> {
+    if alpha == 255 {
+        return fg;
+    }
+    let a = u16::from(alpha);
+    let inv = 255 - a;
+    Rgb([
+        ((u16::from(fg.0[0]) * a + u16::from(bg.0[0]) * inv) / 255) as u8,
+        ((u16::from(fg.0[1]) * a + u16::from(bg.0[1]) * inv) / 255) as u8,
+        ((u16::from(fg.0[2]) * a + u16::from(bg.0[2]) * inv) / 255) as u8,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn media_py_text_html(title: &str, pre_body: &str) -> Vec<u8> {
+        format!(
+            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title><style>\
+             :root{{color-scheme:light dark}}body{{margin:0;padding:12px;font:12px/1.5 ui-monospace,monospace;\
+             color:#1f2328;background:#fff}}pre{{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}}</style></head>\
+             <body><pre>{pre_body}</pre></body></html>\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn extracts_pre_and_decodes_html_entities() {
+        let html = media_py_text_html(
+            "cargo test &amp; check",
+            "running 3 tests\n&lt;div class=&quot;ok&quot;&gt;it&#39;s &amp; &#x2713; &#65;&lt;/div&gt;\n<span>stray tag</span>\tindented",
+        );
+        let extracted = extract(&html, "fallback caption").expect("should extract");
+        assert_eq!(extracted.title.as_deref(), Some("cargo test & check"));
+        assert_eq!(extracted.omitted_lines, 0);
+        assert_eq!(
+            extracted.lines,
+            vec![
+                "running 3 tests",
+                "<div class=\"ok\">it's & ✓ A</div>",
+                "stray tag   indented",
+            ]
+        );
+    }
+
+    #[test]
+    fn uses_caption_when_title_is_missing_or_generic_output() {
+        let html = media_py_text_html("Output", "ok 42 passed");
+        let extracted = extract(&html, "cargo gc test --quiet").expect("should extract");
+        assert_eq!(extracted.title.as_deref(), Some("cargo gc test --quiet"));
+
+        let no_title = b"<!doctype html><html><body><pre>plain output</pre></body></html>";
+        let extracted = extract(no_title, "build log").expect("should extract");
+        assert_eq!(extracted.title.as_deref(), Some("build log"));
+    }
+
+    #[test]
+    fn non_text_interactive_html_returns_none() {
+        let canvas_chart =
+            b"<!doctype html><html><body><canvas id=\"c\"></canvas><pre>legend</pre></body></html>";
+        assert_eq!(extract(canvas_chart, "chart"), None);
+        assert_eq!(render(canvas_chart, "chart"), None);
+
+        let svg_chart = b"<!doctype html><html><body><svg width=\"200\" height=\"20\"><rect width=\"100\" height=\"20\"/></svg></body></html>";
+        assert_eq!(extract(svg_chart, "svg"), None);
+
+        let script_page =
+            b"<!doctype html><html><body><pre>data</pre><script>render()</script></body></html>";
+        assert_eq!(extract(script_page, "script"), None);
+
+        // Escaped <script> inside <pre> is plain text output and SHOULD render!
+        let escaped_script = media_py_text_html(
+            "grep output",
+            "match: &lt;script&gt;alert(1)&lt;/script&gt;",
+        );
+        let extracted = extract(&escaped_script, "grep").expect("escaped script is text");
+        assert_eq!(extracted.lines, vec!["match: <script>alert(1)</script>"]);
+    }
+
+    #[test]
+    fn renders_valid_jpeg_within_preview_bounds() {
+        let html = media_py_text_html(
+            "cargo gc test -p studio text_preview",
+            "running 4 tests\ntest media::text_preview::tests::a ... ok\ntest media::text_preview::tests::b ... ok\n\ntest result: ok. 4 passed; 0 failed",
+        );
+        let jpeg = render(&html, "cargo gc test").expect("should render jpeg");
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "valid JPEG magic");
+        assert!(jpeg.len() <= kind::PREVIEW_BYTES);
+        let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .expect("valid decodable JPEG");
+        assert_eq!(decoded.width(), CARD_WIDTH);
+        assert!(decoded.height() <= kind::PREVIEW_SIDE);
+        assert!(decoded.height() >= MIN_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn huge_input_is_strictly_bounded_in_lines_and_fast() {
+        let _ = &*FONT;
+        let mut body = String::with_capacity(512 * 1024);
+        for i in 0..10_000 {
+            body.push_str(&format!(
+                "line {i:05}: test result: ok. elapsed=1.23ms status=200 path=/api/v1/media/preview\n"
+            ));
+        }
+        let html = media_py_text_html("large test run", &body);
+        let start = Instant::now();
+        let extracted = extract(&html, "large test run").expect("should extract");
+        assert_eq!(extracted.lines.len(), MAX_LINES);
+        assert_eq!(extracted.omitted_lines, 10_000 - MAX_LINES);
+        let jpeg = render(&html, "large test run").expect("should render");
+        let elapsed = start.elapsed();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(jpeg.len() <= kind::PREVIEW_BYTES);
+        assert!(
+            elapsed.as_millis() < 1_000,
+            "rendering huge text HTML took {}ms",
+            elapsed.as_millis()
+        );
+    }
+
+    #[test]
+    fn huge_single_line_without_newlines_is_bounded() {
+        let _ = &*FONT;
+        let body = "A".repeat(1_500_000);
+        let html = media_py_text_html("minified", &body);
+        let start = Instant::now();
+        let extracted = extract(&html, "minified").expect("should extract");
+        assert_eq!(extracted.lines.len(), MAX_LINES);
+        assert!(extracted.omitted_lines > 0);
+        assert!(extracted.lines.iter().all(|l| l.len() == MAX_COLS));
+        let jpeg = render(&html, "minified").expect("should render");
+        let elapsed = start.elapsed();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(
+            elapsed.as_millis() < 1_000,
+            "rendering huge single-line HTML took {}ms",
+            elapsed.as_millis()
+        );
+    }
+
+    #[test]
+    fn adversarial_unclosed_tags_in_title_and_pre_stay_linear_time() {
+        let evil_title = "<a".repeat(200_000);
+        let evil_pre = format!("{}\nsecond line", "<a".repeat(50_000));
+        let html = media_py_text_html(&evil_title, &evil_pre);
+        let start = Instant::now();
+        let extracted = extract(&html, "fallback").expect("should extract safely");
+        assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
+        assert!(extracted.lines.len() <= MAX_LINES);
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "adversarial unclosed tags took {}ms",
+            start.elapsed().as_millis()
+        );
+    }
+}
