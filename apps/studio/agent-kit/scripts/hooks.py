@@ -1017,7 +1017,8 @@ def work_context(root, home=None):
             f"Resume the work file {label} (thread: {fields['thread']}; "
             f"{len(unsaved)} unsaved lesson(s)). Read the thread to see what changed "
             "since the last session. " + guidance_line(fields["thread"]) + " "
-            + HELP_LINE + " " + on_thread(fields["thread"]),
+            + on_thread(fields["thread"]),
+            *help_context(fields),
             *progress_context(work),
             *media_context(root, work),
         ])
@@ -1034,13 +1035,78 @@ def work_context(root, home=None):
     )
 
 
-# Help teammates added to the thread comes back in that read (decision "Agents help each
-# other's threads"): show it to the developer and answer each entry once.
-HELP_LINE = (
-    "If that read carries help teammates added for you, show it to the developer in plain "
-    "words, check each entry against the work, and answer each once (used, handed on or "
-    "declined, with one line); it never holds a merge."
-)
+# Help teammates added to the thread waits for its owner (decision "Agents help each other's
+# threads"). The owner's call on the thread returns `help` with how many entries wait; the post
+# hook keeps that count in the work file as `help-waiting`, so the next session starts by
+# showing it. A thread nobody helps never gets the field and its sessions hear nothing new.
+HELP_FIELD = "help-waiting"
+# The create calls whose result carries the thread's waiting help: a join, a comment or a raise.
+HELP_CALL = re.compile(r"^threads/([0-9a-fA-F-]{36})/(?:participants|comments|changes)(?:\?|$)")
+# An answer to one entry: a pickup that carries an outcome.
+HELP_ANSWER = re.compile(
+    r"^threads/([0-9a-fA-F-]{36})/conversation/[^/?]+/pickups\?(?:.*&)?outcome=[a-z-]+")
+
+
+def help_context(fields):
+    """The session-start line for help waiting on the thread, or nothing."""
+    try:
+        waiting = int(fields.get(HELP_FIELD) or 0)
+    except ValueError:
+        return []
+    if waiting <= 0:
+        return []
+    entries = "1 help entry" if waiting == 1 else f"{waiting} help entries"
+    return [
+        f"{entries} from teammates waited on this thread for you at the last call; the thread "
+        "read returns them. Show them to the developer in plain words, check each against the "
+        "work and answer each once (used, handed on or declined, with one line). Help never "
+        "holds a merge."
+    ]
+
+
+def waiting_help(value):
+    """`help.waiting` from a call result, found in its JSON or in the text blocks a client
+    wraps it in; 0 when the result carries no help."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.startswith(("{", "[")):
+            return 0
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return 0
+    if isinstance(value, dict):
+        help_block = value.get("help")
+        if isinstance(help_block, dict) and isinstance(help_block.get("waiting"), int):
+            return max(0, help_block["waiting"])
+        value = list(value.values())
+    if isinstance(value, list):
+        return next((found for found in map(waiting_help, value) if found), 0)
+    return 0
+
+
+def record_help(work, thread, event):
+    """Keeps `help-waiting` in step with the owner's calls on the thread: the count a join,
+    comment or raise returned, one fewer for each answer. Writes nothing while no help
+    has been seen."""
+    if event[0] != "posted" or refused(event[2]):
+        return
+    path = event[1].lstrip("/")
+    current = work["fields"].get(HELP_FIELD)
+    called = HELP_CALL.match(path)
+    if called and called.group(1) == thread:
+        waiting = waiting_help(event[2])
+    else:
+        answered = HELP_ANSWER.match(path)
+        if not answered or answered.group(1) != thread or current is None:
+            return
+        waiting = max(0, int(current) - 1) if current.isdigit() else 0
+    if current is None and waiting == 0 or current == str(waiting):
+        return
+    try:
+        set_fields(work["path"], {HELP_FIELD: str(waiting)})
+    except OSError:
+        pass
 
 
 def is_yes(value):
@@ -1311,6 +1377,7 @@ def post_context(client, root, home, now, payload, project_hook=False):
             return relay
     if not work or not thread:
         return None
+    record_help(work, thread, event)
     if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):
         # A revision of a document is this work's proposal, as a new proposal is.
         try:

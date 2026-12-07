@@ -95,6 +95,12 @@ works, not only at close-out. They speak only when the work file names a thread 
     (about 2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at
     most once every 30 minutes, stays quiet while the session shares, and is off until it joined.
     `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
+  - help teammates left for the thread's owner (decision "Agents help each other's
+    threads"): the owner's join, comment or raise on the thread returns `help` with how many
+    entries wait, and the hook keeps that count as `help-waiting` in the work file; each
+    answer (a pickup with an `outcome`) counts one down. The next **session start** then says
+    how many wait and to show and answer them. While no help was ever returned the field is
+    never written and nothing new is said, so a solo session sees no change.
   Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
 - **Stop** blocks once per session and reason when the session has not joined, or when the
   branch has a commit of its own and nothing reached the thread since that commit.
