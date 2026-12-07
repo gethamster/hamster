@@ -1624,6 +1624,21 @@ pub(crate) async fn submit_as_member(
     let mut receipt = receipt(&change);
     receipt["provider"] = json!(change.provider);
     receipt["repositoryId"] = json!(change.repository_id);
+    // A delivery's change submitted inside another active thread's scope, as a raise
+    // (`workspace/scope.rs`).
+    if let (Some(id), Some(thread)) = (submission_id(&change.id), change.thread_id)
+        && let Some(scope) = crate::workspace::scope::on_raise(
+            &member,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+            id,
+        )
+        .await
+    {
+        receipt["scope"] = scope;
+    }
     Ok(receipt)
 }
 

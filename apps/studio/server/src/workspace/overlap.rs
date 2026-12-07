@@ -24,13 +24,17 @@ use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// How long a thread stays a candidate after its last activity.
-const ACTIVE_DAYS: i32 = 30;
+pub(crate) const ACTIVE_DAYS: i32 = 30;
 /// How far back a proposed or accepted decision counts.
 const DECISION_DAYS: i32 = 14;
 /// The most candidates the word search hands to the model.
 pub(crate) const CANDIDATES: usize = 8;
 /// The most threads read for one check.
 const THREADS: i64 = 300;
+/// A backstop on what one raise or join can do through scope links (`super::scope`): the most
+/// threads it describes, and so the most it can link and tell. A change in a busy area must not
+/// alert every thread there at once; the result counts the rest in `more`.
+pub(crate) const SCOPE_LINKS: usize = 5;
 /// A candidate the word search keeps scores at least this much.
 const RECALL_MIN: f64 = 2.0;
 /// Without a model, a candidate overlaps when the words they share are a large enough part of
@@ -373,11 +377,13 @@ fn finished_sql() -> String {
 
 /// The project's open threads active in the last [`ACTIVE_DAYS`] days, other than `exclude` and the
 /// threads it follows from or that follow from it (one hop): a declared follow-up is not an overlap.
+/// `only` keeps the read to those threads, for a caller that already knows which it needs.
 pub(crate) async fn candidates(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Uuid,
     exclude: Option<Uuid>,
+    only: Option<&[Uuid]>,
 ) -> AppResult<Vec<Candidate>> {
     let rows = sqlx::query(&format!(
         "SELECT t.id,t.title,t.brief,r.private,delivery.state AS work,delivery.reopened,c.kind AS closeout, \
@@ -398,7 +404,7 @@ pub(crate) async fn candidates(
          LEFT JOIN users u ON u.id=o.user_id \
          WHERE r.org_id=$1 AND r.project_id=$2 AND r.kind='thread' AND ($3::uuid IS NULL OR (t.id<>$3 AND t.follows_from IS DISTINCT FROM $3 \
               AND NOT EXISTS(SELECT 1 FROM workspace_threads x WHERE x.id=$3 AND x.follows_from=t.id))) \
-         AND ({closed_as}) IS NULL \
+         AND ({closed_as}) IS NULL AND ($6::uuid[] IS NULL OR t.id=ANY($6)) \
          AND greatest(r.updated_at,(SELECT max(a.created_at) FROM thread_activity a WHERE a.thread_id=t.id))>now()-make_interval(days=>$4) \
          ORDER BY r.updated_at DESC,t.id LIMIT $5",
         finished = finished_sql(),
@@ -411,6 +417,7 @@ pub(crate) async fn candidates(
     .bind(exclude)
     .bind(ACTIVE_DAYS)
     .bind(THREADS)
+    .bind(only)
     .fetch_all(pool)
     .await?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
@@ -631,7 +638,7 @@ pub(crate) async fn check(
     idea: &str,
     exclude: Option<Uuid>,
 ) -> Found {
-    let all = match candidates(&state.pool, org, project, exclude).await {
+    let all = match candidates(&state.pool, org, project, exclude, None).await {
         Ok(all) => all,
         Err(error) => {
             tracing::warn!(%org, %project, %error, "overlap check could not read threads");

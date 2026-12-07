@@ -223,7 +223,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(read[&record.to_string()]["closed"]["byName"], "Owner");
     assert!(
-        super::overlap::candidates(&pool, org, project, None)
+        super::overlap::candidates(&pool, org, project, None, None)
             .await?
             .iter()
             .all(|candidate| candidate.thread != record)
@@ -447,7 +447,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A stopped delivery reads Closed (dropped), refuses a join, and reopens for its owner.
     let stopped_candidate = || async {
         Ok::<_, AppError>(
-            super::overlap::candidates(&pool, org, project, None)
+            super::overlap::candidates(&pool, org, project, None, None)
                 .await?
                 .into_iter()
                 .find(|candidate| candidate.thread == stopped),
@@ -772,7 +772,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         tx.commit().await?;
         let candidate = || async {
             Ok::<_, AppError>(
-                super::overlap::candidates(&pool, org, project, None)
+                super::overlap::candidates(&pool, org, project, None, None)
                     .await?
                     .into_iter()
                     .find(|candidate| candidate.thread == thread),

@@ -2190,6 +2190,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // The raised branch's name is the member's own words.
         // `scope`: titles, progress comments and help other people wrote on the linked threads.
         CHANGES_RAISE => &["branch", "blockers", "help", "scope"],
+        CHANGES_SUBMIT => &["scope"],
         "knowledge.get" => &[
             "document",
             "receipts",
