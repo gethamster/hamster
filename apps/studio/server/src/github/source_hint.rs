@@ -184,6 +184,17 @@ pub(crate) async fn card_decision(
     if !exists {
         return Err(AppError::NotFound);
     }
+    // A project on Built-in Git gets no GitHub card: saving a GitHub repository from it would
+    // switch the project off Built-in Git, which Chief's own Source tools refuse to do.
+    let built_in: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)",
+    )
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
+    if built_in {
+        return Ok(None);
+    }
     if crate::source::readiness::has_source(&state.pool, org, project).await? {
         return Ok(is_repo_management_phrase(text).then_some(HintDecision {
             reason: "phrase",
@@ -420,6 +431,15 @@ mod tests {
                 card_decision(&state, owner, org, project, "connect github").await?,
                 Some(HintDecision { reason: "phrase", open_picker: false })
             );
+            // A project on Built-in Git gets no GitHub card, whatever the message asks.
+            let built_in = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$4,'organization',$2,$3,'Hint fixture',$1::text,'fixture','{}','active')")
+                .bind(built_in).bind(org).bind(owner).bind(format!("source-create-{built_in}")).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/web','main',true)")
+                .bind(built_in).bind(project).execute(&pool).await?;
+            for ask in ["connect github", "add another repo", "create a new repo"] {
+                assert_eq!(card_decision(&state, owner, org, project, ask).await?, None, "{ask}");
+            }
             Ok(())
         })
         .await
