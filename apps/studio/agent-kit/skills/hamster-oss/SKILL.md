@@ -387,9 +387,18 @@ lists documents in `published`, put each on the thread with
 
    Pass the before and after already on the thread with the raise:
    `&media=<beforeId>,<afterId>` (up to 16 items). The result's `evidenceCheck` says whether
-   the change has the evidence its files need (a before and an after for screens, real
+   the change has the evidence the instance asks for (a before and an after for screens, real
    observed output for code that crosses a runtime boundary). When it reads `missing`, add
    what its `howToAdd` says before you report the change: reviewers see "No evidence" on it.
+
+   **This kit asks for more than the instance checks: every change that touches code or
+   configuration carries the real output of running it, as an item on the change.**
+   Screenshots for screens; for everything else the raw output of the test run, benchmark
+   or command, turned into an item with `media.py text`
+   ([media](references/media.md#2-backend-and-non-ui-changes)). Never only numbers or a pass
+   count in the description: attach the output they came from. Only prose, tests and lock
+   files need none. The instance may read "No evidence needed" for such a change; attach it
+   anyway. The session hooks remind you once, at the raise or at the end, and never refuse.
    A change that touches what people see is refused when it brings no media, holds none and
    its description has no `Not checked here: <why>` line.
 

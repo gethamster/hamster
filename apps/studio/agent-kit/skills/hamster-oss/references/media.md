@@ -173,21 +173,36 @@ session (`media: no`, or nothing was shared yet), create the items directly with
 
 ### 2. Backend and non-UI changes
 
-- **Pure logic, human docs, comments, or internal refactors (not agent-facing skills or
-  prompts):** targeted unit/integration tests are enough. Put the exact command and pass
-  summary (plus a small before→after snippet if an output or contract changed) in the
-  change description or a change comment (`create changes/<changeId>/comments?key=<key>`).
-  No terminal screenshots.
+- **Every change to code or configuration carries its real output as an item on the
+  change.** Attach what the run printed, not a screenshot of a terminal and not numbers
+  retyped in the description:
+  1. Save the output to a file (`<command> 2>&1 | tee out.txt`; keep the summary and the
+     failing or measured lines when it is long).
+  2. `python3 <this skill>/scripts/media.py text out.txt --caption "<the command>"` writes
+     `out.txt.html`, a page that shows the text as printed, and prints its `file` and
+     `query`.
+  3. `create media?key=<key>&<query>&target=change:<changeId>` with a one-line caption as
+     body, then `curl --fail --upload-file out.txt.html '<uploadUrl>'`. Before the change is
+     raised, use `target=thread:<threadId>` and pass the item's id with the raise
+     (`&media=<mediaId>`).
+
+  The description says what the output shows in a line; the item is the proof. The
+  instance's own check may read "No evidence needed" for such a change: attach it anyway.
+  A change to only human docs, comments, tests or lock files needs no item.
+- **Pure logic or internal refactors (not agent-facing skills or prompts):** targeted
+  unit/integration tests are enough. Attach the test run's output as the text item above,
+  with the exact command as its first line. For a performance or memory claim, attach the
+  benchmark's or measurement's own output (and a chart as `.html` when it helps).
 - **Crosses a runtime boundary** (HTTP/MCP routes, auth/permissions, logging/stdout format,
   DB/migrations, Slack/webhooks, nginx/proxy, background jobs/sync): **live-validate before
   raising** — boot the compiled binary or local stack (e.g. scratch Postgres, Docker,
   `cargo dev`, or a check fixture), exercise the real changed path (real HTTP/MCP/DB/proxy
   calls), and capture the **real observed output** — a downstream surface screenshot if
   visible (web UI, Slack message, MCP client, Signals trace), otherwise captured JSON log
-  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload
-  on the thread/change (in the change description, a change comment
-  `create changes/<changeId>/comments?key=<key>`, or a [Result note](notes.md#result) on
-  the thread for heavy runs).
+  lines, HTTP response headers/body, DB query/state, live proxy output, or event payload,
+  attached to the change as the text item above (a [Result note](notes.md#result) on the
+  thread as well for heavy runs). A description or a comment alone does not count: the
+  evidence check counts items on the change.
   - **Not valid blockers:** "I didn't start Postgres/Docker", "the local stack wasn't
     already running", or "unit tests already cover this" are never valid reasons to skip
     the live check.
@@ -224,8 +239,8 @@ a before-and-after multi-agent behavioral eval** as its verification:
 
 ### Guardrails
 
-- **Never screenshot test runner output** (for example `cargo test` PNGs) — keep test
-  results as text.
+- **Never screenshot test runner output** (for example `cargo test` PNGs) — attach test
+  results as a text item (`media.py text`).
 - **Mockups illustrate; live checks prove runtime behavior:** a basic self-contained HTML
   surface mockup captured to PNG is great for before/after layout, copy, or message-format
   changes without booting the full stack, but it never replaces live validation across a

@@ -532,7 +532,7 @@ class WorkFileTest(Base):
 
     def test_evidence_nag_needs_a_ui_file_a_raise_and_no_evidence(self):
         self.raised_work_file()
-        self.write("server/src/lib.rs")
+        self.write("docs/guide.md")
         self.write("web/src/Page.test.tsx")
         self.assertIsNone(self.run_hook("stop"))
         # A ticked checkbox alone is no longer evidence; a recorded before and after on the
@@ -590,6 +590,81 @@ class WorkFileTest(Base):
         reason = self.run_hook("stop")["reason"]
         self.assertIn("are on the thread, but not on the change", reason)
 
+    def test_media_text_turns_raw_output_into_a_page_the_instance_accepts(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kit_media", hooks.KIT_ROOT / "skills" / hooks.SKILL / "scripts" / "media.py")
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        out = self.repo / "out.txt"
+        out.write_text("running 2 tests\n\x1b[32mtest a ... ok\x1b[0m\n<b>&x</b>\n")
+        made = media.text_page(str(out), "cargo test <store>")
+        self.assertEqual(made["type"], "text/html")
+        page = Path(made["file"]).read_text()
+        self.assertTrue(page.startswith("<!doctype html>"))
+        self.assertIn("<title>cargo test &lt;store&gt;</title>", page)
+        self.assertIn("<pre>running 2 tests\ntest a ... ok\n&lt;b&gt;&amp;x&lt;/b&gt;</pre>", page)
+        self.assertIn(f"size={len(page.encode())}&sha256=", made["query"])
+        out.write_text(" \n")
+        with self.assertRaises(media.Refused):
+            media.text_page(str(out), "empty")
+
+    def test_code_files_leave_out_screens_prose_tests_and_inert_files(self):
+        names = ["crates/adam-session/src/session/delivery_state.rs",
+                 "managed-releases/release_check_runner.py", "distribution/install.sh",
+                 "apps/agent/Cargo.toml", "README.md", "web/src/Page.tsx", "Cargo.lock",
+                 "crates/adam-session/tests/delivery_journal_prefix.rs", ".gitignore",
+                 "src/store_tests.rs", "docs/flow.png"]
+        self.assertEqual(hooks.code_files(names), names[:4])
+
+    def test_stop_reminds_once_for_a_raised_code_change_without_output(self):
+        self.raised_work_file()
+        self.write("server/src/lib.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("changes code (server/src/lib.rs)", reason)
+        self.assertIn("Numbers or a pass count in the description are not evidence", reason)
+        self.assertIn("media.py text <file>", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        # Evidence on the change, or a stated reason, answers it; so does not being raised.
+        self.raised_work_file(media="evidence-on-change: yes")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.raised_work_file(media="live-check-blocked: needs the release host")
+        self.assertIsNone(self.run_hook("stop", session="s3"))
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s4"))
+
+    def raise_call(self, query="", reply=None):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        change = "submission:15039ed0-58f1-8691-94fa-9a67d61b7687"
+        return self.run_hook(
+            "post", tool_name="mcp__foundry__create",
+            tool_input={"path": f"threads/{thread}/changes?key=k&branch=feature{query}",
+                        "body": "What changed."},
+            tool_response=reply or {"changeId": change, "state": "pending"})
+
+    def test_a_raise_of_backend_code_without_media_is_reminded_once_and_never_refused(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        out = self.raise_call()
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("decision", out)
+        self.assertIn("changes code (server/src/lib.rs)", context)
+        self.assertIn("target=change:submission:15039ed0-58f1-8691-94fa-9a67d61b7687", context)
+        # Said at the raise, so the end of the session does not say it again.
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=c1\n")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_raise_with_media_a_refused_raise_or_docs_only_gets_no_reminder(self):
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.write("server/src/lib.rs")
+        self.assertIsNone(self.raise_call("&media=m1"))
+        self.assertIsNone(self.raise_call(reply={"error": {"code": "conflict"}}))
+        (self.repo / "server/src/lib.rs").unlink()
+        self.write("docs/guide.md")
+        self.assertIsNone(self.raise_call())
+
     def test_media_calls_record_the_evidence_in_the_work_file(self):
         self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
         thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
@@ -626,7 +701,7 @@ class WorkFileTest(Base):
     def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
         self.raised_work_file()
         self.write("apps/studio/server/src/lib.rs")
-        self.assertIsNone(self.run_hook("stop"))
+        self.assertNotIn("npm run build", self.run_hook("stop")["reason"])
 
     def test_the_web_build_nag_waits_until_the_change_is_raised(self):
         self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")

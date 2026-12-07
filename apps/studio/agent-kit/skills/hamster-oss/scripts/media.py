@@ -12,13 +12,21 @@ chat apps that cannot run it: a 1,000 px wide screenshot in light theme, made wi
 local headless Chrome or Chromium (`HAMSTER_OSS_CHROME` names one; otherwise the usual
 install places are tried). Upload the picture first, then the page with `poster=<its id>`.
 
+`media.py text <output.txt> --caption "<the command>"` turns raw text output (a test run, a
+benchmark, a log, a response) into evidence the instance accepts: one .html page that shows
+the text as it was printed, written beside the file as `<output>.html` (or to `--out`). It
+prints the page's `file` and the `query` for `create media`. `-` reads the text from stdin
+(then `--out` is needed). Attach this instead of retyping numbers in a description.
+
 Standard library only, so it runs on any machine with Python 3.9 or newer.
 """
 
 import argparse
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -106,6 +114,47 @@ def describe(path):
     }
 
 
+TEXT_PAGE = (
+    '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>{title}</title><style>'
+    ":root{{color-scheme:light dark}}body{{margin:0;padding:12px;font:12px/1.5 ui-monospace,"
+    "SFMono-Regular,Menlo,Consolas,monospace;color:#1f2328;background:#fff}}"
+    ':root[data-theme="dark"] body{{color:#e6edf3;background:#0d1117}}'
+    "pre{{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}}</style></head>"
+    "<body><pre>{text}</pre></body></html>\n"
+)
+# Escape sequences a terminal prints for colour and cursor moves.
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+
+def text_page(source, caption, out=None):
+    """Writes the text of `source` (a file, or `-` for stdin) as one .html page that shows
+    it as printed, and returns its description plus `file`."""
+    if source == "-":
+        if not out:
+            raise Refused("Name where to write the page with --out when the text comes from stdin.")
+        raw = sys.stdin.buffer.read()
+    else:
+        try:
+            raw = Path(source).read_bytes()
+        except OSError as error:
+            raise Refused(f"Cannot read {source}: {error.strerror}.") from error
+    text = ANSI.sub("", raw.decode("utf-8", errors="replace")).replace("\r\n", "\n").strip("\n")
+    if not text.strip():
+        raise Refused("The output is empty. Run the command again and keep what it prints.")
+    page = TEXT_PAGE.format(title=html.escape(caption or "Output"), text=html.escape(text, quote=False))
+    if len(page.encode()) > MAX_HTML_BYTES:
+        raise Refused(
+            "The output is over 2 MiB as a page. Keep the part that shows the result: the "
+            "summary and the failing or measured lines."
+        )
+    out = Path(out) if out else Path(str(source) + ".html")
+    try:
+        out.write_text(page, encoding="utf-8")
+    except OSError as error:
+        raise Refused(f"Cannot write {out}: {error.strerror}.") from error
+    return {**describe(out), "file": str(out)}
+
+
 CHROMES = (
     "google-chrome",
     "google-chrome-stable",
@@ -160,9 +209,15 @@ def main(argv=None):
     picturing.add_argument("page")
     picturing.add_argument("out")
     picturing.add_argument("--height", type=int, default=800)
+    texting = commands.add_parser("text", help="raw text output as a page the instance accepts")
+    texting.add_argument("file", help="the saved output, or - for stdin")
+    texting.add_argument("--caption", default="", help="the page's title: the command that printed it")
+    texting.add_argument("--out", help="where to write the page (default: <file>.html)")
     args = parser.parse_args(argv)
     try:
-        if args.command == "picture":
+        if args.command == "text":
+            print(json.dumps(text_page(args.file, args.caption, args.out)))
+        elif args.command == "picture":
             print(json.dumps(picture(args.page, args.out, args.height)))
         else:
             print(json.dumps(describe(args.file)))

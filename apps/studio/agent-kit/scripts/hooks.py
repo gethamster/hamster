@@ -115,6 +115,15 @@ MEDIA_DIR = "media"
 # Files whose change shows on screen: a raised change touching one should carry evidence.
 UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".sass", ".less", ".html")
 TEST_MARKERS = (".test.", ".spec.", "/__tests__/", "/tests/", "/test/")
+# Files that need no evidence of their own: prose, tests, and files that change nothing a
+# program does (lock files, ignore and licence files, pictures and fonts).
+PROSE_SUFFIXES = (".md", ".mdx", ".txt", ".rst", ".adoc")
+CODE_TEST_MARKERS = TEST_MARKERS + ("/spec/", "/fixtures/", "/e2e/", "_test.", "_tests.rs",
+                                    "/tests.rs", "/test.rs")
+INERT_NAMES = (".gitignore", ".gitattributes", ".gitkeep", ".editorconfig", "codeowners",
+               "license", "licence", "notice", "authors")
+INERT_SUFFIXES = (".lock", "-lock.json", "-lock.yaml", ".snap", ".png", ".jpg", ".jpeg", ".gif",
+                  ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".pdf")
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
 DELIVERY_MARKERS = (
@@ -563,6 +572,23 @@ def ui_files(names):
     ]
 
 
+def code_files(names):
+    """The changed code and configuration files that are not screens: a change to one should
+    carry the real output of running it. Prose, tests and inert files are left out."""
+    found = []
+    for name in names:
+        lower = name.lower()
+        base = lower.rsplit("/", 1)[-1]
+        if lower.endswith(UI_SUFFIXES) or lower.endswith(PROSE_SUFFIXES):
+            continue
+        if any(marker in "/" + lower for marker in CODE_TEST_MARKERS):
+            continue
+        if base in INERT_NAMES or base.endswith(INERT_SUFFIXES):
+            continue
+        found.append(name)
+    return found
+
+
 def has_field(work, name):
     value = work["fields"].get(name, "").strip().lower()
     return bool(value) and value != "none" and not value.startswith("<")
@@ -625,7 +651,7 @@ def evidence_reason(root, work, names):
     stated reason. A comment or a ticked checkbox alone does not count. Small fixes too."""
     ui = ui_files(names)
     if not ui:
-        return None
+        return code_evidence_reason(root, work, names)
     label = work_label(root)
     if work is not None and blocked_reason(work):
         return None
@@ -653,6 +679,71 @@ def evidence_reason(root, work, names):
         f"{need} If a live check truly could not run, write 'live-check-blocked: <why>' in "
         f"{label} and put a 'Not checked here: <why>' line in the change's description.",
     )
+
+
+def shown(files):
+    return ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else "")
+
+
+def code_evidence_line(root, code, change="<changeId>"):
+    """The one reminder for a raised change to code with no output attached. It asks; it
+    never refuses the raise or holds the session."""
+    helper = KIT_ROOT / "skills" / SKILL / "scripts" / "media.py"
+    return (
+        f"This branch changes code ({shown(code)}) and is raised as a change, but no output "
+        "of running it is attached. Numbers or a pass count in the description are not "
+        "evidence: attach the output they came from (the test run, the benchmark, the log or "
+        f"the response). Save it to a file, run `python3 {helper} text <file> --caption "
+        "\"<the command>\"`, and create the item it describes with "
+        f"target=change:{change}. If it truly could not be run, write "
+        f"'live-check-blocked: <why>' in {work_label(root)} and a 'Not checked here: <why>' "
+        "line in the change's description."
+    )
+
+
+def code_evidence_key(code):
+    return "no-code-evidence:" + digest(code)
+
+
+def code_evidence_reason(root, work, names):
+    """The stop reason of a raised branch that changes code other than screens and has no
+    evidence recorded on its change, nor a stated reason. Asked once, like every reminder."""
+    code = code_files(names)
+    if not code or work is None or not raised(work):
+        return None
+    if blocked_reason(work) or on_change(work):
+        return None
+    return (code_evidence_key(code), code_evidence_line(root, code))
+
+
+def raise_nudge(client, root, home, payload, event, project_hook):
+    """After a raise that brought no media: one line asking for the output of the changed
+    code, whatever the work's scale. It marks the reminder as given, so the end-of-session
+    check does not repeat it."""
+    if event[0] != "posted" or refused(event[2]):
+        return None
+    route, _, query = event[1].lstrip("/").partition("?")
+    if not re.fullmatch(r"threads/[^/]+/changes", route):
+        return None
+    if (urllib.parse.parse_qs(query).get("media") or [""])[0]:
+        return None
+    on, want, _ = switched_on(root, home, project_hook)
+    if not on or (project_hook and client in installed_clients(home)):
+        return None
+    if find_instance(client, root, home, want) is None:
+        return None
+    names = changed_files(root)
+    code = code_files(names)
+    if not code or ui_files(names):
+        return None
+    work = read_work(root)
+    if work is not None and (blocked_reason(work) or on_change(work)):
+        return None
+    found = re.search(r"submission:[0-9a-f-]{36}", event[2] or "")
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    unseen(root, session, [(code_evidence_key(code), "")])
+    return f"({SKILL} skill) " + code_evidence_line(
+        root, code, found.group(0) if found else "<changeId>")
 
 
 def studio_web_files(names):
@@ -1384,6 +1475,9 @@ def post_context(client, root, home, now, payload, project_hook=False):
     to share progress. Returns the context for the agent, or None."""
     event = tool_event(payload) or ("idle", [])
     record_evidence(root, event)
+    asked = raise_nudge(client, root, home, payload, event, project_hook)
+    if asked:
+        return asked
     work, thread = thread_work(client, root, home, project_hook)
     if event[0] == "posted" and work is not None:
         relay = relay_nudge(root, event[1], event[3], event[2])

@@ -254,7 +254,10 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   screenshot before the change (from the base commit) and one after; a change that
   crosses a runtime boundary (a route, MCP, a migration, proxy or container config, a
   webhook, a background job) needs one image of what it really did (a log, a
-  response, a terminal shot); other changes need none. Start the app or stack this
+  response, a terminal shot); any other change to code or configuration needs one
+  image of what running it printed (the test run, the benchmark or the program's own
+  output, as a terminal shot); a change to only prose, tests or lock files needs none.
+  Numbers in the summary are not evidence without the output they came from. Start the app or stack this
   sandbox can run to take them. "No live stack" is not a reason when this sandbox can
   start one: only when starting it fails, name the command and its error in
   `notChecked`. System checks the raised change's evidence and gives you one more turn
