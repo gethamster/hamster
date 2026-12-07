@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ExternalLink } from "lucide-react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { useAuth } from "./auth/AuthBoundary";
@@ -8,7 +9,8 @@ import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { toast } from "./components/ui/sonner";
-import { MAX_DISPLAY_NAME_CHARS, validateDisplayName } from "./profile-validation.mjs";
+import { PRODUCT_NAME } from "./product-name.mjs";
+import { MAX_DISPLAY_NAME_CHARS, safeAccountProfileUrl, validateDisplayName } from "./profile-validation.mjs";
 
 export function ProfileSettings() {
   const { session, refresh } = useAuth();
@@ -37,6 +39,8 @@ export function ProfileSettings() {
   const unchanged = trimmed === session.user.name.trim();
   const inlineError = error || (trimmed ? validateDisplayName(name) ?? "" : "");
   const canSave = !busy && Boolean(trimmed) && !unchanged && !validateDisplayName(name);
+  const accountSiteProfileUrl = safeAccountProfileUrl(session.accountSiteProfileUrl);
+  const hostedAccount = Boolean(session.hostedAccount || accountSiteProfileUrl);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -75,7 +79,11 @@ export function ProfileSettings() {
           <DividedList as="div" card>
             <SettingsRow
               label="Display name"
-              description="Shown across threads, comments, and commits."
+              description={
+                hostedAccount
+                  ? "Shown across threads, comments, and commits in this workspace."
+                  : "Shown across threads, comments, and commits."
+              }
               htmlFor={inputId}
               control={
                 <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-nowrap">
@@ -115,6 +123,25 @@ export function ProfileSettings() {
                 </span>
               }
             />
+            {hostedAccount && (
+              <SettingsRow
+                label={`${PRODUCT_NAME} account`}
+                description={`Your sign-in name and account emails are managed on your ${PRODUCT_NAME} account.`}
+                control={
+                  accountSiteProfileUrl ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      nativeButton={false}
+                      render={<a href={accountSiteProfileUrl} target="_blank" rel="noopener noreferrer" />}
+                    >
+                      Manage account
+                      <ExternalLink aria-hidden="true" />
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )}
           </DividedList>
         </form>
       </SettingsSection>
