@@ -15,6 +15,7 @@ struct Broker {
     fixture: Fixture,
     router: Router,
     github: GitHub,
+    github_api: String,
 }
 
 const MEMBER: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
@@ -41,6 +42,7 @@ async fn broker_with(adjust: impl FnOnce(&mut crate::config::Config, &Fixture)) 
         router: crate::router(app),
         fixture,
         github,
+        github_api: url,
     }
 }
 
@@ -1437,5 +1439,388 @@ async fn checks_serves_additive_levels_only_when_opted_in_and_tokens_omits_them(
     assert!(
         minted.get("levels").is_none(),
         "/tokens must omit levels: {minted}"
+    );
+}
+
+fn pull_request(api: &str, member: Uuid) -> Value {
+    json!({
+        "member": member,
+        "repositoryId": 2,
+        "api": api,
+        "fullName": "acme/two",
+        "head": "feat/phase3a",
+        "base": "main",
+        "title": "Open pull request as member",
+        "body": "Summary of changes",
+    })
+}
+
+#[tokio::test]
+async fn open_pull_request_opens_as_linked_member_and_requests_60s_lifetime() {
+    let broker = broker().await;
+    broker.linked().await;
+    let (status, opened) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::PULLS,
+            pull_request(&broker.github_api, MEMBER),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let opened: wire::OpenedPullRequest = serde_json::from_value(opened).expect("opened");
+    assert_eq!(
+        opened,
+        wire::OpenedPullRequest {
+            number: 1,
+            url: "https://github.com/acme/two/pull/1".into(),
+            author_id: fake::user_id("writer"),
+        }
+    );
+    let reads = broker
+        .fixture
+        .state
+        .credential_reads
+        .lock()
+        .expect("credential reads")
+        .clone();
+    assert_eq!(reads, vec![(authority::user_provider(MEMBER), 60)]);
+}
+
+#[tokio::test]
+async fn open_pull_request_refuses_non_studio_callers_other_tenants_and_wrong_providers() {
+    let broker = broker().await;
+    broker.linked().await;
+    let payload = pull_request(&broker.github_api, MEMBER);
+
+    // Register an owner subject for tenant-a (in both registration and binding)
+    // so both runtime and owner callers authenticate and are refused with studio_required (403).
+    let mut registration = broker
+        .fixture
+        .app
+        .store
+        .registration("tenant-a")
+        .expect("registration")
+        .expect("tenant-a registered");
+    registration.owner_subject = Some("owner:tenant-a".into());
+    let owner_gateway_subject = registration
+        .owner()
+        .expect("owner principal")
+        .expect("owner set")
+        .gateway_subject();
+    broker
+        .fixture
+        .app
+        .store
+        .register_identity("tenant-a", &registration)
+        .expect("register owner");
+    let mut binding = broker
+        .fixture
+        .app
+        .store
+        .binding("tenant-a")
+        .expect("binding")
+        .expect("tenant-a bound");
+    binding.owner_principal = Some(owner_gateway_subject);
+    broker
+        .fixture
+        .app
+        .store
+        .publish(binding)
+        .expect("publish owner binding");
+
+    // Runtime and owner callers are refused with studio_required.
+    for subject in ["tenant:tenant-a", "owner:tenant-a"] {
+        let (status, body) = broker
+            .call(subject, Method::POST, wire::route::PULLS, payload.clone())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{subject}: {body}");
+        assert_eq!(body["error"]["code"], "studio_required");
+    }
+
+    // Tenant B's Studio naming Tenant A's linked member is refused with member_not_linked.
+    let (status, body) = broker
+        .studio(
+            "tenant-b",
+            Method::POST,
+            wire::route::PULLS,
+            payload.clone(),
+        )
+        .await;
+    assert_eq!(status, Refusal::MemberNotLinked.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::MemberNotLinked.code());
+
+    // Unlinked member in Tenant A is refused with member_not_linked.
+    let (status, body) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::PULLS,
+            pull_request(&broker.github_api, STRANGER),
+        )
+        .await;
+    assert_eq!(status, Refusal::MemberNotLinked.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::MemberNotLinked.code());
+
+    // A provider in Tenant A's workspace with wrong type or wrong profile_workspace is refused.
+    let provider_key = format!("docker/tenant-a/{}", authority::user_provider(MEMBER));
+    {
+        let mut providers = broker.fixture.state.providers.lock().await;
+        providers
+            .get_mut(&provider_key)
+            .expect("stored provider")
+            .profile_workspace = "tenant-b".into();
+    }
+    let (status, body) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::PULLS,
+            payload.clone(),
+        )
+        .await;
+    assert_eq!(status, Refusal::MemberNotLinked.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::MemberNotLinked.code());
+    {
+        let mut providers = broker.fixture.state.providers.lock().await;
+        let provider = providers.get_mut(&provider_key).expect("stored provider");
+        provider.profile_workspace = "tenant-a".into();
+        provider.r#type = "not-github-user".into();
+    }
+    let (status, body) = broker
+        .studio("tenant-a", Method::POST, wire::route::PULLS, payload)
+        .await;
+    assert_eq!(status, Refusal::MemberNotLinked.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::MemberNotLinked.code());
+}
+
+#[tokio::test]
+async fn open_pull_request_validates_fields_and_api_host_before_reading_credentials() {
+    let broker = broker().await;
+    broker.linked().await;
+
+    // Mismatched API host refused before any gateway read.
+    let (status, body) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::PULLS,
+            pull_request("https://evil.example", MEMBER),
+        )
+        .await;
+    assert_eq!(status, Refusal::InvalidRequest.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::InvalidRequest.code());
+
+    // Fork head (`owner:branch`) refused before any gateway read.
+    let mut fork = pull_request(&broker.github_api, MEMBER);
+    fork["head"] = json!("forker:feat");
+    let (status, body) = broker
+        .studio("tenant-a", Method::POST, wire::route::PULLS, fork)
+        .await;
+    assert_eq!(status, Refusal::InvalidRequest.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::InvalidRequest.code());
+
+    assert!(
+        broker
+            .fixture
+            .state
+            .credential_reads
+            .lock()
+            .expect("credential reads")
+            .is_empty(),
+        "invalid requests must never read credentials from the gateway"
+    );
+}
+
+#[tokio::test]
+async fn open_pull_request_maps_gateway_and_github_errors_without_leaking_secrets() {
+    use std::io::Write;
+    use tracing::Instrument;
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+        type Writer = LogWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            LogWriter(self.0.clone())
+        }
+    }
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for LogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Ok(mut out) = self.0.lock() {
+                out.extend_from_slice(buf);
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let broker = broker().await;
+    broker.linked().await;
+    let payload = pull_request(&broker.github_api, MEMBER);
+
+    // Gateway errors on GetProviderCredentials.
+    for (grpc_code, expected) in [
+        (tonic::Code::NotFound, Refusal::MemberNotLinked),
+        (
+            tonic::Code::FailedPrecondition,
+            Refusal::MemberCredentialUnusable,
+        ),
+        (tonic::Code::Aborted, Refusal::GitHubUnavailable),
+        (tonic::Code::Unavailable, Refusal::GitHubUnavailable),
+    ] {
+        broker.refuse_provider("GetProviderCredentials", Some(grpc_code as u32));
+        let (status, body) = broker
+            .studio(
+                "tenant-a",
+                Method::POST,
+                wire::route::PULLS,
+                payload.clone(),
+            )
+            .instrument(tracing::info_span!("test_gateway_error"))
+            .await;
+        assert_eq!(status, expected.status(), "{grpc_code:?}: {body}");
+        assert_eq!(body["error"]["code"], expected.code(), "{grpc_code:?}");
+    }
+    broker.refuse_provider("GetProviderCredentials", None);
+
+    // GitHub HTTP status errors with a secret body marker that must never leak.
+    let raw_marker = "RAW_GITHUB_RESPONSE_BODY_SECRET";
+    for (gh_status, gh_body, expected) in [
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({"message": format!("Bad credentials {raw_marker}")}),
+            Refusal::MemberCredentialUnusable,
+        ),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{"message": format!("A pull request already exists for acme:feat/phase3a {raw_marker}")}]
+            }),
+            Refusal::PullRequestExists,
+        ),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{"message": format!("No commits between main and feat/phase3a {raw_marker}")}]
+            }),
+            Refusal::PullRequestRefused,
+        ),
+        (
+            StatusCode::FORBIDDEN,
+            json!({"message": raw_marker}),
+            Refusal::GitHubRefused,
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"message": raw_marker}),
+            Refusal::GitHubNotFound,
+        ),
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({"message": raw_marker}),
+            Refusal::GitHubUnavailable,
+        ),
+    ] {
+        broker.github.answer_pulls(Some((gh_status, None, gh_body)));
+        let (status, body) = broker
+            .studio(
+                "tenant-a",
+                Method::POST,
+                wire::route::PULLS,
+                payload.clone(),
+            )
+            .instrument(tracing::info_span!("test_github_error"))
+            .await;
+        assert_eq!(status, expected.status(), "{gh_status}: {body}");
+        assert_eq!(body["error"]["code"], expected.code(), "{gh_status}");
+        assert!(
+            !body.to_string().contains(raw_marker),
+            "raw GitHub body leaked in response: {body}"
+        );
+    }
+
+    let captured = String::from_utf8_lossy(&logs.0.lock().expect("logs")).into_owned();
+    assert!(
+        !captured.contains("ghu_"),
+        "user token leaked in logs: {captured}"
+    );
+    assert!(
+        !captured.contains(raw_marker),
+        "raw GitHub response body leaked in logs: {captured}"
+    );
+}
+
+#[tokio::test]
+async fn open_pull_request_works_in_key_mode_without_held_app() {
+    let broker = broker_with(|config, _| {
+        let fake_api = config
+            .github
+            .as_ref()
+            .expect("fake app")
+            .hosts()
+            .0
+            .to_owned();
+        config.github = None;
+        config.github_api_override = Some(fake_api);
+    })
+    .await;
+
+    // Confirm sandbox access holds no GitHub App in key mode.
+    let (status, body) = broker
+        .studio("tenant-a", Method::GET, wire::route::APP, Value::Null)
+        .await;
+    assert_eq!(status, Refusal::GitHubNotConfigured.status(), "{body}");
+    assert_eq!(body["error"]["code"], Refusal::GitHubNotConfigured.code());
+    assert!(broker.record("tenant-a").links.is_empty());
+
+    // Seed the member's github-user-<member> provider in Tenant A's gateway workspace,
+    // as key-mode Studio creates it at link time.
+    let provider_name = authority::user_provider(MEMBER);
+    broker.fixture.state.providers.lock().await.insert(
+        format!("docker/tenant-a/{provider_name}"),
+        Provider {
+            metadata: Some(ObjectMeta {
+                name: provider_name,
+                resource_version: 1,
+                ..Default::default()
+            }),
+            r#type: authority::USER_PROVIDER_TYPE.into(),
+            credentials: [(authority::USER_CREDENTIAL.into(), "ghu_writer".into())].into(),
+            profile_workspace: "tenant-a".into(),
+            ..Default::default()
+        },
+    );
+
+    let (status, opened) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            wire::route::PULLS,
+            pull_request(&broker.github_api, MEMBER),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let opened: wire::OpenedPullRequest = serde_json::from_value(opened).expect("opened");
+    assert_eq!(
+        opened,
+        wire::OpenedPullRequest {
+            number: 1,
+            url: "https://github.com/acme/two/pull/1".into(),
+            author_id: fake::user_id("writer"),
+        }
     );
 }
