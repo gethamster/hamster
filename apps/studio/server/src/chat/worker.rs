@@ -552,6 +552,13 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
         tracing::warn!(%install_id, %event_id, %error, "chat prompt click failure recovery not sent");
     }
     if next == "failed"
+        && let Some(click) = super::prompts::SetClick::of(&envelope)
+        && let Err(error) =
+            super::prompts::fail_click_set(state, install_id, &click, starting).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "chat prompt set click failure recovery not sent");
+    }
+    if next == "failed"
         && let Err(failure) = &outcome
         && let Err(error) = fail_message(state, install_id, &envelope, failure).await
     {
@@ -625,6 +632,10 @@ async fn act(
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
+    }
+    // A Submit or Skip click on a multi-question prompt set card.
+    if let Some(click) = super::prompts::SetClick::of(envelope) {
+        return super::prompts::click_set(state, &install, click, event_id).await;
     }
     // A negative Slack reaction (👎 / 🔇) on an offer card records calibration feedback.
     if let Some((conversation, message_ts, reaction)) = super::slack::reaction_added(envelope) {
@@ -2131,32 +2142,69 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
             .await?;
         }
         // The thread gets the questions once. One open request is asked there, and the
-        // starter's reply answers it (`prompts`); several are answered in Studio.
+        // starter's reply answers it (`prompts`); 2–5 radio-capable requests post an interactive
+        // set card when the app supports actions; otherwise numbered/bulleted text + link.
         Some("input_required") if ask.state == "working" => {
             let starter: Option<String> =
                 sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
                     .bind(link)
                     .fetch_optional(&state.pool)
                     .await?;
-            let here = match starter {
-                Some(starter) => {
-                    super::prompts::ask_in_thread(
-                        &state.pool,
-                        install.id,
-                        &ask.conversation,
-                        &ask.thread,
-                        &starter,
-                        invocation,
-                        &result,
-                        state.config.origin().trim_end_matches('/'),
-                    )
-                    .await?
+            let origin = state.config.origin().trim_end_matches('/');
+            let mut posted_set = false;
+            if let Some(ref starter) = starter
+                && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+                && result["inputRequests"]
+                    .as_object()
+                    .is_some_and(|r| (2..=super::slack::SET_MAX).contains(&r.len()))
+                && ask.set(state, "working", "posting").await?
+            {
+                match super::prompts::ask_set_in_thread(
+                    &state.pool,
+                    &install,
+                    &ask.conversation,
+                    &ask.thread,
+                    starter,
+                    invocation,
+                    &result,
+                    origin,
+                )
+                .await
+                {
+                    Ok(true) => {
+                        ask.set(state, "posting", "waiting").await?;
+                        posted_set = true;
+                    }
+                    Ok(false) => {
+                        ask.set(state, "posting", "working").await?;
+                    }
+                    Err(error) => {
+                        ask.set(state, "posting", "working").await?;
+                        return Err(error);
+                    }
                 }
-                None => None,
-            };
-            let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
-            ask.post_once(state, &install, "working", "waiting", &text)
-                .await?;
+            }
+            if !posted_set {
+                let here = match starter {
+                    Some(starter) => {
+                        super::prompts::ask_in_thread(
+                            &state.pool,
+                            install.id,
+                            &ask.conversation,
+                            &ask.thread,
+                            &starter,
+                            invocation,
+                            &result,
+                            origin,
+                        )
+                        .await?
+                    }
+                    None => None,
+                };
+                let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
+                ask.post_once(state, &install, "working", "waiting", &text)
+                    .await?;
+            }
         }
         // Still working: refresh the status before the provider drops it.
         Some("working") if ask.state == "working" && stale_status => {

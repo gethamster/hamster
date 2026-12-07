@@ -852,9 +852,18 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
     }
 }
 
+/// Slack `action_id` for per-question radio buttons on a question-set card.
+pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
+/// Slack `action_id` for submitting all radio answers on a question-set card.
+pub(crate) const PROMPT_SET_SUBMIT_ACTION_ID: &str = "prompt_set_submit";
+/// Slack `action_id` for skipping a question-set card.
+pub(crate) const PROMPT_SET_SKIP_ACTION_ID: &str = "prompt_set_skip";
+
 /// Prompt: a button click on a prompt (a verified `block_actions` form body), as the envelope
-/// the worker reads (`prompts::Click`), with its own id: Slack sends a click no event id, so the
-/// message, the click time and the user name it. `None` for anything else.
+/// the worker reads (`prompts::Click` or `prompts::SetClick`), with its own id: Slack sends a
+/// click no event id, so the message, the click time and the user name it. `None` for anything
+/// else (including `radio_buttons` toggle events, which only update Slack's client state until
+/// Submit is clicked).
 pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     use adam_channel_slack::chat_adapter_slack::webhook::{
         SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
@@ -868,36 +877,95 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         return None;
     };
     let action = click.actions.first()?;
+    let raw_action = click.raw.get("actions")?.get(0)?;
+    let action_id = raw_action
+        .get("action_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let action_type = raw_action
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // Toggling a radio button on a question-set card must not submit an answer on its own.
+    if action_type == "radio_buttons" || action_id == PROMPT_RADIO_ACTION_ID {
+        return None;
+    }
+    let conversation = click.channel_id.as_deref()?;
+    let message_ts = click.message_ts.as_deref()?;
+    let clicked_at = raw_action.get("action_ts")?.as_str()?;
+    if click.user_id.is_empty() {
+        return None;
+    }
+    let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
+    if id.len() > 128 {
+        return None;
+    }
+    if action_id == PROMPT_SET_SUBMIT_ACTION_ID || action_id == PROMPT_SET_SKIP_ACTION_ID {
+        let set_action = if action_id == PROMPT_SET_SUBMIT_ACTION_ID {
+            "submit"
+        } else {
+            "skip"
+        };
+        let mut answers = Vec::new();
+        if set_action == "submit"
+            && let Some(values) = click
+                .raw
+                .get("state")
+                .and_then(|s| s.get("values"))
+                .and_then(Value::as_object)
+        {
+            for (block_id, block_state) in values {
+                let Some(val) = block_state
+                    .get(PROMPT_RADIO_ACTION_ID)
+                    .and_then(|r| r.get("selected_option"))
+                    .and_then(|o| o.get("value"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                if val.len() > VALUE_MAX {
+                    continue;
+                }
+                let Some((prompt_id, option_id)) = val.split_once(':') else {
+                    continue;
+                };
+                if prompt_id == block_id && uuid::Uuid::parse_str(prompt_id).is_ok() {
+                    answers.push(json!({"prompt": prompt_id, "option": option_id}));
+                }
+            }
+        }
+        return Some((
+            id,
+            json!({
+                "kind": super::prompts::SetClick::KIND,
+                "action": set_action,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "answers": answers,
+                "team": click.team_id,
+            }),
+        ));
+    }
     // A button carries its value; a select menu carries the chosen option's.
     let value = action
         .value
         .as_deref()
         .or(action.selected_option_value.as_deref())?;
-    let conversation = click.channel_id.as_deref()?;
-    let message_ts = click.message_ts.as_deref()?;
-    let clicked_at = click
-        .raw
-        .get("actions")?
-        .get(0)?
-        .get("action_ts")?
-        .as_str()?;
-    if click.user_id.is_empty() || value.len() > 256 {
+    if value.len() > 256 {
         return None;
     }
-    let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
-    (id.len() <= 128).then(|| {
-        (
-            id,
-            json!({
-                "kind": super::prompts::Click::KIND,
-                "user": click.user_id,
-                "conversation": conversation,
-                "messageTs": message_ts,
-                "value": value,
-                "team": click.team_id,
-            }),
-        )
-    })
+    Some((
+        id,
+        json!({
+            "kind": super::prompts::Click::KIND,
+            "user": click.user_id,
+            "conversation": conversation,
+            "messageTs": message_ts,
+            "value": value,
+            "team": click.team_id,
+        }),
+    ))
 }
 
 /// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
@@ -932,12 +1000,18 @@ pub(crate) fn card_blocks(
     card_to_slack_blocks(&plain)
 }
 
-/// Slack shows at most this many characters of a button's text and of a select option's text.
+/// Slack shows at most this many characters of a button's text and of a select or radio option's text.
 const LABEL_MAX: usize = 75;
 /// A select menu holds at most this many options; more go as the numbered list only.
 const SELECT_MAX: usize = 100;
+/// A Slack `radio_buttons` element holds at most this many options.
+pub(crate) const RADIO_MAX: usize = 10;
+/// Maximum questions grouped into one Slack question-set card (5 × 2 + 4 = 14 blocks, well under 50).
+pub(crate) const SET_MAX: usize = 5;
 /// Slack refuses a longer button or option value.
 const VALUE_MAX: usize = 150;
+/// Maximum characters for a single option description line in a question card's mrkdwn section.
+const DESCRIPTION_MAX: usize = 250;
 
 fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -946,7 +1020,41 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max - 1).collect::<String>() + "…"
 }
 
-/// A question shows at most three buttons. Accept, reject, submit, approve, and ask show two.
+/// Option indices ordered with `style: "primary"` first, preserving relative order otherwise.
+fn ordered_option_indices(options: &[Value]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..options.len()).collect();
+    order.sort_by_key(|&index| usize::from(options[index]["style"].as_str() != Some("primary")));
+    order
+}
+
+/// Formats any option descriptions as a bulleted mrkdwn list (`• *Label*: description`), ordered
+/// primary-first to match the buttons or radio options. Returns `None` when no option carries a
+/// description.
+fn option_descriptions_mrkdwn(options: &[Value]) -> Option<String> {
+    let lines: Vec<String> = ordered_option_indices(options)
+        .into_iter()
+        .filter_map(|index| {
+            let option = &options[index];
+            let desc = option["description"]
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())?;
+            let label = option["label"]
+                .as_str()
+                .or_else(|| option["id"].as_str())
+                .unwrap_or_default();
+            Some(format!(
+                "• *{}*: {}",
+                escaped(&cut(label, LABEL_MAX)),
+                escaped(&cut(desc, DESCRIPTION_MAX))
+            ))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// A question shows at most four buttons (matching `ask_question`'s 4-option limit, leaving room
+/// for `Open in Hamster` under `MAX_BUTTONS = 5`). Accept, reject, submit, approve, and ask show two.
 fn button_cap(options: &[Value]) -> usize {
     let action = options.iter().all(|option| {
         matches!(
@@ -954,7 +1062,7 @@ fn button_cap(options: &[Value]) -> usize {
             Some("accept" | "reject" | "submit" | "approve" | "ask")
         )
     });
-    let cap = if action { 2 } else { 3 };
+    let cap = if action { 2 } else { 4 };
     cap.min(super::prompts::MAX_BUTTONS)
 }
 
@@ -985,8 +1093,7 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
     if options.is_empty() {
         return Some(Vec::new());
     }
-    let mut order: Vec<usize> = (0..options.len()).collect();
-    order.sort_by_key(|&index| usize::from(options[index]["style"].as_str() != Some("primary")));
+    let order = ordered_option_indices(options);
     // The text above names no numbers when buttons show, so neither do the buttons.
     let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
     if options.len() > button_cap(options) {
@@ -1147,6 +1254,12 @@ pub(crate) fn prompt_card_blocks(
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
     let mut blocks = card_top_blocks(card);
+    if let Some(descriptions) = option_descriptions_mrkdwn(options) {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(&descriptions)},
+        }));
+    }
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
@@ -1161,6 +1274,284 @@ pub(crate) fn prompt_card_blocks(
         blocks.push(context(escaped(hint)));
     }
     blocks
+}
+
+/// One question in a multi-question Slack `radio_buttons` set card.
+pub(crate) struct SetQuestion<'a> {
+    pub prompt: uuid::Uuid,
+    pub question: &'a str,
+    pub options: &'a [Value],
+    /// Option id to pre-select (used when restoring a failed submit so radio state is not lost;
+    /// when `None`, the first `style: "primary"` option is pre-selected if one exists).
+    pub selected: Option<&'a str>,
+}
+
+/// One settled question in a question-set outcome card.
+pub(crate) struct SetQuestionOutcome<'a> {
+    pub question: &'a str,
+    pub answer: Option<&'a str>,
+}
+
+/// Whether `options` can be rendered as a Slack `radio_buttons` element for `prompt`.
+pub(crate) fn can_be_radio_question(prompt: uuid::Uuid, options: &[Value]) -> bool {
+    if options.is_empty() || options.len() > RADIO_MAX {
+        return false;
+    }
+    options.iter().all(|o| {
+        let Some(id) = o["id"].as_str().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        format!("{prompt}:{id}").len() <= VALUE_MAX
+    })
+}
+
+/// Builds one Slack `radio_buttons` option object.
+fn radio_option(prompt: uuid::Uuid, option: &Value) -> Option<Value> {
+    let id = option["id"].as_str().filter(|id| !id.is_empty())?;
+    let value = format!("{prompt}:{id}");
+    if value.len() > VALUE_MAX {
+        return None;
+    }
+    let label = option["label"].as_str().unwrap_or(id);
+    let mut item = json!({
+        "text": {"type": "plain_text", "text": cut(label, LABEL_MAX)},
+        "value": value,
+    });
+    if let Some(desc) = option["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        item["description"] = json!({"type": "plain_text", "text": cut(desc, LABEL_MAX)});
+    }
+    Some(item)
+}
+
+/// Plain-text notification fallback for a question-set card.
+pub(crate) fn prompt_set_fallback_text(questions: &[SetQuestion<'_>]) -> String {
+    let mut lines = vec![format!(
+        "Chief needs your input ({} questions)",
+        questions.len()
+    )];
+    for (idx, q) in questions.iter().enumerate() {
+        lines.push(format!("{}. {}", idx + 1, cut(q.question.trim(), 200)));
+    }
+    lines.join("\n")
+}
+
+/// Multi-question Slack card using `radio_buttons` per question and one primary `Submit answers`
+/// button (+ optional `Skip` and `Open in Hamster`). Returns empty when the set exceeds Slack's
+/// limits (`SET_MAX`, `RADIO_MAX`, or `VALUE_MAX`).
+pub(crate) fn prompt_set_blocks(
+    questions: &[SetQuestion<'_>],
+    link: &str,
+    allow_skip: bool,
+) -> Vec<Value> {
+    if questions.is_empty() || questions.len() > SET_MAX {
+        return Vec::new();
+    }
+    if !questions
+        .iter()
+        .all(|q| can_be_radio_question(q.prompt, q.options))
+    {
+        return Vec::new();
+    }
+    let mut blocks = vec![
+        json!({"type": "divider"}),
+        context(format!(
+            "Chief needs your input · {} question{}",
+            questions.len(),
+            if questions.len() == 1 { "" } else { "s" }
+        )),
+    ];
+    for (idx, q) in questions.iter().enumerate() {
+        let order = ordered_option_indices(q.options);
+        let q_text = escaped(&cut(q.question.trim(), 600));
+        let mut section = format!("*{}. {}*", idx + 1, q_text);
+        if let Some(descriptions) = option_descriptions_mrkdwn(q.options) {
+            section.push('\n');
+            section.push_str(&descriptions);
+        }
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(&section)},
+        }));
+
+        let mut radio_options = Vec::with_capacity(order.len());
+        let mut initial_option = None;
+        for &index in &order {
+            let opt = &q.options[index];
+            let Some(built) = radio_option(q.prompt, opt) else {
+                return Vec::new();
+            };
+            let opt_id = opt["id"].as_str();
+            if initial_option.is_none() {
+                match q.selected {
+                    Some(selected) if opt_id == Some(selected) => {
+                        initial_option = Some(built.clone());
+                    }
+                    None if opt["style"].as_str() == Some("primary") => {
+                        initial_option = Some(built.clone());
+                    }
+                    _ => {}
+                }
+            }
+            radio_options.push(built);
+        }
+        let mut radio = json!({
+            "type": "radio_buttons",
+            "action_id": PROMPT_RADIO_ACTION_ID,
+            "options": radio_options,
+        });
+        if let Some(initial) = initial_option {
+            radio["initial_option"] = initial;
+        }
+        blocks.push(json!({
+            "type": "actions",
+            "block_id": q.prompt.to_string(),
+            "elements": [radio],
+        }));
+    }
+
+    let mut controls = vec![json!({
+        "type": "button",
+        "action_id": PROMPT_SET_SUBMIT_ACTION_ID,
+        "style": "primary",
+        "text": {"type": "plain_text", "text": "Submit answers"},
+        "value": "submit",
+    })];
+    if allow_skip {
+        controls.push(json!({
+            "type": "button",
+            "action_id": PROMPT_SET_SKIP_ACTION_ID,
+            "text": {"type": "plain_text", "text": "Skip"},
+            "value": "skip",
+        }));
+    }
+    if !link.is_empty() {
+        controls.push(json!({
+            "type": "button",
+            "action_id": "open_link",
+            "text": {"type": "plain_text", "text": concat!("Open in ", studio_core::product_name!())},
+            "url": link,
+        }));
+    }
+    blocks.push(json!({"type": "actions", "elements": controls}));
+    blocks.push(context(
+        "Choose an option for each question, then click Submit answers.".to_owned(),
+    ));
+    blocks
+}
+
+/// Transient in-progress state for a question-set card while recording answers, skipping, or
+/// waking Chief's workspace.
+pub(crate) fn prompt_set_progress_blocks(
+    questions: &[&str],
+    link: &str,
+    status_line: &str,
+) -> (String, Vec<Value>) {
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    let status = format!(":hourglass_flowing_sand: {status_line}{open}");
+    let mut blocks = vec![
+        json!({"type": "divider"}),
+        context(format!(
+            "Chief needs your input · {} question{}",
+            questions.len(),
+            if questions.len() == 1 { "" } else { "s" }
+        )),
+    ];
+    let mut fallback_lines = Vec::with_capacity(questions.len() + 1);
+    for (idx, q) in questions.iter().enumerate() {
+        let q_cut = cut(q.trim(), 400);
+        fallback_lines.push(format!("{}. {}", idx + 1, q_cut));
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(&format!("*{}. {}*", idx + 1, escaped(&q_cut)))},
+        }));
+    }
+    blocks.push(context(status.clone()));
+    fallback_lines.push(api::plain(&status));
+    (fallback_lines.join("\n"), blocks)
+}
+
+/// Settled question-set card replacing radios and buttons with the chosen answers (or skipped /
+/// answered-elsewhere summary).
+pub(crate) fn prompt_set_outcome_blocks(
+    questions: &[SetQuestionOutcome<'_>],
+    by_user: Option<&str>,
+    at: Option<i64>,
+    link: &str,
+    skipped: bool,
+) -> (String, Vec<Value>) {
+    let when = at
+        .map(|ts| {
+            let fallback = chrono::DateTime::from_timestamp(ts, 0)
+                .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_default();
+            format!(" · <!date^{ts}^{{date_short_pretty}} at {{time}}|{fallback}>")
+        })
+        .unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    let supabuild = if link.is_empty() {
+        PRODUCT_NAME.to_owned()
+    } else {
+        format!("<{link}|{PRODUCT_NAME}>")
+    };
+    let footer = if skipped {
+        match by_user {
+            Some(user) => format!(":fast_forward: Skipped by <@{user}>{when}{open}"),
+            None => format!(":fast_forward: Skipped{when}{open}"),
+        }
+    } else {
+        match by_user {
+            Some(user) => format!(":white_check_mark: Answered by <@{user}>{when}{open}"),
+            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
+    };
+    let mut blocks = vec![
+        json!({"type": "divider"}),
+        context(format!(
+            "Chief needs your input · {} question{}",
+            questions.len(),
+            if questions.len() == 1 { "" } else { "s" }
+        )),
+    ];
+    let mut summary_lines = Vec::with_capacity(questions.len());
+    let mut fallback_lines = Vec::with_capacity(questions.len() + 1);
+    for (idx, q) in questions.iter().enumerate() {
+        let q_cut = cut(q.question.trim(), 300);
+        let ans_display = if skipped {
+            "Skipped".to_owned()
+        } else {
+            q.answer
+                .map(|a| cut(a.trim(), 200))
+                .unwrap_or_else(|| "Answered".to_owned())
+        };
+        summary_lines.push(format!(
+            "*{}. {}*\n→ *{}*",
+            idx + 1,
+            escaped(&q_cut),
+            escaped(&ans_display)
+        ));
+        fallback_lines.push(format!("{}. {} → {}", idx + 1, q_cut, ans_display));
+    }
+    if !summary_lines.is_empty() {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": api::bounded_section(&summary_lines.join("\n\n"))},
+        }));
+    }
+    blocks.push(context(footer.clone()));
+    fallback_lines.push(api::plain(&footer));
+    (fallback_lines.join("\n"), blocks)
 }
 
 /// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.

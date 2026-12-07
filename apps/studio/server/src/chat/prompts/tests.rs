@@ -4576,4 +4576,302 @@ async fn postgres_message_reply_burst_retry_does_not_duplicate() -> anyhow::Resu
     .await
 }
 
+#[test]
+fn single_question_card_shows_option_descriptions_and_four_buttons() {
+    use super::super::slack::{prompt_blocks, prompt_card_blocks};
+    let prompt = Uuid::nil();
+    let raw_options = json!([
+        {"id": "opt2", "label": "GCS bucket", "description": "Lowest long-term cost."},
+        {"id": "opt1", "label": "Postgres partition", "style": "primary", "description": "  Zero new infra.  "},
+        {"id": "opt3", "label": "BigQuery", "description": ""},
+        {"id": "opt4", "label": "Keep current table"}
+    ]);
+    let parsed = options(&raw_options);
+    let opts = parsed.as_array().unwrap();
+    assert_eq!(opts[0]["description"], "Lowest long-term cost.");
+    assert_eq!(opts[1]["description"], "Zero new infra.");
+    assert!(opts[2].get("description").is_none());
+    assert!(opts[3].get("description").is_none());
+
+    let card = json!({
+        "context": "Chief needs your input",
+        "title": "Which storage backend?",
+        "hint": "Or reply with your own answer",
+    });
+    let blocks = prompt_card_blocks(&card, prompt, opts, "https://s/#ask");
+    // Description section appears before actions, ordered primary-first.
+    let desc_block = blocks
+        .iter()
+        .find(|b| {
+            b["type"] == "section"
+                && b["text"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Postgres partition"))
+        })
+        .expect("description section present");
+    let desc_text = desc_block["text"]["text"].as_str().unwrap();
+    assert!(desc_text.starts_with("• *Postgres partition*: Zero new infra."));
+    assert!(desc_text.contains("• *GCS bucket*: Lowest long-term cost."));
+
+    // 4 options render as 4 buttons + Open in Hamster = 5 buttons (no static_select).
+    let actions = blocks
+        .iter()
+        .find(|b| b["type"] == "actions")
+        .expect("actions block");
+    let elements = actions["elements"].as_array().unwrap();
+    assert_eq!(elements.len(), 5);
+    assert_eq!(elements[0]["type"], "button");
+    assert_eq!(elements[0]["style"], "primary");
+    assert_eq!(elements[0]["text"]["text"], "Postgres partition");
+    assert_eq!(elements[4]["action_id"], "open_link");
+
+    // 5 options exceed the 4-button cap and collapse into a static_select menu.
+    let five: Vec<Value> = (1..=5)
+        .map(|n| json!({"id": format!("o{n}"), "label": format!("Opt {n}")}))
+        .collect();
+    let five_blocks = prompt_blocks("Pick", prompt, &five);
+    assert_eq!(five_blocks[1]["elements"][0]["type"], "static_select");
+}
+
+#[test]
+fn discovery_freeform_default_matches_server_freeform_allowed() {
+    // With options and omitted allowFreeform: false (matches server freeform_allowed).
+    assert!(!discovery_freeform_allowed(&json!({"prompt": "Pick"}), true));
+    assert!(discovery_freeform_allowed(
+        &json!({"prompt": "Pick", "allowFreeform": true}),
+        true
+    ));
+    assert!(!discovery_freeform_allowed(
+        &json!({"prompt": "Pick", "allowFreeform": false}),
+        false
+    ));
+    // Without options and omitted allowFreeform: true for question, false for non-question.
+    assert!(discovery_freeform_allowed(
+        &json!({"prompt": "Why?"}),
+        false
+    ));
+    assert!(discovery_freeform_allowed(
+        &json!({"kind": "question", "prompt": "Why?"}),
+        false
+    ));
+    assert!(!discovery_freeform_allowed(
+        &json!({"kind": "approval", "prompt": "Approve?"}),
+        false
+    ));
+
+    // items() reflects the aligned default: no misleading freeform hint when allowFreeform is unset.
+    let ask = Uuid::new_v4();
+    let event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": ask.to_string(),
+            "studioUrl": "https://s/#ask",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "q1": {"prompt": "Which env?", "options": [{"id": "prod", "label": "Prod"}]}
+            }
+        }
+    });
+    let built = items(&event);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].detail["freeform"], false);
+    assert_eq!(built[0].detail["card"]["hint"], "");
+}
+
+#[test]
+fn slack_action_ignores_radio_toggles_and_parses_set_submit_and_skip() {
+    use super::super::slack::{
+        PROMPT_RADIO_ACTION_ID, PROMPT_SET_SKIP_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID, action,
+    };
+    let p1 = Uuid::new_v4();
+    let p2 = Uuid::new_v4();
+
+    // 1. Toggling a radio button must return None so it never submits prematurely.
+    let radio_toggle = json!({
+        "type": "block_actions",
+        "user": {"id": "U1"},
+        "team": {"id": "T1"},
+        "channel": {"id": "D1"},
+        "message": {"ts": "1700000000.000100"},
+        "actions": [{
+            "action_id": PROMPT_RADIO_ACTION_ID,
+            "type": "radio_buttons",
+            "action_ts": "1700000001.000100",
+            "selected_option": {"value": format!("{p1}:opt_a"), "text": {"type": "plain_text", "text": "Opt A"}}
+        }]
+    });
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("payload", &radio_toggle.to_string())
+        .finish();
+    assert!(action(body.as_bytes()).is_none());
+
+    // 2. Clicking Submit parses state.values into prompt_set_action with valid answers only.
+    let submit = json!({
+        "type": "block_actions",
+        "user": {"id": "U1"},
+        "team": {"id": "T1"},
+        "channel": {"id": "D1"},
+        "message": {"ts": "1700000000.000100"},
+        "actions": [{
+            "action_id": PROMPT_SET_SUBMIT_ACTION_ID,
+            "type": "button",
+            "action_ts": "1700000002.000100",
+            "value": "submit"
+        }],
+        "state": {
+            "values": {
+                p1.to_string(): {
+                    PROMPT_RADIO_ACTION_ID: {
+                        "type": "radio_buttons",
+                        "selected_option": {"value": format!("{p1}:opt_a")}
+                    }
+                },
+                p2.to_string(): {
+                    PROMPT_RADIO_ACTION_ID: {
+                        "type": "radio_buttons",
+                        "selected_option": null
+                    }
+                }
+            }
+        }
+    });
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("payload", &submit.to_string())
+        .finish();
+    let (_, envelope) = action(body.as_bytes()).expect("submit parsed");
+    let parsed = SetClick::of(&envelope).expect("SetClick parsed");
+    assert_eq!(parsed.action, SetAction::Submit);
+    assert_eq!(parsed.user, "U1");
+    assert_eq!(parsed.conversation, "D1");
+    assert_eq!(parsed.message_ts, "1700000000.000100");
+    assert_eq!(parsed.answers, vec![(p1, "opt_a".to_owned())]);
+
+    // 3. Clicking Skip parses into SetAction::Skip.
+    let skip = json!({
+        "type": "block_actions",
+        "user": {"id": "U1"},
+        "team": {"id": "T1"},
+        "channel": {"id": "D1"},
+        "message": {"ts": "1700000000.000100"},
+        "actions": [{
+            "action_id": PROMPT_SET_SKIP_ACTION_ID,
+            "type": "button",
+            "action_ts": "1700000003.000100",
+            "value": "skip"
+        }]
+    });
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("payload", &skip.to_string())
+        .finish();
+    let (_, envelope) = action(body.as_bytes()).expect("skip parsed");
+    let parsed = SetClick::of(&envelope).expect("SetClick skip parsed");
+    assert_eq!(parsed.action, SetAction::Skip);
+    assert!(parsed.answers.is_empty());
+}
+
+#[test]
+fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
+    use super::super::slack::{
+        PROMPT_RADIO_ACTION_ID, PROMPT_SET_SKIP_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID,
+        SetQuestion, SetQuestionOutcome, prompt_set_blocks, prompt_set_outcome_blocks,
+    };
+    let p1 = Uuid::new_v4();
+    let p2 = Uuid::new_v4();
+    let o1 = vec![
+        json!({"id": "b", "label": "All at once", "description": "Fastest cutover."}),
+        json!({"id": "a", "label": "Staged canary", "style": "primary", "description": "Safest rollout."}),
+    ];
+    let o2 = vec![
+        json!({"id": "x", "label": "Thread + Signals"}),
+        json!({"id": "y", "label": "Signals only"}),
+    ];
+    let qs = vec![
+        SetQuestion {
+            prompt: p1,
+            question: "Which rollout?",
+            options: &o1,
+            selected: None,
+        },
+        SetQuestion {
+            prompt: p2,
+            question: "Where should errors surface?",
+            options: &o2,
+            selected: Some("y"),
+        },
+    ];
+    let blocks = prompt_set_blocks(&qs, "https://s/#ask", true);
+    assert!(blocks.len() <= 50);
+    // Q1 radio has recommended option "a" pre-selected as initial_option.
+    let q1_actions = blocks
+        .iter()
+        .find(|b| b["block_id"] == p1.to_string())
+        .expect("q1 actions");
+    let q1_radio = &q1_actions["elements"][0];
+    assert_eq!(q1_radio["type"], "radio_buttons");
+    assert_eq!(q1_radio["action_id"], PROMPT_RADIO_ACTION_ID);
+    assert_eq!(q1_radio["initial_option"]["value"], format!("{p1}:a"));
+    // Q2 radio preserves explicit `selected: Some("y")` (restore after failed submit).
+    let q2_actions = blocks
+        .iter()
+        .find(|b| b["block_id"] == p2.to_string())
+        .expect("q2 actions");
+    assert_eq!(
+        q2_actions["elements"][0]["initial_option"]["value"],
+        format!("{p2}:y")
+    );
+    // Final controls have Submit answers (primary), Skip, and Open in Hamster.
+    let controls = blocks
+        .iter()
+        .rev()
+        .find(|b| b["type"] == "actions" && b.get("block_id").is_none())
+        .expect("controls block");
+    let elems = controls["elements"].as_array().unwrap();
+    assert_eq!(elems.len(), 3);
+    assert_eq!(elems[0]["action_id"], PROMPT_SET_SUBMIT_ACTION_ID);
+    assert_eq!(elems[0]["style"], "primary");
+    assert_eq!(elems[1]["action_id"], PROMPT_SET_SKIP_ACTION_ID);
+    assert_eq!(elems[2]["action_id"], "open_link");
+
+    // When allow_skip is false (e.g. teammateAsk), Skip button is omitted.
+    let no_skip = prompt_set_blocks(&qs, "https://s/#ask", false);
+    let controls_no_skip = no_skip
+        .iter()
+        .rev()
+        .find(|b| b["type"] == "actions" && b.get("block_id").is_none())
+        .unwrap();
+    assert_eq!(controls_no_skip["elements"].as_array().unwrap().len(), 2);
+
+    // Over SET_MAX (6 questions) returns empty so caller falls back.
+    let six: Vec<SetQuestion<'_>> = (0..6)
+        .map(|_| SetQuestion {
+            prompt: p1,
+            question: "Q?",
+            options: &o2,
+            selected: None,
+        })
+        .collect();
+    assert!(prompt_set_blocks(&six, "https://s/#ask", true).is_empty());
+
+    // Outcome blocks remove all interactive controls and summarize answers.
+    let outcomes = vec![
+        SetQuestionOutcome {
+            question: "Which rollout?",
+            answer: Some("Staged canary"),
+        },
+        SetQuestionOutcome {
+            question: "Where should errors surface?",
+            answer: Some("Signals only"),
+        },
+    ];
+    let (fallback, out_blocks) =
+        prompt_set_outcome_blocks(&outcomes, Some("U1"), Some(1_700_000_000), "https://s/#ask", false);
+    assert!(fallback.contains("Staged canary"));
+    assert!(!out_blocks.iter().any(|b| b["type"] == "actions"));
+    let guidance = multi_question_reply_guidance(2, "https://s/#ask");
+    assert!(guidance.contains("2 open questions"));
+    assert!(guidance.contains("Submit answers"));
+    assert!(guidance.contains("https://s/#ask"));
+}
+
 mod burst;
