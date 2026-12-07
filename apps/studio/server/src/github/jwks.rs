@@ -1,7 +1,7 @@
 //! Cached Dashboard public JWKS for verifying hosted GitHub webhook event tokens.
 //!
 //! Fetches `{dashboard_origin}/.well-known/jwks.json` over HTTPS (no redirects, 5 s
-//! timeout, 64 KiB body cap), accepts only EC P-256 signing keys, caches the key set
+//! timeout, 64 KiB body cap), accepts only EC P-384 signing keys, caches the key set
 //! for 1 hour, throttles unknown-`kid` refetches to once per 60 s process-wide,
 //! replaces (never merges) the cached set on success, and caps stale reuse on fetch
 //! failure at 24 hours. Fails closed whenever no valid key is available.
@@ -43,7 +43,7 @@ struct CacheState {
     last_attempt_at: Option<Instant>,
 }
 
-/// Process-wide (or test-scoped) cache of Dashboard ES256 public keys.
+/// Process-wide (or test-scoped) cache of Dashboard ES384 public keys.
 #[derive(Default)]
 pub(crate) struct JwksCache {
     state: tokio::sync::Mutex<CacheState>,
@@ -143,12 +143,12 @@ impl JwksCache {
             }
             body.extend_from_slice(&chunk);
         }
-        parse_es256_keys(&body)
+        parse_es384_keys(&body)
     }
 }
 
-/// Parses a JWKS document and extracts only EC P-256 signature verification keys.
-pub(crate) fn parse_es256_keys(bytes: &[u8]) -> Result<HashMap<String, DecodingKey>, JwksError> {
+/// Parses a JWKS document and extracts only EC P-384 signature verification keys.
+pub(crate) fn parse_es384_keys(bytes: &[u8]) -> Result<HashMap<String, DecodingKey>, JwksError> {
     let set: JwkSet = serde_json::from_slice(bytes).map_err(|_| JwksError::InvalidDocument)?;
     let mut keys = HashMap::new();
     for jwk in set.keys {
@@ -166,14 +166,14 @@ pub(crate) fn parse_es256_keys(bytes: &[u8]) -> Result<HashMap<String, DecodingK
             continue;
         }
         if let Some(alg) = jwk.common.key_algorithm
-            && alg != KeyAlgorithm::ES256
+            && alg != KeyAlgorithm::ES384
         {
             continue;
         }
         let AlgorithmParameters::EllipticCurve(ec) = &jwk.algorithm else {
             continue;
         };
-        if ec.curve != EllipticCurve::P256 {
+        if ec.curve != EllipticCurve::P384 {
             continue;
         }
         if let Ok(key) = DecodingKey::from_ec_components(&ec.x, &ec.y) {
