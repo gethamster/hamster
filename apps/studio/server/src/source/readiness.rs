@@ -16,6 +16,11 @@ pub(crate) fn clone_url(origin: &str, full_name: &str) -> String {
     format!("{}/git/{full_name}.git", origin.trim_end_matches('/'))
 }
 
+/// `{web}/{full_name}.git`: where a member clones and pushes an external-host repository.
+pub(crate) fn external_clone_url(web: &str, full_name: &str) -> String {
+    format!("{}/{full_name}.git", web.trim_end_matches('/'))
+}
+
 /// Source status is independent of delivery admission. A thread can start before its
 /// project connects a repository.
 pub(crate) async fn delivery(
@@ -53,7 +58,7 @@ pub(crate) async fn delivery(
             // `repositoryId` is what raising a pushed branch on a thread names.
             "repositories": our_git
                 .into_iter()
-                .map(|(name, branch, _, id)| json!({"cloneUrl": clone_url(origin, &name), "fullName": name, "baseBranch": branch, "repositoryId": id}))
+                .map(|(name, branch, _, id)| json!({"provider": "our_git", "cloneUrl": clone_url(origin, &name), "fullName": name, "baseBranch": branch, "repositoryId": id}))
                 .collect::<Vec<_>>(),
             "missing": [],
             "sourceMissing": missing,
@@ -73,8 +78,8 @@ pub(crate) async fn delivery(
             .fetch_one(pool)
             .await?;
     // A repository counts only while the installation it came from is still connected.
-    let linked: Vec<(String, String)> = sqlx::query_as(
-        "SELECT r.full_name,COALESCE(r.base_branch,r.default_branch) FROM project_repositories r
+    let linked: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT r.full_name,COALESCE(r.base_branch,r.default_branch),r.repository_id FROM project_repositories r
          JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
          WHERE r.project_id=$1 AND r.org_id=$2 ORDER BY r.full_name",
     )
@@ -82,6 +87,11 @@ pub(crate) async fn delivery(
     .bind(org)
     .fetch_all(pool)
     .await?;
+    let web = app
+        .as_ref()
+        .ok()
+        .map(|app| app.web())
+        .unwrap_or(crate::github::app::DEFAULT_WEB);
     let mut missing = missing_steps(connected, !linked.is_empty());
     if let Some(problem) = unusable {
         missing.insert(0, problem);
@@ -103,7 +113,7 @@ pub(crate) async fn delivery(
             "operator"
         },
         "githubUnavailable": unavailable,
-        "repositories": repositories(linked),
+        "repositories": repositories(web, linked),
         "missing": [],
         "sourceMissing": missing,
         "studioUrl": studio_url,
@@ -288,9 +298,17 @@ const OUR_GIT_UNAVAILABLE: &str = concat!(
     "."
 );
 
-fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
+fn repositories(web: &str, rows: Vec<(String, String, i64)>) -> Vec<Value> {
     rows.into_iter()
-        .map(|(full_name, base_branch)| json!({"fullName": full_name, "baseBranch": base_branch}))
+        .map(|(full_name, base_branch, id)| {
+            json!({
+                "fullName": full_name,
+                "baseBranch": base_branch,
+                "provider": "github",
+                "repositoryId": id.to_string(),
+                "cloneUrl": external_clone_url(web, &full_name),
+            })
+        })
         .collect()
 }
 
@@ -1418,6 +1436,24 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("call update github/installations right away")
+        );
+    }
+
+    #[test]
+    fn github_repositories_emit_provider_id_and_clone_url() {
+        let entries = repositories(
+            "https://github.com/",
+            vec![("owner/repo".into(), "main".into(), 9)],
+        );
+        assert_eq!(
+            entries,
+            vec![json!({
+                "fullName": "owner/repo",
+                "baseBranch": "main",
+                "provider": "github",
+                "repositoryId": "9",
+                "cloneUrl": "https://github.com/owner/repo.git",
+            })]
         );
     }
 }

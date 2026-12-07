@@ -302,5 +302,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert!(!quiet.iter().any(|(id, _, _)| id == &json!(open)));
     assert!(states(json!({"state":"needsYou"})).await?.is_empty());
+
+    // A join with an external repository name (`owner/repo`) shows in `involved.localSessions`.
+    let external = external_agents::execute(
+        &state,
+        &reader_grant,
+        "threads.join",
+        &json!({
+            "threadId": other,
+            "operationId": "join-external-repo",
+            "repository": "owner/repo",
+            "branch": "reader/fix",
+            "body": "Adopting an external pull request."
+        }),
+    )
+    .await?;
+    let sessions = external["involved"]["localSessions"].as_array().unwrap();
+    assert!(
+        sessions
+            .iter()
+            .any(|s| { s["repository"] == "owner/repo" && s["branch"] == "reader/fix" }),
+        "{external}"
+    );
     Ok(())
 }

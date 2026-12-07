@@ -1390,3 +1390,86 @@ fn a_thread_whose_sandbox_the_owner_gave_up_on_needs_a_person() {
     let retrying = derive(&signals(true), viewer);
     assert_ne!(retrying["state"], "Needs you", "{retrying}");
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_external_changes_drive_outside_attention_and_retire_joins() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("external_outside_attention", |pool| async move {
+        let (_state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Ext','ext')")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'External PR','Adopt')")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        // A local session joined the thread, then raised an external PR (pending).
+        sqlx::query("INSERT INTO thread_activity(id,org_id,project_id,thread_id,actor_id,kind,data,operation_id,created_at) VALUES($1,$2,$3,$4,$5,'joined',$6,'join:ext',now()-interval '2 minutes')")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(json!({"repository":"owner/repo","branch":"edwin/ext"}))
+            .execute(&mut *tx)
+            .await?;
+        let link_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO thread_external_changes(id,project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,$3,'github','9','7',$4,$5)")
+            .bind(link_id)
+            .bind(project)
+            .bind(thread)
+            .bind(actor)
+            .bind(Uuid::new_v4())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        // Pending external change waits for review just like a raised Our Git change.
+        let mut conn = pool.acquire().await?;
+        let pending = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+        assert_eq!(
+            pending[&thread]["waitingFor"]["kind"], "change_review",
+            "{pending:?}"
+        );
+        drop(conn);
+
+        // Once merged after the join, the thread reads Done and the earlier join no longer holds it open.
+        sqlx::query("UPDATE thread_external_changes SET merged_at=now(),updated_at=now() WHERE id=$1")
+            .bind(link_id)
+            .execute(&pool)
+            .await?;
+        let mut conn = pool.acquire().await?;
+        let done = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+        assert_eq!(done[&thread]["state"], "Done", "{done:?}");
+        assert_eq!(done[&thread]["stage"], "Merged", "{done:?}");
+        drop(conn);
+
+        assert!(
+            crate::team_work::status::is_thread_done(&pool, thread, "discovery", None).await?,
+            "thread must read done after external PR is merged"
+        );
+        Ok(())
+    })
+    .await
+}

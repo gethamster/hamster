@@ -1712,6 +1712,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "changes.raise",
             json!({"threadId":D,"operationId":"raise-1","repositoryId":D,"branch":"max/topic","headSha":HEAD}),
         ),
+        (
+            Verb::Create,
+            format!("threads/{D}/changes?key=raise-2&repository=9&branch=edwin/topic&head={HEAD}&number=7"),
+            None,
+            "changes.raise",
+            json!({"threadId":D,"operationId":"raise-2","repositoryId":"9","branch":"edwin/topic","headSha":HEAD,"changeNumber":"7"}),
+        ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
         (
             Verb::Read,
@@ -4107,10 +4114,20 @@ fn agent_kit_declination_route_and_root_helper() {
     // Missing key is refused.
     assert!(route(Verb::Update, &args("agent-kit/declination", None)).is_err());
     // Unexpected body is refused.
-    assert!(route(Verb::Update, &args("agent-kit/declination?key=k1", Some("no"))).is_err());
+    assert!(
+        route(
+            Verb::Update,
+            &args("agent-kit/declination?key=k1", Some("no"))
+        )
+        .is_err()
+    );
 
     let mut root = ontology(None, false);
-    with_agent_kit(&mut root, "0.1.0+deadbeef", "https://acme.tryhamster.dev/mcp");
+    with_agent_kit(
+        &mut root,
+        "0.1.0+deadbeef",
+        "https://acme.tryhamster.dev/mcp",
+    );
     assert_eq!(
         root["structuredContent"]["agentKit"],
         json!({"version": "0.1.0+deadbeef", "mcpUrl": "https://acme.tryhamster.dev/mcp"})
@@ -4118,7 +4135,9 @@ fn agent_kit_declination_route_and_root_helper() {
     let text = root["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("## Agent kit"), "{text}");
     assert!(
-        text.contains("hamster-oss agent-kit 0.1.0+deadbeef active (https://acme.tryhamster.dev/mcp)"),
+        text.contains(
+            "hamster-oss agent-kit 0.1.0+deadbeef active (https://acme.tryhamster.dev/mcp)"
+        ),
         "{text}"
     );
     assert!(
@@ -4149,7 +4168,9 @@ fn agent_kit_declination_route_and_root_helper() {
         "{text}"
     );
     assert!(
-        text.contains("\n- If the person says no, call `update agent-kit/declination?key=<key>`.\n"),
+        text.contains(
+            "\n- If the person says no, call `update agent-kit/declination?key=<key>`.\n"
+        ),
         "{text}"
     );
 }

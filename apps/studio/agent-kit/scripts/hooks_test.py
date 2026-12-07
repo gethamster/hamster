@@ -2128,6 +2128,41 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         self.assertIn(f"hamster-oss agent-kit 1.0.0+aaaa active ({self.url}).", ctx)
         self.assertNotIn(f"active ({trailing})", ctx)
 
+    def test_github_repository_keeps_clone_url_and_id(self):
+        hooks.save_repositories(
+            self.url,
+            {
+                "provider": "github",
+                "repositories": [
+                    {
+                        "fullName": "owner/repo",
+                        "baseBranch": "main",
+                        "provider": "github",
+                        "repositoryId": "9",
+                        "cloneUrl": "https://github.com/owner/repo.git",
+                    }
+                ],
+            },
+            self.home,
+            self.now,
+        )
+        instances = hooks.load_instances(self.home)
+        entry = instances[self.url]
+        repo = entry["repositories"][0]
+        self.assertEqual(repo["cloneUrl"], "https://github.com/owner/repo.git")
+        self.assertEqual(repo["repositoryId"], "9")
+        self.assertEqual(
+            hooks.repository_keys(self.url, repo),
+            {("github.com", "owner/repo")},
+        )
+
+    def test_close_out_covers_an_external_host(self):
+        skill = (
+            Path(__file__).resolve().parents[1] / "skills/hamster-oss/SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("gh pr create", skill)
+        self.assertIn("&number=", skill)
+
 
 def kit_module():
     import kit  # noqa: PLC0415

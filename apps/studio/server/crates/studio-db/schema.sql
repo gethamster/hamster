@@ -6196,6 +6196,29 @@ ALTER TABLE ONLY public.thread_closures ALTER COLUMN set_by SET (pg_attver=39430
 ALTER TABLE ONLY public.thread_closures ALTER COLUMN set_at SET (pg_attver=39430320);
 
 --
+-- Name: thread_external_changes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_external_changes (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    project_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    provider text NOT NULL,
+    external_repository_id text NOT NULL,
+    external_change_id text NOT NULL,
+    raised_by uuid NOT NULL,
+    description text,
+    operation_id uuid NOT NULL,
+    merged_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_external_changes_description_check CHECK ((char_length(description) <= 1000)),
+    CONSTRAINT thread_external_changes_external_change_id_check CHECK (((char_length(external_change_id) >= 1) AND (char_length(external_change_id) <= 64))),
+    CONSTRAINT thread_external_changes_external_repository_id_check CHECK (((char_length(external_repository_id) >= 1) AND (char_length(external_repository_id) <= 256))),
+    CONSTRAINT thread_external_changes_provider_check CHECK (((char_length(provider) >= 1) AND (char_length(provider) <= 32)))
+);
+
+--
 -- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -9150,6 +9173,27 @@ ALTER TABLE ONLY public.thread_closures
     ADD CONSTRAINT thread_closures_pkey PRIMARY KEY (thread_id);
 
 --
+-- Name: thread_external_changes thread_external_changes_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_external_changes
+    ADD CONSTRAINT thread_external_changes_operation_id_key UNIQUE (operation_id);
+
+--
+-- Name: thread_external_changes thread_external_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_external_changes
+    ADD CONSTRAINT thread_external_changes_pkey PRIMARY KEY (id);
+
+--
+-- Name: thread_external_changes thread_external_changes_project_id_provider_external_reposi_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_external_changes
+    ADD CONSTRAINT thread_external_changes_project_id_provider_external_reposi_key UNIQUE (project_id, provider, external_repository_id, external_change_id);
+
+--
 -- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10244,6 +10288,12 @@ CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (threa
 --
 
 CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_external_changes_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_external_changes_thread ON public.thread_external_changes USING btree (thread_id);
 
 --
 -- Name: thread_knowledge_fetches_at; Type: INDEX; Schema: public; Owner: -
@@ -13229,6 +13279,20 @@ ALTER TABLE ONLY public.thread_closures
 
 ALTER TABLE ONLY public.thread_closures
     ADD CONSTRAINT thread_closures_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_external_changes thread_external_changes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_external_changes
+    ADD CONSTRAINT thread_external_changes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_external_changes thread_external_changes_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_external_changes
+    ADD CONSTRAINT thread_external_changes_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: thread_idle_notices thread_idle_notices_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

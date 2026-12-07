@@ -87,7 +87,9 @@ fn ended(state: &str) -> bool {
 /// rows). A thread with no submission is merged when Studio merged a GitHub pull request
 /// whose head branch is the thread's (`delivery_branch`, stated again here); Studio
 /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
-/// request merged on GitHub itself is recorded nowhere and stays unseen here.
+/// request merged on GitHub itself is recorded nowhere and stays unseen here. Adopted
+/// external changes (`thread_external_changes`) are read in `outside_attention` and
+/// `attention.rs`, not here.
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
  (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
@@ -1378,6 +1380,7 @@ pub(crate) enum MergedChange<'a> {
 /// asked of it. Its callers record the merge in `tx` and are the only check: whoever may
 /// merge the change ends the work that made it, which is no member's stop. Nothing here
 /// reaches the environment; its owner retires it once the bindings are revoked.
+/// Applies only to delivery branches, not to member-raised or adopted external pull requests.
 pub(crate) async fn end_merged_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
