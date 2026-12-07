@@ -3,8 +3,9 @@
 //!
 //! Nobody writes a scope. A thread's scope is read from what it already has: the areas of each
 //! repository its changes touch (every change not rejected), plus every repository a session
-//! joined it from. An area is a file's top-level folder, or one level deeper where that folder
-//! only groups projects ([`GROUPING`]): `apps/studio`, not `apps`. A session says only its
+//! joined it from. A linking area is at least two directories deep, or three under a folder
+//! that groups apps/crates ([`GROUPING`]): `cmd/dashboard/billing`, not `cmd/dashboard`.
+//! Shallower roots are quiet context. A session says only its
 //! repository, so it counts as that whole repository until the thread has a change there; after
 //! that the thread's changes say where in the repository it works.
 //!
@@ -13,9 +14,9 @@
 //! help waiting on it, its holds in force and its "more coming" line. Nothing is refused and
 //! nothing waits.
 //!
-//! Scope matches are quiet context only: they create no overlap entries or notifications.
-//! App-level areas are too broad to alert on safely. The separate idea-overlap check still
-//! records its matches; this module only reads the work near a raise or join.
+//! Only matching narrow areas of open changes updated within [`LINK_DAYS`] days may link.
+//! App roots, merged work and stale changes stay quiet. At most [`MAX_LINKS`] pairs are
+//! linked per raise or join; further matches remain quiet context in the result.
 //!
 //! Only threads the member can read, in the same project, active lately and not finished, are
 //! described or linked ([`super::overlap::candidates`] decides the last two, and leaves out the
@@ -38,10 +39,14 @@ const PROGRESS_MAX: usize = 600;
 /// The most threads whose state is read for one raise or join: the nearest matches, a shared
 /// area first, then the most recently changed.
 const NEAREST: usize = 12;
+/// At most three pairs are linked by one raise or join; further matches stay quiet.
+pub(super) const MAX_LINKS: usize = 3;
+/// An open change must have moved within a week to justify notifying its thread.
+const LINK_DAYS: i32 = 7;
 /// The most recently updated threads looked at for a session with no change yet.
 const SESSION_THREADS: i64 = 300;
 
-/// Top-level folders that only group projects: an area under one is two segments deep.
+/// Top-level folders that group apps or crates: link below the app/crate, not at its root.
 pub(crate) const GROUPING: [&str; 8] = [
     "apps", "crates", "packages", "cmd", "services", "libs", "modules", "plugins",
 ];
@@ -55,19 +60,20 @@ const GENERATED: &str = r"(^|/)(dist|build|target|node_modules|vendor|generated|
 /// Whether the change's thread still works there (`{open}`) is read once per change, not per file.
 /// Git's paths have no empty or `.` segment, so none is looked for here.
 const FILES: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_id::text)) AS repository,s.updated_at AS at, \
-       o.open,x.path,position('/' in x.path)>0 AS deep, \
-       CASE WHEN split_part(x.path,'/',1)=ANY($1) AND split_part(x.path,'/',3)<>'' \
-         THEN split_part(x.path,'/',1)||'/'||split_part(x.path,'/',2) ELSE split_part(x.path,'/',1) END AS area \
+       o.open,x.path,cardinality(d.parts)>d.depth AS deep, \
+       array_to_string(d.parts[1:greatest(1,least(cardinality(d.parts)-1,d.depth))],'/') AS area \
      FROM source_submissions s LEFT JOIN our_git_repositories g ON g.id=s.repository_id \
      CROSS JOIN LATERAL (SELECT {open} AS open OFFSET 0) o \
      CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.file_stats->'files')='array' THEN s.file_stats->'files' ELSE '[]'::jsonb END) f \
      CROSS JOIN LATERAL (SELECT f->>'path' AS path) x \
+     CROSS JOIN LATERAL (SELECT string_to_array(x.path,'/') AS parts, \
+       CASE WHEN split_part(x.path,'/',1)=ANY($1) THEN 3 ELSE 2 END AS depth) d \
      WHERE s.state<>'rejected' AND x.path IS NOT NULL AND x.path<>'' AND {filter}";
 
 /// One row per thread, repository and area of `{files}`: whether any file there can link
 /// (`links`), when the newest such change moved, and whether one still waits (`open`). `$2` is
 /// the paths that never link ([`quiet`]).
-const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.deep AND lower(p.path) !~ $2) AS links, \
+const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.open AND p.deep AND lower(p.path) !~ $2) AS links, \
        max(p.at) AS at,bool_or(p.open) AS open FROM ({files}) p GROUP BY 1,2,3";
 
 /// [`AREAS`] for the changes of a project's other threads, closed ones left out, in some
@@ -75,19 +81,18 @@ const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.deep AND l
 /// where this side can link (`$8`) first, then those with a change still waiting, then the most
 /// recently changed, at most `$9`. The pattern that says which files never link is matched for
 /// those threads alone, so a raise or join reads past the rest of the project's files without it.
-const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE p.area=ANY($3)), \
+const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE \
+       (CASE WHEN split_part(p.area,'/',1)=ANY($1) AND split_part(p.area,'/',2)<>'' \
+         THEN split_part(p.area,'/',1)||'/'||split_part(p.area,'/',2) ELSE split_part(p.area,'/',1) END)=ANY($3)), \
      t AS (SELECT k.thread_id FROM k GROUP BY 1 \
-       ORDER BY bool_or(k.area=ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9) \
-     SELECT k.thread_id,k.repository,k.area,bool_or(k.deep AND lower(k.path) !~ $2) AS links, \
+       ORDER BY bool_or(k.open AND k.deep AND k.area=ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9) \
+     SELECT k.thread_id,k.repository,k.area,bool_or(k.open AND k.deep AND lower(k.path) !~ $2) AS links, \
        max(k.at) AS at,bool_or(k.open) AS open FROM k JOIN t USING (thread_id) GROUP BY 1,2,3";
 const NEAR_FILTER: &str = "s.project_id=$4 AND s.thread_id<>$5 AND s.repository_id=ANY($6) AND s.updated_at>now()-make_interval(days=>$7) AND {open_thread}";
 
-/// Whether a change's thread likely still works where the change is: the change still waits,
-/// the thread says more is coming, or a session joined it after the change last moved. It
-/// ranks the nearest threads; whether a thread is finished is read later, for those alone.
-const OPEN: &str = "(s.state IN ('pending','held','approved') \
-     OR EXISTS(SELECT 1 FROM thread_closeouts c WHERE c.thread_id=s.thread_id AND c.kind='more_coming') \
-     OR EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=s.thread_id AND j.kind='joined' AND j.created_at>s.updated_at))";
+/// Only a recent open change can justify a link. A later join or "more coming" line cannot
+/// make a merged change alert again. Older work can still be described quietly.
+const OPEN: &str = "(s.state IN ('pending','held','approved') AND s.updated_at>now()-make_interval(days=>{link_days}))";
 
 /// The change's thread is not closed. A closed thread is never near: it is dropped here, before
 /// the nearest are limited, so closed threads cannot take an active thread's place.
@@ -182,13 +187,18 @@ pub(crate) fn area(path: &str) -> Option<(String, bool)> {
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     let first = parts.first()?;
-    let area = match GROUPING.contains(first) && parts.len() > 2 {
-        true => format!("{first}/{}", parts[1]),
-        false => (*first).to_owned(),
-    };
+    let depth = if GROUPING.contains(first) { 3 } else { 2 };
+    let area = parts[..parts.len().saturating_sub(1).min(depth).max(1)].join("/");
     let low = path.to_lowercase();
-    let links = parts.len() > 1 && !QUIET.is_match(&low);
+    let links = parts.len() > depth && !QUIET.is_match(&low);
     Some((area, links))
+}
+
+/// The app/crate or top-level folder that can be described quietly even when areas differ.
+fn area_root(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    let depth = if GROUPING.contains(&parts[0]) { 2 } else { 1 };
+    parts[..parts.len().min(depth)].join("/")
 }
 
 /// The places the files of one change in `repository` touch.
@@ -245,6 +255,14 @@ pub(crate) fn shared(mine: &Scope, theirs: &Scope) -> Vec<Shared> {
             match (&m.path, &t.path) {
                 (Some(a), Some(b)) if a == b => {
                     *found.entry(m.clone()).or_default() |= *m_links && *t_links;
+                }
+                (Some(a), Some(b)) if area_root(a) == area_root(b) => {
+                    found
+                        .entry(Place {
+                            repository: m.repository.clone(),
+                            path: Some(area_root(a)),
+                        })
+                        .or_default();
                 }
                 // Different areas, or two sessions with no change between them: nothing
                 // either side touched meets, so there is nothing to tell.
@@ -337,7 +355,10 @@ async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
         FILES
             .replace("{filter}", filter)
             .replace("{open_thread}", &open_thread())
-            .replace("{open}", OPEN)
+            .replace(
+                "{open}",
+                &OPEN.replace("{link_days}", &LINK_DAYS.to_string()),
+            )
     };
     let (sql, only) = match &filter {
         Filter::Threads(_) => (
@@ -409,9 +430,10 @@ async fn changed(
     repositories: &[Uuid],
 ) -> AppResult<Areas> {
     let mut found = Areas::new();
-    let sql = CHANGED
-        .replace("{open_thread}", &open_thread())
-        .replace("{open}", OPEN);
+    let sql = CHANGED.replace("{open_thread}", &open_thread()).replace(
+        "{open}",
+        &OPEN.replace("{link_days}", &LINK_DAYS.to_string()),
+    );
     for row in sqlx::query(&sql)
         .bind(project)
         .bind(thread)
@@ -484,7 +506,8 @@ async fn session_repositories(
 }
 
 /// What a raise adds to its result when the change is inside other active threads' scopes:
-/// returns their context without notifying them. `None` when nothing matches, so
+/// links at most [`MAX_LINKS`] recent open-change matches and returns quiet context for the rest.
+/// `None` when nothing matches, so
 /// a thread alone in its scope reads as before. Never fails the raise: an error is logged.
 pub(crate) async fn on_raise(
     state: &AppState,
@@ -621,7 +644,10 @@ async fn nearest(
     mine: &Scope,
     near: &Near,
 ) -> AppResult<Vec<(Uuid, Vec<Shared>)>> {
-    let own: Vec<String> = mine.keys().filter_map(|place| place.path.clone()).collect();
+    let own: Vec<String> = mine
+        .keys()
+        .filter_map(|place| place.path.as_deref().map(area_root))
+        .collect();
     let changed = match own.is_empty() {
         // Only a repository is named: every thread with a change there counts, wherever.
         true => changed(state, project, thread, &near.repositories).await?,
@@ -696,7 +722,7 @@ async fn nearest(
         .collect())
 }
 
-/// Describes the active threads whose scope `mine` is inside without writing or notifying.
+/// Describes nearby active work and links only a bounded number of recent narrow matches.
 async fn link(
     state: &AppState,
     (actor, org, project, thread): (Uuid, Uuid, Uuid, Uuid),
@@ -735,7 +761,32 @@ async fn link(
     }
     let more = inside.len().saturating_sub(overlap::SCOPE_LINKS);
     inside.truncate(overlap::SCOPE_LINKS);
-    // Scope matches must stay read-only until areas are narrow enough to alert on safely.
+    // The result still describes further matches, but only the nearest three may notify.
+    for (_, shared) in inside
+        .iter_mut()
+        .filter(|(_, shared)| links(shared))
+        .skip(MAX_LINKS)
+    {
+        for place in shared {
+            place.links = false;
+        }
+    }
+    let to_link: Vec<overlap::Link<'_>> = inside
+        .iter()
+        .filter(|(_, shared)| links(shared))
+        .map(|(other, shared)| overlap::Link {
+            other,
+            data: json!({
+                "matchedBy": "scope",
+                "why": format!("Both threads work in {}.", words(shared)),
+                "shared": shared.iter().filter(|shared| shared.links).map(Shared::json).collect::<Vec<_>>(),
+            }),
+        })
+        .collect();
+    let mut first = overlap::record_links(state, org, project, thread, &to_link)
+        .await?
+        .into_iter();
+    // The people were told above. From here a failed read costs the details, never the links.
     let ids: Vec<Uuid> = inside.iter().map(|(other, _)| other.thread).collect();
     let details = details(state, org, &ids).await;
     if let Err(error) = &details {
@@ -745,8 +796,9 @@ async fn link(
     let described: Vec<Value> = inside
         .iter()
         .map(|(other, shared)| {
+            let first = links(shared).then(|| first.next().unwrap_or(false));
             described(
-                link_json(&origin, other, shared, None),
+                link_json(&origin, other, shared, first),
                 details.as_ref().ok().and_then(|all| all.get(&other.thread)),
             )
         })
@@ -777,7 +829,14 @@ fn notice(lead: &str, inside: &[(Candidate, Vec<Shared>)], more: usize) -> Strin
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let told = " These threads are shown here quietly; nobody on them was told.";
+    let linked = inside.iter().filter(|(_, shared)| links(shared)).count();
+    let told = match (linked, inside.len() - linked) {
+        (0, _) => " These matches are shown here quietly; nobody on them was told.",
+        (_, 0) => " The people on both threads were told once, when the threads were first linked.",
+        _ => {
+            " Where an area is shared (linked true), the people on both threads were told once, when the threads were first linked; the other threads are shown here and nobody on them was told."
+        }
+    };
     let rest = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
@@ -958,23 +1017,23 @@ mod tests {
     }
 
     #[test]
-    fn an_area_is_one_level_deeper_under_a_folder_that_groups_projects() {
+    fn a_linking_area_is_below_the_app_or_crate_root() {
         let area = |path| area(path).map(|(area, _)| area);
         assert_eq!(
             area("apps/studio/server/src/lib.rs").as_deref(),
-            Some("apps/studio")
+            Some("apps/studio/server")
         );
         assert_eq!(
             area("apps/agent/src/main.rs").as_deref(),
-            Some("apps/agent")
+            Some("apps/agent/src")
         );
         assert_eq!(
             area("packages/identity/src/lib.rs").as_deref(),
-            Some("packages/identity")
+            Some("packages/identity/src")
         );
         assert_eq!(
             area("contracts/v1/run.schema.json").as_deref(),
-            Some("contracts")
+            Some("contracts/v1")
         );
         assert_eq!(area("./docs/readme.md").as_deref(), Some("docs"));
         // A file directly in a grouping folder belongs to the folder itself.
@@ -995,10 +1054,12 @@ mod tests {
             met,
             [Shared {
                 place: place(SYSTEM, Some("apps/studio")),
-                links: true
+                links: false
             }]
         );
-        assert!(links(&met));
+        assert!(!links(&met));
+        let same_server = touched(SYSTEM, &["apps/studio/server/src/other.rs"]);
+        assert!(links(&shared(&studio, &same_server)));
     }
 
     /// Failed on the first cut, where any shared first segment linked: two threads that both
@@ -1039,7 +1100,7 @@ mod tests {
                     "apps/studio/web/src/a.ts",
                 ],
             ),
-            &touched(SYSTEM, &["apps/studio/server/src/lib.rs"]),
+            &touched(SYSTEM, &["apps/studio/web/src/b.ts"]),
         );
         assert!(links(&met), "{met:?}");
     }
@@ -1062,13 +1123,14 @@ mod tests {
             "apps/studio/web/src/routes.generated.ts",
             "apps/studio/web/src/App.test.tsx.snap",
             "LICENSE",
+            "docs/guide.md",
+            "contracts/interfaces.json",
+            "cmd/dashboard/onboarding.go",
         ] {
             assert_eq!(links(path), Some(false), "{path}");
         }
         for path in [
             "apps/studio/server/src/lib.rs",
-            "docs/guide.md",
-            "contracts/interfaces.json",
             "apps/studio/web/src/locking.ts",
             "apps/studio/server/src/builder/mod.rs",
         ] {
@@ -1082,18 +1144,21 @@ mod tests {
         let got = scope(changes, ["oss-system".to_owned(), "oss-sre".to_owned()]);
         assert_eq!(
             got.keys().cloned().collect::<Vec<_>>(),
-            [place(SYSTEM, Some("apps/studio")), place("oss-sre", None)]
+            [
+                place(SYSTEM, Some("apps/studio/server")),
+                place("oss-sre", None)
+            ]
         );
     }
 
     #[test]
     fn two_changes_share_only_the_areas_both_touch() {
-        let mine = touched(SYSTEM, &["apps/studio/a.rs", "docs/a.md"]);
-        let theirs = touched(SYSTEM, &["apps/studio/b.rs", "contracts/c.json"]);
+        let mine = touched(SYSTEM, &["apps/studio/server/a.rs", "docs/a.md"]);
+        let theirs = touched(SYSTEM, &["apps/studio/server/b.rs", "contracts/c.json"]);
         assert_eq!(
             shared(&mine, &theirs),
             [Shared {
-                place: place(SYSTEM, Some("apps/studio")),
+                place: place(SYSTEM, Some("apps/studio/server")),
                 links: true
             }]
         );
@@ -1107,7 +1172,10 @@ mod tests {
         );
         // Another repository never matches.
         assert_eq!(
-            shared(&mine, &touched("gethamster/oss-sre", &["apps/studio/a.rs"])),
+            shared(
+                &mine,
+                &touched("gethamster/oss-sre", &["apps/studio/server/a.rs"])
+            ),
             []
         );
     }
