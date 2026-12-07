@@ -4777,6 +4777,38 @@ CREATE TABLE public.provider_model_reasoning (
     CONSTRAINT provider_model_reasoning_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_reasoning_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
+
+--
+-- Name: release_holds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.release_holds (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    backend_tenant_id text NOT NULL,
+    backend_project_id text NOT NULL,
+    target jsonb NOT NULL,
+    cause jsonb NOT NULL,
+    holder_id uuid NOT NULL,
+    reason text NOT NULL,
+    placed_at timestamp with time zone DEFAULT now() NOT NULL,
+    renewed_at timestamp with time zone,
+    expires_at timestamp with time zone NOT NULL,
+    ended_at timestamp with time zone,
+    ended_by uuid,
+    end_reason text,
+    operation_id text NOT NULL,
+    CONSTRAINT release_holds_backend_project_id_check CHECK (((char_length(backend_project_id) >= 1) AND (char_length(backend_project_id) <= 128))),
+    CONSTRAINT release_holds_backend_tenant_id_check CHECK (((char_length(backend_tenant_id) >= 1) AND (char_length(backend_tenant_id) <= 128))),
+    CONSTRAINT release_holds_cause_check CHECK (((cause ->> 'kind'::text) = ANY (ARRAY['thread'::text, 'check'::text]))),
+    CONSTRAINT release_holds_check CHECK (((ended_at IS NULL) = (end_reason IS NULL))),
+    CONSTRAINT release_holds_end_reason_check CHECK ((end_reason = ANY (ARRAY['lifted'::text, 'resolved'::text, 'expired'::text]))),
+    CONSTRAINT release_holds_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 300))),
+    CONSTRAINT release_holds_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 1000))),
+    CONSTRAINT release_holds_target_check CHECK (((target ->> 'kind'::text) = ANY (ARRAY['track'::text, 'release'::text, 'rollout'::text])))
+);
 ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN id SET (pg_attver=37735736);
 ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN tenant_id SET (pg_attver=37735736);
 ALTER TABLE ONLY public.provider_model_reasoning ALTER COLUMN scope SET (pg_attver=37735736);
@@ -8586,6 +8618,20 @@ ALTER TABLE ONLY public.provider_model_reasoning
     ADD CONSTRAINT provider_model_reasoning_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
 
 --
+-- Name: release_holds release_holds_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.release_holds
+    ADD CONSTRAINT release_holds_operation_id_key UNIQUE (operation_id);
+
+--
+-- Name: release_holds release_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.release_holds
+    ADD CONSTRAINT release_holds_pkey PRIMARY KEY (id);
+
+--
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9066,7 +9112,7 @@ ALTER TABLE ONLY public.telemetry_alerts
 --
 
 ALTER TABLE public.thread_activity
-    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'review_withdrawn'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text, 'nudge'::text, 'idle'::text, 'overlap'::text]))) NOT VALID;
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'review_withdrawn'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text, 'nudge'::text, 'idle'::text, 'overlap'::text, 'hold'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9910,6 +9956,18 @@ CREATE UNIQUE INDEX provider_organization_default ON public.provider_connections
 --
 
 CREATE UNIQUE INDEX provider_personal_default ON public.provider_connections USING btree (tenant_id, owner_user_id, slot) WHERE (selected AND (scope = 'personal'::text));
+
+--
+-- Name: release_holds_in_force; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX release_holds_in_force ON public.release_holds USING btree (backend_tenant_id, backend_project_id) WHERE (ended_at IS NULL);
+
+--
+-- Name: release_holds_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX release_holds_thread ON public.release_holds USING btree (thread_id);
 
 --
 -- Name: resources_authorized_listing; Type: INDEX; Schema: public; Owner: -

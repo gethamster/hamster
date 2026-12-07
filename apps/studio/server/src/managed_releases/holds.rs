@@ -2,8 +2,8 @@
 //!
 //! Only the Studio that owns the project's Releases scope answers, with that scope's
 //! managed credential, as for build execution. Level 1 is
-//! `contracts/v1/release-holds-read.schema.json`. Holds cannot be placed yet, so the
-//! read lists none; a controller that reads it holds nothing new.
+//! `contracts/v1/release-holds-read.schema.json`: the holds in force on that one Releases scope
+//! (`thread_holds`), never another project's or tenant's.
 use super::*;
 use axum::http::{HeaderMap, header};
 
@@ -12,15 +12,11 @@ pub(super) async fn read(
     Path((tenant, backend)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> AppResult<impl axum::response::IntoResponse> {
-    source_credentials::authorize_service(&state, &tenant, &backend, &headers).await?;
+    let scope = source_credentials::authorize_service(&state, &tenant, &backend, &headers).await?;
+    let holds = super::thread_holds::in_force(&state, scope.org, &tenant, &backend).await?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        Json(projection(
-            &tenant,
-            &backend,
-            chrono::Utc::now(),
-            Vec::new(),
-        )),
+        Json(projection(&tenant, &backend, chrono::Utc::now(), holds)),
     ))
 }
 

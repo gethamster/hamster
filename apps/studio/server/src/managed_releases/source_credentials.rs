@@ -93,7 +93,7 @@ pub(super) async fn lease(
 #[derive(sqlx::FromRow)]
 pub(crate) struct ServiceScope {
     pub(crate) project: Uuid,
-    pub(super) org: Uuid,
+    pub(crate) org: Uuid,
     pub(super) credentials_project: Uuid,
     pub(super) repository_id: Option<String>,
     pub(super) preparation: bool,

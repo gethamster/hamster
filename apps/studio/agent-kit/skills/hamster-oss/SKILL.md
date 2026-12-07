@@ -269,6 +269,14 @@ change: `create threads/<threadId>/comments?key=<key>&kind=help` (or
 fix. Do not pause or edit anything on a host instead, and do not argue it in your own thread.
 It reaches the owner's agent and never blocks their merge, publish or deploy.
 
+**Hold on the thread, never on a host.** When a release, track or rollout must stop for a
+while (a broken build, an outage), place a hold on the thread it affects:
+`create threads/<threadId>/holds?key=<key>&target=track:<track>` (or `release:<buildId>`, or
+`rollout:<track>:<deploymentTarget>`), with what is wrong in body. It acts at once and the
+thread's owner hears. It ends when that thread closes (or, with `cause=check:<buildId>:<target>`,
+when that check passes), when it is lifted, or at a backstop of a few hours; renew it with a
+reason if it is still needed. Never pause anything by editing a file on a host instead.
+
 **Answer help on your own thread once.** A call on your thread returns `help` while teammates'
 help waits. Show it to the developer, check each entry against the work, and answer each
 once: `create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&outcome=used`, or

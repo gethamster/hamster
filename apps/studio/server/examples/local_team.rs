@@ -224,6 +224,7 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
     // Merged changes the local Releases host published or deployed, told on their threads.
     tokio::spawn(studio::telemetry::watch_releases(state.clone()));
+    tokio::spawn(studio::managed_releases::thread_holds::run(state.clone()));
     // As `studio serve`: media nobody attached, and the stored files of deleted media.
     tokio::spawn(studio::media::run(state.clone()));
     // As `studio serve`: provider revocations still waiting on a sandbox to detach.

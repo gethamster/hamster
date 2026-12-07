@@ -207,6 +207,8 @@ pub(crate) async fn close_in_tx(
     .await?;
     // A delivery still running stops, as cancellation stops it; an open change stays for review.
     crate::team_work::stop_for_close_in_tx(tx, actor, thread).await?;
+    // The thread's holds end with it: their cause is resolved.
+    crate::managed_releases::thread_holds::end_for_closed_thread(tx, thread).await?;
     if let Some(replacement) = replaced_by {
         sqlx::query(
             "UPDATE workspace_threads SET follows_from=$2 WHERE id=$1 AND follows_from IS NULL",

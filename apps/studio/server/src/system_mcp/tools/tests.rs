@@ -372,9 +372,10 @@ fn effect(operation: &str) -> Effect {
         | "models.settings"
         | "models.catalog"
         | "media.get"
-        // A thread's conversation and one entry of it.
+        // A thread's conversation and one entry of it, and its holds.
         | "threads.conversation"
-        | "threads.entry" => Effect::Read,
+        | "threads.entry"
+        | "threads.holds" => Effect::Read,
         // Following a thread or not, taking someone off its people list, a comment and a
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
@@ -389,6 +390,9 @@ fn effect(operation: &str) -> Effect {
         | "changes.comment"
         | "changes.reviewers.add"
         | "changes.reviewers.remove" => Effect::Records,
+        // A hold on the thread's own release track, build or rollout: a record release
+        // controllers read; it starts no agent work, expires and can be lifted.
+        "threads.holds.place" | "threads.holds.renew" | "threads.holds.lift" => Effect::Records,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -552,6 +556,7 @@ fn search_and_read_split_queries_from_lookups() {
             "knowledge.attach",
             "threads.pickup",
             "threads.comment",
+            "threads.holds.place",
             "threads.subscribe",
             "threads.participants.add",
             "team.retry",
@@ -590,6 +595,8 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.update",
             "variables.remove",
             "secrets.remove",
+            "threads.holds.renew",
+            "threads.holds.lift",
             "threads.unsubscribe",
             "threads.participants.remove",
             "team.answer",
@@ -2315,6 +2322,34 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "threads.pickup",
             json!({"threadId":D,"entryId":D,"operationId":"k1","agent":"local-session"}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{D}/holds"),
+            None,
+            "threads.holds",
+            json!({"threadId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/holds?key=k1&target=track:general-release&hours=6"),
+            Some("Native installs fail"),
+            "threads.holds.place",
+            json!({"threadId":D,"operationId":"k1","target":"track:general-release","hours":6,"reason":"Native installs fail"}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/holds/{D}/renewal?key=k1"),
+            Some("Still broken"),
+            "threads.holds.renew",
+            json!({"threadId":D,"holdId":D,"operationId":"k1","reason":"Still broken"}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/holds/{D}/lifting?key=k1"),
+            None,
+            "threads.holds.lift",
+            json!({"threadId":D,"holdId":D,"operationId":"k1"}),
         ),
         (
             Verb::Create,

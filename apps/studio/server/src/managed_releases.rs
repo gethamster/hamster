@@ -23,6 +23,7 @@ mod action_secrets;
 mod artifacts;
 mod build_secrets;
 mod holds;
+pub mod thread_holds;
 pub(crate) mod client;
 mod mutations;
 pub(crate) mod source_credentials;

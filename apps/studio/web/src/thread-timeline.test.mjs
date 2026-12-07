@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -431,4 +431,22 @@ test('help entries carry their state and the thread counts what still waits', ()
   assert.equal(helpWaiting(thread), 1);
   assert.equal(helpWaiting({ conversation: [thread.conversation[2]] }), 0);
   assert.equal(helpWaiting(null), 0);
+});
+
+// Bob holds general release from Max's thread and renews it; a second hold is lifted. Only the
+// first is in force, until its backstop passes. A thread that never held anything shows none.
+test('a thread shows the holds it placed that are still in force', () => {
+  const at = '2026-12-07T08:00:00Z';
+  const hold = (entryId, holdId, action, expiresAt) => ({ entryId, kind: 'hold', at, by: { memberId: 'bob', name: 'Bob' }, summary: 's', data: { holdId, action, holds: holdId === 'h1' ? 'general-release' : 'build 1a2b3c4d', expiresAt } });
+  const thread = { conversation: [
+    hold('e1', 'h1', 'placed', '2026-12-07T12:00:00Z'),
+    hold('e2', 'h2', 'placed', '2026-12-07T12:00:00Z'),
+    hold('e3', 'h1', 'renewed', '2026-12-07T18:00:00Z'),
+    hold('e4', 'h2', 'lifted', '2026-12-07T12:00:00Z'),
+  ] };
+  assert.deepEqual(activeHolds(thread, Date.parse('2026-12-07T13:00:00Z')), [{ holdId: 'h1', holds: 'general-release', expiresAt: '2026-12-07T18:00:00Z', by: 'Bob' }]);
+  assert.deepEqual(activeHolds(thread, Date.parse('2026-12-07T19:00:00Z')), []);
+  assert.deepEqual(activeHolds({ conversation: [] }), []);
+  const lines = timelineEvents({ conversation: thread.conversation.map(e => ({ ...e, visibility: 'primary' })) }).filter(e => e.entry === 'hold');
+  assert.equal(lines.length, 4);
 });

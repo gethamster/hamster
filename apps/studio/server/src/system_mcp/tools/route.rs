@@ -337,6 +337,10 @@ const ENTRY: Seg = Seg::Id {
     name: "entryId",
     arg: "entryId",
 };
+const HOLD: Seg = Seg::Id {
+    name: "holdId",
+    arg: "holdId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -367,7 +371,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 147] = [
+pub(super) static ROUTES: [Route; 151] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -585,6 +589,59 @@ pub(super) static ROUTES: [Route; 147] = [
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
             "threads.comment",
+        )
+    },
+    // Thread holds (`managed_releases::thread_holds`): a hold on a track, build or rollout the
+    // thread's project owns, placed, renewed and lifted on the thread it affects.
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("holds")],
+        "threads.holds",
+    ),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        query: &[
+            Query::Text("target", "target"),
+            Query::Text("cause", "cause"),
+            Query::Int("hours", "hours"),
+            Query::Text("repository", "repository"),
+        ],
+        requires: Some("target"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("holds")],
+            "threads.holds.place",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        query: &[Query::Int("hours", "hours")],
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("holds"),
+                HOLD,
+                Seg::Lit("renewal"),
+            ],
+            "threads.holds.renew",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("holds"),
+                HOLD,
+                Seg::Lit("lifting"),
+            ],
+            "threads.holds.lift",
         )
     },
     Route {

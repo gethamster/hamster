@@ -125,7 +125,7 @@ level 1.
   and keeps its own settings.
 - **The release check result** (`release-check-result.schema.json`). One record per
   build and deployment target, kept on the Releases build and returned with the build
-  read. A second run on the same build and target updates the record and raises
+  read as its `check_results` array. A second run on the same build and target updates the record and raises
   `runs`. It never adds a second verdict.
 
 ### When a hold ends
@@ -133,8 +133,14 @@ level 1.
 A hold ends when its `cause` resolves: the thread closes (`thread`), or that check
 passes on that build and deployment target (`check`). The thread's owner or a project
 admin can lift it at once, and its holder can renew it with a reason. `expires_at` is
-only a backstop for a hold nobody remembers. Studio bounds it with named settings: a
-default of 4 hours and a maximum of 24 hours.
+only a backstop for a hold nobody remembers. Studio bounds it with named settings:
+`STUDIO_THREAD_HOLD_DEFAULT_HOURS` (default 4 hours) and `STUDIO_THREAD_HOLD_MAX_HOURS`
+(default 24 hours).
+
+A member places, renews and lifts holds on the thread over the System MCP
+(`threads/<threadId>/holds`). Placing one needs `execute` on the thread, so a guest or
+someone outside the project cannot, and the Releases scope comes from the thread's
+project, never from the request.
 
 ### Cutover from file-made holds
 

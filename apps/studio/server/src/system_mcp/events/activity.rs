@@ -799,6 +799,276 @@ mod postgres {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_thread_holds_act_at_once_end_with_their_cause_and_stay_in_their_project()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_holds", holds).await
+    }
+
+    /// Bob holds general release from Ana's thread (decision "Agents help each other's threads",
+    /// items 5-6, conditions 1-2): it is in force at once for the controller read of that
+    /// project's Releases scope only, Ana hears, only Bob, Ana or an admin may renew or lift it,
+    /// the backstop is bounded, it ends when the thread closes or at its expiry, and someone in
+    /// another tenant can neither place nor read it.
+    async fn holds(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use crate::managed_releases::thread_holds;
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let outsider = tests::member(&state, "Out").await?;
+        // Bob is a Contributor on the project, as a teammate on another team usually is.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(uuid::Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(ana.org_id)
+            .execute(&pool)
+            .await?;
+        // This Studio manages Ana's project's releases with the instance default scope.
+        sqlx::query(
+            "UPDATE projects SET backend_tenant_id=NULL,backend_project_id=NULL WHERE id=$1",
+        )
+        .bind(ana.project_id)
+        .execute(&pool)
+        .await?;
+        // SAFETY: database smokes run one at a time.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
+                format!("[\"{}\"]", ana.org_id),
+            );
+            std::env::set_var("STUDIO_MANAGED_RELEASES_TOKEN", "m".repeat(40));
+        }
+        let (tenant, backend) = (ana.org_id.to_string(), ana.project_id.to_string());
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Make the stronger key type mandatory".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let place = |key: &str, target: &str| json!({"threadId": thread, "operationId": key, "target": target, "reason": "Native installs fail with the new key type"});
+
+        // Another tenant cannot place a hold on the thread, and an unknown target holds nothing.
+        let elsewhere = external_agents::execute(
+            &state,
+            &outsider,
+            "threads.holds.place",
+            &place("o", "track:general-release"),
+        )
+        .await;
+        assert!(elsewhere.is_err(), "{elsewhere:?}");
+        let odd = external_agents::execute(
+            &state,
+            &bob,
+            "threads.holds.place",
+            &place("x", "project:other"),
+        )
+        .await;
+        assert!(odd.is_err(), "{odd:?}");
+        let long = external_agents::execute(&state, &bob, "threads.holds.place", &json!({"threadId": thread, "operationId": "l", "target": "track:general-release", "hours": 25, "reason": "x"})).await;
+        assert!(long.is_err(), "the backstop is at most 24 hours: {long:?}");
+
+        // Bob holds general release: in force at once, with a 4 hour backstop by default.
+        let held = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b1", "track:general-release"),
+        )
+        .await;
+        assert_eq!(held["state"], "in_force", "{held}");
+        assert_eq!(
+            held["target"],
+            json!({"kind": "track", "track": "general-release"})
+        );
+        assert_eq!(
+            (held["tenant_id"].as_str(), held["project_id"].as_str()),
+            (Some(tenant.as_str()), Some(backend.as_str()))
+        );
+        let placed: chrono::DateTime<chrono::Utc> = held["placed_at"].as_str().unwrap().parse()?;
+        let expires: chrono::DateTime<chrono::Utc> =
+            held["expires_at"].as_str().unwrap().parse()?;
+        assert_eq!((expires - placed).num_hours(), 4);
+        let replay = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b1", "track:general-release"),
+        )
+        .await;
+        assert_eq!(
+            replay["hold_id"], held["hold_id"],
+            "the same key places it once"
+        );
+        let hold = held["hold_id"].as_str().unwrap().to_owned();
+
+        // The controller read of this scope lists it, and no other tenant's read does.
+        let read = thread_holds::in_force(&state, ana.org_id, &tenant, &backend).await?;
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0]["hold_id"], hold.as_str());
+        assert!(
+            thread_holds::in_force(&state, outsider.org_id, &tenant, &backend)
+                .await?
+                .is_empty()
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", "m".repeat(40)).parse()?,
+        );
+        let foreign = crate::managed_releases::source_credentials::authorize_source_service(
+            &state,
+            &outsider.org_id.to_string(),
+            &outsider.project_id.to_string(),
+            &headers,
+            false,
+        )
+        .await;
+        assert!(
+            foreign.is_err(),
+            "another tenant's scope refuses this Studio's credential"
+        );
+
+        // Someone in the project who neither holds it nor owns the thread cannot lift it.
+        let cara = roleplay_eval::teammate(&state, &ana, "Cara").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1")
+            .bind(cara.actor_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(uuid::Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(cara.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(ana.org_id)
+            .execute(&pool)
+            .await?;
+        let read_only = external_agents::execute(
+            &state,
+            &cara,
+            "threads.holds.place",
+            &place("c", "track:early-release"),
+        )
+        .await;
+        assert!(read_only.is_err(), "read only cannot hold: {read_only:?}");
+        let not_hers = external_agents::execute(
+            &state,
+            &cara,
+            "threads.holds.lift",
+            &json!({"threadId": thread, "holdId": hold, "operationId": "c"}),
+        )
+        .await;
+        assert!(not_hers.is_err(), "{not_hers:?}");
+
+        // Bob renews it with a reason; Ana, the owner, lifts it.
+        let renewed = run(&state, &bob, "threads.holds.renew", json!({"threadId": thread, "holdId": hold, "operationId": "r", "hours": 6, "reason": "The fix is still building"})).await;
+        assert!(renewed["renewed_at"].is_string(), "{renewed}");
+        let lifted = run(&state, &ana, "threads.holds.lift", json!({"threadId": thread, "holdId": hold, "operationId": "a", "note": "Fixed on main"})).await;
+        assert_eq!(lifted["state"], "lifted", "{lifted}");
+        assert!(
+            thread_holds::in_force(&state, ana.org_id, &tenant, &backend)
+                .await?
+                .is_empty()
+        );
+
+        // A hold past its backstop ends on its own, and the thread's close ends the rest.
+        let lapsing = run(
+            &state,
+            &bob,
+            "threads.holds.place",
+            place("b2", "rollout:general-release:standalone-linux-x86_64"),
+        )
+        .await;
+        sqlx::query(
+            "UPDATE release_holds SET expires_at=now()-interval '1 minute' WHERE id=$1::uuid",
+        )
+        .bind(lapsing["hold_id"].as_str().unwrap())
+        .execute(&pool)
+        .await?;
+        assert!(
+            thread_holds::in_force(&state, ana.org_id, &tenant, &backend)
+                .await?
+                .is_empty(),
+            "expired holds are not read"
+        );
+        thread_holds::sweep(&state).await?;
+        let check = format!("check:{}:standalone-linux-x86_64", "c".repeat(64));
+        let resolving = run(&state, &bob, "threads.holds.place", json!({"threadId": thread, "operationId": "b3", "target": format!("release:{}", "c".repeat(64)), "cause": check, "reason": "Its release check failed"})).await;
+        assert_eq!(resolving["cause"]["kind"], "check", "{resolving}");
+        run(
+            &state,
+            &ana,
+            "threads.close",
+            json!({"threadId": thread, "operationId": "close", "reason": "finished"}),
+        )
+        .await;
+        let listed = run(&state, &ana, "threads.holds", json!({"threadId": thread})).await;
+        let states: Vec<&str> = listed["holds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["resolved", "expired", "lifted"], "{listed}");
+        assert_eq!(listed["backstop"]["defaultHours"], 4);
+
+        // Every action is a line on the thread with who did it.
+        let seen = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        let lines: Vec<String> = seen["conversation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "hold")
+            .map(|e| e["summary"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Bob held general-release: Native installs fail")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Bob renewed the hold on general-release")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "Ana lifted the hold on general-release: Fixed on main"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("reached its backstop")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("ended: The thread closed.")),
+            "{lines:?}"
+        );
+        let to_ana = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity WHERE kind='hold' AND data->>'action'='placed' AND $1=ANY(addressed)")
+            .bind(ana.actor_id).fetch_one(&pool).await?;
+        assert_eq!(to_ana, 3, "the owner hears of each hold at once");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_a_thread_carries_its_conversation_to_followers() -> anyhow::Result<()> {
         with_secret();
         studio_db::test_util::isolated("thread_conversation", conversation).await

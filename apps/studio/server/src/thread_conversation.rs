@@ -896,6 +896,28 @@ pub async fn changed(
         .fetch_all(pool).await?)
 }
 
+/// A hold's line: who held what and why, and that its expiry is only a backstop.
+fn hold_summary(by: &str, data: &Value, body: Option<&str>) -> String {
+    let what = data["holds"].as_str().unwrap_or("a release");
+    let until = data["expiresAt"]
+        .as_str()
+        .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+        .map(|at| at.format("%-d %b %H:%M UTC").to_string())
+        .unwrap_or_default();
+    let why = body.map(|why| format!(": {why}")).unwrap_or_default();
+    match data["action"].as_str() {
+        Some("placed") => {
+            format!("{by} held {what}{why} (ends with its cause; backstop {until})")
+        }
+        Some("renewed") => format!("{by} renewed the hold on {what} to {until}{why}"),
+        Some("lifted") => format!("{by} lifted the hold on {what}{why}"),
+        _ => match data["endReason"].as_str() {
+            Some("expired") => format!("The hold on {what} reached its backstop and ended"),
+            _ => format!("The hold on {what} ended{why}"),
+        },
+    }
+}
+
 /// Every `thread_activity.kind` recorded in the database and emitted on `thread.activity`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActivityKind {
@@ -917,10 +939,12 @@ pub enum ActivityKind {
     Nudge,
     Idle,
     Overlap,
+    /// A hold placed, renewed, lifted or ended on a release, track or rollout (`thread_holds`).
+    Hold,
 }
 
 /// All known `thread_activity` kinds, in canonical order.
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -939,6 +963,7 @@ pub const KINDS: [&str; 18] = [
     "nudge",
     "idle",
     "overlap",
+    "hold",
 ];
 
 /// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
@@ -981,7 +1006,7 @@ impl Visibility {
 }
 
 impl ActivityKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Joined,
         Self::ParticipantAdded,
         Self::ParticipantRemoved,
@@ -1000,6 +1025,7 @@ impl ActivityKind {
         Self::Nudge,
         Self::Idle,
         Self::Overlap,
+        Self::Hold,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1022,6 +1048,7 @@ impl ActivityKind {
             Self::Nudge => "nudge",
             Self::Idle => "idle",
             Self::Overlap => "overlap",
+            Self::Hold => "hold",
         }
     }
 
@@ -1045,6 +1072,7 @@ impl ActivityKind {
             "nudge" => Some(Self::Nudge),
             "idle" => Some(Self::Idle),
             "overlap" => Some(Self::Overlap),
+            "hold" => Some(Self::Hold),
             _ => None,
         }
     }
@@ -1060,7 +1088,8 @@ impl ActivityKind {
             | Self::Shared
             | Self::Proposal
             | Self::Decision
-            | Self::Overlap => Visibility::Primary,
+            | Self::Overlap
+            | Self::Hold => Visibility::Primary,
             Self::Outcome => match data["state"].as_str() {
                 Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
                 _ => Visibility::Hidden,
@@ -1086,6 +1115,7 @@ impl ActivityKind {
             | Self::Proposal
             | Self::Decision
             | Self::Overlap
+            | Self::Hold
             | Self::Outcome => true,
             Self::Joined
             | Self::ParticipantAdded
@@ -1434,6 +1464,7 @@ pub fn summary(entry: &Value) -> String {
         }
         "nudge" => format!("{by} nudged {}", names(&entry["to"])),
         "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
+        "hold" => hold_summary(by, data, entry["body"].as_str()),
         "overlap" => match data["title"].as_str() {
             Some(title) => format!(
                 "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"
@@ -1899,6 +1930,7 @@ mod tests {
                 "outcome",
                 "media",
                 "overlap",
+                "hold",
             ]
         );
     }

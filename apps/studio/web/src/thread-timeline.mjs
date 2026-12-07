@@ -272,6 +272,7 @@ export function entryVisibility(entry) {
     case 'proposal':
     case 'decision':
     case 'overlap':
+    case 'hold':
       return 'primary';
     case 'outcome':
       return PRIMARY_OUTCOME_STATES.has(entry.data?.state) ? 'primary' : 'hidden';
@@ -335,6 +336,9 @@ function conversation(thread) {
       // An overlap names the other thread; the line opens it when its id was given.
       case 'overlap':
         return [{ ...base, href: /^[0-9a-f-]{36}$/i.test(entry.data?.threadId ?? '') ? `#thread=${entry.data.threadId}` : null }];
+      // A hold placed, renewed, lifted or ended: its line already says who, what and why.
+      case 'hold':
+        return [base];
       default:
         return [{ ...base, quote: entry.body ?? null }];
     }
@@ -423,6 +427,22 @@ export function exchangeMessages(thread) {
       ...(entry.help?.state ? { help: entry.help } : {}),
     };
   });
+}
+
+/**
+ * The holds placed from this thread that are in force at `now`: each hold's latest entry, kept
+ * while it was placed or renewed and its backstop has not passed (`thread_holds.rs`). Empty on a
+ * thread that never held anything.
+ */
+export function activeHolds(thread, now = Date.now()) {
+  const latest = new Map();
+  for (const entry of thread?.conversation ?? []) {
+    const id = entry?.kind === 'hold' ? entry.data?.holdId : null;
+    if (id && valid(entry.at)) latest.set(id, entry);
+  }
+  return [...latest.values()]
+    .filter(entry => ['placed', 'renewed'].includes(entry.data?.action) && Date.parse(entry.data?.expiresAt) > now)
+    .map(entry => ({ holdId: entry.data.holdId, holds: entry.data.holds ?? 'a release', expiresAt: entry.data.expiresAt, by: entry.by?.name ?? null }));
 }
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */

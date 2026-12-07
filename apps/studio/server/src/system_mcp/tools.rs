@@ -580,6 +580,31 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.holds",
+            object(json!({"threadId":uuid()}), &["threadId"]),
+        ),
+        (
+            "threads.holds.place",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"target":{"type":"string","minLength":1,"maxLength":300},"cause":{"type":"string","maxLength":300},"hours":{"type":"integer","minimum":1,"maximum":168},"repository":{"type":"string","maxLength":200},"reason":{"type":"string","minLength":1,"maxLength":1000}}),
+                &["threadId", "operationId", "target", "reason"],
+            ),
+        ),
+        (
+            "threads.holds.renew",
+            object(
+                json!({"threadId":uuid(),"holdId":uuid(),"operationId":key(),"hours":{"type":"integer","minimum":1,"maximum":168},"reason":{"type":"string","minLength":1,"maxLength":1000}}),
+                &["threadId", "holdId", "operationId", "reason"],
+            ),
+        ),
+        (
+            "threads.holds.lift",
+            object(
+                json!({"threadId":uuid(),"holdId":uuid(),"operationId":key(),"note":{"type":"string","maxLength":1000}}),
+                &["threadId", "holdId", "operationId"],
+            ),
+        ),
+        (
             "threads.entry",
             object(json!({"threadId":uuid(),"entryId":uuid()}), &["entryId"]),
         ),
@@ -2152,6 +2177,11 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp",
         ],
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
+        // A hold's reason and holder are a member's words and name.
+        "threads.holds" => &["holds"],
+        "threads.holds.place" | "threads.holds.renew" | "threads.holds.lift" => {
+            &["holder", "reason", "thread"]
+        }
         "knowledge.comment" | "changes.comment" => &["discussion"],
         "changes.reviewers.add" | "changes.reviewers.remove" => &["reviewers"],
         "knowledge.shares.add" => &["sharedWith"],
