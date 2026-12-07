@@ -228,6 +228,8 @@ export const CARD_WORDS = {
   appliesTo: "Applies to",
   /** The fullscreen list's way back from a decision it opened. */
   allDecisions: "All decisions",
+  /** The inline decisions list's Studio link on a host without fullscreen, when it shows only some. */
+  openAll: total => `Open all ${total} in Hamster`,
   why: "Why",
   relations: "Links",
   activity: "Activity",

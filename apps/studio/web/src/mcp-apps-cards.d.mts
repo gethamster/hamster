@@ -206,6 +206,7 @@ export const CARD_WORDS: {
   awaitingYourDecisionBy: (actor: string) => string;
   appliesTo: string;
   allDecisions: string;
+  openAll: (total: number) => string;
   why: string;
   relations: string;
   activity: string;
