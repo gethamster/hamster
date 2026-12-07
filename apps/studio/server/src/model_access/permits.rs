@@ -998,6 +998,11 @@ async fn take(
     let lease = Uuid::new_v4();
     let row = sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,input_reserved=GREATEST(input_reserved,$4),claimed_at=now() WHERE call_id=$1 RETURNING *").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).fetch_one(&mut *tx).await?;
     let mut projection = projection(&row, lease);
+    // Only a broker that advertises this expansion receives the optional field.
+    // Older brokers reject unknown lease fields.
+    if args["web_search_capable"] == true {
+        projection["web_search"] = json!(crate::web_research::builtin_enabled_on(&mut *tx).await?);
+    }
     if let Some(credential) = credential {
         projection["provider_credential"] = json!(credential.as_str());
     }
