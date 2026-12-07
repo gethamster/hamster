@@ -106,7 +106,6 @@ fn link_overlaps(result: &mut Value, origin: &str) {
         "/overlap/overlaps",
         "/overlap/related",
         "/overlap/join",
-        "/scope/links",
         "/existingThread",
     ] {
         let Some(found) = result.pointer_mut(pointer) else {

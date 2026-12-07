@@ -9,12 +9,17 @@
 //! each have only a session in one repository have touched nothing yet, so they are not
 //! linked until one of them raises a change.
 //!
-//! When a change is raised, or a session joins, inside another active thread's scope, the two
-//! threads are linked with the overlap check's own `overlap` entry
-//! ([`super::overlap::record_links`]): once per pair, whichever check found the pair first, and
-//! both threads' people hear once. The raise or join result then carries, every time, each
-//! linked thread's latest progress comment, the help waiting on it, its holds in force and its
-//! "more coming" line. Nothing is refused and nothing waits.
+//! When a change is raised, or a session joins, inside another active thread's scope, the
+//! raise or join result carries, every time, each such thread's latest progress comment, the
+//! help waiting on it, its holds in force and its "more coming" line. Nothing is refused and
+//! nothing waits.
+//!
+//! Where the two threads meet on a top-level path, they are also linked with the overlap
+//! check's own `overlap` entry ([`super::overlap::record_links`]): once per pair, whichever
+//! check found the pair first, and both threads' people hear once. Where they share only a
+//! repository (one side is a session with no change yet), the thread is described in the
+//! result and nobody is told: in a repository many threads work in, every join and raise
+//! would otherwise alert all of them.
 //!
 //! Candidates are the overlap check's own ([`super::overlap::candidates`]): the project's
 //! threads active lately whose work is not finished, without the thread's declared follow-ups.
@@ -27,9 +32,9 @@ use sqlx::Row;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
-/// The most threads one raise or join links and describes; `more` counts the rest. A change in
-/// a busy part of a repository must not alert every thread there at once: the threads that
-/// share a path come first, then the most recently active.
+/// The most threads one raise or join describes; `more` counts the rest. A change in a busy
+/// part of a repository must not alert every thread there at once: the threads that share a
+/// path come first, then the most recently active.
 pub(crate) const LINKS_MAX: usize = 5;
 /// How much of a linked thread's latest progress comment a result carries.
 const PROGRESS_MAX: usize = 600;
@@ -366,11 +371,14 @@ async fn link(
         return Ok(None);
     }
     // A shared path says more than a shared repository; the candidates are newest first.
-    inside.sort_by_key(|(_, places)| places.iter().all(|place| place.path.is_none()));
+    inside.sort_by_key(|(_, places)| !by_path(places));
     let more = inside.len().saturating_sub(LINKS_MAX);
     inside.truncate(LINKS_MAX);
+    // Only a shared path links two threads and tells their people. A whole repository is
+    // too wide to alert on, so such a thread is described in the result and nothing more.
     let links: Vec<overlap::Link<'_>> = inside
         .iter()
+        .filter(|(_, places)| by_path(places))
         .map(|(other, places)| overlap::Link {
             other,
             data: json!({
@@ -380,9 +388,12 @@ async fn link(
             }),
         })
         .collect();
-    let first = overlap::record_links(state, org, project, thread, &links).await?;
+    let mut first = overlap::record_links(state, org, project, thread, &links)
+        .await?
+        .into_iter();
     let mut described = Vec::with_capacity(inside.len());
-    for ((other, places), first) in inside.iter().zip(first) {
+    for (other, places) in &inside {
+        let first = by_path(places).then(|| first.next().unwrap_or(false));
         described.push(describe(state, org, other, places, first).await?);
     }
     Ok(Some(json!({
@@ -390,6 +401,11 @@ async fn link(
         "links": described,
         "more": more,
     })))
+}
+
+/// Whether two threads meet on a top-level path, not only in a repository.
+fn by_path(places: &[Place]) -> bool {
+    places.iter().any(|place| place.path.is_some())
 }
 
 /// The line the agent reads first.
@@ -411,12 +427,22 @@ fn notice(lead: &str, inside: &[(Candidate, Vec<Place>)], more: usize) -> String
         })
         .collect::<Vec<_>>()
         .join("; ");
+    let linked = inside.iter().filter(|(_, places)| by_path(places)).count();
+    let told = match (linked, inside.len() - linked) {
+        (0, _) => {
+            " These threads share only the repository with you, so they are shown here and nobody on them was told."
+        }
+        (_, 0) => " The people on both threads were told once, when the threads were first linked.",
+        _ => {
+            " Where a path is shared (linked true), the people on both threads were told once, when the threads were first linked; a thread that shares only the repository is shown here and nobody on it was told."
+        }
+    };
     let rest = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
     format!(
-        "{lead} code that other active threads work on: {named}{rest}. Nothing is refused and nothing waits. Each link below carries that thread's latest progress, the help waiting on it, its holds in force and what it says is still coming: read them before you go on. If your work affects theirs, add a help entry on their thread (create threads/<threadId>/comments?key=<key>&kind=help) instead of objecting or pausing anything. The people on both threads were told once, when the threads were first linked."
+        "{lead} code that other active threads work on: {named}{rest}. Nothing is refused and nothing waits. Each link below carries that thread's latest progress, the help waiting on it, its holds in force and what it says is still coming: read them before you go on. If your work affects theirs, add a help entry on their thread (create threads/<threadId>/comments?key=<key>&kind=help) instead of objecting or pausing anything.{told}"
     )
 }
 
@@ -426,7 +452,7 @@ async fn describe(
     org: Uuid,
     other: &Candidate,
     places: &[Place],
-    first: bool,
+    first: Option<bool>,
 ) -> AppResult<Value> {
     let progress: Option<(String, chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
         "SELECT a.body,a.created_at,u.name FROM thread_activity a LEFT JOIN users u ON u.id=a.actor_id \
@@ -458,7 +484,12 @@ async fn describe(
         "state": other.state,
         "shared": places.iter().map(Place::json).collect::<Vec<_>>(),
         "where": words(places),
-        "firstLinked": first,
+        "linked": first.is_some(),
+        "firstLinked": first.unwrap_or(false),
+        "studioUrl": crate::system_mcp::links::thread(
+            state.config.origin().trim_end_matches('/'),
+            &other.thread.to_string(),
+        ),
         "latestProgress": progress.map(|(body, at, by)| json!({
             "by": by,
             "at": at,

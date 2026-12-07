@@ -203,7 +203,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         link["shared"],
         json!([{"repository": "oss-system", "path": "apps"}])
     );
+    assert_eq!(link["linked"], true);
     assert_eq!(link["firstLinked"], true);
+    assert_eq!(
+        link["studioUrl"],
+        format!("http://localhost/threads/{keys}")
+    );
     assert_eq!(
         link["latestProgress"]["body"],
         "The stronger key type is now mandatory on new installs; hosted follows tomorrow."
@@ -310,8 +315,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(joined.get("scope").is_none(), "{joined}");
     assert!(overlap_entries(&pool, alone).await?.is_empty());
 
-    // A session that joins in a repository other active threads' changes touch is linked with
-    // them, newest first, and reads the same context. The finished thread is not among them.
+    // A session that joins in a repository other active threads' changes touch reads the same
+    // context. A whole repository is too wide to alert on: nothing is recorded and nobody is
+    // told. The finished thread is not among them.
     let joined = external_agents::execute(&state, &grant(edwin), "threads.join", &json!({"threadId":late,"operationId":"late-join","repository":"gethamster/oss-system","branch":"edwin/retries"})).await?;
     let mut links = linked(&joined.get("scope").cloned());
     links.sort();
@@ -323,7 +329,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .all(|link| link["where"] == "oss-system" && link["firstLinked"] == true),
+            .all(|link| link["where"] == "oss-system"
+                && link["linked"] == false
+                && link["firstLinked"] == false),
         "{joined}"
     );
     assert!(
@@ -334,6 +342,44 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{joined}"
     );
     assert_eq!(overlap_entries(&pool, finished).await?.len(), 0);
-    assert_eq!(overlap_entries(&pool, late).await?.len(), 3);
+    assert!(
+        joined["scope"]["notice"]
+            .as_str()
+            .unwrap()
+            .contains("nobody on them was told"),
+        "{joined}"
+    );
+    assert_eq!(overlap_entries(&pool, late).await?.len(), 0);
+    for on in [checks, keys] {
+        assert_eq!(overlap_entries(&pool, on).await?.len(), 1, "{on}");
+    }
+    assert_eq!(overlap_entries(&pool, signals).await?.len(), 0);
+
+    // Once that thread raises a change in apps, the path is shared: now the threads are
+    // linked and their people told, once.
+    let raised = change(
+        &pool,
+        (project, late, system, edwin),
+        "pending",
+        &["apps/agent/src/turn.rs"],
+    )
+    .await?;
+    let scope = scope::on_raise(&state, edwin, org, project, late, raised)
+        .await
+        .expect("inside the scope of the threads in apps");
+    let mut links = linked(&Some(scope.clone()));
+    links.sort();
+    let mut expected = vec![keys.to_string(), checks.to_string()];
+    expected.sort();
+    assert_eq!(links, expected, "{scope}");
+    assert!(
+        scope["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| link["linked"] == true && link["firstLinked"] == true),
+        "{scope}"
+    );
+    assert_eq!(overlap_entries(&pool, late).await?.len(), 2);
     Ok(())
 }
