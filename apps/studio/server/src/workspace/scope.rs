@@ -56,12 +56,14 @@ const LOCKFILE: &str =
 const GENERATED: &str = r"(^|/)(dist|build|target|node_modules|vendor|generated|__generated__|\.next)/|(\.min\.js|\.min\.css|\.snap|\.pb\.go|_pb2\.py)$|\.generated\.[^/]*$";
 
 /// One row per file of the changes `{filter}` selects, with its area. `$1` is [`GROUPING`].
+/// Whether the change's thread still works there (`{open}`) is read once per change, not per file.
 /// Git's paths have no empty or `.` segment, so none is looked for here.
 const FILES: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_id::text)) AS repository,s.updated_at AS at, \
-       s.state IN ('pending','held','approved') AS open,x.path,position('/' in x.path)>0 AS deep, \
+       o.open,x.path,position('/' in x.path)>0 AS deep, \
        CASE WHEN split_part(x.path,'/',1)=ANY($1) AND split_part(x.path,'/',3)<>'' \
          THEN split_part(x.path,'/',1)||'/'||split_part(x.path,'/',2) ELSE split_part(x.path,'/',1) END AS area \
      FROM source_submissions s LEFT JOIN our_git_repositories g ON g.id=s.repository_id \
+     CROSS JOIN LATERAL (SELECT {open} AS open OFFSET 0) o \
      CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.file_stats->'files')='array' THEN s.file_stats->'files' ELSE '[]'::jsonb END) f \
      CROSS JOIN LATERAL (SELECT f->>'path' AS path) x \
      WHERE s.state<>'rejected' AND x.path IS NOT NULL AND x.path<>'' AND {filter}";
@@ -72,8 +74,8 @@ const FILES: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_
 const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.deep AND lower(p.path) !~ $2) AS links, \
        max(p.at) AS at,bool_or(p.open) AS open FROM ({files}) p GROUP BY 1,2,3";
 
-/// [`AREAS`] for the changes of a project's other threads in some repositories that moved
-/// lately, in the areas `$3` only and for the nearest threads only: those that share an area
+/// [`AREAS`] for the changes of a project's other threads, closed ones left out, in some
+/// repositories that moved lately, in the areas `$3` only and for the nearest threads only: those that share an area
 /// where this side can link (`$8`) first, then those with a change still waiting, then the most
 /// recently changed, at most `$9`. The pattern that says which files never link is matched for
 /// those threads alone, so a raise or join reads past the rest of the project's files without it.
@@ -82,16 +84,33 @@ const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE p.ar
        ORDER BY bool_or(k.area=ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9) \
      SELECT k.thread_id,k.repository,k.area,bool_or(k.deep AND lower(k.path) !~ $2) AS links, \
        max(k.at) AS at,bool_or(k.open) AS open FROM k JOIN t USING (thread_id) GROUP BY 1,2,3";
-const NEAR_FILTER: &str = "s.project_id=$4 AND s.thread_id<>$5 AND s.repository_id=ANY($6) AND s.updated_at>now()-make_interval(days=>$7)";
+const NEAR_FILTER: &str = "s.project_id=$4 AND s.thread_id<>$5 AND s.repository_id=ANY($6) AND s.updated_at>now()-make_interval(days=>$7) AND {open_thread}";
+
+/// Whether a change's thread likely still works where the change is: the change still waits,
+/// the thread says more is coming, or a session joined it after the change last moved. It
+/// ranks the nearest threads; whether a thread is finished is read later, for those alone.
+const OPEN: &str = "(s.state IN ('pending','held','approved') \
+     OR EXISTS(SELECT 1 FROM thread_closeouts c WHERE c.thread_id=s.thread_id AND c.kind='more_coming') \
+     OR EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=s.thread_id AND j.kind='joined' AND j.created_at>s.updated_at))";
+
+/// The change's thread is not closed. A closed thread is never near: it is dropped here, before
+/// the nearest are limited, so closed threads cannot take an active thread's place.
+fn open_thread() -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM resources r LEFT JOIN thread_closures k ON k.thread_id=r.id \
+         LEFT JOIN team_work w ON w.thread_id=r.id WHERE r.id=s.thread_id AND ({}) IS NOT NULL)",
+        super::lifecycle::closed_as_sql()
+    )
+}
 
 /// The threads of a project, other than one, with a change in some repositories that moved
-/// lately, nearest first and at most `$5`: no file is read. For work that names only a
+/// lately and is not closed, nearest first and at most `$5`: no file is read. For work that names only a
 /// repository, where any area there counts.
 const CHANGED: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_id::text)) AS repository, \
-       max(s.updated_at) AS at,bool_or(s.state IN ('pending','held','approved')) AS open \
+       max(s.updated_at) AS at,bool_or({open}) AS open \
      FROM source_submissions s LEFT JOIN our_git_repositories g ON g.id=s.repository_id \
      WHERE s.state<>'rejected' AND s.project_id=$1 AND s.thread_id<>$2 AND s.repository_id=ANY($3) \
-       AND s.updated_at>now()-make_interval(days=>$4) \
+       AND s.updated_at>now()-make_interval(days=>$4) AND {open_thread} \
      GROUP BY 1,2 ORDER BY 4 DESC,3 DESC,1 LIMIT $5";
 /// The area [`CHANGED`] stands for: some area of the repository, whichever.
 const ANY_AREA: &str = "*";
@@ -318,7 +337,12 @@ enum Filter<'a> {
 
 /// Runs [`AREAS`] and gathers its rows per thread.
 async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
-    let files = |filter| FILES.replace("{filter}", filter);
+    let files = |filter: &str| {
+        FILES
+            .replace("{filter}", filter)
+            .replace("{open_thread}", &open_thread())
+            .replace("{open}", OPEN)
+    };
     let (sql, only) = match &filter {
         Filter::Threads(_) => (
             AREAS.replace(
@@ -389,7 +413,10 @@ async fn changed(
     repositories: &[Uuid],
 ) -> AppResult<Areas> {
     let mut found = Areas::new();
-    for row in sqlx::query(CHANGED)
+    let sql = CHANGED
+        .replace("{open_thread}", &open_thread())
+        .replace("{open}", OPEN);
+    for row in sqlx::query(&sql)
         .bind(project)
         .bind(thread)
         .bind(repositories)

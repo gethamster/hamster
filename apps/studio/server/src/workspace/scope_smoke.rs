@@ -554,6 +554,63 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         scope::change_places("gethamster/oss-system", paths),
         "SQL and the rule agree"
     );
+
+    // Closed threads never crowd an active one out of the nearest. Fourteen threads changed
+    // the CLI lately and were then closed; one thread changed it two days ago, merged, and
+    // says more is coming. A change in the CLI is told of that one thread. Failed while the
+    // nearest were limited before closed threads were dropped: the closed ones, newer, took
+    // every place.
+    let mut tx = pool.begin().await?;
+    let steady = thread(&state, &mut tx, owned, "CLI prints its version", false).await?;
+    let mut closed = Vec::new();
+    for n in 0..14 {
+        let title = format!("CLI flag number {n}");
+        closed.push(thread(&state, &mut tx, owned, &title, false).await?);
+    }
+    tx.commit().await?;
+    let settled = change(
+        &pool,
+        (project, steady, system, max),
+        "merged",
+        &["apps/cli/src/version.rs"],
+    )
+    .await?;
+    sqlx::query("UPDATE source_submissions SET updated_at=now()-interval '2 days',created_at=now()-interval '2 days' WHERE id=$1")
+        .bind(settled).execute(&pool).await?;
+    sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,'more_coming','The help text follows.')")
+        .bind(steady).execute(&pool).await?;
+    for thread in &closed {
+        change(
+            &pool,
+            (project, *thread, system, max),
+            "merged",
+            &["apps/cli/src/flags.rs"],
+        )
+        .await?;
+        sqlx::query("INSERT INTO thread_closures(thread_id,state,reason,set_by) VALUES($1,'closed','finished',$2)")
+            .bind(thread).bind(max).execute(&pool).await?;
+    }
+    let raised = change(
+        &pool,
+        (project, alone, system, edwin),
+        "pending",
+        &["apps/cli/src/main.rs"],
+    )
+    .await?;
+    let scope = scope::on_raise(&state, edwin, org, project, alone, raised).await;
+    let shown = described(&scope);
+    assert!(
+        shown.contains(&steady.to_string()),
+        "the active thread is shown: {scope:?}"
+    );
+    assert!(
+        closed.iter().all(|id| !shown.contains(&id.to_string())),
+        "none of the closed threads is: {scope:?}"
+    );
+    let first = &scope.unwrap()["links"][0];
+    assert_eq!(first["threadId"], json!(steady));
+    assert_eq!(first["linked"], true);
+    assert_eq!(first["moreComing"], "The help text follows.");
     Ok(())
 }
 
