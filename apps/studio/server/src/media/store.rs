@@ -199,6 +199,16 @@ async fn still(bytes: Vec<u8>, format: image::ImageFormat) -> AppResult<Still> {
     })
 }
 
+/// Renders a bounded JPEG preview for a poster-less text-output HTML page (`<pre>` text dump)
+/// under [`DECODES`] so Slack and Studio show an inline preview immediately.
+async fn html_text_preview(bytes: Vec<u8>, caption: String) -> AppResult<Option<Vec<u8>>> {
+    let _permit = DECODES.acquire().await.map_err(anyhow::Error::from)?;
+    tokio::task::spawn_blocking(move || super::text_preview::render(&bytes, &caption))
+        .await
+        .map_err(anyhow::Error::from)
+        .map_err(AppError::from)
+}
+
 fn saving_failed(error: AppError) -> AppError {
     match error {
         AppError::Unavailable(_) => {
@@ -249,17 +259,25 @@ pub(crate) async fn finish(
             item.media_type.as_str()
         )));
     }
-    let still = match found.image_format() {
-        Some(format) => Some(still(bytes.clone(), format).await?),
-        None => None,
+    let (still, html_preview) = match found.image_format() {
+        Some(format) => (Some(still(bytes.clone(), format).await?), None),
+        None if found == kind::MediaType::Html && item.poster.is_none() => (
+            None,
+            html_text_preview(bytes.clone(), item.caption.clone()).await?,
+        ),
+        None => (None, None),
     };
     let storage = Storage::configured()?;
     let key = super::object_key(&item);
     let object = storage.put(&key, bytes).await.map_err(saving_failed)?;
-    let preview = match &still {
-        Some(still) => Some(
+    let preview_bytes = still
+        .as_ref()
+        .map(|still| still.preview.clone())
+        .or(html_preview);
+    let preview = match preview_bytes {
+        Some(preview_bytes) => Some(
             storage
-                .put(&format!("{key}-preview"), still.preview.clone())
+                .put(&format!("{key}-preview"), preview_bytes)
                 .await
                 .map_err(saving_failed)?,
         ),

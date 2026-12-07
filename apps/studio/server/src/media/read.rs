@@ -58,7 +58,8 @@ pub(crate) async fn stream_original(item: &Item) -> AppResult<Streamed> {
 /// - PNG, JPEG, and GIF images stream their original bytes.
 /// - WebP images stream their JPEG preview when present (falling back to original WebP) so all
 ///   Slack clients render inline consistently.
-/// - HTML pages stream their poster's JPEG preview.
+/// - HTML pages stream their own server-rendered JPEG preview when present, otherwise their
+///   poster's JPEG preview.
 pub(crate) async fn stream_slack_image(state: &AppState, item: &Item) -> AppResult<Streamed> {
     match item.kind {
         Kind::Image => {
@@ -70,18 +71,30 @@ pub(crate) async fn stream_slack_image(state: &AppState, item: &Item) -> AppResu
             stream_original(item).await
         }
         Kind::Html => {
-            let Some(poster_id) = item.poster else {
-                return Err(AppError::NotFound);
+            let preview = match item.preview_object.clone() {
+                Some(preview) => preview,
+                None => poster_preview(state, item.poster)
+                    .await?
+                    .ok_or(AppError::NotFound)?,
             };
-            let poster = super::item(state, poster_id).await?;
-            if poster.state != State::Ready {
-                return Err(AppError::NotFound);
-            }
-            let preview = poster.preview_object.as_ref().ok_or(AppError::NotFound)?;
-            stream_object(item.id, preview, super::MediaType::Jpeg).await
+            stream_object(item.id, &preview, super::MediaType::Jpeg).await
         }
         Kind::Video => Err(AppError::NotFound),
     }
+}
+
+/// The preview object of an item's ready poster, if one is set and ready.
+async fn poster_preview(
+    state: &AppState,
+    poster: Option<Uuid>,
+) -> AppResult<Option<crate::knowledge_files::storage::ObjectRef>> {
+    let Some(poster_id) = poster else {
+        return Ok(None);
+    };
+    let poster = super::item(state, poster_id).await?;
+    Ok((poster.state == State::Ready)
+        .then_some(poster.preview_object)
+        .flatten())
 }
 
 async fn stream_object(
@@ -138,17 +151,17 @@ pub(super) async fn bytes(
     let (object, media_type) = match (rendition, item.kind) {
         (Rendition::Original, _) => (item.object.clone(), item.media_type.as_str()),
         (Rendition::Preview, Kind::Image) => (item.preview_object.clone(), "image/jpeg"),
-        (Rendition::Preview, Kind::Video | Kind::Html) => {
-            // The poster is the video's own still, or the page's picture: it is shown under
-            // the item's own access.
-            let poster = match item.poster {
-                Some(poster) => Some(super::item(state, poster).await?),
-                None => None,
+        (Rendition::Preview, Kind::Html) => {
+            // Serve the page's own server-rendered preview when present, else its poster's preview.
+            let object = match item.preview_object.clone() {
+                Some(preview) => Some(preview),
+                None => poster_preview(state, item.poster).await?,
             };
-            let object = poster
-                .filter(|poster| poster.state == State::Ready)
-                .and_then(|poster| poster.preview_object);
             (object, "image/jpeg")
+        }
+        (Rendition::Preview, Kind::Video) => {
+            // The poster is the video's own still: it is shown under the item's own access.
+            (poster_preview(state, item.poster).await?, "image/jpeg")
         }
     };
     let object = object.ok_or(AppError::NotFound)?;
