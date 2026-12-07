@@ -305,10 +305,29 @@ impl UnreachableAccount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Reach {
     None,
-    #[allow(dead_code)]
-    // Returned once sandbox-access-github carries the collaborator level (§4.5).
     Read,
     Write,
+}
+
+/// Map a single-binder `Decided` response to `Reach`.
+///
+/// Uses the additive `levels` field when present (interface level 2), and falls back
+/// to `outcomes` when talking to an older `sandbox-access` that omits `levels`.
+pub(crate) fn reach_from_decided(decided: &system_github_authority::wire::Decided) -> Reach {
+    let Some(outcome) = decided.outcomes.first() else {
+        return Reach::None;
+    };
+    match outcome {
+        system_github_authority::Outcome::Write => Reach::Write,
+        system_github_authority::Outcome::Denied => {
+            match decided.levels.first().and_then(Option::as_deref) {
+                Some("read") => Reach::Read,
+                _ => Reach::None,
+            }
+        }
+        system_github_authority::Outcome::NotCovered
+        | system_github_authority::Outcome::NotLinked => Reach::None,
+    }
 }
 
 /// What `member`'s own linked GitHub account holds on this repository now, as GitHub answers
@@ -351,11 +370,8 @@ pub(crate) async fn member_reach_for_account(
             },
         }],
     };
-    // ponytail: the wire answers push or not; `Read` arrives with the level field of §4.5.
-    Ok(match app.authority.check(&grant).await?.as_slice() {
-        [system_github_authority::Outcome::Write] => Reach::Write,
-        _ => Reach::None,
-    })
+    let decided = app.authority.check_decided(&grant).await?;
+    Ok(reach_from_decided(&decided))
 }
 
 async fn member_has_reach(pool: &sqlx::PgPool, member: Uuid) -> AppResult<Option<bool>> {
@@ -951,7 +967,7 @@ mod tests {
 
             assert_eq!(member_reach(&pool, &app, writer, &repo).await?, Reach::Write);
             assert_eq!(member_reach(&pool, &app, admin, &repo).await?, Reach::Write);
-            assert_eq!(member_reach(&pool, &app, reader, &repo).await?, Reach::None);
+            assert_eq!(member_reach(&pool, &app, reader, &repo).await?, Reach::Read);
             assert_eq!(
                 member_reach(&pool, &app, revoked, &repo).await?,
                 Reach::None,
@@ -968,5 +984,63 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn reach_from_decided_maps_levels_and_falls_back_for_legacy_wire() {
+        use system_github_authority::{Outcome, wire::Decided};
+
+        let decided = |outcome, level: Option<&str>| Decided {
+            outcomes: vec![outcome],
+            token: None,
+            levels: vec![level.map(ToOwned::to_owned)],
+        };
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Write, Some("admin"))),
+            Reach::Write
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Write, Some("write"))),
+            Reach::Write
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("read"))),
+            Reach::Read
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("none"))),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, None)),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::NotLinked, None)),
+            Reach::None
+        );
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::NotCovered, None)),
+            Reach::None
+        );
+        // Defensive: a Denied outcome must never escalate to Write even if a bogus level arrived.
+        assert_eq!(
+            reach_from_decided(&decided(Outcome::Denied, Some("write"))),
+            Reach::None
+        );
+
+        // Legacy level-1 response (empty `levels`): falls back to Write vs None.
+        let legacy = |outcome| Decided {
+            outcomes: vec![outcome],
+            token: None,
+            levels: Vec::new(),
+        };
+        assert_eq!(reach_from_decided(&legacy(Outcome::Write)), Reach::Write);
+        assert_eq!(reach_from_decided(&legacy(Outcome::Denied)), Reach::None);
+        assert_eq!(reach_from_decided(&legacy(Outcome::NotLinked)), Reach::None);
+        assert_eq!(
+            reach_from_decided(&legacy(Outcome::NotCovered)),
+            Reach::None
+        );
     }
 }

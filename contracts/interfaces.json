@@ -115,9 +115,9 @@
       "consumers": {}
     },
     "sandbox-access-github": {
-      "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...).",
+      "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...). Level 2 adds optional collaborator permission levels on POST /v1/github/checks?levels=1 (wire::Decided.levels, omitted when empty so level-1 Studios keep deserializing cleanly).",
       "provider": "sandbox-access",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "studio": {"speaks": 1}
       }

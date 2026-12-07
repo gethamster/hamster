@@ -286,10 +286,11 @@ impl Authority {
         }
     }
 
-    /// Every binding's outcome. The token minted to check is given back, best
-    /// effort; one that is not expires within the hour and never left the key holder.
-    pub(crate) async fn check(&self, grant: &Grant) -> AppResult<Vec<Outcome>> {
-        let decided = match self {
+    /// Every binding's outcome and (when served) raw GitHub collaborator permission
+    /// level. The token minted to check is given back, best effort; one that is not
+    /// expires within the hour and never left the key holder.
+    pub(crate) async fn check_decided(&self, grant: &Grant) -> AppResult<wire::Decided> {
+        match self {
             Self::Key(key) => key
                 .decide(
                     grant.installation,
@@ -298,17 +299,22 @@ impl Authority {
                     Ask::Check,
                 )
                 .await
-                .map_err(github)?,
+                .map_err(github),
             Self::Access(client) => {
                 client
                     .checks(&wire::ChecksRequest {
                         installation: grant.installation,
                         binders: grant.standings(),
                     })
-                    .await?
+                    .await
             }
-        };
-        Ok(decided.outcomes)
+        }
+    }
+
+    /// Every binding's outcome. The token minted to check is given back, best
+    /// effort; one that is not expires within the hour and never left the key holder.
+    pub(crate) async fn check(&self, grant: &Grant) -> AppResult<Vec<Outcome>> {
+        Ok(self.check_decided(grant).await?.outcomes)
     }
 
     /// Exchange a member's code, read what they reach, and store their user token

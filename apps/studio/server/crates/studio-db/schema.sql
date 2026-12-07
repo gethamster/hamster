@@ -6212,6 +6212,7 @@ CREATE TABLE public.thread_external_changes (
     merged_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    closed_at timestamp with time zone,
     CONSTRAINT thread_external_changes_description_check CHECK ((char_length(description) <= 1000)),
     CONSTRAINT thread_external_changes_external_change_id_check CHECK (((char_length(external_change_id) >= 1) AND (char_length(external_change_id) <= 64))),
     CONSTRAINT thread_external_changes_external_repository_id_check CHECK (((char_length(external_repository_id) >= 1) AND (char_length(external_repository_id) <= 256))),
@@ -10288,6 +10289,12 @@ CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (threa
 --
 
 CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_external_changes_external; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_external_changes_external ON public.thread_external_changes USING btree (provider, external_repository_id, external_change_id);
 
 --
 -- Name: thread_external_changes_thread; Type: INDEX; Schema: public; Owner: -

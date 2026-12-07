@@ -73,7 +73,7 @@ pub(super) async fn outside(
           ORDER BY s.thread_id,s.repository_id,s.source_branch,s.created_at DESC,s.id DESC) \
          UNION ALL \
          SELECT x.thread_id,CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by \
-         FROM thread_external_changes x WHERE x.thread_id=ANY($1)",
+         FROM thread_external_changes x WHERE x.thread_id=ANY($1) AND (x.merged_at IS NOT NULL OR x.closed_at IS NULL)",
     )
     .bind(threads)
     .fetch_all(&mut *conn)
