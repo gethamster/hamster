@@ -214,6 +214,9 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     if matches!(key, "done" | "done_no_change")
         && let Some(reason) = facts.more_coming
     {
+        // A list reads on one line here; the thread shows its items and who claimed them.
+        let reason = crate::thread_conversation::remaining::detail(reason)
+            .unwrap_or_else(|| reason.to_owned());
         return status(
             "in_progress",
             Some(format!("More coming: {reason}")),
@@ -812,6 +815,18 @@ mod tests {
         );
         assert_eq!(more["key"], "in_progress");
         assert_eq!(more["detail"], "More coming: the migration lands next");
+        // A list of what is left reads on one line.
+        let list = read_with(
+            done.clone(),
+            Case {
+                more_coming: Some("- Rotate the old keys\n- Remove the fallback"),
+                ..BASE
+            },
+        );
+        assert_eq!(
+            list["detail"],
+            "More coming: Rotate the old keys; Remove the fallback"
+        );
         // Done never holds while something is open: attention decides, a "done" close-out forces nothing.
         let open =
             json!({"key":"needs_you","state":"Needs you","waitingFor":{"kind":"change_review"}});
