@@ -707,9 +707,14 @@ fn pair(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Records each overlap (active match) once per pair, and nothing for related work: one `overlap` entry on each thread, addressed to both
-/// owners and the members whose sessions joined either thread. A private thread is not named on
-/// the other thread.
+/// One thread to link with another through the `overlap` entry: the other thread, and what the
+/// entry says beyond naming it (`why`, `matchedBy` and what the detector adds).
+pub(crate) struct Link<'a> {
+    pub other: &'a Candidate,
+    pub data: Value,
+}
+
+/// Records each overlap (active match) once per pair, and nothing for related work.
 pub(crate) async fn record_pairs(
     state: &AppState,
     org: Uuid,
@@ -717,8 +722,31 @@ pub(crate) async fn record_pairs(
     thread: Uuid,
     found: &Found,
 ) -> AppResult<()> {
-    if found.overlaps.is_empty() {
-        return Ok(());
+    let links: Vec<Link<'_>> = found
+        .overlaps
+        .iter()
+        .map(|(other, value)| Link {
+            other,
+            data: json!({"why": value["why"], "matchedBy": value["matchedBy"], "p": value["p"]}),
+        })
+        .collect();
+    record_links(state, org, project, thread, &links).await?;
+    Ok(())
+}
+
+/// Links `thread` with each of `links` once per pair, whichever check found the pair first: one
+/// `overlap` entry on each thread, addressed to both owners and the members whose sessions
+/// joined either thread. A private thread is not named on the other thread. Returns, per link,
+/// whether this call linked the pair for the first time.
+pub(crate) async fn record_links(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    links: &[Link<'_>],
+) -> AppResult<Vec<bool>> {
+    if links.is_empty() {
+        return Ok(Vec::new());
     }
     let this: Option<(String, bool)> = sqlx::query_as(
         "SELECT t.title,r.private FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1",
@@ -727,10 +755,23 @@ pub(crate) async fn record_pairs(
     .fetch_optional(&state.pool)
     .await?;
     let Some((title, private)) = this else {
-        return Ok(());
+        return Ok(vec![false; links.len()]);
     };
-    for (other, value) in &found.overlaps {
+    let mut first = Vec::with_capacity(links.len());
+    for Link { other, data } in links {
         let (a, b) = pair(thread, other.thread);
+        let operation = |on: Uuid| format!("overlap:{a}:{b}:on:{on}");
+        let linked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND operation_id=$2)",
+        )
+        .bind(org)
+        .bind(operation(thread))
+        .fetch_one(&state.pool)
+        .await?;
+        first.push(!linked);
+        if linked {
+            continue;
+        }
         let addressed = told(&state.pool, org, [thread, other.thread]).await?;
         let mut tx = state.pool.begin().await?;
         for (on, about, about_title, about_private) in [
@@ -738,9 +779,12 @@ pub(crate) async fn record_pairs(
             (other.thread, thread, title.as_str(), private),
         ] {
             let data = if about_private {
-                json!({"private": true, "matchedBy": value["matchedBy"]})
+                json!({"private": true, "matchedBy": data["matchedBy"]})
             } else {
-                json!({"threadId": about, "title": about_title, "why": value["why"], "matchedBy": value["matchedBy"], "p": value["p"]})
+                let mut named = data.clone();
+                named["threadId"] = json!(about);
+                named["title"] = json!(about_title);
+                named
             };
             crate::thread_conversation::record(
                 &mut tx,
@@ -754,14 +798,14 @@ pub(crate) async fn record_pairs(
                     addressed: addressed.clone(),
                     body: None,
                     data,
-                    operation: format!("overlap:{a}:{b}:on:{on}"),
+                    operation: operation(on),
                 },
             )
             .await?;
         }
         tx.commit().await?;
     }
-    Ok(())
+    Ok(first)
 }
 
 #[cfg(test)]

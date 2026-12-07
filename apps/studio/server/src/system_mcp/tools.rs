@@ -2188,7 +2188,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "changes.reviewers.add" | "changes.reviewers.remove" => &["reviewers"],
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
-        CHANGES_RAISE => &["branch", "blockers", "help"],
+        // `scope`: titles, progress comments and help other people wrote on the linked threads.
+        CHANGES_RAISE => &["branch", "blockers", "help", "scope"],
         "knowledge.get" => &[
             "document",
             "receipts",
@@ -2231,7 +2232,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         ],
         "threads.list" => &THREAD_LIST_UNTRUSTED,
         // Members' names and what their local sessions said they work on.
-        "threads.join" => &["record", "involved", "overlap", "help"],
+        "threads.join" => &["record", "involved", "overlap", "help", "scope"],
         // Titles, notes and decisions other people wrote on the overlapping threads.
         "threads.overlaps" => &["overlaps", "related", "join", "notice", "relatedNotice"],
         // Telemetry carries what the project's own software and its users sent.

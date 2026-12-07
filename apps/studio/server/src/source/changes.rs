@@ -1549,13 +1549,23 @@ pub(crate) async fn submit_thread_head(
         json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);
     // A delivery's raise is never refused for evidence: its close-out reads this and sends the
     // coding session back once for screenshots (`delivery_run`).
-    if let Some(id) = change
-        .id
-        .strip_prefix("submission:")
-        .and_then(|id| id.parse().ok())
+    if let Some(id) = submission_id(&change.id)
         && let Some(check) = raised_evidence(state, &change.id, id).await
     {
         receipt["evidenceCheck"] = check;
+    }
+    if let Some(id) = submission_id(&change.id)
+        && let Some(scope) = crate::workspace::scope::on_raise(
+            state,
+            context.actor_id,
+            context.organization_id,
+            project,
+            thread,
+            id,
+        )
+        .await
+    {
+        receipt["scope"] = scope;
     }
     if change.state == "held" {
         receipt["baseBranch"] = json!(change.base_branch);
@@ -1669,7 +1679,19 @@ pub(crate) async fn raise_as_member(
     if let Some(check) = raised_evidence(&member, &change.id, id).await {
         receipt["evidenceCheck"] = check;
     }
+    // A change raised inside another active thread's scope links the two threads and reads
+    // the other's progress, help and holds (`workspace/scope.rs`). Nothing is refused.
+    if let Some(scope) =
+        crate::workspace::scope::on_raise(&member, grant.actor_id, org, project, thread, id).await
+    {
+        receipt["scope"] = scope;
+    }
     Ok(receipt)
+}
+
+/// The submission a change id names, when it is one.
+fn submission_id(change: &str) -> Option<Uuid> {
+    change.strip_prefix("submission:")?.parse().ok()
 }
 
 /// The evidence check of the submission `id` just raised or submitted, from the files it

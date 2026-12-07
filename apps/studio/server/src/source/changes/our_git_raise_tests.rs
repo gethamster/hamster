@@ -1532,9 +1532,11 @@ async fn postgres_a_change_merges_and_publishes_with_help_still_waiting() -> any
     studio_db::test_util::isolated("changes_help_waiting", |pool| solo_thread(pool, true)).await
 }
 
-/// Fields that help and holds add (decision "Agents help each other's threads"). A thread
-/// nobody else touches must never carry one: this list fails the test the moment one shows.
-const HELP_AND_HOLD_FIELDS: [&str; 4] = ["help", "helpWaiting", "holds", "hold"];
+/// Fields that help, holds and scope links add (decision "Agents help each other's threads").
+/// A thread nobody else touches must never carry one: this list fails the test the moment one
+/// shows.
+const HELP_AND_HOLD_FIELDS: [&str; 6] =
+    ["help", "helpWaiting", "holds", "hold", "scope", "overlap"];
 
 fn carries_any(value: &Value, fields: &[&str]) -> Option<String> {
     match value {
