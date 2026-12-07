@@ -13,9 +13,10 @@ Usage: install.sh [--track TRACK] [--prefix PREFIX]
        curl -fsSL https://dl.tryhamster.dev/install.sh | sh -s -- [--track TRACK] [--prefix PREFIX]
 
 Installs the signed Hamster OSS `system` CLI, makes sure Docker is running, then
-installs and starts Hamster OSS and opens it in your browser. TRACK defaults to
-general-release; SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX
-supplies the PREFIX default.
+installs and starts Hamster OSS. On a Mac it then opens Hamster OSS in your
+browser; on Linux it prints its address. TRACK defaults to general-release;
+SYSTEM_TRACK supplies the same default, and SYSTEM_PREFIX supplies the PREFIX
+default.
 
 Set SYSTEM_SKIP_INSTALL=1 to install only the CLI, SYSTEM_SKIP_DOCKER_CHECK=1 to
 skip the Docker check, and SYSTEM_NO_OPEN=1 to keep the browser from opening.
@@ -37,7 +38,7 @@ case "$(uname -s):$(uname -m)" in
   Linux:aarch64|Linux:arm64) PLATFORM=linux-arm64; TARGET=local-linux-arm64 ;;
   *)
     if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
-      echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh" >&2
+      echo "install: this terminal runs under Rosetta on an Apple silicon Mac; run the installer from a native arm64 terminal: curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh (if you passed options, add -s -- and the same options after sh)" >&2
       exit 1
     fi
     echo "install: unsupported platform $(uname -s)/$(uname -m); supported platforms are darwin-arm64 and linux-amd64" >&2
@@ -114,7 +115,10 @@ STEPS=3
 say "[1/$STEPS] Installing the system CLI…"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/system-install.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'
 -----BEGIN PUBLIC KEY-----
@@ -302,7 +306,11 @@ case ":$PATH:" in
       if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
         printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
       fi
-      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      if [ "$PROFILE" = "$HOME/.profile" ]; then
+        say "      Added $PREFIX/bin to your PATH in $PROFILE; new terminals get it after you sign in again. Until then, run \`. $PROFILE\` in the terminal you are using, or run $PREFIX/bin/system now."
+      else
+        say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      fi
     else
       say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal, or run $PREFIX/bin/system now."
     fi
@@ -428,7 +436,15 @@ fi
 
 # The one-command install needs a CLI (0.1.12 or later) that downloads from the
 # public release origin and sets up local sandboxes. Older releases stop here.
-CLI_VERSION=$("$PREFIX/bin/system" --version 2>/dev/null | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+CLI_STATUS=0
+CLI_OUTPUT=$("$PREFIX/bin/system" --version 2>&1) || CLI_STATUS=$?
+if [ "$CLI_STATUS" -ne 0 ]; then
+  [ -z "$CLI_OUTPUT" ] || printf '%s\n' "$CLI_OUTPUT" >&2
+  if [ "$PLATFORM" = darwin-arm64 ]; then SUPPORTED=; else SUPPORTED=" Ubuntu 24.04 and Debian 13 are supported."; fi
+  echo "install: the installed CLI at $PREFIX/bin/system does not run on this machine (exit status $CLI_STATUS).$SUPPORTED" >&2
+  exit 1
+fi
+CLI_VERSION=$(printf '%s\n' "$CLI_OUTPUT" | sed -n 's/^system \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 if ! printf '%s\n' "$CLI_VERSION" | awk -F. 'NF == 3 && ($1 > 0 || $2 > 1 || ($2 == 1 && $3 >= 12)) { ok = 1 } END { exit !ok }'; then
   say "This release installs the system CLI only. The one-command install arrives with the next release."
   exit 0

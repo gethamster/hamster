@@ -21,22 +21,44 @@ pub(super) async fn private_respondent_context(
 }
 
 /// The other questions still pending in `row`'s batch.
-async fn siblings(conn: &mut sqlx::PgConnection, row: &PgRow) -> AppResult<Vec<PgRow>> {
-    Ok(sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' FOR UPDATE")
-        .bind(row.get::<Uuid, _>("conversation_id")).bind(row.get::<String, _>("session_id")).bind(row.get::<String, _>("input_event_id")).bind(row.get::<Uuid, _>("id"))
-        .fetch_all(&mut *conn).await?)
+async fn siblings_with_lock(
+    conn: &mut sqlx::PgConnection,
+    row: &PgRow,
+    for_update: bool,
+) -> AppResult<Vec<PgRow>> {
+    let sql = if for_update {
+        "SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' ORDER BY id FOR UPDATE"
+    } else {
+        "SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND id<>$4 AND state='pending' ORDER BY id"
+    };
+    Ok(sqlx::query(sql)
+        .bind(row.get::<Uuid, _>("conversation_id"))
+        .bind(row.get::<String, _>("session_id"))
+        .bind(row.get::<String, _>("input_event_id"))
+        .bind(row.get::<Uuid, _>("id"))
+        .fetch_all(&mut *conn)
+        .await?)
 }
 
-/// Whether an unanswered question in `row`'s batch can still be answered: the asker's own, or
-/// a teammate's on a live route. Only batches that include a private teammate route wait;
-/// any other batch keeps the runtime's usual first-answer behaviour.
+/// The other questions still pending in `row`'s batch, locked in deterministic `id` order.
+async fn siblings(conn: &mut sqlx::PgConnection, row: &PgRow) -> AppResult<Vec<PgRow>> {
+    siblings_with_lock(conn, row, true).await
+}
+
+/// Whether an unanswered question in `row`'s batch can still be answered: another open question
+/// for the same respondent in this batch, or a teammate's on a live private route. Non-question
+/// batches without a private route keep the runtime's usual first-answer behaviour.
 async fn waiting_in(
     state: &AppState,
     conn: &mut sqlx::PgConnection,
     row: &PgRow,
+    for_update: bool,
 ) -> AppResult<bool> {
-    let siblings = siblings(conn, row).await?;
-    let mut routed = outreach::names_private_route(conn, &row.get("native_request")).await?;
+    let siblings = siblings_with_lock(conn, row, for_update).await?;
+    let row_request: Value = row.get("native_request");
+    let row_is_question = row_request["kind"] == "question";
+    let row_respondent: Uuid = row.get("respondent_id");
+    let mut routed = outreach::names_private_route(conn, &row_request).await?;
     let mut open = Vec::new();
     for sibling in &siblings {
         let request: Value = sibling.get("native_request");
@@ -46,6 +68,13 @@ async fn waiting_in(
             .get::<Option<String>, _>("reply_operation_id")
             .is_none()
         {
+            if row_is_question
+                && !private
+                && request["kind"] == "question"
+                && sibling.get::<Uuid, _>("respondent_id") == row_respondent
+            {
+                return Ok(true);
+            }
             open.push((sibling.get::<Uuid, _>("id"), private));
         }
     }
@@ -63,7 +92,20 @@ async fn waiting_in(
 /// While another question in the batch can still be answered, an answer is held.
 pub(super) async fn batch_waiting(state: &AppState, row: &PgRow) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let waiting = waiting_in(state, &mut tx, row).await?;
+    let waiting = waiting_in(state, &mut tx, row, true).await?;
+    tx.commit().await?;
+    Ok(waiting)
+}
+
+/// Whether `row` is an already-frozen pending answer held for an open sibling in its batch.
+pub(super) async fn is_held(state: &AppState, row: &PgRow) -> AppResult<bool> {
+    if row.get::<String, _>("state") != "pending"
+        || row.get::<Option<String>, _>("reply_operation_id").is_none()
+    {
+        return Ok(false);
+    }
+    let mut tx = state.pool.begin().await?;
+    let waiting = waiting_in(state, &mut tx, row, false).await?;
     tx.commit().await?;
     Ok(waiting)
 }

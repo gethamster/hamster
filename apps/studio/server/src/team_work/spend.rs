@@ -31,7 +31,7 @@ const HOSTED_USD_PER_MILLION: f64 = 0.15;
 /// manager sets. A hosted instance signs in through its own identity installation, which
 /// leaves `FederationConfig` at its defaults (`FederationConfig::from_env`), so its
 /// federation variables are read here directly, as the System MCP does for the account origin.
-fn federation(
+pub(crate) fn federation(
     configured: Option<&str>,
     name: &str,
     env: impl Fn(&str) -> Option<String>,
@@ -42,8 +42,28 @@ fn federation(
         .filter(|value| !value.trim().is_empty())
 }
 
-fn env(name: &str) -> Option<String> {
+pub(crate) fn env(name: &str) -> Option<String> {
     studio_core::env::var(name).ok()
+}
+
+/// Resolves the account site's public origin and this instance's tenant id from the
+/// federation config, falling back to the raw environment variables when a dedicated
+/// identity installation leaves `FederationConfig` at its defaults.
+pub(crate) fn hosted_origin_and_tenant(
+    config: &crate::auth::federation::config::FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let origin = federation(
+        config.dashboard_origin.as_deref(),
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        &env,
+    )?;
+    let tenant = federation(
+        config.tenant_id.as_deref(),
+        "STUDIO_FEDERATION_TENANT_ID",
+        &env,
+    )?;
+    Some((origin, tenant))
 }
 
 /// The account site's public origin, where its public prices are read, or nothing outside a
@@ -80,16 +100,7 @@ fn instance_settings_from(
     config: &crate::auth::federation::config::FederationConfig,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let origin = federation(
-        config.dashboard_origin.as_deref(),
-        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
-        &env,
-    )?;
-    let tenant = federation(
-        config.tenant_id.as_deref(),
-        "STUDIO_FEDERATION_TENANT_ID",
-        &env,
-    )?;
+    let (origin, tenant) = hosted_origin_and_tenant(config, env)?;
     Some(format!(
         "{}/tenants/{tenant}/settings",
         origin.trim_end_matches('/')

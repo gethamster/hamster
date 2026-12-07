@@ -348,3 +348,45 @@ fn pending_reader_journal_blocks_direct_and_track_apply_before_collection() -> R
     assert!(!engine.state.path("journal.json")?.exists());
     Ok(())
 }
+
+#[test]
+fn a_release_that_failed_health_is_not_handed_to_its_own_updater() -> Result<()> {
+    use crate::host_update::{portable_handoff::release_updater, state::HeldRelease};
+    let fixture = Fixture::new();
+    super::rollback::rewrite_release(&fixture, "r2", |manifest, catalog, objects| {
+        let mut pin = manifest["artifacts"]["studio"].clone();
+        let uri = pin["uri"].as_str().unwrap();
+        let object = uri
+            .strip_prefix("gs://system-test-system-artifacts/")
+            .unwrap();
+        let copy = format!("{}/system-helper.tgz", object.rsplit_once('/').unwrap().0);
+        objects.insert(copy.clone(), objects[object].clone());
+        pin["uri"] = format!("gs://system-test-system-artifacts/{copy}").into();
+        manifest["artifacts"]["system-helper"] = pin;
+        let mut artifact = catalog["profile"]["artifacts"]["studio"].clone();
+        artifact["archive"] = "system-helper.tgz".into();
+        let foreign = if cfg!(target_arch = "aarch64") {
+            "x86_64"
+        } else {
+            "arm64"
+        };
+        artifact["platform"]["architecture"] = foreign.into();
+        catalog["profile"]["artifacts"]["system-helper"] = artifact;
+    });
+    publish(&fixture, "r2", 1, false);
+    let engine = fixture.engine();
+    let held = |catalog_sha256| {
+        engine
+            .state
+            .write("held-release.json", &HeldRelease { catalog_sha256 })
+    };
+    held("0".repeat(64))?;
+    let staged = release_updater(&engine).expect_err("another release's marker still stages");
+    assert!(format!("{staged:#}").contains("native archive platform does not match this host"));
+    let (_, resolved) = engine
+        .track_release(Track::GeneralRelease, None)?
+        .context("track")?;
+    held(resolved.release.catalog.sha256)?;
+    assert_eq!(release_updater(&engine)?, None);
+    Ok(())
+}

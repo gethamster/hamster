@@ -64,9 +64,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
+      "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers; a Discovery cancel posts /eve/v1/session/{id}/cancel with {tasks:true}, which every level serves. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts only ES384 session proofs bound to an explicitly tagged P384 verification key.",
       "provider": "agent",
-      "serves": {"min": 1, "max": 4},
+      "serves": {"min": 4, "max": 4},
       "consumers": {
         "studio": {"speaks": 4}
       }
@@ -146,9 +146,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio serves /internal/agent/ tools, docs, broker, admission, OAuth and model auth. Levels 1-28 retain the established operations; level 29 allows member-selected openai-compatible model connections. Level 30 accepts legacy EdDSA or ES384 callback proofs bound to a tagged P384 key; versioned P384 roots select ES384 writers. Level 31: team.pickup answers a help entry (outcome, note).",
+      "summary": "Studio serves native agent operations and model auth. L29: selected compatible models; L30: ES384 callback proofs; L31: team.pickup; L32: web.search and web.fetch with a signed turn_id, conversation URL provenance and finite limits.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 31},
+      "serves": {"min": 30, "max": 32},
       "consumers": {
         "agent": {"speaks": 31}
       }
@@ -162,9 +162,9 @@
       }
     },
     "studio-model-access": {
-      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry).",
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry). Level 2 accepts web_search_capable on a claim and returns web_search only to that broker, authorized by the instance Web search setting.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "model-broker": {"speaks": 1}
       }

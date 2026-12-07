@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8765 --strictPort",
     "build": "tsc --noEmit && vite build && vite build --config vite.mcp-apps.config.ts",
-    "test": "node --test src/*.test.mjs",
+    "test": "node --test src/*.test.mjs src/chief/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 8765 --strictPort",
     "test:conversation-recovery": "node tests/conversation-recovery.browser.mjs",
     "test:chief-inline-card": "node tests/chief-inline-card-stays.browser.mjs",
@@ -40,6 +40,7 @@
     "test:change-link-project": "node tests/change-link-project.browser.mjs",
     "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
     "test:settings-organization": "node tests/settings-organization.browser.mjs",
+    "test:web-search-settings": "node tests/web-search-settings.browser.mjs",
     "test:markdown-links": "node tests/markdown-links.browser.mjs",
     "test:markdown-spacing": "node tests/markdown-spacing.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",

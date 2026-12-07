@@ -129,6 +129,8 @@ struct Claims {
     actor_id: Uuid,
     session_id: String,
     #[serde(default)]
+    turn_id: Option<String>,
+    #[serde(default)]
     external_grant_id: Option<Uuid>,
     #[serde(default)]
     root_session_id: Option<String>,
@@ -210,6 +212,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
     matches!(
         capability,
         "context"
+            | "web.search"
+            | "web.fetch"
             | "model.selection"
             | "telemetry.inference"
             | "telemetry.agent"
@@ -585,6 +589,8 @@ pub async fn browser_context(
 /// `previews` is whether this installation offers `team.preview` (`preview::offered`).
 fn capability_catalog(previews: bool) -> Vec<String> {
     let mut catalog: Vec<String> = [
+        "web.search",
+        "web.fetch",
         "team.progress",
         "team.complete",
         "team.question",
@@ -898,6 +904,20 @@ async fn native_operation_inner(
     }
     if input.capability != "context" && !context.capabilities.contains(&input.capability) {
         return Err(AppError::Forbidden);
+    }
+    if matches!(input.capability.as_str(), "web.search" | "web.fetch") {
+        let ask = claims
+            .turn_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .ok_or(AppError::Forbidden)?;
+        let result =
+            crate::web_research::execute(&state, &context, ask, &input.capability, input.arguments)
+                .await?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(result));
     }
     let mut arguments = input.arguments;
     if let Some(arguments) = arguments.as_object_mut() {

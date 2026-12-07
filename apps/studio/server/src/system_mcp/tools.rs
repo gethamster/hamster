@@ -121,7 +121,7 @@ impl Verb {
                 concat!(
                     "Change something that exists in ",
                     studio_core::product_name!(),
-                    " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
+                    " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation?key=<key> stops a running Discovery ask, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
                     studio_core::product_name!(),
                     ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
                 ),
@@ -137,7 +137,7 @@ impl Verb {
                 concat!(
                     "Cancel or remove something in ",
                     studio_core::product_name!(),
-                    " by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                    " by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), stopping it if it is still running, revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged; an ask still working or waiting for input stops and reads cancelled."
                 )
             }
             Verb::Message => {
@@ -412,7 +412,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "chief.cancel",
-            object(json!({"invocationId":uuid()}), &["invocationId"]),
+            object(
+                json!({"invocationId":uuid(),"operationId":{"type":"string","minLength":1,"maxLength":128}}),
+                &["invocationId"],
+            ),
         ),
         (
             "knowledge.list",
@@ -575,7 +578,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.comment",
             object(
-                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help"]}}),
+                json!({"threadId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::BODY_MAX},"mediaIds":{"type":"array","minItems":1,"maxItems":8,"items":uuid()},"recipientIds":{"type":"array","minItems":1,"maxItems":crate::team_messages::MAX_RECIPIENTS,"items":uuid()},"kind":{"type":"string","enum":["help","claim"]},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
                 &["threadId", "operationId", "body"],
             ),
         ),
@@ -759,7 +762,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_RAISE,
             object(
-                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()}}),
+                json!({"threadId":uuid(),"repositoryId":{"type":"string","minLength":1,"maxLength":200},"branch":{"type":"string","minLength":1,"maxLength":255},"operationId":key(),"headSha":sha(),"title":{"type":"string","minLength":1,"maxLength":200},"changeNumber":{"type":"string","pattern":"^[0-9]{1,18}$"},"body":{"type":"string","maxLength":8000},"mediaIds":{"type":"array","minItems":1,"maxItems":16,"items":uuid()},"item":{"type":"integer","minimum":1,"maximum":crate::thread_conversation::remaining::ITEMS_MAX}}),
                 &[
                     "threadId",
                     "repositoryId",
@@ -1582,8 +1585,10 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 19] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 20] = [
     "title",
+    // The owner's list of remaining work and the names of who claimed what.
+    "moreComing",
     // Members' names and words on the thread's conversation.
     "conversation",
     "results",
@@ -2176,7 +2181,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // Titles, lesson text and reasons are written by people and agents.
         "threads.guidance" => &["guidance", "help"],
         "threads.entry" | "threads.comment" | "threads.pickup" => &[
-            "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp",
+            "by", "to", "about", "body", "data", "summary", "media", "help", "pickedUp", "item",
         ],
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         // A hold's reason and holder are a member's words and name.
@@ -2189,7 +2194,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         // `scope`: titles, progress comments and help other people wrote on the linked threads.
-        CHANGES_RAISE => &["branch", "blockers", "help", "scope"],
+        CHANGES_RAISE => &["branch", "blockers", "help", "scope", "item"],
         CHANGES_SUBMIT => &["scope"],
         "knowledge.get" => &[
             "document",

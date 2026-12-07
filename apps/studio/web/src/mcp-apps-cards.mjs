@@ -130,8 +130,9 @@ export function rowMeta(row, canDecide, locale = undefined, now = new Date()) {
   return { text: why, name: why, person: null };
 }
 
-/** Decisions in the server's order: open_decisions, or find_decisions when the result names its query.
- * `total` counts open_decisions' rows before the server's limit. */
+/** Decisions in the server's order: open_decisions, or find_decisions when the result names its query (a host that
+ * kept the tool list from before find_decisions stopped drawing a card). `total` counts open_decisions' rows before the
+ * server's limit. */
 export function decisionsCard(data) {
   const source = object(data);
   const decisions = list(source.decisions).map(decisionRow);
@@ -228,6 +229,8 @@ export const CARD_WORDS = {
   appliesTo: "Applies to",
   /** The fullscreen list's way back from a decision it opened. */
   allDecisions: "All decisions",
+  /** The inline decisions list's Studio link on a host without fullscreen, when it shows only some. */
+  openAll: total => `Open all ${total} in Hamster`,
   why: "Why",
   relations: "Links",
   activity: "Activity",
@@ -840,12 +843,23 @@ export function guidanceCard(data) {
   };
 }
 
-// Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides.
+// Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides. A retired card
+// keeps its entry while hosts can hold the tool list that still binds it to this view: find_decisions draws no card now,
+// and its result declares no kind. Drop the entry with the next view version (AGENTS.md).
 const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
   return cardMeta(result).kind || TOOL_KINDS[tool] || "";
+}
+
+/** Whether the view runs in ChatGPT, told by `window.openai.requestModal`, which ChatGPT's card frames have and Grok
+ * Bot's `window.openai` shim lacks (the shim has callTool, sendFollowUpMessage, openExternal, requestDisplayMode,
+ * setWidgetState, notifyIntrinsicHeight and requestClose). `setOpenInAppUrl` also counts, for a ChatGPT surface that
+ * offers it. Grok Bot offers no fullscreen and is no ChatGPT side panel, so its cards keep the inline layout. */
+export function isChatGPTHost(openai) {
+  const host = object(openai);
+  return typeof host.requestModal === "function" || typeof host.setOpenInAppUrl === "function";
 }
 
 /** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that

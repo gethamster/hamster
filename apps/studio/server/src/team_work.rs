@@ -44,7 +44,7 @@ mod stall;
 mod stop_grace;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
-mod spend;
+pub(crate) mod spend;
 pub(crate) use spend::add_spend;
 pub(crate) use spend::billed;
 pub(crate) use spend::instance_settings_page;
@@ -905,6 +905,16 @@ async fn admit_external(
         // The thread this one follows from (decision 3b0dca1d), when the member can read it.
         status["followsFrom"] =
             crate::workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?;
+        // Its list of remaining work with who claimed what (`thread_conversation::remaining`);
+        // absent unless its "more coming" line is a list.
+        {
+            let mut conn = state.pool.acquire().await?;
+            if let Some(list) =
+                crate::thread_conversation::remaining::list(&mut conn, grant.org_id, thread).await?
+            {
+                status["moreComing"] = list.json();
+            }
+        }
         if !comment {
             status["yourAccess"]["note"] = json!(
                 "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
@@ -1862,6 +1872,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         matches!(
             c.as_str(),
             "knowledge.read"
+                | "web.search"
+                | "web.fetch"
                 | "knowledge.publish"
                 | "knowledge.accepted"
                 | "team.progress"

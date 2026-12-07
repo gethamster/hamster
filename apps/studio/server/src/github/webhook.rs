@@ -1,18 +1,33 @@
 //! Real-time GitHub `pull_request` webhook synchronization for adopted external PRs.
 //!
-//! Public route (`POST /api/v1/github/webhook`) authenticated solely by GitHub's
-//! `X-Hub-Signature-256` HMAC-SHA256 signature over the raw request body. Fails
-//! closed (401) whenever the webhook secret is unconfigured or the signature is
-//! missing/invalid. Unmatched repositories, installations, or PRs return `200 OK`
-//! with no side effects and no information disclosure.
+//! Public route (`POST /api/v1/github/webhook`) with two configuration-selected
+//! authentication modes (never selected from request headers):
+//!
+//! 1. **Self-hosted (`STUDIO_GITHUB_WEBHOOK_SECRET_FILE` / `STUDIO_GITHUB_WEBHOOK_SECRET` set):**
+//!    Verifies GitHub's `X-Hub-Signature-256` HMAC-SHA256 signature over the raw JSON body in
+//!    constant time. Dashboard event tokens are never examined.
+//! 2. **Hosted (no local webhook secret, and both `STUDIO_FEDERATION_DASHBOARD_ORIGIN` and
+//!    `STUDIO_FEDERATION_TENANT_ID` resolve and validate):**
+//!    Verifies an ES256 compact JWS (`typ: hamster-github-event+jwt`) signed by the Dashboard's
+//!    public JWKS (`{origin}/.well-known/jwks.json`), bound to `aud: hamster-tenant:<tenant_id>`
+//!    with bounded lifetime and `jti` replay protection. `X-Hub-Signature-256` is ignored.
+//! 3. **Neither configured:** fails closed with `401 Unauthorized`.
+//!
+//! Unmatched repositories, installations, or PRs return `200 OK` with no side effects and no
+//! information disclosure.
 use crate::{
     AppState,
+    auth::federation::config::{FederationConfig, identifier, origin as validate_origin},
     error::AppResult,
-    github::app::GitHub,
+    github::{
+        app::GitHub,
+        jwks::{JwksCache, JwksError},
+    },
     source::changes::{
         cache,
         external::{self, Host},
     },
+    team_work::spend,
 };
 use axum::{
     body::Bytes,
@@ -22,8 +37,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use jsonwebtoken::{Algorithm, Validation, decode, decode_header};
 use serde::Deserialize;
 use sha2::Sha256;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -31,10 +51,23 @@ use uuid::Uuid;
 #[path = "webhook_tests.rs"]
 mod tests;
 
-/// Maximum accepted GitHub webhook payload size (1 MiB).
+/// Maximum accepted GitHub webhook payload size (1 MiB) for self-hosted raw JSON deliveries.
 pub(super) const BODY_LIMIT: usize = 1024 * 1024;
+/// Maximum accepted hosted event token size (4 KiB).
+const MAX_EVENT_TOKEN_BYTES: usize = 4096;
+/// Required JOSE `typ` header for Dashboard-signed GitHub webhook event tokens.
+pub(crate) const EVENT_TOKEN_TYP: &str = "hamster-github-event+jwt";
+/// Clock skew leeway in seconds for hosted event token `exp` and `iat` checks.
+const CLOCK_LEEWAY_SECS: i64 = 30;
+/// Maximum permitted token lifetime (`exp - iat`) in seconds.
+const MAX_TOKEN_LIFETIME_SECS: i64 = 300;
+/// Maximum `jti` entries retained in memory for replay protection.
+const MAX_REPLAY_ENTRIES: usize = 16_384;
 
 type HmacSha256 = Hmac<Sha256>;
+
+static DASHBOARD_JWKS: LazyLock<JwksCache> = LazyLock::new(JwksCache::new);
+static EVENT_TOKEN_REPLAYS: LazyLock<ReplayCache> = LazyLock::new(ReplayCache::new);
 
 /// Why HMAC-SHA256 verification failed. Never carries the secret or digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +75,98 @@ pub(crate) enum VerifyError {
     Unconfigured,
     MissingSignature,
     InvalidSignature,
+}
+
+/// Why hosted event token verification failed. Logged at `debug` only; response is always `401`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EventTokenError {
+    TooLarge,
+    InvalidShape,
+    InvalidHeader,
+    WrongAlgorithm,
+    WrongType,
+    MissingKeyId,
+    Jwks(JwksError),
+    InvalidToken,
+    FutureIssuedAt,
+    LifetimeTooLong,
+    Expired,
+    InvalidJti,
+    ReplayedJti,
+    UnsupportedEventType,
+    UnsupportedAction,
+    InvalidHeadSha,
+}
+
+/// Validated hosted webhook verification configuration (Dashboard origin + tenant id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HostedWebhookConfig {
+    pub(crate) origin: String,
+    pub(crate) tenant_id: String,
+}
+
+/// Resolves hosted webhook verification settings using the same federation/env fallback as
+/// `team_work::spend`, so both `Mode::Tenant` and Zitadel-identity tenants resolve identically.
+pub(crate) fn resolve_hosted_config(
+    config: &FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<HostedWebhookConfig> {
+    let (raw_origin, raw_tenant) = spend::hosted_origin_and_tenant(config, env)?;
+    let trimmed_origin = raw_origin.trim();
+    let canonical_origin = trimmed_origin.strip_suffix('/').unwrap_or(trimmed_origin);
+    validate_origin(canonical_origin, config.allow_loopback).ok()?;
+    let tenant_id = raw_tenant.trim();
+    if !identifier(tenant_id) {
+        return None;
+    }
+    Some(HostedWebhookConfig {
+        origin: canonical_origin.to_owned(),
+        tenant_id: tenant_id.to_owned(),
+    })
+}
+
+/// In-process bounded `jti -> expires_at_unix` replay cache for verified hosted event tokens.
+#[derive(Default)]
+pub(crate) struct ReplayCache {
+    seen: Mutex<HashMap<String, i64>>,
+}
+
+impl ReplayCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rejects `jti` if it has already been seen and has not expired; otherwise records it
+    /// until `expires_at_unix`. Only call AFTER cryptographic verification succeeds.
+    pub(crate) fn check_and_record(
+        &self,
+        jti: &str,
+        expires_at_unix: i64,
+        now_unix: i64,
+    ) -> Result<(), EventTokenError> {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|_, exp| *exp >= now_unix);
+        if seen.contains_key(jti) {
+            return Err(EventTokenError::ReplayedJti);
+        }
+        if seen.len() >= MAX_REPLAY_ENTRIES
+            && let Some(oldest_key) = seen
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+        {
+            seen.remove(&oldest_key);
+        }
+        seen.insert(jti.to_owned(), expires_at_unix);
+        Ok(())
+    }
+
+    /// Removes `jti` when downstream processing fails transiently (e.g. `503`), so a retry
+    /// can succeed while concurrent and post-success replays stay blocked.
+    pub(crate) fn release(&self, jti: &str) {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.remove(jti);
+    }
 }
 
 /// Computes `sha256=<lowercase-hex>` for `body` under `secret`.
@@ -59,7 +184,9 @@ pub(crate) fn verify_signature(
     signature: Option<&str>,
     body: &[u8],
 ) -> Result<(), VerifyError> {
-    let secret = secret.filter(|s| !s.is_empty()).ok_or(VerifyError::Unconfigured)?;
+    let secret = secret
+        .filter(|s| !s.is_empty())
+        .ok_or(VerifyError::Unconfigured)?;
     let signature = signature.ok_or(VerifyError::MissingSignature)?;
     let hex_digest = signature
         .strip_prefix("sha256=")
@@ -125,6 +252,52 @@ struct EventBase {
     repo: Option<Option<EventRepository>>,
 }
 
+#[derive(Deserialize)]
+struct EventTokenClaims {
+    #[allow(dead_code)]
+    iss: String,
+    #[allow(dead_code)]
+    aud: String,
+    iat: i64,
+    exp: i64,
+    jti: String,
+    event: HostedPullRequestEvent,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostedPullRequestEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    action: String,
+    installation_id: i64,
+    repository_id: i64,
+    number: u64,
+    head_sha: String,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    merged: bool,
+    #[serde(default)]
+    merged_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    closed_at: Option<DateTime<Utc>>,
+}
+
+/// Normalized pull request event ready for database synchronization.
+struct PullRequestSync {
+    action: String,
+    installation_id: i64,
+    repository_id: i64,
+    number: u64,
+    title: Option<String>,
+    head_sha: String,
+    before: Option<String>,
+    merged: bool,
+    merged_at: Option<DateTime<Utc>>,
+    closed_at: Option<DateTime<Utc>>,
+}
+
 fn deserialize_present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -141,17 +314,175 @@ fn matches_repo(repo: Option<&Option<EventRepository>>, repo_id: i64) -> bool {
     }
 }
 
+fn is_valid_head_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_compact_jws(bytes: &[u8]) -> Option<&str> {
+    if bytes.is_empty() || bytes.len() > MAX_EVENT_TOKEN_BYTES || !bytes.is_ascii() {
+        return None;
+    }
+    let token = std::str::from_utf8(bytes).ok()?;
+    let mut parts = token.split('.');
+    let header = parts.next()?;
+    let payload = parts.next()?;
+    let signature = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let is_b64url = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    (is_b64url(header) && is_b64url(payload) && is_b64url(signature)).then_some(token)
+}
+
+/// Verifies a Dashboard-signed `hamster-github-event+jwt` compact JWS body.
+async fn verify_event_token(
+    hosted: &HostedWebhookConfig,
+    jwks: &JwksCache,
+    replays: &ReplayCache,
+    now_unix: i64,
+    body: &[u8],
+) -> Result<(String, PullRequestSync), EventTokenError> {
+    if body.len() > MAX_EVENT_TOKEN_BYTES {
+        return Err(EventTokenError::TooLarge);
+    }
+    let token = is_compact_jws(body).ok_or(EventTokenError::InvalidShape)?;
+    let header = decode_header(token).map_err(|_| EventTokenError::InvalidHeader)?;
+    if header.alg != Algorithm::ES256 {
+        return Err(EventTokenError::WrongAlgorithm);
+    }
+    if header.typ.as_deref() != Some(EVENT_TOKEN_TYP) {
+        return Err(EventTokenError::WrongType);
+    }
+    let kid = header
+        .kid
+        .as_deref()
+        .filter(|k| !k.is_empty() && k.len() <= 256)
+        .ok_or(EventTokenError::MissingKeyId)?;
+
+    let key = jwks
+        .key(&hosted.origin, kid)
+        .await
+        .map_err(EventTokenError::Jwks)?;
+
+    // Algorithm is pinned in code, never taken from the token.
+    let mut validation = Validation::new(Algorithm::ES256);
+    validation.set_issuer(&[hosted.origin.as_str()]);
+    let expected_aud = format!("hamster-tenant:{}", hosted.tenant_id);
+    validation.set_audience(&[expected_aud.as_str()]);
+    validation.validate_exp = true;
+    validation.validate_nbf = true;
+    validation.leeway = CLOCK_LEEWAY_SECS as u64;
+    validation.set_required_spec_claims(&["iss", "aud", "exp", "iat", "jti"]);
+
+    let claims = decode::<EventTokenClaims>(token, &key, &validation)
+        .map_err(|_| EventTokenError::InvalidToken)?
+        .claims;
+
+    if claims.iat > now_unix + CLOCK_LEEWAY_SECS {
+        return Err(EventTokenError::FutureIssuedAt);
+    }
+    if claims.exp < claims.iat || claims.exp - claims.iat > MAX_TOKEN_LIFETIME_SECS {
+        return Err(EventTokenError::LifetimeTooLong);
+    }
+    if claims.exp + CLOCK_LEEWAY_SECS < now_unix {
+        return Err(EventTokenError::Expired);
+    }
+    if claims.jti.trim().is_empty() || claims.jti.len() > 256 {
+        return Err(EventTokenError::InvalidJti);
+    }
+    if claims.event.kind != "pull_request" {
+        return Err(EventTokenError::UnsupportedEventType);
+    }
+    if !matches!(
+        claims.event.action.as_str(),
+        "closed" | "reopened" | "synchronize"
+    ) {
+        return Err(EventTokenError::UnsupportedAction);
+    }
+    if !is_valid_head_sha(claims.event.head_sha.trim()) {
+        return Err(EventTokenError::InvalidHeadSha);
+    }
+
+    replays.check_and_record(&claims.jti, claims.exp + CLOCK_LEEWAY_SECS, now_unix)?;
+
+    let sync = PullRequestSync {
+        action: claims.event.action,
+        installation_id: claims.event.installation_id,
+        repository_id: claims.event.repository_id,
+        number: claims.event.number,
+        title: None,
+        head_sha: claims.event.head_sha,
+        before: claims.event.before,
+        merged: claims.event.merged,
+        merged_at: claims.event.merged_at,
+        closed_at: claims.event.closed_at,
+    };
+    Ok((claims.jti, sync))
+}
+
 /// `POST /api/v1/github/webhook`.
 pub(super) async fn receive(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let secret = GitHub::configured_webhook_secret();
-    handle_with_secret(&state, secret.as_deref().map(str::as_bytes), &headers, &body).await
+    if let Some(secret) = GitHub::configured_webhook_secret() {
+        return handle_with_secret(&state, Some(secret.as_bytes()), &headers, &body).await;
+    }
+    if let Some(hosted) = resolve_hosted_config(&state.config.federation, spend::env) {
+        return handle_hosted(
+            &state,
+            &hosted,
+            &DASHBOARD_JWKS,
+            &EVENT_TOKEN_REPLAYS,
+            Utc::now().timestamp(),
+            &body,
+        )
+        .await;
+    }
+    tracing::debug!("rejected GitHub webhook delivery: neither webhook secret nor hosted federation configured");
+    StatusCode::UNAUTHORIZED.into_response()
 }
 
-/// Core webhook handler with explicit secret injection for unit and integration tests.
+/// Hosted event token webhook handler (testable with injected JWKS/replay caches and clock).
+pub(crate) async fn handle_hosted(
+    state: &AppState,
+    hosted: &HostedWebhookConfig,
+    jwks: &JwksCache,
+    replays: &ReplayCache,
+    now_unix: i64,
+    body: &[u8],
+) -> Response {
+    let (jti, sync) = match verify_event_token(hosted, jwks, replays, now_unix, body).await {
+        Ok(verified) => verified,
+        Err(reason) => {
+            tracing::debug!(?reason, "rejected hosted GitHub webhook event token");
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    };
+
+    match sync_pull_request(state, &sync).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(error) => {
+            replays.release(&jti);
+            tracing::warn!(
+                jti = %jti,
+                action = %sync.action,
+                repository = sync.repository_id,
+                pr = sync.number,
+                %error,
+                "failed to synchronize adopted GitHub pull request from hosted event token"
+            );
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// Core self-hosted webhook handler with explicit secret injection for unit and integration tests.
 pub(crate) async fn handle_with_secret(
     state: &AppState,
     secret: Option<&[u8]>,
@@ -179,17 +510,55 @@ pub(crate) async fn handle_with_secret(
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
 
-    if !matches!(payload.action.as_str(), "closed" | "reopened" | "synchronize") {
+    if !matches!(
+        payload.action.as_str(),
+        "closed" | "reopened" | "synchronize"
+    ) {
         return StatusCode::OK.into_response();
     }
 
-    match sync_pull_request(state, &payload).await {
+    let Some(installation_id) = payload.installation.as_ref().map(|i| i.id) else {
+        // Fail closed on payloads without an installation id so a non-App or malformed
+        // delivery can never fan out across tenants/installations.
+        return StatusCode::OK.into_response();
+    };
+    let repo_id = payload.repository.id;
+    // Reject fork PRs (including deleted-fork `head.repo: null`) and cross-repository bases.
+    if !matches_repo(payload.pull_request.head.repo.as_ref(), repo_id)
+        || !matches_repo(
+            payload
+                .pull_request
+                .base
+                .as_ref()
+                .and_then(|b| b.repo.as_ref()),
+            repo_id,
+        )
+    {
+        return StatusCode::OK.into_response();
+    }
+
+    let title = (!payload.pull_request.title.trim().is_empty())
+        .then_some(payload.pull_request.title);
+    let sync = PullRequestSync {
+        action: payload.action,
+        installation_id,
+        repository_id: repo_id,
+        number: payload.pull_request.number,
+        title,
+        head_sha: payload.pull_request.head.sha,
+        before: payload.before,
+        merged: payload.pull_request.merged,
+        merged_at: payload.pull_request.merged_at,
+        closed_at: payload.pull_request.closed_at,
+    };
+
+    match sync_pull_request(state, &sync).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(error) => {
             tracing::warn!(
-                action = %payload.action,
-                repository = payload.repository.id,
-                pr = payload.pull_request.number,
+                action = %sync.action,
+                repository = sync.repository_id,
+                pr = sync.number,
                 %error,
                 "failed to synchronize adopted GitHub pull request from webhook"
             );
@@ -198,24 +567,10 @@ pub(crate) async fn handle_with_secret(
     }
 }
 
-async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppResult<()> {
-    let Some(installation_id) = event.installation.as_ref().map(|i| i.id) else {
-        // Fail closed on payloads without an installation id so a non-App or malformed
-        // delivery can never fan out across tenants/installations.
-        return Ok(());
-    };
-    let repo_id = event.repository.id;
-    // Reject fork PRs (including deleted-fork `head.repo: null`) and cross-repository bases.
-    if !matches_repo(event.pull_request.head.repo.as_ref(), repo_id)
-        || !matches_repo(
-            event.pull_request.base.as_ref().and_then(|b| b.repo.as_ref()),
-            repo_id,
-        )
-    {
-        return Ok(());
-    }
+async fn sync_pull_request(state: &AppState, event: &PullRequestSync) -> AppResult<()> {
+    let repo_id = event.repository_id;
     let repo_str = repo_id.to_string();
-    let pr_str = event.pull_request.number.to_string();
+    let pr_str = event.number.to_string();
 
     // Match only projects that currently select this repository under a connected
     // installation matching the webhook's installation id and have not switched to Our Git.
@@ -243,7 +598,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
     .bind(repo_id)
     .bind(&repo_str)
     .bind(&pr_str)
-    .bind(installation_id)
+    .bind(event.installation_id)
     .fetch_all(&state.pool)
     .await?;
 
@@ -251,20 +606,16 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
         return Ok(());
     }
 
-    let title = if event.pull_request.title.trim().is_empty() {
-        format!("Pull request #{}", event.pull_request.number)
-    } else {
-        event.pull_request.title.clone()
-    };
-    let head = event.pull_request.head.sha.trim();
+    let title = event.title.as_deref();
+    let head = event.head_sha.trim();
 
     for project in projects {
         match event.action.as_str() {
-            "closed" if event.pull_request.merged => {
+            "closed" if event.merged => {
                 // Record same-repository merges (including stacked PRs targeting another branch
                 // in the same repository) as merged so webhook state matches lazy reconcile and
                 // Studio-driven merges.
-                let merged_at = event.pull_request.merged_at.unwrap_or_else(Utc::now);
+                let merged_at = event.merged_at.unwrap_or_else(Utc::now);
                 let mut tx = state.pool.begin().await?;
                 external::record_merged_in_tx(
                     &mut tx,
@@ -274,7 +625,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
                     &pr_str,
                     merged_at,
                     None,
-                    &title,
+                    title,
                     head,
                 )
                 .await?;
@@ -282,7 +633,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
                 cache::invalidate_project(project);
             }
             "closed" => {
-                let closed_at = event.pull_request.closed_at.unwrap_or_else(Utc::now);
+                let closed_at = event.closed_at.unwrap_or_else(Utc::now);
                 let mut tx = state.pool.begin().await?;
                 external::record_closed_in_tx(
                     &mut tx,
@@ -304,9 +655,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
                 cache::invalidate_project(project);
             }
             "synchronize" => {
-                if !matches!(head.len(), 40 | 64)
-                    || !head.bytes().all(|b| b.is_ascii_hexdigit())
-                {
+                if !is_valid_head_sha(head) {
                     cache::invalidate_project(project);
                     continue;
                 }
@@ -322,7 +671,7 @@ async fn sync_pull_request(state: &AppState, event: &PullRequestEvent) -> AppRes
                     Host::Github,
                     &repo_str,
                     &pr_str,
-                    &title,
+                    title,
                     head,
                     previous,
                 )

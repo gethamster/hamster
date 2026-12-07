@@ -658,7 +658,8 @@ class InstallScriptTests(unittest.TestCase):
         self.log = self.root / "urls"
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
-        payload = (b'#!/bin/sh\nif [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
+        payload = (b'#!/bin/sh\nif [ -n "$FAKE_SYSTEM_FAILS" ]; then echo "$FAKE_SYSTEM_FAILS" >&2; exit 1; fi\n'
+                   b'if [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
                    b'printf "%s\\n" "$*" >> "$0.args"\n')
         archive_root = self.root / "archive"
         (archive_root / "bin").mkdir(parents=True)
@@ -674,7 +675,7 @@ class InstallScriptTests(unittest.TestCase):
         self.command("uname", """#!/bin/sh
 if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; elif [ "$1" = -r ]; then echo "${SUPABUILD_TEST_UNAME_R:-$SUPABUILD_TEST_UNAME_M}"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
 """)
-        self.command("openssl", "#!/bin/sh\nif [ \"$1\" = pkey ]; then echo 'ASN1 OID: prime256v1'; fi\nexit 0\n")
+        self.command("openssl", "#!/bin/sh\nif [ \"$1\" = pkey ]; then echo 'ASN1 OID: secp384r1'; fi\nexit 0\n")
         self.command("xcode-select", "#!/bin/sh\nexit 0\n")
         self.command("curl", """#!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -747,6 +748,14 @@ esac
         profile = (self.root / "home/.zprofile").read_text()
         self.assertEqual(profile.count(f'export PATH="{prefix}/bin:$PATH"'), 1)
 
+    def test_a_profile_path_line_says_how_new_terminals_get_it(self):
+        result = self.run_install(SHELL="/bin/bash", SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        profile = self.root / "home/.profile"
+        self.assertIn(f"in {profile}; new terminals get it after you sign in again. "
+                      f"Until then, run `. {profile}` in the terminal you are using", result.stdout)
+        self.assertNotIn("open a new terminal", result.stdout)
+
     def fake_landlock(self, abi):
         self.command("python3", "#!/bin/sh\nprintf '%s\\n' \"" + str(abi) + "\"\n")
 
@@ -800,6 +809,15 @@ esac
         self.assertIn("installs the system CLI only", result.stdout)
         self.assertFalse((self.root / "home/.local/bin/system.args").exists())
 
+    def test_an_installed_cli_that_does_not_run_fails_the_install(self):
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_LANDLOCK_CHECK="1",
+                                  FAKE_SYSTEM_FAILS="version `GLIBC_2.39' not found")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("version `GLIBC_2.39' not found", result.stderr)
+        self.assertIn("does not run on this machine (exit status 1). Ubuntu 24.04 and Debian 13 are supported.",
+                      result.stderr)
+        self.assertNotIn("installs the system CLI only", result.stdout)
+
     def test_docker_check_can_be_skipped(self):
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")
         self.assertIn("[2/3] Skipping the Docker check.", result.stdout)
@@ -817,6 +835,17 @@ esac
         self.assertIn("Waiting for Docker…", result.stdout)
         self.assertIn("-a OrbStack", (self.root / "open").read_text())
         self.assertIn("[3/3] Installing System", result.stdout)
+
+    def test_an_interrupt_while_waiting_for_docker_stops_the_installer(self):
+        apps = self.root / "apps"
+        (apps / "OrbStack.app").mkdir(parents=True)
+        self.command("open", "#!/bin/sh\nkill -INT $PPID\n")
+        self.command("docker", "#!/bin/sh\nexit 1\n")
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(apps),
+                                  SYSTEM_DOCKER_POLL_SECONDS="1", SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertNotIn("Waiting for Docker", result.stdout)
+        self.assertEqual(list(self.root.glob("system-install.*")), [])
 
     def test_missing_docker_without_a_terminal_exits_with_one_instruction(self):
         # No docker, no app, and no controlling terminal (run_install starts a new session).
@@ -860,6 +889,7 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("this terminal runs under Rosetta on an Apple silicon Mac", result.stderr)
         self.assertIn("curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh", result.stderr)
+        self.assertIn("if you passed options, add -s -- and the same options after sh", result.stderr)
         self.assertNotIn("supported platforms are darwin-arm64 and linux-amd64", result.stderr)
         self.assertNotIn("linux-arm64", result.stderr)
         self.assertFalse(self.log.exists(), "the refusal must fetch nothing")

@@ -132,13 +132,26 @@ function changes(thread) {
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
     if (!valid(at)) return [];
     const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
+    // The item of the thread's remaining work the change was raised for rides beside its status.
+    const item = raisedFor(thread, change.id);
+    const told = [status, item ? `For “${item}”` : null].filter(Boolean).join(' · ') || null;
     return [{
       key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
       since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
-      text, status, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
+      text, status: told, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });
+}
+
+/**
+ * The item of the thread's remaining work a change was raised for (`remaining.rs`), from its
+ * thread entries, one by one or folded into the change's line. Null for a change raised for none.
+ */
+function raisedFor(thread, id) {
+  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+  const named = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id && typeof entry.data?.item?.text === 'string' && entry.data.item.text);
+  return named.length ? named[named.length - 1].data.item.text : null;
 }
 
 /**
@@ -454,6 +467,8 @@ export function exchangeMessages(thread) {
       ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),
       // A help entry: waiting until the thread's owner answers it (`help.rs`). Plain comments have none.
       ...(entry.help?.state ? { help: entry.help } : {}),
+      // A claim on an item of the thread's remaining work (`remaining.rs`): the item it names.
+      ...(entry.kind === 'comment' && entry.data?.kind === 'claim' && entry.data?.item?.text ? { claim: String(entry.data.item.text) } : {}),
     };
   });
 }
@@ -466,6 +481,20 @@ export function activeHolds(thread) {
   return (Array.isArray(thread?.holds) ? thread.holds : [])
     .filter(hold => hold?.hold_id && hold.state === 'in_force')
     .map(hold => ({ holdId: hold.hold_id, holds: hold.holds ?? 'a release', expiresAt: hold.expires_at, by: hold.holder?.name ?? null }));
+}
+
+/**
+ * The thread's list of remaining work, as the thread read gives it (`moreComing`, from
+ * `remaining.rs`): each item, who claimed it and the change raised for it. Empty on a thread
+ * whose "more coming" line is not a list, or that has none.
+ */
+export function remainingWork(thread) {
+  return (Array.isArray(thread?.moreComing?.items) ? thread.moreComing.items : [])
+    .filter(item => Number.isInteger(item?.item) && typeof item.text === 'string' && item.text)
+    .map(item => ({
+      item: item.item, text: item.text, claimedBy: item.claimedBy ? (item.claimedBy.name || 'Someone') : null,
+      change: item.change?.id ? { id: item.change.id, title: item.change.title ?? null, state: item.change.state ?? null } : null,
+    }));
 }
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */
