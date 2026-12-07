@@ -11,7 +11,7 @@ export type Person = { actor: string; at: string };
 /** `proposedBy` is set only on proposals in a list that asked for them (open_decisions); search rows have none. */
 export type DecisionRow = { id: string; title: string; typeLabel: string; standing: string; snippet: string; proposedBy: Person | null; studioUrl: string };
 /** `canDecide`: this host can decide on a card and the member may accept or reject proposals. */
-export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: string; decisions: DecisionRow[]; total: number; canDecide: boolean; studioUrl: string };
+export type DecisionsCard = { kind: "decisions"; decisions: DecisionRow[]; total: number; canDecide: boolean; studioUrl: string };
 /** `rel` and `direction` say which relation it is; `label` is its words, for display only. `standing` and `status` are
  * the linked document's, so a relation row can say whether it still holds. */
 export type DecisionLink = { rel: string; direction: "outgoing" | "backlink"; label: string; id: string; title: string; standing: string; status: string; studioUrl: string };

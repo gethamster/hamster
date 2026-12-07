@@ -22,7 +22,7 @@ const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
 
-test("decisions keep the server's order; a result without a query is open_decisions", () => {
+test("decisions keep the server's order", () => {
   const card = cardModel("decisions", ok({
     revision: "r1",
     decisions: [summary(DOC, "Ship CSV export", "accepted"), summary(OTHER, "Export uses UTF-8", "proposed"), summary(PROJECT, "Old rule", "historical")],
@@ -30,7 +30,6 @@ test("decisions keep the server's order; a result without a query is open_decisi
     studioUrl: KNOWLEDGE,
   }));
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(card.total, 42);
   assert.equal(cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted")] })).total, 1);
   assert.deepEqual(card.decisions.map(item => item.standing), ["accepted", "proposed", "historical"]);
@@ -44,7 +43,7 @@ test("without toolInfo, the card comes from the result's declared kind, and an e
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
-  assert.equal(cardKind(ok({}), "find_decisions"), "decisions");
+  assert.equal(cardKind(ok({}), "find_decisions"), "", "find_decisions draws no card");
   assert.equal(cardKind(ok({}), ""), "");
   assert.equal(cardKind(null, ""), "");
   assert.equal(cardModel("", null).kind, "loading");
@@ -74,14 +73,6 @@ test("a row that isn't a decision names its type", () => {
   assert.deepEqual(card.decisions.map(item => item.typeLabel), ["Intent", "", ""]);
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Faster checkout", "proposed", { type: "intent" }), content: "" } })).document.typeLabel, "Intent");
   assert.equal(cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", "accepted"), content: "" } })).document.typeLabel, "");
-});
-
-test("find_decisions keeps the server's order and the query", () => {
-  const card = cardModel("decisions", ok({ query: "checkout", decisions: [summary(DOC, "Retry once", "accepted", { snippet: "Retry failed checkouts once.", score: 4 })], studioUrl: KNOWLEDGE }));
-  assert.equal(card.mode, "find");
-  assert.equal(card.query, "checkout");
-  assert.equal(card.decisions[0].snippet, "Retry failed checkouts once.");
-  assert.equal(cardModel("decisions", ok({ query: "pricing tiers", decisions: [] })).query, "pricing tiers");
 });
 
 test("show_decision drops frontmatter and turns links into chips with Studio URLs", () => {
@@ -910,7 +901,6 @@ test("an entrypoint open with no toolInfo and no result loads the decisions card
   const loaded = { ...ok({ revision: "r1", total: 1, decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] }), _meta: { "supabuild/card": { kind: "decisions", title: "Decisions" } } };
   const card = cardModel(cardKind(loaded, ""), loaded);
   assert.equal(card.kind, "decisions");
-  assert.equal(card.mode, "open");
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] }, true, false), true);
 });
 

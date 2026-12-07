@@ -1,6 +1,7 @@
 //! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees seven card tools beside the
-//! five path tools, and the MCP Apps view that renders them; a pinned card host also gets the
-//! routing paragraph. Each card tool translates its arguments to one path call and runs it through the
+//! five path tools, and the MCP Apps view that renders six of them; `find_decisions` draws no
+//! card, so the model answers from its matches. A pinned card host also gets the routing
+//! paragraph. Each card tool translates its arguments to one path call and runs it through the
 //! same route, schema, grant, links and untrusted marking as the path tools, then shapes the
 //! successful result for its card. The cards reach nothing the path tools don't; which tools a
 //! connection sees is presentation, not access.
@@ -144,10 +145,11 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
-/// routes every card tool; the last says why a short reply is enough.
+/// routes every card tool and the next `find_decisions`, which draws none; the last says why a
+/// short reply is enough.
 const ROUTING: &str = concat!(
     studio_core::product_name!(),
-    " cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
+    " cards: a thread or PR, show_thread; messages, show_message; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Past decisions: find_decisions, then answer in words. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
 );
 
 /// The server instructions a pinned card host receives (`managed` as in
@@ -745,6 +747,24 @@ impl Kind {
         }
     }
 
+    /// The fields `find_decisions`'s result always has. It draws no card: its matches are a
+    /// decision list's rows with the words searched, and nothing to decide on.
+    #[cfg(test)]
+    fn found() -> Value {
+        let mut schema = Kind::Decisions.schema();
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            for field in ["total", "canDecide", "decisionGuidance"] {
+                properties.remove(field);
+            }
+            properties.insert(
+                "query".into(),
+                json!({"type":"string","description":"The words searched"}),
+            );
+        }
+        schema["required"] = json!(["revision", "query", "decisions", "studioUrl", "untrusted"]);
+        schema
+    }
+
     /// The fields a successful result of this kind always has. Values are nullable only where
     /// Studio can return null.
     #[cfg(test)]
@@ -784,7 +804,6 @@ impl Kind {
             Kind::Decisions => object(
                 json!({
                     "revision": nullable("string"),
-                    "query": {"type":"string","description":"Only from find_decisions: the words searched"},
                     "total": {"type":"integer","description":"Only from open_decisions: decisions before the card's limit"},
                     "decisions": {"type":"array","items":summary(&[]),"description":"Sorted for display"},
                     "studioUrl": page(),
@@ -928,15 +947,17 @@ enum Shape {
 }
 
 impl Shape {
-    fn kind(&self) -> Kind {
+    /// The card this result draws; `find_decisions`'s matches draw none.
+    fn kind(&self) -> Option<Kind> {
         match self {
-            Shape::Open | Shape::Find { .. } => Kind::Decisions,
-            Shape::Decision => Kind::Decision,
-            Shape::Capture => Kind::Capture,
-            Shape::Thread => Kind::Thread,
-            Shape::Threads => Kind::Threads,
-            Shape::Guidance => Kind::Guidance,
-            Shape::Message => Kind::Message,
+            Shape::Open => Some(Kind::Decisions),
+            Shape::Find { .. } => None,
+            Shape::Decision => Some(Kind::Decision),
+            Shape::Capture => Some(Kind::Capture),
+            Shape::Thread => Some(Kind::Thread),
+            Shape::Threads => Some(Kind::Threads),
+            Shape::Guidance => Some(Kind::Guidance),
+            Shape::Message => Some(Kind::Message),
         }
     }
 }
@@ -1075,7 +1096,7 @@ impl Card {
                 concat!(
                     "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a ",
                     studio_core::product_name!(),
-                    " link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
+                    " link. Use this when the person asks what the team decided about a topic. No card shows the matches: answer from them in words, and to open one, use show_decision."
                 )
             }
             Card::ShowDecision => {
@@ -1186,7 +1207,8 @@ impl Card {
     #[cfg(test)]
     fn kinds(self) -> &'static [Kind] {
         match self {
-            Card::OpenDecisions | Card::FindDecisions => &[Kind::Decisions],
+            Card::OpenDecisions => &[Kind::Decisions],
+            Card::FindDecisions => &[],
             Card::ShowDecision => &[Kind::Decision],
             Card::Capture => &[Kind::Capture],
             Card::ShowThread => &[Kind::Thread, Kind::Threads],
@@ -1205,18 +1227,29 @@ impl Card {
             .iter()
             .map(|kind| with_project(kind.schema(), project_output()))
             .collect();
+        if self == Card::FindDecisions {
+            shapes.push(with_project(Kind::found(), project_output()));
+        }
         shapes.push(refusal_schema());
         json!({"type":"object","anyOf":shapes})
+    }
+
+    /// Whether a host draws this tool's result as a card. `find_decisions` is a search, which
+    /// the model reads and answers in words; it opens one match with `show_decision`.
+    pub fn draws(self) -> bool {
+        self != Card::FindDecisions
     }
 
     fn definition(self, organization: Option<&str>) -> Tool {
         let title = self.listed_title(organization);
         let (invoking, invoked) = self.invocation();
         let mut meta = json!({
-            "ui": {"resourceUri": *VIEW_URI, "visibility": ["model", "app"]},
             "openai/toolInvocation/invoking": invoking,
             "openai/toolInvocation/invoked": invoked,
         });
+        if self.draws() {
+            meta["ui"] = json!({"resourceUri": *VIEW_URI, "visibility": ["model", "app"]});
+        }
         if self == Card::OpenDecisions {
             meta["openai/ui"] = json!({"entrypoints": [{"type":"global"},{"type":"thread"}]});
         }
@@ -1327,9 +1360,9 @@ impl Card {
 
 impl Translated {
     /// The path call's successful structured result as the card's result, with the card's
-    /// kind and title in widget-only `_meta`. `origin` is Studio's, without a trailing slash.
-    /// A decision card, and a decision list for its proposal rows, also says whether the
-    /// person may decide on the card.
+    /// kind and title in widget-only `_meta` when it draws one. `origin` is Studio's, without a
+    /// trailing slash. A decision card, and a decision list for its proposal rows, also says
+    /// whether the person may decide on the card.
     pub fn card(
         self,
         card: Card,
@@ -1360,7 +1393,7 @@ impl Translated {
                 json!({"revision": content["revision"], "total": total, "decisions": decisions, "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
             }
             Shape::Find { query } => {
-                json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"], "canDecide": can_decide})
+                json!({"revision": content["revision"], "query": query, "decisions": list(content["results"].take()), "studioUrl": page, "untrusted": ["decisions"]})
             }
             Shape::Threads => {
                 json!({"threads": list(content), "studioUrl": page, "untrusted": ["threads"]})
@@ -1385,7 +1418,9 @@ impl Translated {
             );
         }
         let mut result = tools::result(content, false);
-        result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
+        if let Some(kind) = kind {
+            result["_meta"] = json!({CARD_META: {"kind": kind.name(), "title": card.title()}});
+        }
         result
     }
 }
