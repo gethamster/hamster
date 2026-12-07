@@ -568,6 +568,70 @@ pub(crate) async fn add_source_changes(
             std::collections::HashMap::new()
         });
     mark_named_reviewer(status, actor, &named);
+    // Lazy reconcile of an external pull request merged on its host updates
+    // `thread_external_changes.merged_at` inside `thread_changes` above, after
+    // `status` already computed `attention`. Refresh `attention` once so the
+    // very first read after a host-side merge reads Done instead of waiting for review.
+    if status["attention"]["waitingFor"]["kind"] == "change_review"
+        && status["sourceChanges"]
+            .as_array()
+            .is_some_and(|changes| changes.iter().any(|change| change["state"] == "merged"))
+    {
+        refresh_attention(state, actor, org, thread, status).await;
+    }
+}
+
+async fn refresh_attention(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    status: &mut Value,
+) {
+    let thread_row: Option<(String, Option<String>)> = match sqlx::query_as(
+        "SELECT t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
+    )
+    .bind(thread)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(%thread, %error, "Thread attention refresh could not load thread");
+            return;
+        }
+    };
+    let (phase, execution) = match &thread_row {
+        Some((phase, execution)) => (phase.as_str(), execution.as_deref()),
+        None => ("discovery", None),
+    };
+    let Ok(source_access) = crate::workspace::source_access(state, actor, org, thread).await else {
+        return;
+    };
+    let Ok(asked) = crate::workspace::open_questions(state, actor, &[thread])
+        .await
+        .map(|set| set.contains(&thread))
+    else {
+        return;
+    };
+    let Ok(mut conn) = state.pool.acquire().await else {
+        return;
+    };
+    let Ok((mut attentions, _)) = attention::projections_in_tx(&mut conn, &[thread], actor).await
+    else {
+        return;
+    };
+    drop(conn);
+    let mut refreshed = crate::workspace::thread_attention(
+        attentions.remove(&thread),
+        phase,
+        execution,
+        source_access,
+        asked,
+    );
+    status::add_one(state, actor, org, thread, &mut refreshed).await;
+    status["attention"] = refreshed;
 }
 
 /// A named reviewer who did not raise the change is `forReviewer` on that change, as this
