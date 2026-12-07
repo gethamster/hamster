@@ -860,6 +860,7 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("this terminal runs under Rosetta on an Apple silicon Mac", result.stderr)
         self.assertIn("curl -fsSL https://tryhamster.dev/install.sh | arch -arm64 sh", result.stderr)
+        self.assertIn("if you passed options, add -s -- and the same options after sh", result.stderr)
         self.assertNotIn("supported platforms are darwin-arm64 and linux-amd64", result.stderr)
         self.assertNotIn("linux-arm64", result.stderr)
         self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
