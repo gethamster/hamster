@@ -35,12 +35,14 @@ try {
   page.setDefaultTimeout(10000);
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
-  const reply = (route, value) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
+  const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [], projects: [], canManageInstance: true }));
   let saved = { provider: 'auto', serverUrl: null, hasApiKey: false };
+  let saveFailure = null;
   await page.route('**/api/v1/web-search', route => {
     if (route.request().method() === 'PUT') {
       const input = route.request().postDataJSON(); writes.push(input);
+      if (saveFailure) return reply(route, { error: saveFailure }, 400);
       saved = { ...saved, provider: input.provider, serverUrl: input.serverUrl };
     }
     return reply(route, saved);
@@ -71,8 +73,20 @@ try {
       await page.screenshot({ path: join(output, `web-search-${name}.png`), fullPage: true, animations: 'disabled' });
     }
   }
+  saveFailure = 'Enter a public HTTPS SearXNG server address.';
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await provider.click();
+  await page.getByRole('option', { name: 'SearXNG', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Server address' }).fill('https://169.254.169.254/');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: saveFailure }).waitFor();
+  assert.equal(await page.getByRole('alert').innerText(), saveFailure);
+  assert.equal(saved.provider, 'auto', 'a rejected save keeps the previous setting');
+  if (output) await page.screenshot({ path: join(output, 'web-search-invalid-server.png'), fullPage: true, animations: 'disabled' });
+  await page.reload();
+  await provider.filter({ hasText: 'Automatic' }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: one Automatic option; Off/Automatic save and reload; native-search explanation; light/dark/390px without overflow');
+  console.log('PASS: one Automatic option; Off/Automatic save and reload; native-search explanation; light/dark/390px without overflow; blocked-address validation message and previous setting retained');
 } finally {
   await browser.close(); await server.close();
 }
