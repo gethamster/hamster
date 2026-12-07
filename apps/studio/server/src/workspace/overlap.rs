@@ -704,9 +704,13 @@ pub(crate) async fn check_thread(state: &AppState, actor: Uuid, org: Uuid, threa
 }
 
 /// The members who hear of an overlap on either thread: owners and members whose sessions joined.
-async fn told(pool: &sqlx::PgPool, org: Uuid, threads: [Uuid; 2]) -> AppResult<Vec<Uuid>> {
+async fn told(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    threads: [Uuid; 2],
+) -> AppResult<Vec<Uuid>> {
     Ok(sqlx::query_scalar("SELECT user_id FROM workspace_thread_members WHERE thread_id=ANY($1) AND role='owner' UNION SELECT actor_id FROM audit_events WHERE org_id=$2 AND resource_id=ANY($1) AND action='local_session' AND actor_id IS NOT NULL")
-        .bind(&threads[..]).bind(org).fetch_all(pool).await?)
+        .bind(&threads[..]).bind(org).fetch_all(conn).await?)
 }
 
 /// The pair's key, the same whichever thread found it.
@@ -744,14 +748,15 @@ pub(crate) async fn record_pairs(
 /// Links `thread` with each of `links` once per pair, whichever check found the pair first: one
 /// `overlap` entry on each thread, addressed to both owners and the members whose sessions
 /// joined either thread. A private thread is not named on the other thread. Returns, per link,
-/// whether this call linked the pair for the first time.
+/// whether this call linked the pair for the first time. `None` means a scope link stayed
+/// quiet because either thread has already received three scope links in the last 24 hours.
 pub(crate) async fn record_links(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     thread: Uuid,
     links: &[Link<'_>],
-) -> AppResult<Vec<bool>> {
+) -> AppResult<Vec<Option<bool>>> {
     if links.is_empty() {
         return Ok(Vec::new());
     }
@@ -762,25 +767,51 @@ pub(crate) async fn record_links(
     .fetch_optional(&state.pool)
     .await?;
     let Some((title, private)) = this else {
-        return Ok(vec![false; links.len()]);
+        return Ok(vec![None; links.len()]);
     };
     let mut first = Vec::with_capacity(links.len());
     for Link { other, data } in links {
         let (a, b) = pair(thread, other.thread);
         let operation = |on: Uuid| format!("overlap:{a}:{b}:on:{on}");
+        let mut tx = state.pool.begin().await?;
+        let scope = data["matchedBy"] == "scope";
+        if scope {
+            // Lock both ends in a stable order: concurrent raises cannot overrun either
+            // thread's incoming/outgoing budget. Idea-overlap checks keep their own behavior.
+            for id in [a, b] {
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(format!("scope-link:{id}"))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND operation_id=$2)",
         )
         .bind(org)
         .bind(operation(thread))
-        .fetch_one(&state.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        first.push(!linked);
         if linked {
+            first.push(Some(false));
+            tx.commit().await?;
             continue;
         }
-        let addressed = told(&state.pool, org, [thread, other.thread]).await?;
-        let mut tx = state.pool.begin().await?;
+        if scope {
+            let full: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM thread_activity WHERE org_id=$1 AND thread_id=ANY($2) \
+                 AND kind='overlap' AND data->>'matchedBy'='scope' AND created_at>now()-interval '24 hours' \
+                 GROUP BY thread_id HAVING count(*) >= $3)",
+            ).bind(org).bind(&[a, b][..]).bind(super::scope::MAX_LINKS as i64)
+                .fetch_one(&mut *tx).await?;
+            if full {
+                first.push(None);
+                tx.commit().await?;
+                continue;
+            }
+        }
+        first.push(Some(true));
+        let addressed = told(&mut tx, org, [thread, other.thread]).await?;
         for (on, about, about_title, about_private) in [
             (thread, other.thread, other.title.as_str(), other.private),
             (other.thread, thread, title.as_str(), private),
