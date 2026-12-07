@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
@@ -940,6 +940,16 @@ test("fullscreen, entrypoint opens and ChatGPT panels that can't expand lay out 
 test("inline-only hosts keep the compact layout outside ChatGPT", () => {
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, false), false);
   assert.equal(isFullLayout({ displayMode: "inline", availableDisplayModes: ["inline"] }, false, true), true);
+});
+
+test("Grok Bot's window.openai shim is no ChatGPT, so its inline-only frames keep the inline layout and title", () => {
+  const shim = { callTool() {}, sendFollowUpMessage() {}, openExternal() {}, requestDisplayMode() {}, setWidgetState() {}, notifyIntrinsicHeight() {}, requestClose() {} };
+  const grokBot = { displayMode: "inline", availableDisplayModes: ["inline"], userAgent: "grok-bot", toolInfo: { id: "call_1", tool: { name: "open_decisions" } } };
+  assert.equal(isChatGPTHost(shim), false);
+  assert.equal(isChatGPTHost(undefined), false);
+  assert.equal(isChatGPTHost({ ...shim, setOpenInAppUrl() {} }), true);
+  assert.equal(isFullLayout(grokBot, false, isChatGPTHost(shim)), false);
+  assert.equal(hostShowsTitle(grokBot, false, isChatGPTHost(shim)), false);
 });
 
 test("the view titles itself unless ChatGPT's side panel already does", () => {
