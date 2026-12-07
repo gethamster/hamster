@@ -67,7 +67,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   and write contracts. Find relevant context and existing work, continue matching work, and verify
   outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
-  turn that can use the web and write knowledge, so use it only when the person asks
+  turn that can research connected sources and write knowledge, so use it only when the person asks
   for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
   new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
