@@ -845,7 +845,7 @@ export function guidanceCard(data) {
 
 // Before a result arrives (and on a refusal, which declares no kind) the tool that opened the view decides. A retired card
 // keeps its entry while hosts can hold the tool list that still binds it to this view: find_decisions draws no card now,
-// and its result declares no kind.
+// and its result declares no kind. Drop the entry with the next view version (AGENTS.md).
 const TOOL_KINDS = { open_decisions: "decisions", find_decisions: "decisions", show_decision: "decision", capture: "capture", show_thread: "thread", show_message: "message", get_guidance: "guidance" };
 
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
