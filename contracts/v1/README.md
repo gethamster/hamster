@@ -126,7 +126,23 @@ level 1.
 - **The release check result** (`release-check-result.schema.json`). One record per
   build and deployment target, kept on the Releases build and returned with the build
   read as its `check_results` array. A second run on the same build and target updates the record and raises
-  `runs`. It never adds a second verdict.
+  `runs`. It never adds a second verdict. A build that no check reported on has no
+  `check_results`, and reads as it did before.
+- **The release check report** (`release-check-report.schema.json`). A release check
+  sends it once when a run starts (`running`) and once when it ends (`passed`, `failed`
+  or `held`, the last two with the `step`):
+  `PUT /v1/managed/{tenant}/{project}/builds/{build_id}/check-results/{deployment_target}`
+  on Releases, with `Authorization: Bearer` and the managed credential of that scope,
+  as a controller's other calls. Releases answers 200 with the record. `run_id` names
+  the run: the same `run_id` again updates that run and counts once, so a report can be
+  sent again after an uncertain answer; another `run_id` on the same build and target
+  is a rerun and raises `runs`. A body that is not level 1 answers 400, a build the
+  scope does not have 404, and neither changes a record. The record is a fact about
+  the build: it holds, publishes and promotes nothing by itself.
+- **What Studio does with it.** The Studio that owns the project reads the build as it
+  already does for published and deployed, and adds "checked: passed, failed or held",
+  with the step, to every thread whose merged change is in that build. A later run on
+  the same build shows there as a rerun of that check. `running` is not told.
 
 ### When a hold ends
 
