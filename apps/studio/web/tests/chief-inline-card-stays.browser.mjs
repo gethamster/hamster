@@ -695,7 +695,8 @@ try {
     await newRepoLink.click();
     assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'picker is still closed before focus return.');
     freshGithub = { ...currentGithub, repositories: [...currentGithub.repositories, { installationId: 1, id: 13, fullName: 'chowed/web', defaultBranch: 'main' }] };
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    // Coming back from the new tab fires both events; the second reload must not drop the fresh read.
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); });
     await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
     // The repository just created on GitHub is listed on return, past the server's cache.
     await log.getByRole('checkbox', { name: 'chowed/web' }).waitFor();
