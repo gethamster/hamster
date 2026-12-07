@@ -13,20 +13,25 @@ const CARDS: { [Kind in InlineCardKind]: (props: Props) => ReactNode } = {
       sourceReady={card.sourceReady} ourGitCreationAvailable={card.ourGitCreationAvailable} newRepository={card.newRepository} revision={revision} />,
 };
 
-const RECEIPT_LABELS: { [Kind in InlineCardKind]: string } = {
-  github: "GitHub card moved below",
-};
+export function inlineCardReceiptLabel(kind: InlineCardKind, provider?: string): string {
+  if (kind === "github") {
+    if (provider === "our_git") return "Built-in Git card moved below";
+    if (provider === "github") return "GitHub card moved below";
+    return "Source card moved below";
+  }
+  return "Card moved below";
+}
 
 export function InlineCard(props: Props) {
   return CARDS[props.card.kind]?.(props) ?? null;
 }
 
 /** Compact static placeholder left under an earlier turn once the single live card moves below. */
-export function InlineCardReceipt({ kind, onJump }: { kind: InlineCardKind; onJump: () => void }) {
+export function InlineCardReceipt({ kind, provider, onJump }: { kind: InlineCardKind; provider?: string; onJump: () => void }) {
   return <button type="button" data-chief-inline-card-receipt={kind} onClick={onJump}
     className="mt-2 flex w-full items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <FolderGit2 className="size-4 shrink-0" aria-hidden />
-    <span>{RECEIPT_LABELS[kind]}</span>
+    <span>{inlineCardReceiptLabel(kind, provider)}</span>
     <ArrowDown className="ml-auto size-3.5 shrink-0" aria-hidden />
   </button>;
 }

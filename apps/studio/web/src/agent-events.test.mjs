@@ -668,3 +668,36 @@ test("earlier turns that hosted an inline card get a static receipt once the liv
     {kind:"github",assistantId:":turn_2:assistant:0",precedingId:"u2:user"},
   ]);
 });
+
+test("card receipts deduplicate same-anchor orphan or replyless turns and preserve provider",()=>{
+  const result=(id,turnId,provider)=>({
+    type:"action.result",
+    meta:{id},
+    data:{...(turnId?{turnId}:{}),result:{toolName:"source_readiness",output:{projectId:"proj-1",...(provider?{provider}:{}),card:{kind:"github",projectId:"proj-1"}}}},
+  });
+  // Two orphan card results (no turnId) after the same user message produce no receipt while live, and one receipt once moved.
+  const twoOrphans=[
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect repo"}},
+    result("o1",undefined,"github"),
+    result("o2",undefined,"our_git"),
+  ];
+  const orphansLive=projectAgentConversation(twoOrphans);
+  assert.deepEqual(orphansLive.previousInlineCards,[]);
+  const early={kind:"github",projectId:"proj-1",baseRevision:orphansLive.inlineCard.revision,baseReplies:0};
+  assert.deepEqual(movedInlineCards(early,orphansLive.inlineCard,orphansLive.previousInlineCards),[
+    {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
+  ]);
+  // Two replyless turns sharing precedingId collapse to a single receipt when a later turn takes the live card.
+  const replylessMoved=projectAgentConversation([
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"connect repo"}},
+    result("r1","turn_1","github"),
+    result("r2","turn_2","our_git"),
+    {type:"message.received",meta:{id:"u3"},data:{turnId:"turn_3",message:"check again"}},
+    result("r3","turn_3","github"),
+    {type:"message.completed",meta:{id:"m3"},data:{turnId:"turn_3",message:"Updated."}},
+  ]);
+  assert.equal(replylessMoved.inlineCard?.assistantId,":turn_3:assistant:0");
+  assert.deepEqual(replylessMoved.previousInlineCards,[
+    {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
+  ]);
+});

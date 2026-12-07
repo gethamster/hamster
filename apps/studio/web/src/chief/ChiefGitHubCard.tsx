@@ -279,7 +279,7 @@ export function ChiefGitHubCard({
   // The account the person named, when it is connected; otherwise every connected account.
   const owned = accounts.filter(item => item.account.toLowerCase() === named?.owner?.toLowerCase());
   const newRepositoryAccounts = owned.length ? owned : accounts;
-  const offerNew = (!showAddAccount || !!named) && !fresh && newRepositoryAccounts.length > 0
+  const offerNew = (adding !== true || !!named) && !fresh && newRepositoryAccounts.length > 0
     && (named ? !needsInstallation : picker || (!ready && !needsInstallation && !data.linkToListRepositories));
 
   async function save(chosen: PickedRepository[]) {
