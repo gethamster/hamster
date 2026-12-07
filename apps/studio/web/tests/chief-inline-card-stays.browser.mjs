@@ -771,7 +771,64 @@ try {
   }
   memberAccount = null;
 
-  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, OAuth error broadcast, picker search/grouping/replace warning, offerNew scoping/share/focus-return, same-account repo growth, and member relink');
+  // Scenario 15: repositoriesUnavailable renders a working Try again button next to the warning,
+  // and keeps Change / the repository picker available when choices.length > 0.
+  {
+    githubReads = 0;
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+        { id: 2, account: 'gethamster', accountType: 'Organization', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/organizations/gethamster/repositories/new' },
+      ],
+      repositories: [
+        { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
+        { installationId: 1, id: 12, fullName: 'chowed/second', defaultBranch: 'main' },
+      ],
+      repositoriesUnavailable: true,
+      projectRepositories: [
+        { projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' },
+      ],
+    };
+    scenario = {
+      name: 'repositoriesUnavailable retry and Change available',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p15-a' }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p15-m' }, data: at({ message: 'Check your repositories below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p15-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('check github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByText('Some installations’ repositories couldn’t be loaded from GitHub.', { exact: true }).waitFor();
+    const tryAgainBtn = log.getByRole('button', { name: 'Try again', exact: true });
+    await tryAgainBtn.waitFor();
+    // Change button remains available when choices.length > 0 even while repositoriesUnavailable is true.
+    const changeBtn = log.getByRole('button', { name: 'Change', exact: true });
+    await changeBtn.waitFor();
+    await changeBtn.click();
+    await log.getByRole('checkbox', { name: 'chowed/second' }).waitFor();
+    await log.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // Clicking Try again calls refresh() and clears the warning once GitHub recovers.
+    const readsBeforeRetry = githubReads;
+    currentGithub = { ...currentGithub, repositoriesUnavailable: false };
+    await tryAgainBtn.click();
+    await page.waitForFunction(() => !document.body.textContent.includes('Some installations’ repositories couldn’t be loaded from GitHub.'));
+    assert.ok(githubReads > readsBeforeRetry, 'Try again triggers a GitHub refresh.');
+    assert.equal(await tryAgainBtn.count(), 0, 'Try again button disappears once repositoriesUnavailable clears.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, OAuth error broadcast, picker search/grouping/replace warning, offerNew scoping/share/focus-return, same-account repo growth, member relink, and repositoriesUnavailable retry with Change');
 } finally {
   await browser.close();
   for (const socket of sockets) socket.destroy();
