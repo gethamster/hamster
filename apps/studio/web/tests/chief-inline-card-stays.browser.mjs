@@ -40,17 +40,23 @@ const scenarios = [
   // The card shown at Send, then the reply's text, then Chief's Source result.
   { name: 'card at Send, then the reply', hint: true, turn: [...opening, [2500, text], [1200, source('source', 'source_readiness')], ...closing] },
 ];
-let scenario = scenarios[0], githubReads = 0, currentGithub = github, streamHandler = null;
+let scenario = scenarios[0], githubReads = 0, currentGithub = github, streamHandler = null, memberAccount = null, linkAccountCalls = 0;
 const send = (res, body, status = 200) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
 const api = (req, res, next) => {
   const url = new URL(req.url, 'http://studio.test');
   const path = url.pathname;
-  if (path === '/auth/session') return send(res, { user: { id: 'card-user', name: 'Card test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org', canManageOrganization: true }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] });
+  if (path === '/auth/session') return send(res, { user: { id: 'card-user', name: 'Card test', email: null }, csrfToken: 'test', organizations: [{ id: 'org', name: 'Org', canManageOrganization: !memberAccount }], projects: [{ id: 'project', orgId: 'org', name: 'Project' }] });
   if (!path.startsWith('/api/v1/')) return next();
   if (path.endsWith('/outbound-connections')) return send(res, { requests: [] });
   if (path === '/api/v1/intelligence/presentation') return send(res, { inputs: [], records: [] });
   if (path.endsWith('/chief/source-hint')) return send(res, { card: scenario.hint ? { kind: 'github', projectId: 'project' } : null });
-  if (path.endsWith('/projects/project/github')) { githubReads++; return send(res, currentGithub); }
+  if (path.endsWith('/projects/project/github')) {
+    githubReads++;
+    if (memberAccount) return send(res, { error: { code: 'forbidden', message: 'Forbidden' } }, 403);
+    return send(res, currentGithub);
+  }
+  if (path === '/api/v1/github/account') return send(res, memberAccount || { configured: true, account: null });
+  if (path === '/api/v1/github/account/link' && req.method === 'POST') { linkAccountCalls++; return send(res, { redirectUrl: 'https://github.example.test/oauth/link' }); }
   if (path.endsWith('/projects/project/repositories') && req.method === 'PUT') {
     let raw = '';
     req.on('data', chunk => { raw += chunk; });
@@ -538,7 +544,234 @@ try {
     await page.close();
   }
 
-  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, and OAuth error broadcast');
+  // Scenario 11: RepositoryPicker search (>8 repos, keeps selected repos across filter, empty-filter message),
+  // org grouping (>1 org), and cross-org replace warning.
+  {
+    const manyRepos = [
+      { installationId: 1, id: 101, fullName: 'chowed/noodler', defaultBranch: 'main' },
+      { installationId: 1, id: 102, fullName: 'chowed/alpha-service', defaultBranch: 'main' },
+      { installationId: 1, id: 103, fullName: 'chowed/beta-worker', defaultBranch: 'main' },
+      { installationId: 1, id: 104, fullName: 'chowed/gamma-cli', defaultBranch: 'main' },
+      { installationId: 1, id: 105, fullName: 'chowed/delta-docs', defaultBranch: 'main' },
+      { installationId: 2, id: 201, fullName: 'gethamster/oss-system', defaultBranch: 'main' },
+      { installationId: 2, id: 202, fullName: 'gethamster/oss-adam', defaultBranch: 'main' },
+      { installationId: 2, id: 203, fullName: 'gethamster/oss-signals', defaultBranch: 'main' },
+      { installationId: 2, id: 204, fullName: 'gethamster/oss-releases', defaultBranch: 'main' },
+    ];
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+        { id: 2, account: 'gethamster', accountType: 'Organization', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/organizations/gethamster/repositories/new' },
+      ],
+      repositories: manyRepos,
+      projectRepositories: [{ projectId: 'project', installationId: 1, id: 101, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' }],
+    };
+    scenario = {
+      name: 'picker search, org grouping, and cross-org replace warning',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p11-a' }, data: at({ result: { toolName: 'source_repositories_list', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', openPicker: true } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p11-m' }, data: at({ message: 'Pick repositories below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p11-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('choose repos');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    // Group headers rendered for >1 org.
+    await log.getByRole('group', { name: 'chowed' }).waitFor();
+    await log.getByRole('group', { name: 'gethamster' }).waitFor();
+    // Filter input shown for >8 repos.
+    const filter = log.getByRole('searchbox', { name: 'Filter repositories' });
+    await filter.waitFor();
+    // Filter to alpha (hiding already-selected chowed/noodler), press Enter (must not submit), select alpha, and verify chowed/noodler remains selected on clear.
+    await filter.fill('ALPHA');
+    await filter.press('Enter');
+    assert.equal(await filter.count(), 1, 'pressing Enter in the filter input does not submit or close the picker.');
+    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'non-matching repo is filtered out.');
+    await log.getByRole('checkbox', { name: 'chowed/alpha-service' }).check();
+    // Empty filter state.
+    await filter.fill('does-not-exist-xyz');
+    await log.getByText('No repositories match “does-not-exist-xyz”.').waitFor();
+    // Clear filter: both chowed/noodler and chowed/alpha-service are still checked!
+    await filter.fill('');
+    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).isChecked(), true, 'initial selection survives filtering.');
+    assert.equal(await log.getByRole('checkbox', { name: 'chowed/alpha-service' }).isChecked(), true, 'new selection survives filtering.');
+    // Toggling a repo from gethamster shows cross-org replace warning.
+    await log.getByRole('checkbox', { name: 'gethamster/oss-system' }).check();
+    await log.getByText('Switching to gethamster replaces chowed/noodler, chowed/alpha-service.').waitFor();
+    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).isChecked(), false, 'previous org repo unchecked on cross-org switch.');
+    // Switching back clears previous notice and shows the new replace notice.
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).check();
+    await log.getByText('Switching to chowed replaces gethamster/oss-system.').waitFor();
+    // Unchecking clears the notice.
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).uncheck();
+    assert.equal(await log.getByText(/Switching to/).count(), 0, 'replace notice clears on uncheck.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 12: offerNew active-account scoping, share hint opening addAccount, and auto-opening picker on focus return after clicking New repository link.
+  {
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+        { id: 2, account: 'gethamster', accountType: 'Organization', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/organizations/gethamster/repositories/new' },
+      ],
+      repositories: [
+        { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
+        { installationId: 2, id: 12, fullName: 'gethamster/todo-app', defaultBranch: 'main' },
+      ],
+      projectRepositories: [
+        { projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' },
+      ],
+    };
+    scenario = {
+      name: 'offerNew active-account scoping, share hint, and focus-return picker',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p12-a' }, data: at({ result: { toolName: 'source_repositories_new', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', newRepository: {} } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p12-m' }, data: at({ message: 'Create a repository below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p12-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('create a new repo');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    // Active-account scoping: only chowed link is offered (not gethamster).
+    const newRepoLink = log.getByRole('link', { name: 'New repository on chowed' });
+    await newRepoLink.waitFor();
+    assert.equal(await log.getByRole('link', { name: /gethamster/ }).count(), 0, 'newRepositoryAccounts scoped to active installation.');
+    // Share hint opens addAccount even while picker is closed.
+    await log.getByRole('button', { name: 'Share it with the app', exact: true }).click();
+    await log.getByText('Share more repositories or add another GitHub account', { exact: true }).waitFor();
+    await log.getByRole('button', { name: 'Close', exact: true }).click();
+    // Clicking the New repository link (preventing navigation) and returning focus auto-opens the picker.
+    await newRepoLink.evaluate(a => { a.addEventListener('click', e => e.preventDefault(), { once: true }); });
+    await newRepoLink.click();
+    assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'picker is still closed before focus return.');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 13: connectInstallations closes explicitly opened addAccount (adding === true) when same-account repositories.length grows.
+  {
+    currentGithub = {
+      ...github,
+      installations: [
+        { id: 1, account: 'chowed', accountType: 'User', organizationId: 'org', connected: true, newRepositoryUrl: 'https://github.com/new' },
+      ],
+      repositories: [
+        { installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main' },
+        { installationId: 1, id: 13, fullName: 'chowed/existing-second', defaultBranch: 'main' },
+      ],
+      projectRepositories: [
+        { projectId: 'project', installationId: 1, id: 11, fullName: 'chowed/noodler', defaultBranch: 'main', baseBranch: 'main' },
+      ],
+    };
+    scenario = {
+      name: 'connectInstallations closes addAccount on same-account repo growth',
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: 'p13-a' }, data: at({ result: { toolName: 'source_repositories_list', output: { projectId: 'project', provider: 'github', sourceReady: true, card: { kind: 'github', projectId: 'project', openPicker: true } } } }) }],
+        [50, { type: 'message.completed', meta: { id: 'p13-m' }, data: at({ message: 'Share more repos below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: 'p13-done' }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.open = () => ({ location: { href: '' }, opener: window, close() {} });
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('add another repo');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    // Explicitly open addAccount so adding === true (not auto-opened by noMoreOnAccount).
+    await log.getByRole('button', { name: 'share more repositories or add an account', exact: true }).click();
+    const band = log.getByText('Share more repositories or add another GitHub account', { exact: true });
+    await band.waitFor();
+    await log.getByRole('button', { name: 'Connect installations', exact: true }).click();
+    await page.waitForTimeout(100);
+    // Same installation count (1), but repositories.length grows from 2 to 3.
+    currentGithub = {
+      ...currentGithub,
+      repositories: [
+        ...currentGithub.repositories,
+        { installationId: 1, id: 12, fullName: 'chowed/brand-new', defaultBranch: 'main' },
+      ],
+    };
+    await page.evaluate(() => {
+      const ch = new BroadcastChannel('studio-authorization');
+      ch.postMessage({ type: 'done' });
+      ch.close();
+    });
+    await log.getByRole('checkbox', { name: 'chowed/brand-new' }).waitFor();
+    assert.equal(await band.count(), 0, 'addAccount closes automatically when same-account repositories.length grows.');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Scenario 14: Non-admin member with relinkToMint or relinkToList sees Reconnect button (not Connected).
+  for (const flag of ['relinkToMint', 'relinkToList']) {
+    linkAccountCalls = 0;
+    memberAccount = {
+      configured: true,
+      account: { login: 'teammate-dev', linkedAt: '2026-10-01T00:00:00Z', [flag]: true },
+    };
+    scenario = {
+      name: `non-admin member ${flag}`,
+      hint: false,
+      turn: [
+        ...opening,
+        [50, { type: 'action.result', meta: { id: `p14-${flag}-a` }, data: at({ result: { toolName: 'source_readiness', output: { projectId: 'project', provider: 'github', sourceReady: false, card: { kind: 'github', projectId: 'project' } } } }) }],
+        [50, { type: 'message.completed', meta: { id: `p14-${flag}-m` }, data: at({ message: 'Check your GitHub account below.' }) }],
+        [0, { type: 'turn.completed', meta: { id: `p14-${flag}-done` }, data: at({}) }],
+      ],
+    };
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.open = () => ({ location: { href: '' }, opener: window, close() {} });
+    });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/chief-inline-card-stays.html`);
+    await page.getByRole('textbox', { name: 'Message Chief', exact: true }).fill('connect github');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const log = page.getByRole('log', { name: 'Conversation', exact: true });
+    await log.getByText('GitHub account teammate-dev', { exact: true }).waitFor();
+    assert.equal(await log.getByText('Connected', { exact: true }).count(), 0, `${flag}: does not show green Connected.`);
+    const reconnectBtn = log.getByRole('button', { name: 'Reconnect', exact: true });
+    await reconnectBtn.waitFor();
+    await reconnectBtn.click();
+    await page.waitForTimeout(100);
+    assert.equal(linkAccountCalls, 1, `${flag}: Reconnect calls linkAccount.`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  memberAccount = null;
+
+  console.log('the GitHub card stays one mounted card, auto-surfaces Share more repositories when needed, supports openPicker, post-save handoff, retry on unavailable, safe installUrl, OAuth error broadcast, picker search/grouping/replace warning, offerNew scoping/share/focus-return, same-account repo growth, and member relink');
 } finally {
   await browser.close();
   for (const socket of sockets) socket.destroy();
