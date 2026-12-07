@@ -152,9 +152,38 @@ export function released(thread, id) {
     .map(entry => entry.data?.release ?? (['published', 'deployed'].includes(entry.data?.state) ? { state: entry.data.state, environment: entry.data.environment } : null))
     .filter(Boolean);
   const stage = stages.find(s => s.state === 'deployed') ?? stages.find(s => s.state === 'published');
-  if (!stage) return null;
-  if (stage.state === 'published') return 'Published';
-  return stage.environment ? `Live in ${stage.environment}` : 'Live';
+  const shipped = !stage ? null : stage.state === 'published' ? 'Published' : stage.environment ? `Live in ${stage.environment}` : 'Live';
+  // A release check's result on a build that holds the change rides beside where it shipped.
+  return [shipped, checked(entries, id)].filter(Boolean).join(' · ') || null;
+}
+
+/**
+ * What release checks found on the builds that hold a merged change: "Checked: passed",
+ * "Checked: failed at “<step>”" or "Checked: held at “<step>”", with ", rerun" when the check ran
+ * again on that build, and the deployment target when more than one was checked. The newest
+ * result per deployment target counts, so a rerun replaces the result it reran. The entries come
+ * one by one (`data.state` checked), or folded into the change's line as `data.checks`. Null for a
+ * change no check reported on.
+ */
+function checked(entries, id) {
+  const latest = new Map();
+  for (const entry of entries) {
+    if (entry?.kind !== 'change' || entry.about?.id !== id) continue;
+    const found = Array.isArray(entry.data?.checks) ? entry.data.checks : entry.data?.state === 'checked' ? [entry.data] : [];
+    for (const check of found) {
+      if (typeof check?.check !== 'string') continue;
+      const target = check.deploymentTarget ?? '';
+      latest.delete(target);
+      latest.set(target, check);
+    }
+  }
+  if (!latest.size) return null;
+  const told = [...latest.values()].map(check => {
+    const step = check.check !== 'passed' && check.step ? ` at “${check.step}”` : '';
+    const target = latest.size > 1 && check.deploymentTarget ? ` on ${check.deploymentTarget}` : '';
+    return `${check.check}${step}${target}${check.rerun ? ', rerun' : ''}`;
+  });
+  return `Checked: ${told.join('; ')}`;
 }
 
 const RESULT = /^results?$/i;

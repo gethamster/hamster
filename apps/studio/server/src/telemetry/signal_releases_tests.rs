@@ -82,3 +82,40 @@ fn stage_receipts_must_cover_the_successful_build_artifacts() {
     publish["publications"][0]["artifacts"][0]["sha256"] = json!("e".repeat(64));
     assert_eq!(release(&publish), None, "published different bytes");
 }
+
+/// The build read of `releases-check-results` level 1: the contract's example record is read,
+/// and a build no check reported on, or from a Releases that keeps none, reads as before.
+#[test]
+fn a_build_reads_its_check_results_and_reads_as_before_without_any() {
+    let plain: BuildDetail = serde_json::from_value(build_detail("publish")).unwrap();
+    assert!(plain.build.check_results.is_empty());
+    let example: Value =
+        serde_json::from_str(include_str!("../../../../../contracts/examples.json")).unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/v1/release-check-result.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    let record = example["release-check-result"].clone();
+    assert!(validator.is_valid(&record), "{record}");
+    let mut checked = build_detail("publish");
+    checked["build"]["check_results"] = json!([record]);
+    let detail: BuildDetail = serde_json::from_value(checked).unwrap();
+    assert_eq!(
+        detail.build.check_results,
+        [CheckResult {
+            deployment_target: "standalone-linux-x86_64".into(),
+            status: "failed".into(),
+            step: Some("native install: first start".into()),
+            runs: 2,
+        }]
+    );
+    // A status this Studio does not know is read, and the watcher tells only verdicts it knows.
+    let mut newer = build_detail("publish");
+    newer["build"]["check_results"] = json!([{"deployment_target": "t", "status": "skipped", "step": null, "runs": 1, "later_field": true}]);
+    assert!(serde_json::from_value::<BuildDetail>(newer).is_ok());
+}

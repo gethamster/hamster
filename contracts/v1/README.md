@@ -135,14 +135,19 @@ level 1.
   on Releases, with `Authorization: Bearer` and the managed credential of that scope,
   as a controller's other calls. Releases answers 200 with the record. `run_id` names
   the run: the same `run_id` again updates that run and counts once, so a report can be
-  sent again after an uncertain answer; another `run_id` on the same build and target
-  is a rerun and raises `runs`. A body that is not level 1 answers 400, a build the
+  sent again after an uncertain answer; a `run_id` not seen before on the same build and
+  target is a rerun and raises `runs`. A late report never undoes a newer one: `running`
+  does not replace its own run's verdict, and a report of a run the record has moved
+  past changes nothing. Each answers 200 with the record as it stands. A body that is not level 1 answers 400, a build the
   scope does not have 404, and neither changes a record. The record is a fact about
   the build: it holds, publishes and promotes nothing by itself.
 - **What Studio does with it.** The Studio that owns the project reads the build as it
   already does for published and deployed, and adds "checked: passed, failed or held",
   with the step, to every thread whose merged change is in that build. A later run on
-  the same build shows there as a rerun of that check. `running` is not told.
+  the same build shows there as a rerun of that check. `running` is not told. Studio
+  speaks level 1 and reads only `deployment_target`, `status`, `step` and `runs`; a
+  Releases that returns no `check_results` tells nothing, so Studio and Releases can be
+  released in either order.
 
 ### When a hold ends
 

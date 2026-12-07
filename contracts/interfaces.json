@@ -59,7 +59,9 @@
     "releases-check-results": {
       "summary": "A release check sends one result per build and deployment target to Releases (PUT /v1/managed/{tenant}/{project}/builds/{build_id}/check-results/{deployment_target}, release-check-report.schema.json); the build read returns them as check_results (release-check-result.schema.json). A second run updates the record as a rerun. Studio ends a hold caused by a passed check and tells the build's threads.",
       "provider": "releases",
-      "consumers": {}
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
     },
     "agent-harness": {
       "summary": "Studio calls the agent harness at /eve/v1/session, /eve/v1/info and /eve/v1/connections with assertion headers. Level 3 emits turn.failed data.failure for model failures. Level 4 accepts legacy EdDSA or ES384 session proofs bound to an explicitly tagged P384 verification key; versioned P384 roots select ES384 writers.",
