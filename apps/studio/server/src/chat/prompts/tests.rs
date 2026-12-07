@@ -4680,10 +4680,8 @@ fn discovery_freeform_default_matches_server_freeform_allowed() {
 }
 
 #[test]
-fn slack_action_ignores_radio_toggles_and_parses_set_submit_and_skip() {
-    use super::super::slack::{
-        PROMPT_RADIO_ACTION_ID, PROMPT_SET_SKIP_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID, action,
-    };
+fn slack_action_ignores_radio_toggles_and_parses_set_submit() {
+    use super::super::slack::{PROMPT_RADIO_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID, action};
     let p1 = Uuid::new_v4();
     let p2 = Uuid::new_v4();
 
@@ -4741,40 +4739,28 @@ fn slack_action_ignores_radio_toggles_and_parses_set_submit_and_skip() {
         .finish();
     let (_, envelope) = action(body.as_bytes()).expect("submit parsed");
     let parsed = SetClick::of(&envelope).expect("SetClick parsed");
-    assert_eq!(parsed.action, SetAction::Submit);
     assert_eq!(parsed.user, "U1");
     assert_eq!(parsed.conversation, "D1");
     assert_eq!(parsed.message_ts, "1700000000.000100");
     assert_eq!(parsed.answers, vec![(p1, "opt_a".to_owned())]);
 
-    // 3. Clicking Skip parses into SetAction::Skip.
-    let skip = json!({
-        "type": "block_actions",
-        "user": {"id": "U1"},
-        "team": {"id": "T1"},
-        "channel": {"id": "D1"},
-        "message": {"ts": "1700000000.000100"},
-        "actions": [{
-            "action_id": PROMPT_SET_SKIP_ACTION_ID,
-            "type": "button",
-            "action_ts": "1700000003.000100",
-            "value": "skip"
-        }]
+    // 3. Unknown / legacy skip action is not accepted by SetClick::of.
+    let legacy_skip = json!({
+        "kind": SetClick::KIND,
+        "action": "skip",
+        "user": "U1",
+        "conversation": "D1",
+        "messageTs": "1700000000.000100",
+        "answers": [],
     });
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("payload", &skip.to_string())
-        .finish();
-    let (_, envelope) = action(body.as_bytes()).expect("skip parsed");
-    let parsed = SetClick::of(&envelope).expect("SetClick skip parsed");
-    assert_eq!(parsed.action, SetAction::Skip);
-    assert!(parsed.answers.is_empty());
+    assert!(SetClick::of(&legacy_skip).is_none());
 }
 
 #[test]
 fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     use super::super::slack::{
-        PROMPT_RADIO_ACTION_ID, PROMPT_SET_SKIP_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID,
-        SetQuestion, SetQuestionOutcome, prompt_set_blocks, prompt_set_outcome_blocks,
+        PROMPT_RADIO_ACTION_ID, PROMPT_SET_SUBMIT_ACTION_ID, SetQuestion, SetQuestionOutcome,
+        prompt_set_blocks, prompt_set_outcome_blocks,
     };
     let p1 = Uuid::new_v4();
     let p2 = Uuid::new_v4();
@@ -4783,7 +4769,7 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
         json!({"id": "a", "label": "Staged canary", "style": "primary", "description": "Safest rollout."}),
     ];
     let o2 = vec![
-        json!({"id": "x", "label": "Thread + Signals"}),
+        json!({"id": "x", "label": "   "}),
         json!({"id": "y", "label": "Signals only"}),
     ];
     let qs = vec![
@@ -4800,9 +4786,27 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
             selected: Some("y"),
         },
     ];
-    let blocks = prompt_set_blocks(&qs, "https://s/#ask", true);
+    let blocks = prompt_set_blocks(&qs, "https://s/#ask");
     assert!(blocks.len() <= 50);
-    // Q1 radio has recommended option "a" pre-selected as initial_option.
+
+    // Q1 section shows the question only — option descriptions are on radio options, not duplicated.
+    let q1_section = blocks
+        .iter()
+        .find(|b| {
+            b["type"] == "section"
+                && b["text"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Which rollout?"))
+        })
+        .expect("q1 section");
+    let q1_section_text = q1_section["text"]["text"].as_str().unwrap();
+    assert!(
+        !q1_section_text.contains("Safest rollout.")
+            && !q1_section_text.contains("Fastest cutover."),
+        "option descriptions must not be duplicated in the question section: {q1_section_text}"
+    );
+
+    // Q1 radio has recommended option "a" pre-selected as initial_option and carries descriptions.
     let q1_actions = blocks
         .iter()
         .find(|b| b["block_id"] == p1.to_string())
@@ -4811,36 +4815,31 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
     assert_eq!(q1_radio["type"], "radio_buttons");
     assert_eq!(q1_radio["action_id"], PROMPT_RADIO_ACTION_ID);
     assert_eq!(q1_radio["initial_option"]["value"], format!("{p1}:a"));
-    // Q2 radio preserves explicit `selected: Some("y")` (restore after failed submit).
+    assert_eq!(
+        q1_radio["options"][0]["description"]["text"],
+        "Safest rollout."
+    );
+
+    // Q2 radio preserves explicit `selected: Some("y")` and falls back to id when label is blank.
     let q2_actions = blocks
         .iter()
         .find(|b| b["block_id"] == p2.to_string())
         .expect("q2 actions");
-    assert_eq!(
-        q2_actions["elements"][0]["initial_option"]["value"],
-        format!("{p2}:y")
-    );
-    // Final controls have Submit answers (primary), Skip, and Open in Hamster.
+    let q2_radio = &q2_actions["elements"][0];
+    assert_eq!(q2_radio["initial_option"]["value"], format!("{p2}:y"));
+    assert_eq!(q2_radio["options"][0]["text"]["text"], "x");
+
+    // Final controls have Submit answers (primary) and Open in Hamster only (no Skip button).
     let controls = blocks
         .iter()
         .rev()
         .find(|b| b["type"] == "actions" && b.get("block_id").is_none())
         .expect("controls block");
     let elems = controls["elements"].as_array().unwrap();
-    assert_eq!(elems.len(), 3);
+    assert_eq!(elems.len(), 2);
     assert_eq!(elems[0]["action_id"], PROMPT_SET_SUBMIT_ACTION_ID);
     assert_eq!(elems[0]["style"], "primary");
-    assert_eq!(elems[1]["action_id"], PROMPT_SET_SKIP_ACTION_ID);
-    assert_eq!(elems[2]["action_id"], "open_link");
-
-    // When allow_skip is false (e.g. teammateAsk), Skip button is omitted.
-    let no_skip = prompt_set_blocks(&qs, "https://s/#ask", false);
-    let controls_no_skip = no_skip
-        .iter()
-        .rev()
-        .find(|b| b["type"] == "actions" && b.get("block_id").is_none())
-        .unwrap();
-    assert_eq!(controls_no_skip["elements"].as_array().unwrap().len(), 2);
+    assert_eq!(elems[1]["action_id"], "open_link");
 
     // Over SET_MAX (6 questions) returns empty so caller falls back.
     let six: Vec<SetQuestion<'_>> = (0..6)
@@ -4851,7 +4850,7 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
             selected: None,
         })
         .collect();
-    assert!(prompt_set_blocks(&six, "https://s/#ask", true).is_empty());
+    assert!(prompt_set_blocks(&six, "https://s/#ask").is_empty());
 
     // Outcome blocks remove all interactive controls and summarize answers.
     let outcomes = vec![
@@ -4865,13 +4864,297 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
         },
     ];
     let (fallback, out_blocks) =
-        prompt_set_outcome_blocks(&outcomes, Some("U1"), Some(1_700_000_000), "https://s/#ask", false);
+        prompt_set_outcome_blocks(&outcomes, Some("U1"), Some(1_700_000_000), "https://s/#ask");
     assert!(fallback.contains("Staged canary"));
     assert!(!out_blocks.iter().any(|b| b["type"] == "actions"));
     let guidance = multi_question_reply_guidance(2, "https://s/#ask");
     assert!(guidance.contains("2 open questions"));
     assert!(guidance.contains("Submit answers"));
     assert!(guidance.contains("https://s/#ask"));
+}
+
+#[test]
+fn partition_conflict_rows_separates_answered_from_still_open() {
+    let make = |req: &str| Prompt {
+        id: Uuid::new_v4(),
+        install: Uuid::new_v4(),
+        user: "U1".into(),
+        kind: "discovery_input".into(),
+        target: Uuid::new_v4(),
+        request: req.into(),
+        detail: json!({"text": format!("Question {req}")}),
+        state: "open".into(),
+    };
+    let q1 = make("req-1");
+    let q2 = make("req-2");
+    let open = [&q1, &q2];
+
+    // Partial conflict: req-1 was answered elsewhere, req-2 is still pending.
+    let still_pending: std::collections::HashSet<String> = ["req-2".to_owned()].into();
+    let (closed, remaining) = partition_conflict_rows(&open, &still_pending);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].id, q1.id);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, q2.id);
+
+    // Full conflict: both answered elsewhere.
+    let none_pending = std::collections::HashSet::new();
+    let (closed_all, remaining_none) = partition_conflict_rows(&open, &none_pending);
+    assert_eq!(closed_all.len(), 2);
+    assert!(remaining_none.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -> anyhow::Result<()>
+{
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_set_partial_conflict", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+        let loaded_install = install(&state, install_id)
+            .await?
+            .expect("install loaded");
+
+        // Create a real agent_conversation and two intelligence_native_inputs rows:
+        // req-1 is already resolved in Studio; req-2 is still pending.
+        let conversation_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,scope,harness_session_id,state) \
+             VALUES($1,$2,$3,$4,$5,'personal','sess-1','active')",
+        )
+        .bind(conversation_id)
+        .bind(bob.org_id)
+        .bind(bob.project_id)
+        .bind(bob.actor_id)
+        .bind(format!("test-op-{conversation_id}"))
+        .execute(&pool)
+        .await?;
+
+        for (req_id, state_str, prompt_text) in [
+            ("req-1", "resolved", "Which rollout?"),
+            ("req-2", "pending", "Where should errors surface?"),
+        ] {
+            sqlx::query(
+                "INSERT INTO intelligence_native_inputs(\
+                    id,org_id,conversation_id,session_id,input_request_id,input_event_id,\
+                    delivery_ids,respondent_id,target_id,target_version,audience,\
+                    policy_revision,native_request,source_snapshot,state\
+                 ) VALUES($1,$2,$3,'sess-1',$4,$5,ARRAY['d1']::text[],$6,$3,1,ARRAY[$6]::uuid[],1,$7,'[]',$8)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(bob.org_id)
+            .bind(conversation_id)
+            .bind(req_id)
+            .bind(format!("ev:{req_id}"))
+            .bind(bob.actor_id)
+            .bind(json!({"requestId": req_id, "kind": "question", "prompt": prompt_text}))
+            .bind(state_str)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Insert two open chat_prompts sharing one set card.
+        let q1_id = Uuid::new_v4();
+        let q2_id = Uuid::new_v4();
+        let q1_detail = json!({
+            "text": "Chief needs your input:\nWhich rollout?",
+            "link": "https://foundry.tryhamster.dev/#chief",
+            "options": [
+                {"id": "a", "label": "Staged canary", "style": "primary"},
+                {"id": "b", "label": "All at once"}
+            ],
+            "setCard": true,
+            "pending": {"event": "ev-conflict", "by": "UBOB", "choice": "Submit answers"}
+        });
+        let q2_detail = json!({
+            "text": "Chief needs your input:\nWhere should errors surface?",
+            "link": "https://foundry.tryhamster.dev/#chief",
+            "options": [
+                {"id": "x", "label": "Thread + Signals"},
+                {"id": "y", "label": "Signals only"}
+            ],
+            "setCard": true,
+            "pending": {"event": "ev-conflict", "by": "UBOB", "choice": "Submit answers"}
+        });
+        for (pid, req_id, detail) in [(q1_id, "req-1", &q1_detail), (q2_id, "req-2", &q2_detail)] {
+            sqlx::query(
+                "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
+                 VALUES($1,$2,'UBOB','DUBOB','100.1','discovery_input',$3,$4,$5)",
+            )
+            .bind(pid)
+            .bind(install_id)
+            .bind(conversation_id)
+            .bind(req_id)
+            .bind(detail)
+            .execute(&pool)
+            .await?;
+        }
+
+        let set_click = SetClick {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "100.1".into(),
+            answers: vec![(q1_id, "a".into()), (q2_id, "y".into())],
+        };
+        let message = Message {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            thread: "100.1".into(),
+            in_thread: true,
+            text: String::new(),
+            direct: true,
+            mention: false,
+            mentions_other: false,
+            files: Vec::new(),
+        };
+        let loaded = clicked_set_rows(&pool, install_id, &set_click).await?;
+        let open_rows: Vec<&Prompt> = loaded.iter().map(|(p, _)| p).collect();
+
+        // Act: reconcile partial conflict (req-1 resolved in Studio, req-2 still pending).
+        handle_set_conflict(
+            &state,
+            &loaded_install,
+            &message,
+            &set_click,
+            "ev-conflict",
+            conversation_id,
+            bob.actor_id,
+            &open_rows,
+        )
+        .await?;
+
+        // Assert Q1 is closed as answered elsewhere (and marked shown), while Q2 stays open with
+        // its pending stamp cleared.
+        let (q1_state, q1_d): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(q1_id)
+                .fetch_one(&pool)
+                .await?;
+        let (q2_state, q2_d): (String, Value) =
+            sqlx::query_as("SELECT state, detail FROM chat_prompts WHERE id=$1")
+                .bind(q2_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(q1_state, "closed");
+        assert_eq!(q1_d["outcome"]["elsewhere"], true);
+        assert_eq!(q1_d["shown"], true);
+        assert_eq!(q2_state, "open", "Q2 must remain open and NOT be falsely closed");
+        assert!(q2_d.get("pending").is_none(), "Q2 pending stamp must be cleared");
+
+        // Verify Slack card was restored with ONLY Q2 (preserving selected option "y") and a
+        // thread note asked the user to submit the remaining answer(s).
+        {
+            let recorded = calls.lock().await;
+            let update = recorded
+                .iter()
+                .rev()
+                .find(|(method, _)| method == "chat.update")
+                .expect("card restored via chat.update");
+            let update_body: Value = serde_json::from_str(&update.1)?;
+            let blocks = update_body["blocks"].as_array().expect("blocks");
+            assert!(
+                blocks.iter().any(|b| b["block_id"] == q2_id.to_string()),
+                "restored card must include remaining open Q2"
+            );
+            assert!(
+                !blocks.iter().any(|b| b["block_id"] == q1_id.to_string()),
+                "restored card must drop already-answered Q1"
+            );
+            let q2_block = blocks
+                .iter()
+                .find(|b| b["block_id"] == q2_id.to_string())
+                .unwrap();
+            assert_eq!(
+                q2_block["elements"][0]["initial_option"]["value"],
+                format!("{q2_id}:y"),
+                "Q2's chosen radio option must be preserved"
+            );
+            let note = recorded
+                .iter()
+                .rev()
+                .find(|(method, _)| method == "chat.postMessage")
+                .expect("thread note posted");
+            let note_body: Value = serde_json::from_str(&note.1)?;
+            let note_text = note_body["text"].as_str().unwrap_or_default();
+            assert!(
+                note_text.contains("already answered") && note_text.contains("remaining"),
+                "expected partial-conflict thread note, got: {note_text}"
+            );
+        }
+
+        // Now resolve Q2 as well and re-run handle_set_conflict: 0 remain open -> card settles
+        // as "Answered in Hamster".
+        sqlx::query(
+            "UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND input_request_id='req-2'",
+        )
+        .bind(conversation_id)
+        .execute(&pool)
+        .await?;
+        let loaded2 = clicked_set_rows(&pool, install_id, &set_click).await?;
+        let open_rows2: Vec<&Prompt> = loaded2
+            .iter()
+            .map(|(p, _)| p)
+            .filter(|p| p.state == "open")
+            .collect();
+        assert_eq!(open_rows2.len(), 1);
+        handle_set_conflict(
+            &state,
+            &loaded_install,
+            &message,
+            &set_click,
+            "ev-conflict-2",
+            conversation_id,
+            bob.actor_id,
+            &open_rows2,
+        )
+        .await?;
+        let q2_state_after: String =
+            sqlx::query_scalar("SELECT state FROM chat_prompts WHERE id=$1")
+                .bind(q2_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(q2_state_after, "closed");
+        let recorded = calls.lock().await;
+        let final_update = recorded
+            .iter()
+            .rev()
+            .find(|(method, _)| method == "chat.update")
+            .expect("final outcome chat.update");
+        let final_body: Value = serde_json::from_str(&final_update.1)?;
+        assert!(
+            final_body["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Answered in"),
+            "when 0 questions remain open, card should render Answered in Hamster: {:?}",
+            final_body["text"]
+        );
+        Ok(())
+    })
+    .await
 }
 
 mod burst;

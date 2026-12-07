@@ -1844,7 +1844,6 @@ async fn post_discovery_set(
         .as_str()
         .filter(|l| !l.is_empty())
         .unwrap_or(origin);
-    let allow_skip = !rows.iter().any(|r| r.detail["teammateAsk"] == true);
 
     let question_texts: Vec<String> = rows
         .iter()
@@ -1872,7 +1871,7 @@ async fn post_discovery_set(
 
     let (conversation, ts) = install
         .provider
-        .post_prompt_set(install, &prompt_row.user, None, &set_questions, link, allow_skip)
+        .post_prompt_set(install, &prompt_row.user, None, &set_questions, link)
         .await?;
 
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
@@ -1917,7 +1916,7 @@ async fn load_set_rows(
 }
 
 /// Renders or re-renders a question-set card when one or more of its rows settle (either via
-/// Slack submit/skip, thread reply, or externally in Studio). Closes the card as a whole when all
+/// Slack submit, thread reply, or externally in Studio). Closes the card as a whole when all
 /// rows are settled, or re-renders only the remaining open questions when partially settled so
 /// stale radios never stay clickable.
 async fn render_set_outcome(
@@ -1952,9 +1951,6 @@ async fn render_set_outcome(
             .bind(&all_ids)
             .execute(&state.pool)
             .await?;
-        let skipped = rows
-            .iter()
-            .all(|r| r.detail["outcome"]["answer"].as_str() == Some("Skipped"));
         let by_user = rows
             .iter()
             .find_map(|r| r.detail["outcome"]["by"].as_str());
@@ -1975,7 +1971,7 @@ async fn render_set_outcome(
             .collect();
         if let Err(error) = install
             .provider
-            .show_set_outcome(install, conversation, card_ts, &outcomes, by_user, at, link, skipped)
+            .show_set_outcome(install, conversation, card_ts, &outcomes, by_user, at, link)
             .await
         {
             tracing::warn!(prompt = %prompt_row.id, %error, "chat prompt set outcome not shown");
@@ -2017,7 +2013,6 @@ async fn restore_set_card(
         .iter()
         .find_map(|r| r.detail["link"].as_str().filter(|l| !l.is_empty()))
         .unwrap_or(origin);
-    let allow_skip = !open_rows.iter().any(|r| r.detail["teammateAsk"] == true);
     let question_texts: Vec<String> = open_rows
         .iter()
         .map(|r| prompt_question_text(&r.detail))
@@ -2049,7 +2044,7 @@ async fn restore_set_card(
         .collect();
     if let Err(error) = install
         .provider
-        .restore_prompt_set(install, conversation, card_ts, &set_questions, link, allow_skip)
+        .restore_prompt_set(install, conversation, card_ts, &set_questions, link)
         .await
     {
         tracing::warn!(%error, "chat prompt set card not restored");
@@ -3185,6 +3180,26 @@ async fn settle(pool: &sqlx::PgPool, id: Uuid, to: &str, outcome: Value) -> AppR
         == 1)
 }
 
+/// Same as [`settle`], inside an existing transaction so multi-row question-set updates commit
+/// atomically and `show_next` never observes a half-settled set.
+async fn settle_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    to: &str,
+    outcome: Value,
+) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET state=$2,detail=(detail - 'pending')||jsonb_build_object('outcome',$3::jsonb),updated_at=now() WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(to)
+    .bind(outcome)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// The sentence for an answer that came too late: who settled it, when the row knows.
 pub(crate) fn already(detail: &Value) -> String {
     let outcome = &detail["outcome"];
@@ -4217,20 +4232,12 @@ pub(crate) async fn click(
     }
 }
 
-/// Which button was clicked on a multi-question Slack set card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SetAction {
-    Submit,
-    Skip,
-}
-
-/// A Submit or Skip click on a multi-question Slack set card, as `slack::action()` saved it.
+/// A Submit click on a multi-question Slack set card, as `slack::action()` saved it.
 #[derive(Debug, PartialEq)]
 pub(crate) struct SetClick {
     pub user: String,
     pub conversation: String,
     pub message_ts: String,
-    pub action: SetAction,
     /// `(prompt_id, option_id)` pairs parsed from Slack's `state.values`.
     pub answers: Vec<(Uuid, String)>,
 }
@@ -4242,11 +4249,9 @@ impl SetClick {
         if envelope["kind"] != Self::KIND {
             return None;
         }
-        let action = match envelope["action"].as_str()? {
-            "submit" => SetAction::Submit,
-            "skip" => SetAction::Skip,
-            _ => return None,
-        };
+        if envelope["action"].as_str() != Some("submit") {
+            return None;
+        }
         let answers = envelope["answers"]
             .as_array()
             .into_iter()
@@ -4261,7 +4266,6 @@ impl SetClick {
             user: envelope["user"].as_str()?.to_owned(),
             conversation: envelope["conversation"].as_str()?.to_owned(),
             message_ts: envelope["messageTs"].as_str()?.to_owned(),
-            action,
             answers,
         })
     }
@@ -4293,7 +4297,7 @@ async fn clicked_set_rows(
         .collect())
 }
 
-/// Called when a question-set Submit/Skip event exhausts all retries: clears the in-flight lock,
+/// Called when a question-set Submit event exhausts all retries: clears the in-flight lock,
 /// restores the set card preserving any submitted radio selections, and notifies the member.
 pub(crate) async fn fail_click_set(
     state: &AppState,
@@ -4348,9 +4352,126 @@ pub(crate) async fn fail_click_set(
     worker::tell(&install, &message, &note).await
 }
 
-/// Acts on a Submit or Skip click on a multi-question Slack set card: validates every row,
-/// checks for missing answers, submits all responses in one `chief.update` (or sends `"Skip these
-/// questions"` for Skip per D1), and updates the card in place.
+/// Returns the subset of `request_ids` that are still pending and answerable for `respondent_id`
+/// on `conversation_id` in `intelligence_native_inputs`.
+async fn still_pending_requests(
+    pool: &sqlx::PgPool,
+    conversation_id: Uuid,
+    respondent_id: Uuid,
+    request_ids: &[String],
+) -> AppResult<std::collections::HashSet<String>> {
+    if request_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let open = crate::integrations::conversations::questions::open();
+    let pending: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT DISTINCT i.input_request_id \
+         FROM intelligence_native_inputs i \
+         WHERE i.conversation_id=$1 AND i.respondent_id=$2 \
+           AND i.input_request_id=ANY($3) \
+           AND i.state='pending' AND i.reply_operation_id IS NULL \
+           AND {open}"
+    ))
+    .bind(conversation_id)
+    .bind(respondent_id)
+    .bind(request_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(pending.into_iter().collect())
+}
+
+/// Splits `open_rows` into `(closed_rows, remaining_open)` given the `input_request_id`s that
+/// are still pending in Studio.
+fn partition_conflict_rows<'a>(
+    open_rows: &[&'a Prompt],
+    still_pending: &std::collections::HashSet<String>,
+) -> (Vec<&'a Prompt>, Vec<&'a Prompt>) {
+    let mut closed_rows = Vec::new();
+    let mut remaining_open = Vec::new();
+    for &row in open_rows {
+        if still_pending.contains(&row.request) {
+            remaining_open.push(row);
+        } else {
+            closed_rows.push(row);
+        }
+    }
+    (closed_rows, remaining_open)
+}
+
+/// Reconciles `AppError::Conflict` on a question-set submit: closes only the rows that are no
+/// longer pending in Studio, and either renders the final outcome (when 0 remain open) or
+/// restores the card with only the remaining open questions (preserving the user's selections).
+#[allow(clippy::too_many_arguments)]
+async fn handle_set_conflict(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    set_click: &SetClick,
+    event_id: &str,
+    target: Uuid,
+    actor_id: Uuid,
+    open_rows: &[&Prompt],
+) -> AppResult<()> {
+    let Some(&anchor) = open_rows.first() else {
+        return Ok(());
+    };
+    let request_ids: Vec<String> = open_rows.iter().map(|r| r.request.clone()).collect();
+    let still_pending =
+        still_pending_requests(&state.pool, target, actor_id, &request_ids).await?;
+    let (closed_rows, remaining_open) = partition_conflict_rows(open_rows, &still_pending);
+
+    if !closed_rows.is_empty() {
+        let mut tx = state.pool.begin().await?;
+        for row in &closed_rows {
+            settle_tx(&mut tx, row.id, "closed", json!({"elsewhere": true})).await?;
+        }
+        if !remaining_open.is_empty() {
+            let closed_ids: Vec<Uuid> = closed_rows.iter().map(|r| r.id).collect();
+            sqlx::query(
+                "UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE id=ANY($1)",
+            )
+            .bind(&closed_ids)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+    }
+
+    if remaining_open.is_empty() {
+        render_set_outcome(
+            state,
+            install,
+            anchor,
+            &set_click.conversation,
+            &set_click.message_ts,
+        )
+        .await?;
+        worker::tell(install, message, &already(&anchor.detail)).await?;
+    } else {
+        clear_set_pending(&state.pool, &remaining_open, Some(event_id)).await?;
+        restore_set_card(
+            state,
+            install,
+            &remaining_open,
+            &set_click.conversation,
+            &set_click.message_ts,
+            &set_click.answers,
+        )
+        .await;
+        worker::tell(
+            install,
+            message,
+            &format!(
+                "One or more questions were already answered in {PRODUCT_NAME} — please submit the remaining answer(s) above."
+            ),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Acts on a Submit click on a multi-question Slack set card: validates every row, checks for
+/// missing answers, submits all responses in one `chief.update`, and updates the card in place.
 pub(crate) async fn click_set(
     state: &AppState,
     install: &Install,
@@ -4467,328 +4588,196 @@ pub(crate) async fn click_set(
     let q_refs: Vec<&str> = q_texts.iter().map(String::as_str).collect();
     let anchor = open_rows[0];
 
-    match set_click.action {
-        SetAction::Submit => {
-            // Validate every open question has a chosen, offered option before sending anything.
-            let mut resolved: Vec<(&Prompt, String, String)> = Vec::with_capacity(open_rows.len());
-            for (idx, row) in open_rows.iter().enumerate() {
-                let options = row.detail["options"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let chosen_id = set_click
-                    .answers
-                    .iter()
-                    .find(|(id, _)| *id == row.id)
-                    .map(|(_, opt)| opt.as_str())
-                    .filter(|opt| options.iter().any(|o| o["id"].as_str() == Some(*opt)));
-                let Some(opt_id) = chosen_id else {
-                    let q_title = cut_to(&q_texts[idx], 80);
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!(
-                            "Choose an option for question {} (“{q_title}”), then click Submit answers.",
-                            idx + 1
-                        ),
-                    )
-                    .await?;
-                    return Ok(true);
-                };
-                resolved.push((row, opt_id.to_owned(), label(&options, opt_id)));
-            }
+    // Validate every open question has a chosen, offered option before sending anything.
+    let mut resolved: Vec<(&Prompt, String, String)> = Vec::with_capacity(open_rows.len());
+    for (idx, row) in open_rows.iter().enumerate() {
+        let options = row.detail["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let chosen_id = set_click
+            .answers
+            .iter()
+            .find(|(id, _)| *id == row.id)
+            .map(|(_, opt)| opt.as_str())
+            .filter(|opt| options.iter().any(|o| o["id"].as_str() == Some(*opt)));
+        let Some(opt_id) = chosen_id else {
+            let q_title = cut_to(&q_texts[idx], 80);
+            worker::tell(
+                install,
+                &message,
+                &format!(
+                    "Choose an option for question {} (“{q_title}”), then click Submit answers.",
+                    idx + 1
+                ),
+            )
+            .await?;
+            return Ok(true);
+        };
+        resolved.push((row, opt_id.to_owned(), label(&options, opt_id)));
+    }
 
-            match begin_click_pending(
+    match begin_click_pending(
+        &state.pool,
+        anchor.id,
+        event_id,
+        &set_click.user,
+        "Submit answers",
+    )
+    .await?
+    {
+        PendingClaim::InFlight => {
+            worker::tell(
+                install,
+                &message,
+                &format!("{PRODUCT_NAME} is already recording your answers."),
+            )
+            .await?;
+            return Ok(true);
+        }
+        PendingClaim::Fresh => {
+            stamp_set_pending(
                 &state.pool,
-                anchor.id,
+                &open_rows[1..],
                 event_id,
                 &set_click.user,
                 "Submit answers",
             )
-            .await?
+            .await?;
+            if let Err(error) = install
+                .provider
+                .show_set_progress(
+                    install,
+                    &set_click.conversation,
+                    &set_click.message_ts,
+                    &q_refs,
+                    link,
+                    "Recording your answers…",
+                )
+                .await
             {
-                PendingClaim::InFlight => {
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!("{PRODUCT_NAME} is already recording your answers."),
-                    )
-                    .await?;
-                    return Ok(true);
-                }
-                PendingClaim::Fresh => {
-                    stamp_set_pending(
-                        &state.pool,
-                        &open_rows[1..],
-                        event_id,
-                        &set_click.user,
-                        "Submit answers",
-                    )
-                    .await?;
-                    if let Err(error) = install
-                        .provider
-                        .show_set_progress(
-                            install,
-                            &set_click.conversation,
-                            &set_click.message_ts,
-                            &q_refs,
-                            link,
-                            "Recording your answers…",
-                        )
-                        .await
-                    {
-                        tracing::warn!(%error, "chat prompt set progress not shown");
-                    }
-                }
-                PendingClaim::Retry => {}
-            }
-
-            let responses: Vec<Value> = resolved
-                .iter()
-                .map(|(row, opt_id, _)| json!({"requestId": row.request, "optionId": opt_id}))
-                .collect();
-            let result = worker::run(
-                state,
-                &grant,
-                "chief.update",
-                json!({
-                    "invocationId": target,
-                    "responses": responses,
-                    "skipSummary": true,
-                }),
-            )
-            .await;
-
-            match result {
-                Ok(_) => {
-                    let now = chrono::Utc::now().timestamp();
-                    for (row, _, opt_label) in &resolved {
-                        let outcome = json!({
-                            "answer": opt_label,
-                            "by": set_click.user,
-                            "at": now,
-                            "event": event_id,
-                        });
-                        settle(&state.pool, row.id, "answered", outcome).await?;
-                    }
-                    touch_summary(&state.pool, anchor.install, &anchor.user, false).await?;
-                    render_set_outcome(
-                        state,
-                        install,
-                        anchor,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                    )
-                    .await?;
-                    resume_ask(state, anchor).await?;
-                    worker::wake();
-                    Ok(true)
-                }
-                Err(AppError::Conflict(_)) => {
-                    for row in &open_rows {
-                        settle(&state.pool, row.id, "closed", json!({"elsewhere": true})).await?;
-                    }
-                    render_set_outcome(
-                        state,
-                        install,
-                        anchor,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                    )
-                    .await?;
-                    worker::tell(install, &message, &already(&anchor.detail)).await?;
-                    Ok(true)
-                }
-                Err(AppError::NotFound | AppError::Forbidden) => {
-                    clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
-                    restore_set_card(
-                        state,
-                        install,
-                        &open_rows,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                        &set_click.answers,
-                    )
-                    .await;
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!(
-                            "You cannot answer this as yourself. {}",
-                            in_supabuild("Open it", link)
-                        ),
-                    )
-                    .await?;
-                    Ok(true)
-                }
-                Err(AppError::Invalid(reason)) => {
-                    clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
-                    restore_set_card(
-                        state,
-                        install,
-                        &open_rows,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                        &set_click.answers,
-                    )
-                    .await;
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!("I could not record those answers. {reason}"),
-                    )
-                    .await?;
-                    Ok(true)
-                }
-                Err(error) => {
-                    if crate::team_work::workspace::is_starting(&error)
-                        && mark_click_waking(&state.pool, anchor.id, event_id).await?
-                        && let Err(update_error) = install
-                            .provider
-                            .show_set_progress(
-                                install,
-                                &set_click.conversation,
-                                &set_click.message_ts,
-                                &q_refs,
-                                link,
-                                "Waking Chief to deliver your answers…",
-                            )
-                            .await
-                    {
-                        tracing::warn!(error = %update_error, "chat prompt set waking state not shown");
-                    }
-                    Err(error)
-                }
+                tracing::warn!(%error, "chat prompt set progress not shown");
             }
         }
-        SetAction::Skip => {
-            match begin_click_pending(
-                &state.pool,
-                anchor.id,
-                event_id,
-                &set_click.user,
-                "Skip",
-            )
-            .await?
-            {
-                PendingClaim::InFlight => {
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!("{PRODUCT_NAME} is already handling your response."),
-                    )
-                    .await?;
-                    return Ok(true);
-                }
-                PendingClaim::Fresh => {
-                    stamp_set_pending(
-                        &state.pool,
-                        &open_rows[1..],
-                        event_id,
-                        &set_click.user,
-                        "Skip",
-                    )
-                    .await?;
-                    if let Err(error) = install
-                        .provider
-                        .show_set_progress(
-                            install,
-                            &set_click.conversation,
-                            &set_click.message_ts,
-                            &q_refs,
-                            link,
-                            "Skipping these questions…",
-                        )
-                        .await
-                    {
-                        tracing::warn!(%error, "chat prompt set skip progress not shown");
-                    }
-                }
-                PendingClaim::Retry => {}
-            }
+        PendingClaim::Retry => {}
+    }
 
-            let operation = format!("chat-skip:{event_id}");
-            let result = crate::integrations::conversations::send(
+    let responses: Vec<Value> = resolved
+        .iter()
+        .map(|(row, opt_id, _)| json!({"requestId": row.request, "optionId": opt_id}))
+        .collect();
+    let result = worker::run(
+        state,
+        &grant,
+        "chief.update",
+        json!({
+            "invocationId": target,
+            "responses": responses,
+            "skipSummary": true,
+        }),
+    )
+    .await;
+
+    match result {
+        Ok(_) => {
+            let now = chrono::Utc::now().timestamp();
+            let mut tx = state.pool.begin().await?;
+            for (row, _, opt_label) in &resolved {
+                let outcome = json!({
+                    "answer": opt_label,
+                    "by": set_click.user,
+                    "at": now,
+                    "event": event_id,
+                });
+                settle_tx(&mut tx, row.id, "answered", outcome).await?;
+            }
+            tx.commit().await?;
+            touch_summary(&state.pool, anchor.install, &anchor.user, false).await?;
+            render_set_outcome(
                 state,
-                grant.actor_id,
+                install,
+                anchor,
+                &set_click.conversation,
+                &set_click.message_ts,
+            )
+            .await?;
+            resume_ask(state, anchor).await?;
+            worker::wake();
+            Ok(true)
+        }
+        Err(AppError::Conflict(_)) => {
+            handle_set_conflict(
+                state,
+                install,
+                &message,
+                &set_click,
+                event_id,
                 target,
-                &operation,
-                "Skip these questions",
+                grant.actor_id,
+                &open_rows,
+            )
+            .await?;
+            Ok(true)
+        }
+        Err(AppError::NotFound | AppError::Forbidden) => {
+            clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
+            restore_set_card(
+                state,
+                install,
+                &open_rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                &set_click.answers,
             )
             .await;
-
-            match result {
-                Ok(_) => {
-                    let now = chrono::Utc::now().timestamp();
-                    for row in &open_rows {
-                        let outcome = json!({
-                            "answer": "Skipped",
-                            "by": set_click.user,
-                            "at": now,
-                            "event": event_id,
-                        });
-                        settle(&state.pool, row.id, "answered", outcome).await?;
-                    }
-                    touch_summary(&state.pool, anchor.install, &anchor.user, false).await?;
-                    render_set_outcome(
-                        state,
+            worker::tell(
+                install,
+                &message,
+                &format!(
+                    "You cannot answer this as yourself. {}",
+                    in_supabuild("Open it", link)
+                ),
+            )
+            .await?;
+            Ok(true)
+        }
+        Err(AppError::Invalid(reason)) => {
+            clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
+            restore_set_card(
+                state,
+                install,
+                &open_rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                &set_click.answers,
+            )
+            .await;
+            worker::tell(
+                install,
+                &message,
+                &format!("I could not record those answers. {reason}"),
+            )
+            .await?;
+            Ok(true)
+        }
+        Err(error) => {
+            if crate::team_work::workspace::is_starting(&error)
+                && mark_click_waking(&state.pool, anchor.id, event_id).await?
+                && let Err(update_error) = install
+                    .provider
+                    .show_set_progress(
                         install,
-                        anchor,
                         &set_click.conversation,
                         &set_click.message_ts,
+                        &q_refs,
+                        link,
+                        "Waking Chief to deliver your answers…",
                     )
-                    .await?;
-                    resume_ask(state, anchor).await?;
-                    worker::wake();
-                    Ok(true)
-                }
-                Err(
-                    AppError::NotFound
-                    | AppError::Forbidden
-                    | AppError::Conflict(_)
-                    | AppError::Invalid(_),
-                ) => {
-                    clear_set_pending(&state.pool, &open_rows, Some(event_id)).await?;
-                    restore_set_card(
-                        state,
-                        install,
-                        &open_rows,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                        &set_click.answers,
-                    )
-                    .await;
-                    worker::tell(
-                        install,
-                        &message,
-                        &format!(
-                            "You cannot skip these questions here. Answer them on the card or {}",
-                            in_supabuild("open them", link)
-                        ),
-                    )
-                    .await?;
-                    Ok(true)
-                }
-                Err(error) => {
-                    if crate::team_work::workspace::is_starting(&error)
-                        && mark_click_waking(&state.pool, anchor.id, event_id).await?
-                        && let Err(update_error) = install
-                            .provider
-                            .show_set_progress(
-                                install,
-                                &set_click.conversation,
-                                &set_click.message_ts,
-                                &q_refs,
-                                link,
-                                "Waking Chief to continue…",
-                            )
-                            .await
-                    {
-                        tracing::warn!(error = %update_error, "chat prompt set skip waking state not shown");
-                    }
-                    Err(error)
-                }
+                    .await
+            {
+                tracing::warn!(error = %update_error, "chat prompt set waking state not shown");
             }
+            Err(error)
         }
     }
 }
@@ -4831,7 +4820,7 @@ pub(crate) async fn ask_in_thread(
 /// Posts a 2..=5 question `radio_buttons` set card in a channel thread (when the app supports
 /// interactivity and every request fits Slack's `radio_buttons` limits), recording one
 /// `chat_prompts` row per request with `message_ts = thread` (for thread-reply correlation) and
-/// `detail.cardTs = card_ts` (for Submit/Skip clicks and in-place card updates).
+/// `detail.cardTs = card_ts` (for Submit clicks and in-place card updates).
 /// Returns `Ok(true)` if posted, `Ok(false)` if the caller should fall back to `ask_in_thread` /
 /// `questions()` link text.
 #[allow(clippy::too_many_arguments)]
@@ -4878,14 +4867,7 @@ pub(crate) async fn ask_set_in_thread(
         .collect();
     let (_, card_ts) = install
         .provider
-        .post_prompt_set(
-            install,
-            conversation,
-            Some(thread),
-            &set_questions,
-            link,
-            !teammate_ask,
-        )
+        .post_prompt_set(install, conversation, Some(thread), &set_questions, link)
         .await?;
     for (prompt_id, req_id, asked, opts, freeform) in prepared {
         let (title, body) = headline(&asked);

@@ -596,12 +596,11 @@ impl Provider {
         thread: Option<&str>,
         questions: &[slack::SetQuestion<'_>],
         link: &str,
-        allow_skip: bool,
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
                 let fallback = slack::prompt_set_fallback_text(questions);
-                let blocks = slack::prompt_set_blocks(questions, link, allow_skip);
+                let blocks = slack::prompt_set_blocks(questions, link);
                 slack::api::post_blocks(&install.token, channel_or_user, thread, &fallback, blocks)
                     .await
             }
@@ -617,12 +616,11 @@ impl Provider {
         ts: &str,
         questions: &[slack::SetQuestion<'_>],
         link: &str,
-        allow_skip: bool,
     ) -> AppResult<()> {
         match self {
             Provider::Slack => {
                 let fallback = slack::prompt_set_fallback_text(questions);
-                let blocks = slack::prompt_set_blocks(questions, link, allow_skip);
+                let blocks = slack::prompt_set_blocks(questions, link);
                 slack::api::update_blocks(&install.token, conversation, ts, &fallback, blocks)
                     .await
                     .map(drop)
@@ -631,7 +629,7 @@ impl Provider {
     }
 
     /// Prompt set: replaces a multi-question card with a transient progress state while recording
-    /// answers, skipping, or waking Chief's workspace.
+    /// answers or waking Chief's workspace.
     async fn show_set_progress(
         self,
         install: &Install,
@@ -651,7 +649,7 @@ impl Provider {
         }
     }
 
-    /// Prompt set: replaces a multi-question card with the settled answers (or skipped summary).
+    /// Prompt set: replaces a multi-question card with the settled answers summary.
     #[allow(clippy::too_many_arguments)]
     async fn show_set_outcome(
         self,
@@ -662,12 +660,11 @@ impl Provider {
         by_user: Option<&str>,
         at: Option<i64>,
         link: &str,
-        skipped: bool,
     ) -> AppResult<()> {
         match self {
             Provider::Slack => {
                 let (text, blocks) =
-                    slack::prompt_set_outcome_blocks(questions, by_user, at, link, skipped);
+                    slack::prompt_set_outcome_blocks(questions, by_user, at, link);
                 slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
                     .await
                     .map(drop)

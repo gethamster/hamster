@@ -856,8 +856,6 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
 pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
 /// Slack `action_id` for submitting all radio answers on a question-set card.
 pub(crate) const PROMPT_SET_SUBMIT_ACTION_ID: &str = "prompt_set_submit";
-/// Slack `action_id` for skipping a question-set card.
-pub(crate) const PROMPT_SET_SKIP_ACTION_ID: &str = "prompt_set_skip";
 
 /// Prompt: a button click on a prompt (a verified `block_actions` form body), as the envelope
 /// the worker reads (`prompts::Click` or `prompts::SetClick`), with its own id: Slack sends a
@@ -900,19 +898,13 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     if id.len() > 128 {
         return None;
     }
-    if action_id == PROMPT_SET_SUBMIT_ACTION_ID || action_id == PROMPT_SET_SKIP_ACTION_ID {
-        let set_action = if action_id == PROMPT_SET_SUBMIT_ACTION_ID {
-            "submit"
-        } else {
-            "skip"
-        };
+    if action_id == PROMPT_SET_SUBMIT_ACTION_ID {
         let mut answers = Vec::new();
-        if set_action == "submit"
-            && let Some(values) = click
-                .raw
-                .get("state")
-                .and_then(|s| s.get("values"))
-                .and_then(Value::as_object)
+        if let Some(values) = click
+            .raw
+            .get("state")
+            .and_then(|s| s.get("values"))
+            .and_then(Value::as_object)
         {
             for (block_id, block_state) in values {
                 let Some(val) = block_state
@@ -938,7 +930,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             id,
             json!({
                 "kind": super::prompts::SetClick::KIND,
-                "action": set_action,
+                "action": "submit",
                 "user": click.user_id,
                 "conversation": conversation,
                 "messageTs": message_ts,
@@ -1312,7 +1304,10 @@ fn radio_option(prompt: uuid::Uuid, option: &Value) -> Option<Value> {
     if value.len() > VALUE_MAX {
         return None;
     }
-    let label = option["label"].as_str().unwrap_or(id);
+    let label = option["label"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(id);
     let mut item = json!({
         "text": {"type": "plain_text", "text": cut(label, LABEL_MAX)},
         "value": value,
@@ -1340,13 +1335,9 @@ pub(crate) fn prompt_set_fallback_text(questions: &[SetQuestion<'_>]) -> String 
 }
 
 /// Multi-question Slack card using `radio_buttons` per question and one primary `Submit answers`
-/// button (+ optional `Skip` and `Open in Hamster`). Returns empty when the set exceeds Slack's
-/// limits (`SET_MAX`, `RADIO_MAX`, or `VALUE_MAX`).
-pub(crate) fn prompt_set_blocks(
-    questions: &[SetQuestion<'_>],
-    link: &str,
-    allow_skip: bool,
-) -> Vec<Value> {
+/// button (+ `Open in Hamster`). Returns empty when the set exceeds Slack's limits (`SET_MAX`,
+/// `RADIO_MAX`, or `VALUE_MAX`).
+pub(crate) fn prompt_set_blocks(questions: &[SetQuestion<'_>], link: &str) -> Vec<Value> {
     if questions.is_empty() || questions.len() > SET_MAX {
         return Vec::new();
     }
@@ -1367,11 +1358,7 @@ pub(crate) fn prompt_set_blocks(
     for (idx, q) in questions.iter().enumerate() {
         let order = ordered_option_indices(q.options);
         let q_text = escaped(&cut(q.question.trim(), 600));
-        let mut section = format!("*{}. {}*", idx + 1, q_text);
-        if let Some(descriptions) = option_descriptions_mrkdwn(q.options) {
-            section.push('\n');
-            section.push_str(&descriptions);
-        }
+        let section = format!("*{}. {}*", idx + 1, q_text);
         blocks.push(json!({
             "type": "section",
             "text": {"type": "mrkdwn", "text": api::bounded_section(&section)},
@@ -1420,14 +1407,6 @@ pub(crate) fn prompt_set_blocks(
         "text": {"type": "plain_text", "text": "Submit answers"},
         "value": "submit",
     })];
-    if allow_skip {
-        controls.push(json!({
-            "type": "button",
-            "action_id": PROMPT_SET_SKIP_ACTION_ID,
-            "text": {"type": "plain_text", "text": "Skip"},
-            "value": "skip",
-        }));
-    }
     if !link.is_empty() {
         controls.push(json!({
             "type": "button",
@@ -1443,8 +1422,8 @@ pub(crate) fn prompt_set_blocks(
     blocks
 }
 
-/// Transient in-progress state for a question-set card while recording answers, skipping, or
-/// waking Chief's workspace.
+/// Transient in-progress state for a question-set card while recording answers or waking Chief's
+/// workspace.
 pub(crate) fn prompt_set_progress_blocks(
     questions: &[&str],
     link: &str,
@@ -1478,14 +1457,13 @@ pub(crate) fn prompt_set_progress_blocks(
     (fallback_lines.join("\n"), blocks)
 }
 
-/// Settled question-set card replacing radios and buttons with the chosen answers (or skipped /
+/// Settled question-set card replacing radios and buttons with the chosen answers (or
 /// answered-elsewhere summary).
 pub(crate) fn prompt_set_outcome_blocks(
     questions: &[SetQuestionOutcome<'_>],
     by_user: Option<&str>,
     at: Option<i64>,
     link: &str,
-    skipped: bool,
 ) -> (String, Vec<Value>) {
     let when = at
         .map(|ts| {
@@ -1505,16 +1483,9 @@ pub(crate) fn prompt_set_outcome_blocks(
     } else {
         format!("<{link}|{PRODUCT_NAME}>")
     };
-    let footer = if skipped {
-        match by_user {
-            Some(user) => format!(":fast_forward: Skipped by <@{user}>{when}{open}"),
-            None => format!(":fast_forward: Skipped{when}{open}"),
-        }
-    } else {
-        match by_user {
-            Some(user) => format!(":white_check_mark: Answered by <@{user}>{when}{open}"),
-            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
-        }
+    let footer = match by_user {
+        Some(user) => format!(":white_check_mark: Answered by <@{user}>{when}{open}"),
+        None => format!(":white_check_mark: Answered in {supabuild}{when}"),
     };
     let mut blocks = vec![
         json!({"type": "divider"}),
@@ -1528,13 +1499,10 @@ pub(crate) fn prompt_set_outcome_blocks(
     let mut fallback_lines = Vec::with_capacity(questions.len() + 1);
     for (idx, q) in questions.iter().enumerate() {
         let q_cut = cut(q.question.trim(), 300);
-        let ans_display = if skipped {
-            "Skipped".to_owned()
-        } else {
-            q.answer
-                .map(|a| cut(a.trim(), 200))
-                .unwrap_or_else(|| "Answered".to_owned())
-        };
+        let ans_display = q
+            .answer
+            .map(|a| cut(a.trim(), 200))
+            .unwrap_or_else(|| "Answered".to_owned());
         summary_lines.push(format!(
             "*{}. {}*\n→ *{}*",
             idx + 1,
