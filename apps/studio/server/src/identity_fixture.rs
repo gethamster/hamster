@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use ring::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 
@@ -31,17 +31,20 @@ impl Drop for Fixture {
 
 impl Fixture {
     pub async fn start() -> anyhow::Result<Self> {
-        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        let random = ring::rand::SystemRandom::new();
+        let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &random)
             .map_err(|_| anyhow::anyhow!("fixture key"))?;
-        let pair =
-            Ed25519KeyPair::from_pkcs8(der.as_ref()).map_err(|_| anyhow::anyhow!("fixture key"))?;
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, der.as_ref(), &random)
+            .map_err(|_| anyhow::anyhow!("fixture key"))?;
+        let point = pair.public_key().as_ref();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let issuer = format!("http://{}", listener.local_addr()?);
         let authority = Arc::new(Authority {
             issuer: issuer.clone(),
-            public: pair.public_key().as_ref().to_vec(),
-            jwks: json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig",
-                "kid":"fixture","x":URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())}]}),
+            public: point.to_vec(),
+            jwks: json!({"keys":[{"kty":"EC","crv":"P-384","alg":"ES384","use":"sig",
+                "kid":"fixture","x":URL_SAFE_NO_PAD.encode(&point[1..49]),
+                "y":URL_SAFE_NO_PAD.encode(&point[49..])}]}),
         });
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(|State(a): State<Arc<Authority>>| async move {
@@ -50,10 +53,10 @@ impl Fixture {
             }))
             .route("/keys", get(|State(a): State<Arc<Authority>>| async move { Json(a.jwks.clone()) }))
             .route("/introspect", post(|State(a): State<Arc<Authority>>, axum::Form(form): axum::Form<std::collections::HashMap<String,String>>| async move {
-                let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+                let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES384);
                 validation.set_issuer(&[&a.issuer]); validation.set_audience(&["system"]);
                 let value = form.get("token").and_then(|token| jsonwebtoken::decode::<Value>(token,
-                    &jsonwebtoken::DecodingKey::from_ed_der(&a.public), &validation).ok());
+                    &jsonwebtoken::DecodingKey::from_ec_der(&a.public), &validation).ok());
                 Json(match value { Some(v) => json!({"active":true,"sub":v.claims["sub"]}), None => json!({"active":false}) })
             }))
             .route("/v2/users/{id}", get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
@@ -102,7 +105,7 @@ impl Fixture {
         }
         let fixture = Self {
             issuer,
-            signing: jsonwebtoken::EncodingKey::from_ed_der(der.as_ref()),
+            signing: jsonwebtoken::EncodingKey::from_ec_der(der.as_ref()),
             _files: files,
             server,
         };
@@ -128,7 +131,7 @@ impl Fixture {
 
     pub fn token(&self, subject: &str) -> String {
         let now = chrono::Utc::now().timestamp();
-        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
         header.kid = Some("fixture".into());
         jsonwebtoken::encode(
             &header,
