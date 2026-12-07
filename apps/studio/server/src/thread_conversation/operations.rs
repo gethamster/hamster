@@ -417,10 +417,12 @@ mod native_pickup_tests {
         }))
         .unwrap();
         assert_eq!(input.outcome.as_deref(), Some("declined"));
-        assert!(parse::<NativePickUp>(&json!({
-            "entryId": Uuid::new_v4(), "operationId": "o", "minionBinding": Uuid::new_v4()
-        }))
-        .is_err());
+        assert!(
+            parse::<NativePickUp>(&json!({
+                "entryId": Uuid::new_v4(), "operationId": "o", "minionBinding": Uuid::new_v4()
+            }))
+            .is_err()
+        );
     }
 }
 
@@ -1072,6 +1074,13 @@ async fn readable_change(
 /// raised it. It grants nothing; merging keeps its own permission.
 async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -> AppResult<Value> {
     let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
+    if change["provider"].as_str() != Some("our_git") {
+        let message = match change["url"].as_str().filter(|url| !url.is_empty()) {
+            Some(url) => format!("Review comments for this change go on its pull request: {url}."),
+            None => "Review comments for this change go on its pull request.".into(),
+        };
+        return Err(AppError::Invalid(message));
+    }
     let Some(thread) = thread else {
         return Err(AppError::Invalid(
             "This change is on no thread, so it has no conversation. Comment on its pull request instead.".into(),

@@ -221,6 +221,63 @@ impl UnreachableAccount {
     }
 }
 
+/// What a member's own GitHub account holds on a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    None,
+    #[allow(dead_code)]
+    // Returned once sandbox-access-github carries the collaborator level (§4.5).
+    Read,
+    Write,
+}
+
+/// What `member`'s own linked GitHub account holds on this repository now, as GitHub answers
+/// the key holder for that account's id. Never the recorded snapshot, never the binder's standing.
+pub(crate) async fn member_reach(
+    pool: &sqlx::PgPool,
+    app: &GitHubApp,
+    member: Uuid,
+    repository: &authority::BinderRow,
+) -> AppResult<Reach> {
+    let Some((github_user_id, login)) = crate::github::linked_account(pool, member).await? else {
+        return Ok(Reach::None);
+    };
+    member_reach_for_account(app, member, github_user_id, login, repository).await
+}
+
+/// Live reach check when the caller's linked GitHub account has already been read.
+pub(crate) async fn member_reach_for_account(
+    app: &GitHubApp,
+    member: Uuid,
+    github_user_id: i64,
+    login: String,
+    repository: &authority::BinderRow,
+) -> AppResult<Reach> {
+    let (Ok(installation), Ok(repository_id), Ok(github_user_id)) = (
+        u64::try_from(repository.installation_id),
+        u64::try_from(repository.repository_id),
+        u64::try_from(github_user_id),
+    ) else {
+        return Ok(Reach::None);
+    };
+    let grant = authority::Grant {
+        installation,
+        binders: vec![authority::Binding {
+            repository_id,
+            member,
+            account: super::app::GitHubAccount {
+                github_user_id,
+                login,
+            },
+        }],
+    };
+    // ponytail: the wire answers push or not; `Read` arrives with the level field of §4.5.
+    Ok(match app.authority.check(&grant).await?.as_slice() {
+        [system_github_authority::Outcome::Write] => Reach::Write,
+        _ => Reach::None,
+    })
+}
+
 /// Local consent and the key holder's record are separate. An unanswered holder is unknown,
 /// not evidence that the member needs to authorize again.
 pub(crate) async fn member_authorized(
@@ -597,6 +654,104 @@ mod tests {
                 .await?;
             disconnect(State(state.clone()), user, Path((org, 1))).await?;
             assert_eq!(reach().await?, json!({"2": [5]}));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_member_reach_checks_live_github_and_ignores_snapshot() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("github_member_reach", |pool| async move {
+            let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+            let app = GitHubApp::fixture(&api);
+            let repo = authority::BinderRow {
+                installation_id: 7,
+                repository_id: 2,
+                full_name: "acme/two".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            };
+            let insert_member = |pool: sqlx::PgPool, gid: i64, login: &'static str, snapshot: Value| async move {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(id)
+                    .bind(login)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,$4)")
+                    .bind(id)
+                    .bind(gid)
+                    .bind(login)
+                    .bind(snapshot)
+                    .execute(&pool)
+                    .await?;
+                anyhow::Ok(id)
+            };
+            let writer = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("writer") as i64,
+                "writer",
+                json!({}),
+            )
+            .await?;
+            let admin = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("admin") as i64,
+                "admin",
+                json!({}),
+            )
+            .await?;
+            let reader = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("reader") as i64,
+                "reader",
+                json!({"7":[2]}),
+            )
+            .await?;
+            let revoked = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("stranger") as i64,
+                "stranger",
+                json!({"7":[2]}),
+            )
+            .await?;
+            let broken = insert_member(
+                pool.clone(),
+                system_github_authority::fake::user_id("flaky") as i64,
+                "flaky",
+                json!({}),
+            )
+            .await?;
+            let unlinked = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'unlinked')")
+                .bind(unlinked)
+                .execute(&pool)
+                .await?;
+
+            github.answer("writer", "write");
+            github.answer("admin", "admin");
+            github.answer("reader", "read");
+            github.answer("stranger", "none");
+            github.answer("flaky", "500");
+
+            assert_eq!(member_reach(&pool, &app, writer, &repo).await?, Reach::Write);
+            assert_eq!(member_reach(&pool, &app, admin, &repo).await?, Reach::Write);
+            assert_eq!(member_reach(&pool, &app, reader, &repo).await?, Reach::None);
+            assert_eq!(
+                member_reach(&pool, &app, revoked, &repo).await?,
+                Reach::None,
+                "recorded snapshot must never grant reach when live GitHub answers none"
+            );
+            assert_eq!(
+                member_reach(&pool, &app, unlinked, &repo).await?,
+                Reach::None
+            );
+            assert!(
+                member_reach(&pool, &app, broken, &repo).await.is_err(),
+                "upstream failure must fail closed"
+            );
             Ok(())
         })
         .await

@@ -164,7 +164,8 @@ async fn execute_with(
         if args["wait"] == "export" && admin {
             super::source_export::wait(state, grant, args).await?;
         }
-        let mut result = readiness_as(state, Member::from(grant), admin, manages, &app, None).await?;
+        let mut result =
+            readiness_as(state, Member::from(grant), admin, manages, &app, None).await?;
         if let Some((previous_id, previous)) = before {
             let now = crate::github::linked_account(&state.pool, grant.actor_id).await?;
             if now.is_some_and(|(id, _)| id != previous_id) {
@@ -173,7 +174,16 @@ async fn execute_with(
         }
         return Ok(result);
     }
-    repositories_as(state, app, Member::from(grant), admin, manages, operation, args).await
+    repositories_as(
+        state,
+        app,
+        Member::from(grant),
+        admin,
+        manages,
+        operation,
+        args,
+    )
+    .await
 }
 
 /// Chief's `read source`, `read source/repositories` and `update source/repositories` for
@@ -361,22 +371,39 @@ async fn repositories_as(
 
 /// `read source` for the grant's member, as `read /` also shows it.
 pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Value> {
-    for_member(state, Member::from(grant), READINESS_OPERATION, &Value::Null).await
+    for_member(
+        state,
+        Member::from(grant),
+        READINESS_OPERATION,
+        &Value::Null,
+    )
+    .await
 }
 
-/// A repository the member reads. An Our Git one also gives the `repositoryId` that raising a
-/// pushed branch names, and the `cloneUrl` the member clones and pushes it from.
-fn member_repository(origin: &str, source: &crate::source::ProjectSource) -> Value {
+/// A repository the member reads, with its `provider`, `repositoryId` and `cloneUrl`.
+fn member_repository(
+    origin: &str,
+    github_web: &str,
+    source: &crate::source::ProjectSource,
+) -> Value {
     let binding = &source.binding;
-    let mut repository = json!({"fullName": binding.full_name, "baseBranch": binding.base_branch});
-    if binding.provider == crate::source::Provider::OurGit {
-        repository["repositoryId"] = json!(binding.repository_id);
-        repository["cloneUrl"] = json!(crate::source::readiness::clone_url(
-            origin,
-            &binding.full_name
-        ));
-    }
-    repository
+    let (provider, clone_url) = match binding.provider {
+        crate::source::Provider::OurGit => (
+            "our_git",
+            crate::source::readiness::clone_url(origin, &binding.full_name),
+        ),
+        crate::source::Provider::Github => (
+            "github",
+            crate::source::readiness::external_clone_url(github_web, &binding.full_name),
+        ),
+    };
+    json!({
+        "fullName": binding.full_name,
+        "baseBranch": binding.base_branch,
+        "provider": provider,
+        "repositoryId": binding.repository_id,
+        "cloneUrl": clone_url,
+    })
 }
 
 /// The member's own `manage_org`, not the grant's project ceiling.
@@ -405,7 +432,12 @@ pub(super) async fn manages_source(state: &AppState, grant: &Grant) -> AppResult
 async fn manages_member_source(state: &AppState, member: Member) -> AppResult<bool> {
     match state
         .authz
-        .check(member.actor_id, member.org_id, member.project_id, "git_merge")
+        .check(
+            member.actor_id,
+            member.org_id,
+            member.project_id,
+            "git_merge",
+        )
         .await
     {
         Ok(_) => Ok(true),
@@ -437,6 +469,11 @@ async fn readiness_as(
     result["ourGitCreationAvailable"] = json!(crate::source::agent::creation_available());
     result["exportAvailable"] = json!(crate::variables::secret_store::available());
     if !admin {
+        let github_web = app
+            .as_ref()
+            .ok()
+            .map(|app| app.web())
+            .unwrap_or(crate::github::app::DEFAULT_WEB);
         let mut tx = state.pool.begin().await?;
         let mut repositories = Vec::new();
         for source in
@@ -453,7 +490,11 @@ async fn readiness_as(
             )
             .await
             {
-                Ok(()) => repositories.push(member_repository(state.config.origin(), &source)),
+                Ok(()) => repositories.push(member_repository(
+                    state.config.origin(),
+                    github_web,
+                    &source,
+                )),
                 Err(AppError::Forbidden | AppError::NotFound) => {}
                 Err(error) => return Err(error),
             }

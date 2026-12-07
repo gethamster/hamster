@@ -367,43 +367,86 @@ pub(super) async fn with_change_thread(
         ));
     }
     let mut targets = vec![];
-    if let TargetRef::Change(change) = &target.target
-        && let Some(submission) = change
+    if let TargetRef::Change(change) = &target.target {
+        if let Some(submission) = change
             .strip_prefix("submission:")
             .and_then(|id| id.parse::<Uuid>().ok())
-    {
-        let recorded: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT thread_id,head_sha FROM source_submissions WHERE id=$1 AND project_id=$2",
-        )
-        .bind(submission)
-        .bind(item.project)
-        .fetch_optional(&state.pool)
-        .await?;
-        if let Some((thread, head)) = recorded {
-            if target.head_sha.is_none() {
-                target.head_sha = kind::head_sha(&head).ok();
-            }
-            let thread = TargetRef::Thread(thread);
-            if allows(
-                state,
-                actor,
-                item.org,
-                item.project,
-                &thread,
-                Access::Comment,
+        {
+            let recorded: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT thread_id,head_sha FROM source_submissions WHERE id=$1 AND project_id=$2",
             )
-            .await?
-            {
-                targets.push(Target {
-                    target: thread,
-                    head_sha: None,
-                    ..target.clone()
-                });
+            .bind(submission)
+            .bind(item.project)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((thread, head)) = recorded {
+                if target.head_sha.is_none() {
+                    target.head_sha = kind::head_sha(&head).ok();
+                }
+                let thread = TargetRef::Thread(thread);
+                if allows(
+                    state,
+                    actor,
+                    item.org,
+                    item.project,
+                    &thread,
+                    Access::Comment,
+                )
+                .await?
+                {
+                    targets.push(Target {
+                        target: thread,
+                        head_sha: None,
+                        ..target.clone()
+                    });
+                }
+            }
+        } else if let Some((provider, repo_id, change_id)) = external_change_key(change) {
+            let recorded: Option<Uuid> = sqlx::query_scalar(
+                "SELECT thread_id FROM thread_external_changes WHERE project_id=$1 AND provider=$2 AND external_repository_id=$3 AND external_change_id=$4",
+            )
+            .bind(item.project)
+            .bind(provider)
+            .bind(repo_id)
+            .bind(change_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some(thread) = recorded {
+                let thread = TargetRef::Thread(thread);
+                if allows(
+                    state,
+                    actor,
+                    item.org,
+                    item.project,
+                    &thread,
+                    Access::Comment,
+                )
+                .await?
+                {
+                    targets.push(Target {
+                        target: thread,
+                        head_sha: None,
+                        ..target.clone()
+                    });
+                }
             }
         }
     }
     targets.insert(0, target);
     Ok(targets)
+}
+
+/// Parses an external change id (`<provider>:<repositoryId>:<changeId>`) when its provider is
+/// an external Git host.
+fn external_change_key(change: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = change.split(':');
+    let (Some(provider), Some(repo), Some(number), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    (provider == "github" && !repo.is_empty() && !number.is_empty())
+        .then_some((provider, repo, number))
 }
 
 /// Inserts the attachment (or returns the live one) inside `conn`'s transaction. A thread

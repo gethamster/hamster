@@ -59,7 +59,7 @@ pub(crate) const DESCRIPTION_MAX: usize = 1000;
 
 /// The member's description as the change keeps it: trimmed Markdown of at most
 /// [`DESCRIPTION_MAX`] characters. None when they gave none.
-pub(super) fn description(description: Option<&str>) -> AppResult<Option<String>> {
+pub(crate) fn description(description: Option<&str>) -> AppResult<Option<String>> {
     let Some(description) = description.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
@@ -203,7 +203,14 @@ pub(super) async fn raise_as(
     .await?;
     // The thread's walkthrough is the change's evidence too.
     crate::team_work::screenshot::to_submission(state, actor, id).await;
-    show_evidence(state, actor, id, &raise.media).await?;
+    show_evidence(
+        state,
+        actor,
+        &format!("submission:{id}"),
+        None,
+        &raise.media,
+    )
+    .await?;
     Ok(id)
 }
 
@@ -239,14 +246,21 @@ async fn evidence_refusal(
     super::evidence_check::refusal(&paths, raise.media.len(), items, description)
 }
 
-/// Shows each of `media` on the raised change `id` as `actor`. An item they cannot show is
+/// Shows each of `media` on the raised change `change_id` as `actor`. An item they cannot show is
 /// refused with its reason; the change is already raised, so raising again shows the rest.
-async fn show_evidence(state: &AppState, actor: Uuid, id: Uuid, media: &[Uuid]) -> AppResult<()> {
+pub(crate) async fn show_evidence(
+    state: &AppState,
+    actor: Uuid,
+    change_id: &str,
+    head_sha: Option<&str>,
+    media: &[Uuid],
+) -> AppResult<()> {
     for item in media.iter().take(MEDIA_MAX) {
-        let target = crate::media::Target::new(
-            crate::media::TargetRef::Change(format!("submission:{id}")),
+        let mut target = crate::media::Target::new(
+            crate::media::TargetRef::Change(change_id.to_owned()),
             crate::media::Source::Upload,
         );
+        target.head_sha = head_sha.map(str::to_owned);
         crate::media::attach(state, actor, *item, target)
             .await
             .map_err(|error| match error {

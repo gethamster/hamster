@@ -115,8 +115,38 @@ struct Lookup {
     web: String,
 }
 
+/// Default GitHub web host when no GitHub App is configured.
+pub(crate) const DEFAULT_WEB: &str = authority::DEFAULT_WEB;
+
 /// Set once by [`super::start`]; the same pattern as `knowledge_files::Storage`.
 static GITHUB: OnceLock<GitHub> = OnceLock::new();
+
+#[cfg(test)]
+static TEST_APP: RwLock<Option<Arc<GitHubApp>>> = RwLock::new(None);
+
+/// Installs a fixture [`GitHubApp`] for [`GitHubApp::configured`] in tests until the guard drops.
+#[cfg(test)]
+pub(crate) struct TestAppGuard {
+    previous: Option<Arc<GitHubApp>>,
+}
+
+#[cfg(test)]
+impl Drop for TestAppGuard {
+    fn drop(&mut self) {
+        *TEST_APP
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_app(app: Arc<GitHubApp>) -> TestAppGuard {
+    let mut slot = TEST_APP
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = slot.replace(app);
+    TestAppGuard { previous }
+}
 
 impl GitHub {
     /// The App from `source`, for this Studio at `origin`.
@@ -512,11 +542,32 @@ impl GitHubApp {
 
     /// The App this Studio was set up with ([`GitHub::app`]).
     pub async fn configured() -> AppResult<Arc<Self>> {
+        #[cfg(test)]
+        if let Some(app) = TEST_APP
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(app);
+        }
         GitHub::get()?.app().await
+    }
+
+    /// The configured GitHub web host (e.g. `https://github.com`).
+    pub(crate) fn web(&self) -> &str {
+        &self.web
     }
 
     /// The App this Studio was set up with, learned again ([`GitHub::current`]).
     pub async fn current() -> AppResult<Arc<Self>> {
+        #[cfg(test)]
+        if let Some(app) = TEST_APP
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(app);
+        }
         GitHub::get()?.current().await
     }
 

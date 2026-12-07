@@ -54,7 +54,8 @@ pub(crate) fn open_work(thread: &str) -> String {
 /// rejected. Local sessions rarely close out, so a join must not keep a thread out of Done forever
 /// (Foundry, 26 November 2026: thread 87f0cfe2, both changes merged, read In progress for a join).
 pub(crate) const LIVE_JOIN: &str = "NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=j.thread_id AND s.requested_by=j.actor_id \
-     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected'))";
+     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected')) \
+     AND NOT EXISTS(SELECT 1 FROM thread_external_changes x WHERE x.thread_id=j.thread_id AND x.raised_by=j.actor_id AND x.merged_at>j.created_at)";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
@@ -67,9 +68,12 @@ pub(super) async fn outside(
         return Ok(found);
     }
     let changes = sqlx::query(
-        "SELECT DISTINCT ON (s.thread_id,s.repository_id,s.source_branch) s.thread_id,s.state,s.requested_by \
-         FROM source_submissions s WHERE s.thread_id=ANY($1) AND s.source_branch IS NOT NULL \
-         ORDER BY s.thread_id,s.repository_id,s.source_branch,s.created_at DESC,s.id DESC",
+        "(SELECT DISTINCT ON (s.thread_id,s.repository_id,s.source_branch) s.thread_id,s.state,s.requested_by \
+          FROM source_submissions s WHERE s.thread_id=ANY($1) AND s.source_branch IS NOT NULL \
+          ORDER BY s.thread_id,s.repository_id,s.source_branch,s.created_at DESC,s.id DESC) \
+         UNION ALL \
+         SELECT x.thread_id,CASE WHEN x.merged_at IS NULL THEN 'pending' ELSE 'merged' END AS state,x.raised_by AS requested_by \
+         FROM thread_external_changes x WHERE x.thread_id=ANY($1)",
     )
     .bind(threads)
     .fetch_all(&mut *conn)

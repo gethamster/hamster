@@ -1,19 +1,160 @@
-use super::{AppError, AppResult, ApprovalInput, Change, stale};
+use super::{
+    AppError, AppResult, ApprovalInput, Change,
+    external::{self, Adopt, Host, Verified},
+    stale,
+};
 use crate::{
     AppState,
     github::{GitHubApp, authority::SelectedRepository as Repository},
 };
+use chrono::{DateTime, Utc};
 use futures::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-async fn repositories(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Repository>> {
+/// A linked external pull request row in `thread_external_changes`.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub(super) struct Link {
+    pub thread_id: Uuid,
+    pub external_repository_id: String,
+    pub external_change_id: String,
+    pub description: Option<String>,
+    pub merged_at: Option<DateTime<Utc>>,
+}
+
+async fn thread_links(pool: &sqlx::PgPool, project: Uuid, thread: Uuid) -> AppResult<Vec<Link>> {
+    Ok(sqlx::query_as(
+        "SELECT thread_id,external_repository_id,external_change_id,description,merged_at
+         FROM thread_external_changes
+         WHERE project_id=$1 AND thread_id=$2 AND provider='github'
+         ORDER BY created_at",
+    )
+    .bind(project)
+    .bind(thread)
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn change_link(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    repository_id: i64,
+    number: u64,
+) -> AppResult<Option<Link>> {
+    Ok(sqlx::query_as(
+        "SELECT thread_id,external_repository_id,external_change_id,description,merged_at
+         FROM thread_external_changes
+         WHERE project_id=$1 AND provider='github' AND external_repository_id=$2 AND external_change_id=$3",
+    )
+    .bind(project)
+    .bind(repository_id.to_string())
+    .bind(number.to_string())
+    .fetch_optional(pool)
+    .await?)
+}
+
+async fn project_links(pool: &sqlx::PgPool, project: Uuid) -> AppResult<HashMap<(i64, u64), Link>> {
+    let rows: Vec<Link> = sqlx::query_as(
+        "SELECT thread_id,external_repository_id,external_change_id,description,merged_at
+         FROM thread_external_changes
+         WHERE project_id=$1 AND provider='github'",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|link| {
+            let repo = link.external_repository_id.parse::<i64>().ok()?;
+            let num = link.external_change_id.parse::<u64>().ok()?;
+            Some(((repo, num), link))
+        })
+        .collect())
+}
+
+fn truncated_body(row: &Value) -> Option<String> {
+    let body = row["body"].as_str()?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let truncated: String = body
+        .chars()
+        .take(crate::source::raise::DESCRIPTION_MAX)
+        .collect();
+    Some(truncated)
+}
+
+fn parsed_merged_at(row: &Value) -> DateTime<Utc> {
+    row["merged_at"]
+        .as_str()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now)
+}
+
+fn apply_link(change: &mut Change, row: &Value, link: &Link) {
+    change.thread_id = Some(link.thread_id);
+    change.description = link.description.clone().or_else(|| truncated_body(row));
+}
+
+fn unavailable_stub(
+    thread: Uuid,
+    repository_id: &str,
+    repository_name: &str,
+    number: &str,
+    url: Option<String>,
+    reason: String,
+) -> Change {
+    Change {
+        id: format!("github:{repository_id}:{number}"),
+        provider: "github".into(),
+        title: format!("Pull request #{number}"),
+        thread_title: None,
+        description: None,
+        repository_id: repository_id.to_owned(),
+        repository: repository_name.to_owned(),
+        branch: String::new(),
+        base_branch: String::new(),
+        head_sha: String::new(),
+        base_sha: None,
+        thread_id: Some(thread),
+        url,
+        author: None,
+        state: "unavailable".into(),
+        reason: Some(reason),
+        merge_sha: None,
+        latest_change_id: None,
+        held_reason: None,
+        previous_heads: None,
+        merge: None,
+        blockers: Vec::new(),
+        can_review: false,
+        can_approve: false,
+        can_reject: false,
+        checks: Vec::new(),
+        evidence_check: None,
+        files: None,
+        diff: None,
+    }
+}
+
+pub(super) async fn repositories(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<Repository>> {
     Repository::load(&state.pool, org, project, None).await
 }
 
-async fn selected(state: &AppState, org: Uuid, project: Uuid, id: i64) -> AppResult<Repository> {
+pub(super) async fn selected(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: i64,
+) -> AppResult<Repository> {
     repositories(state, org, project)
         .await?
         .into_iter()
@@ -50,17 +191,28 @@ pub(super) async fn list(
     state: &AppState,
     org: Uuid,
     project: Uuid,
+    allowed_repos: Option<&HashSet<i64>>,
 ) -> AppResult<(Vec<Change>, Vec<String>)> {
-    let repositories = repositories(state, org, project).await?;
+    let repositories: Vec<_> = repositories(state, org, project)
+        .await?
+        .into_iter()
+        .filter(|repo| {
+            allowed_repos.is_none_or(|allowed| allowed.contains(&repo.binder.repository_id))
+        })
+        .collect();
     if repositories.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    let links = project_links(&state.pool, project).await?;
     let app = GitHubApp::configured().await?;
     let app = &*app;
     let results = stream::iter(repositories)
-        .map(|repository| async move {
-            let result = list_repository(app, &repository).await;
-            (repository.binder.full_name, result)
+        .map(|repository| {
+            let links = &links;
+            async move {
+                let result = list_repository(app, &repository, links).await;
+                (repository.binder.full_name, result)
+            }
         })
         .buffer_unordered(3)
         .collect::<Vec<_>>()
@@ -78,7 +230,11 @@ pub(super) async fn list(
     Ok((changes, errors))
 }
 
-async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<Vec<Change>> {
+async fn list_repository(
+    app: &GitHubApp,
+    repository: &Repository,
+    links: &HashMap<(i64, u64), Link>,
+) -> AppResult<Vec<Change>> {
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let write = app
         .can_review_and_merge(repository.binder.installation_id as u64)
@@ -87,7 +243,15 @@ async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<
         .await?
         .iter()
         .filter(|row| valid_pr(row, repository))
-        .map(|row| project(row, repository, write))
+        .map(|row| {
+            let mut change = project(row, repository, write);
+            if let Some(number) = row["number"].as_u64()
+                && let Some(link) = links.get(&(repository.binder.repository_id, number))
+            {
+                apply_link(&mut change, row, link);
+            }
+            change
+        })
         .collect())
 }
 
@@ -122,23 +286,51 @@ async fn checkout_ids(
 }
 
 /// The addresses of the pull requests on `thread`'s own delivery branch in the repositories it
-/// checked out, read as the GitHub App. Only the address: no title, files, checks or approval.
+/// checked out, plus any adopted pull requests in `thread_external_changes` (built from
+/// `project_repositories` with no GitHub call). Only the address: no title, files, checks or approval.
 pub(super) async fn thread_pull_requests(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     thread: Uuid,
 ) -> AppResult<Vec<String>> {
+    let mut addresses = Vec::new();
+    let all_repos = repositories(state, org, project).await?;
+    let links = thread_links(&state.pool, project, thread).await?;
+    if !links.is_empty() {
+        let web = GitHubApp::configured()
+            .await
+            .ok()
+            .map(|app| app.web().to_owned())
+            .unwrap_or_else(|| crate::github::app::DEFAULT_WEB.to_owned());
+        let web = web.trim_end_matches('/');
+        for link in &links {
+            if let Ok(repo_id) = link.external_repository_id.parse::<i64>()
+                && let Some(repo) = all_repos.iter().find(|r| r.binder.repository_id == repo_id)
+            {
+                let url = format!(
+                    "{web}/{}/pull/{}",
+                    repo.binder.full_name, link.external_change_id
+                );
+                if !addresses.contains(&url) {
+                    addresses.push(url);
+                }
+            }
+        }
+    }
     let checkouts = checkout_ids(state, org, project, thread).await?;
-    let repositories: Vec<_> = repositories(state, org, project)
-        .await?
+    let repositories: Vec<_> = all_repos
         .into_iter()
         .filter(|repository| checkouts.contains(&repository.binder.repository_id.to_string()))
         .collect();
     if repositories.is_empty() {
-        return Ok(Vec::new());
+        return Ok(addresses);
     }
-    let app = GitHubApp::configured().await?;
+    let app = match GitHubApp::configured().await {
+        Ok(app) => app,
+        Err(_) if !addresses.is_empty() => return Ok(addresses),
+        Err(error) => return Err(error),
+    };
     let app = &*app;
     let results = stream::iter(repositories)
         .map(|repository| async move {
@@ -148,7 +340,12 @@ pub(super) async fn thread_pull_requests(
         .buffered(4)
         .collect::<Vec<_>>()
         .await;
-    super::gather(thread, results, "A pull request address could not be read")
+    for url in super::gather(thread, results, "A pull request address could not be read")? {
+        if !addresses.contains(&url) {
+            addresses.push(url);
+        }
+    }
+    Ok(addresses)
 }
 
 async fn thread_repository_pull_requests(
@@ -169,45 +366,146 @@ pub(super) async fn thread_changes(
     project_id: Uuid,
     thread: Uuid,
     links: &[String],
+    allowed_repos: Option<&HashSet<i64>>,
 ) -> AppResult<Vec<AppResult<Change>>> {
     let checkouts = checkout_ids(state, org, project_id, thread).await?;
-    let linked: Vec<_> = links
+    let linked_urls: Vec<_> = links
         .iter()
         .filter_map(|url| crate::github::pull_request_number(url))
         .collect();
-    let repositories = repositories(state, org, project_id).await?;
-    let targets = repositories.into_iter().filter_map(|repository| {
-        let checked_out = checkouts.contains(&repository.binder.repository_id.to_string());
-        let numbers: std::collections::BTreeSet<_> = linked
+    let external_links = thread_links(&state.pool, project_id, thread).await?;
+    let all_repositories = repositories(state, org, project_id).await?;
+    let selected_ids: HashSet<i64> = all_repositories
+        .iter()
+        .map(|r| r.binder.repository_id)
+        .collect();
+
+    let mut out: Vec<AppResult<Change>> = Vec::new();
+    // Adopted PRs whose repository is no longer selected for the project: return unavailable stub
+    // for admins or members with reach (for non-admins, deselected repos have no selected row so
+    // `allowed_repos` will not contain them; admins have `allowed_repos == None`).
+    // Wait: if a non-admin had reach on a deselected repo, we cannot check reach without a binder,
+    // so check `allowed_repos.is_none_or(|set| set.contains(&repo_id))` — for admins it always
+    // shows; for non-admins we pass reachable ids including any explicit test reach.
+    let mut external_by_repo: HashMap<i64, HashMap<u64, Link>> = HashMap::new();
+    for link in external_links {
+        let Ok(repo_id) = link.external_repository_id.parse::<i64>() else {
+            continue;
+        };
+        let Ok(number) = link.external_change_id.parse::<u64>() else {
+            continue;
+        };
+        if !selected_ids.contains(&repo_id) {
+            if allowed_repos.is_none_or(|allowed| allowed.contains(&repo_id)) {
+                let full_name: Option<String> = sqlx::query_scalar(
+                    "SELECT full_name FROM project_repositories WHERE project_id=$1 AND repository_id=$2 LIMIT 1",
+                )
+                .bind(project_id)
+                .bind(repo_id)
+                .fetch_optional(&state.pool)
+                .await?;
+                let label = full_name.as_deref().unwrap_or(&link.external_repository_id);
+                let reason = format!("{label} is no longer one of this project's repositories.");
+                out.push(Ok(unavailable_stub(
+                    thread,
+                    &link.external_repository_id,
+                    label,
+                    &link.external_change_id,
+                    None,
+                    reason,
+                )));
+            }
+            continue;
+        }
+        if allowed_repos.is_some_and(|allowed| !allowed.contains(&repo_id)) {
+            continue;
+        }
+        external_by_repo
+            .entry(repo_id)
+            .or_default()
+            .insert(number, link);
+    }
+
+    let targets = all_repositories.into_iter().filter_map(|repository| {
+        let repo_id = repository.binder.repository_id;
+        if allowed_repos.is_some_and(|allowed| !allowed.contains(&repo_id)) {
+            return None;
+        }
+        let checked_out = checkouts.contains(&repo_id.to_string());
+        let mut numbers: std::collections::BTreeSet<u64> = linked_urls
             .iter()
             .filter(|(name, number)| {
                 *number > 0 && repository.binder.full_name.eq_ignore_ascii_case(name)
             })
             .map(|(_, number)| *number)
             .collect();
-        (checked_out || !numbers.is_empty()).then_some((repository, checked_out, numbers))
+        let repo_links = external_by_repo.remove(&repo_id).unwrap_or_default();
+        numbers.extend(repo_links.keys().copied());
+        (checked_out || !numbers.is_empty()).then_some((
+            repository,
+            checked_out,
+            numbers,
+            repo_links,
+        ))
     });
-    Ok(stream::iter(targets)
-        .map(|(repository, checked_out, numbers)| async move {
-            let result = thread_repository_changes(&repository, thread, checked_out, numbers).await;
-            match result {
-                Ok(changes) => changes,
-                Err(error) => vec![Err(error)],
-            }
-        })
+    let fetched = stream::iter(targets)
+        .map(
+            |(repository, checked_out, numbers, repo_links)| async move {
+                let result = thread_repository_changes(
+                    state,
+                    project_id,
+                    &repository,
+                    thread,
+                    checked_out,
+                    numbers,
+                    &repo_links,
+                )
+                .await;
+                match result {
+                    Ok(changes) => changes,
+                    Err(error) => {
+                        if repo_links.is_empty() {
+                            vec![Err(error)]
+                        } else {
+                            let reason = super::public_error(&error);
+                            let web = crate::github::app::DEFAULT_WEB;
+                            repo_links
+                                .into_values()
+                                .map(|link| {
+                                    let url = format!(
+                                        "{web}/{}/pull/{}",
+                                        repository.binder.full_name, link.external_change_id
+                                    );
+                                    Ok(unavailable_stub(
+                                        thread,
+                                        &link.external_repository_id,
+                                        &repository.binder.full_name,
+                                        &link.external_change_id,
+                                        Some(url),
+                                        reason.clone(),
+                                    ))
+                                })
+                                .collect()
+                        }
+                    }
+                }
+            },
+        )
         .buffered(4)
         .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .flatten()
-        .collect())
+        .await;
+    out.extend(fetched.into_iter().flatten());
+    Ok(out)
 }
 
 async fn thread_repository_changes(
+    state: &AppState,
+    project_id: Uuid,
     repository: &Repository,
     thread: Uuid,
     checked_out: bool,
     mut numbers: std::collections::BTreeSet<u64>,
+    repo_links: &HashMap<u64, Link>,
 ) -> AppResult<Vec<AppResult<Change>>> {
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
@@ -223,18 +521,90 @@ async fn thread_repository_changes(
             Err(error) => changes.push(Err(error)),
         }
     }
+    let mut to_reconcile: Vec<(String, DateTime<Utc>, String, String)> = Vec::new();
     for number in numbers {
+        let link = repo_links.get(&number);
         let result = async {
-            let row = read_pr(&app, repository, number, &token).await?;
-            if !is_thread_pr(&row, repository, thread) {
+            let row = match read_pr_raw(&app, repository, number, &token).await {
+                Ok(row) => row,
+                Err(error) => {
+                    if let Some(link) = link {
+                        let url = format!(
+                            "{}/{}/pull/{}",
+                            app.web().trim_end_matches('/'),
+                            repository.binder.full_name,
+                            link.external_change_id
+                        );
+                        return Ok(unavailable_stub(
+                            thread,
+                            &link.external_repository_id,
+                            &repository.binder.full_name,
+                            &link.external_change_id,
+                            Some(url),
+                            super::public_error(&error),
+                        ));
+                    }
+                    return Err(error);
+                }
+            };
+            if !valid_pr(&row, repository) {
+                if let Some(link) = link {
+                    let url = address(&row).or_else(|| {
+                        Some(format!(
+                            "{}/{}/pull/{}",
+                            app.web().trim_end_matches('/'),
+                            repository.binder.full_name,
+                            link.external_change_id
+                        ))
+                    });
+                    return Ok(unavailable_stub(
+                        thread,
+                        &link.external_repository_id,
+                        &repository.binder.full_name,
+                        &link.external_change_id,
+                        url,
+                        format!(
+                            "This pull request is not against {}, the project's base branch.",
+                            repository.branch
+                        ),
+                    ));
+                }
+                return Err(AppError::NotFound);
+            }
+            if link.is_none() && !is_thread_pr(&row, repository, thread) {
                 return Err(AppError::NotFound);
             }
             let mut change = project(&row, repository, write);
+            if let Some(link) = link {
+                apply_link(&mut change, &row, link);
+                if change.state == "merged" && link.merged_at.is_none() {
+                    to_reconcile.push((
+                        link.external_change_id.clone(),
+                        parsed_merged_at(&row),
+                        change.title.clone(),
+                        change.head_sha.clone(),
+                    ));
+                }
+            }
             attach_details(&app, repository, number, &token, &mut change).await?;
             Ok(change)
         }
         .await;
         changes.push(result);
+    }
+    let repo_str = repository.binder.repository_id.to_string();
+    for (num, merged_at, title, head) in to_reconcile {
+        external::reconcile_merged(
+            state,
+            project_id,
+            Host::Github,
+            &repo_str,
+            &num,
+            merged_at,
+            &title,
+            &head,
+        )
+        .await;
     }
     Ok(changes)
 }
@@ -316,6 +686,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         url: address(row),
         author: row["user"]["login"].as_str().map(str::to_owned),
         state: state.into(),
+        reason: None,
         merge_sha: if merged {
             row["merge_commit_sha"].as_str().map(str::to_owned)
         } else {
@@ -336,27 +707,256 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
     }
 }
 
+async fn read_pr_raw(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+) -> AppResult<Value> {
+    app.review_request(
+        Method::GET,
+        &format!("{}/pulls/{number}", repo_path(repository)),
+        token,
+        None,
+    )
+    .await
+}
+
 async fn read_pr(
     app: &GitHubApp,
     repository: &Repository,
     number: u64,
     token: &str,
 ) -> AppResult<Value> {
-    let row = app
-        .review_request(
-            Method::GET,
-            &format!("{}/pulls/{number}", repo_path(repository)),
-            token,
-            None,
-        )
-        .await?;
+    let row = read_pr_raw(app, repository, number, token).await?;
     if !valid_pr(&row, repository) {
         return Err(AppError::NotFound);
     }
     Ok(row)
 }
 
-/// Read the final commit of a merged pull request from this thread's bound branch.
+enum AdoptionCheck {
+    Ready {
+        number: u64,
+        row: Value,
+    },
+    Merged {
+        number: u64,
+        merged_at: DateTime<Utc>,
+        title: String,
+        head: String,
+    },
+}
+
+fn verify_adoption_row(
+    row: Value,
+    repository: &Repository,
+    adopt: &Adopt,
+    requested_number: Option<u64>,
+) -> AppResult<AdoptionCheck> {
+    let full_name = &repository.binder.full_name;
+    let base = &repository.branch;
+    let number = row["number"].as_u64().or(requested_number).unwrap_or(0);
+    if !valid_pr(&row, repository)
+        || row["head"]["repo"]["id"].as_i64() != Some(repository.binder.repository_id)
+    {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!(
+                "Pull request {number} is not one against {base} from a branch in {full_name}."
+            ),
+            recovery: format!(
+                "Open the pull request from a branch in {full_name} against {base}, then raise again."
+            ),
+        });
+    }
+    let merged = !row["merged_at"].is_null() || row["merged"] == true;
+    if merged {
+        return Ok(AdoptionCheck::Merged {
+            number,
+            merged_at: parsed_merged_at(&row),
+            title: row["title"].as_str().unwrap_or("Pull request").to_owned(),
+            head: row["head"]["sha"].as_str().unwrap_or_default().to_owned(),
+        });
+    }
+    if row["state"].as_str() != Some("open") {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!("Pull request {number} is closed."),
+            recovery: "Open a new pull request for the work, then raise that one.".into(),
+        });
+    }
+    if row["head"]["ref"].as_str() != Some(adopt.branch.as_str()) {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!(
+                "Pull request {number} is not one against {base} from a branch in {full_name}."
+            ),
+            recovery: format!(
+                "Open the pull request from a branch in {full_name} against {base}, then raise again."
+            ),
+        });
+    }
+    let current_sha = row["head"]["sha"].as_str().unwrap_or_default();
+    if current_sha != adopt.head_sha {
+        return Err(AppError::ConflictWithRecovery {
+            message: format!(
+                "{} is now at {current_sha}, not at the commit you named.",
+                adopt.branch
+            ),
+            recovery: format!(
+                "Read the head of {} again, and raise it at that commit.",
+                adopt.branch
+            ),
+        });
+    }
+    Ok(AdoptionCheck::Ready { number, row })
+}
+
+/// Verifies an open GitHub pull request before adopting it on a thread.
+pub(super) async fn verify_adoption(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: i64,
+    adopt: &Adopt,
+) -> AppResult<Verified> {
+    let repository = selected(state, org, project, id).await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
+    match verify_adoption_with(&app, &repository, &token, adopt).await? {
+        Ok(verified) => Ok(verified),
+        Err((number, merged_at, title, head)) => {
+            // Reconcile if this merged PR is already linked to this thread, then refuse.
+            if let Some(link) = change_link(&state.pool, project, id, number).await?
+                && link.thread_id == adopt.thread_id
+                && link.merged_at.is_none()
+            {
+                external::reconcile_merged(
+                    state,
+                    project,
+                    Host::Github,
+                    &id.to_string(),
+                    &number.to_string(),
+                    merged_at,
+                    &title,
+                    &head,
+                )
+                .await;
+            }
+            Err(AppError::ConflictWithRecovery {
+                message: format!("Pull request {number} is already merged."),
+                recovery: "Read the thread: it shows the merged change. Raise new commits as a new pull request.".into(),
+            })
+        }
+    }
+}
+
+async fn verify_adoption_with(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+    adopt: &Adopt,
+) -> AppResult<Result<Verified, (u64, DateTime<Utc>, String, String)>> {
+    let full_name = &repository.binder.full_name;
+    let base = &repository.branch;
+    let (requested_number, row) = if let Some(num_str) = adopt.number.as_deref() {
+        let number = num_str.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+            AppError::ConflictWithRecovery {
+                message: format!(
+                    "Pull request {num_str} is not one against {base} from a branch in {full_name}."
+                ),
+                recovery: format!(
+                    "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                ),
+            }
+        })?;
+        let row = match read_pr_raw(app, repository, number, token).await {
+            Ok(row) => row,
+            Err(AppError::NotFound) => {
+                return Err(AppError::ConflictWithRecovery {
+                    message: format!(
+                        "Pull request {number} is not one against {base} from a branch in {full_name}."
+                    ),
+                    recovery: format!(
+                        "Open the pull request from a branch in {full_name} against {base}, then raise again."
+                    ),
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        (Some(number), row)
+    } else {
+        let owner = full_name.split('/').next().unwrap_or_default();
+        let head_query = format!("{owner}:{}", adopt.branch);
+        let path = format!(
+            "{}/pulls?state=open&head={}&base={}&per_page=2",
+            repo_path(repository),
+            crate::github::app::urlencode(&head_query),
+            crate::github::app::urlencode(base),
+        );
+        let rows = app.review_request(Method::GET, &path, token, None).await?;
+        let rows: Vec<Value> = serde_json::from_value(rows).map_err(|_| {
+            AppError::Unavailable(
+                "GitHub sent data Studio cannot read. Ask an administrator to check the GitHub App."
+                    .into(),
+            )
+        })?;
+        match rows.len() {
+            0 => {
+                return Err(AppError::ConflictWithRecovery {
+                    message: format!("{} has no open pull request in {full_name}.", adopt.branch),
+                    recovery: format!(
+                        "Open one for {} against {base} as yourself, for example with `gh pr create`, then raise again.",
+                        adopt.branch
+                    ),
+                });
+            }
+            1 => (None, rows.into_iter().next().unwrap()),
+            _ => {
+                return Err(AppError::ConflictWithRecovery {
+                    message: format!("{} has more than one open pull request.", adopt.branch),
+                    recovery: "Raise again with number=<n>.".into(),
+                });
+            }
+        }
+    };
+
+    let (number, row) = match verify_adoption_row(row, repository, adopt, requested_number)? {
+        AdoptionCheck::Ready { number, row } => (number, row),
+        AdoptionCheck::Merged {
+            number,
+            merged_at,
+            title,
+            head,
+        } => return Ok(Err((number, merged_at, title, head))),
+    };
+
+    let files_path = format!(
+        "{}/pulls/{number}/files?per_page=100",
+        repo_path(repository)
+    );
+    let files = app
+        .review_request(Method::GET, &files_path, token, None)
+        .await?;
+    let files = project_files(&files)?;
+    let projected = project(&row, repository, true);
+    let url = projected.url.unwrap_or_else(|| {
+        format!(
+            "{}/{full_name}/pull/{number}",
+            app.web().trim_end_matches('/')
+        )
+    });
+    Ok(Ok(Verified {
+        number: number.to_string(),
+        url,
+        title: projected.title,
+        body: truncated_body(&row),
+        draft: row["draft"] == true,
+        blockers: projected.blockers,
+        files,
+    }))
+}
+
+/// Read the final commit of a merged pull request from this thread's bound branch or an adopted
+/// pull request linked to this thread.
 pub(crate) async fn thread_merge(
     state: &AppState,
     org: Uuid,
@@ -371,12 +971,17 @@ pub(crate) async fn thread_merge(
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
     let pull = read_pr(&app, &repository, number, &token).await?;
+    let is_delivery = pull["head"]["ref"]
+        .as_str()
+        .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread));
+    let is_linked = !is_delivery
+        && change_link(&state.pool, project, id, number)
+            .await?
+            .is_some_and(|link| link.thread_id == thread);
     if pull["number"].as_u64() != Some(number)
         || pull["merged_at"].as_str().is_none()
         || pull["head"]["repo"]["id"].as_i64() != Some(id)
-        || !pull["head"]["ref"]
-            .as_str()
-            .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread))
+        || (!is_delivery && !is_linked)
     {
         return Ok(None);
     }
@@ -408,8 +1013,28 @@ pub(super) async fn detail(
         .can_review_and_merge(repository.binder.installation_id as u64)
         .await?;
     let mut change = project(&row, &repository, write);
+    let link = change_link(&state.pool, project_id, id, number).await?;
+    if let Some(link) = &link {
+        apply_link(&mut change, &row, link);
+    }
     if details {
         attach_details(&app, &repository, number, &token, &mut change).await?;
+    }
+    if let Some(link) = &link
+        && change.state == "merged"
+        && link.merged_at.is_none()
+    {
+        external::reconcile_merged(
+            state,
+            project_id,
+            Host::Github,
+            &id.to_string(),
+            &number.to_string(),
+            parsed_merged_at(&row),
+            &change.title,
+            &change.head_sha,
+        )
+        .await;
     }
     Ok(change)
 }
@@ -672,10 +1297,20 @@ async fn claim(context: &Review<'_>, change_id: &str, reviewed: &Reviewed<'_>) -
         ..
     } = *context;
     let mut tx = state.pool.begin().await?;
-    state
+    match state
         .authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
-        .await?;
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            state
+                .authz
+                .check_in_tx(&mut tx, actor, org, project_id, "git_merge")
+                .await?;
+        }
+        Err(error) => return Err(error),
+    }
     // The source must still be selected when the approval starts. Configuration changes
     // take an exclusive project lock before switching sources.
     let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
@@ -758,6 +1393,8 @@ async fn approve_claimed(
         let merged = Merged {
             sha: current["merge_commit_sha"].as_str(),
             head_ref: own_head_ref(&current, repository),
+            title: current["title"].as_str().unwrap_or("Pull request"),
+            merged_at: parsed_merged_at(&current),
             fresh: false,
         };
         record(context, reviewed, claim, merged).await?;
@@ -800,6 +1437,8 @@ async fn approve_claimed(
     let outcome = Merged {
         sha: merged["sha"].as_str(),
         head_ref: own_head_ref(&current, repository),
+        title: current["title"].as_str().unwrap_or("Pull request"),
+        merged_at: Utc::now(),
         fresh: true,
     };
     record(context, reviewed, claim, outcome).await?;
@@ -812,6 +1451,8 @@ async fn approve_claimed(
 struct Merged<'a> {
     sha: Option<&'a str>,
     head_ref: Option<&'a str>,
+    title: &'a str,
+    merged_at: DateTime<Utc>,
     /// This approval merged it, rather than reading an earlier merge.
     fresh: bool,
 }
@@ -829,6 +1470,8 @@ async fn record(
         actor,
         org,
         project_id,
+        repository,
+        number,
         app,
         ..
     } = *context;
@@ -843,6 +1486,14 @@ async fn record(
         reviewed.operation,
         merged.sha,
         merged.head_ref,
+        (
+            repository.binder.repository_id,
+            number,
+            actor,
+            merged.title,
+            reviewed.head,
+            merged.merged_at,
+        ),
     )
     .await?;
     if merged.fresh {
@@ -930,7 +1581,9 @@ async fn finish(
     id: Uuid,
     sha: Option<&str>,
     head_ref: Option<&str>,
+    external_meta: (i64, u64, Uuid, &str, &str, DateTime<Utc>),
 ) -> AppResult<()> {
+    let (repo_id, number, actor, title, head, merged_at) = external_meta;
     let stage: String =
         sqlx::query_scalar("SELECT stage FROM source_review_operations WHERE id=$1")
             .bind(id)
@@ -947,6 +1600,18 @@ async fn finish(
         )
         .await?;
     }
+    external::record_merged_in_tx(
+        tx,
+        project,
+        Host::Github,
+        &repo_id.to_string(),
+        &number.to_string(),
+        merged_at,
+        Some(actor),
+        title,
+        head,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1052,5 +1717,93 @@ mod tests {
         let mut other = row;
         other["base"]["repo"]["id"] = json!(10);
         assert!(!valid_pr(&other, &repo));
+    }
+
+    #[test]
+    fn verify_adoption_row_enforces_guards_and_accepts_draft() {
+        let repo = Repository {
+            binder: crate::github::authority::BinderRow {
+                repository_id: 9,
+                installation_id: 1,
+                full_name: "owner/repo".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            },
+            branch: "main".into(),
+        };
+        let head = "a".repeat(40);
+        let adopt = Adopt {
+            operation_id: Uuid::new_v4(),
+            thread_id: Uuid::new_v4(),
+            repository_id: "9".into(),
+            number: Some("7".into()),
+            branch: "edwin/topic".into(),
+            head_sha: head.clone(),
+            description: None,
+            media: Vec::new(),
+        };
+        let base_row = || {
+            json!({
+                "number": 7,
+                "title": "Add widget",
+                "state": "open",
+                "draft": false,
+                "merged": false,
+                "merged_at": null,
+                "head": {"sha": head, "ref": "edwin/topic", "repo": {"id": 9}},
+                "base": {"ref": "main", "repo": {"id": 9}},
+            })
+        };
+
+        // Draft is accepted.
+        let mut draft = base_row();
+        draft["draft"] = json!(true);
+        assert!(matches!(
+            verify_adoption_row(draft, &repo, &adopt, Some(7)),
+            Ok(AdoptionCheck::Ready { number: 7, .. })
+        ));
+
+        // Wrong base branch is refused.
+        let mut wrong_base = base_row();
+        wrong_base["base"]["ref"] = json!("release");
+        assert!(matches!(
+            verify_adoption_row(wrong_base, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+
+        // Fork head is refused.
+        let mut fork = base_row();
+        fork["head"]["repo"]["id"] = json!(99);
+        assert!(matches!(
+            verify_adoption_row(fork, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+
+        // Head moved is refused.
+        let mut moved = base_row();
+        moved["head"]["sha"] = json!("b".repeat(40));
+        assert!(matches!(
+            verify_adoption_row(moved, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is now at")
+        ));
+
+        // Closed (not merged) is refused.
+        let mut closed = base_row();
+        closed["state"] = json!("closed");
+        assert!(matches!(
+            verify_adoption_row(closed, &repo, &adopt, Some(7)),
+            Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is closed")
+        ));
+
+        // Merged returns AdoptionCheck::Merged for reconciliation before refusal.
+        let mut merged = base_row();
+        merged["state"] = json!("closed");
+        merged["merged"] = json!(true);
+        merged["merged_at"] = json!("2026-12-07T00:00:00Z");
+        assert!(matches!(
+            verify_adoption_row(merged, &repo, &adopt, Some(7)),
+            Ok(AdoptionCheck::Merged { number: 7, .. })
+        ));
     }
 }
