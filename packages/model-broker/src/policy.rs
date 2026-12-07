@@ -111,6 +111,120 @@ pub(crate) fn inspect(route: &str, bytes: &[u8]) -> anyhow::Result<Request> {
         max_output,
     })
 }
+
+/// Validate native web search separately; only Studio's lease can authorize forwarding it.
+/// Other provider-hosted tools, attachments and remote resources keep the normal refusal.
+pub(crate) fn inspect_web(route: &str, bytes: &[u8]) -> anyhow::Result<(Request, bool)> {
+    ensure!(!bytes.is_empty() && bytes.len() <= MAX_INPUT_BYTES);
+    let mut input: Value = serde_json::from_slice(bytes)?;
+    let mut web = false;
+    if let Some(tools) = input.get_mut("tools").and_then(Value::as_array_mut) {
+        for tool in tools {
+            let native = match route {
+                "openai.responses" => matches!(
+                    tool["type"].as_str(),
+                    Some("web_search" | "web_search_preview")
+                ),
+                "anthropic.messages" => {
+                    tool["type"] == "web_search_20250305" && tool["name"] == "web_search"
+                }
+                "openrouter.chat" => tool["type"] == "openrouter:web_search",
+                _ => false,
+            };
+            if native {
+                let fields = [
+                    "type",
+                    "name",
+                    "max_uses",
+                    "allowed_domains",
+                    "blocked_domains",
+                    "user_location",
+                    "search_context_size",
+                    "filters",
+                    "external_web_access",
+                    "parameters",
+                ];
+                ensure!(
+                    tool.as_object()
+                        .is_some_and(|o| o.keys().all(|k| fields.contains(&k.as_str())))
+                );
+                if route == "openrouter.chat" {
+                    ensure!(
+                        tool["parameters"]
+                            == serde_json::json!({"engine":"exa","max_results":10,"max_characters":1000,"max_uses":20})
+                    );
+                }
+                web = true;
+                *tool = if route == "anthropic.messages" {
+                    serde_json::json!({"name":"web_search","input_schema":{"type":"object"}})
+                } else {
+                    serde_json::json!({"type":"function","name":"web_search","parameters":{"type":"object"}})
+                };
+            }
+        }
+    }
+    clean_web_history(&mut input, route, 0)?;
+    Ok((inspect(route, &serde_json::to_vec(&input)?)?, web))
+}
+
+fn clean_web_history(value: &mut Value, route: &str, depth: usize) -> anyhow::Result<()> {
+    ensure!(depth <= 32);
+    match value {
+        Value::Object(object) => {
+            let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+            let native = match route {
+                "openai.responses" | "openrouter.chat" => {
+                    matches!(kind, "web_search_call" | "url_citation")
+                }
+                "anthropic.messages" => {
+                    matches!(
+                        kind,
+                        "web_search_tool_result" | "web_search_result_location"
+                    ) || (kind == "server_tool_use"
+                        && object.get("name").and_then(Value::as_str) == Some("web_search"))
+                }
+                _ => false,
+            };
+            if native {
+                let fields: &[&str] = match kind {
+                    "web_search_call" => &["type", "id", "status", "action"],
+                    "url_citation" => &[
+                        "type",
+                        "url",
+                        "title",
+                        "start_index",
+                        "end_index",
+                        "content",
+                        "url_citation",
+                    ],
+                    "server_tool_use" => &["type", "id", "name", "input"],
+                    "web_search_tool_result" => &["type", "tool_use_id", "content"],
+                    "web_search_result_location" => {
+                        &["type", "url", "title", "encrypted_index", "cited_text"]
+                    }
+                    _ => unreachable!(),
+                };
+                ensure!(object.keys().all(|key| fields.contains(&key.as_str())));
+                // Historical evidence cannot initiate a search. Keep conversations readable
+                // after the admin switches search Off; only a current tool needs permission.
+                *value = serde_json::json!({"type":"text","text":"Native web search evidence"});
+            } else {
+                for (key, child) in object {
+                    if !["parameters", "input_schema", "schema"].contains(&key.as_str()) {
+                        clean_web_history(child, route, depth + 1)?;
+                    }
+                }
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                clean_web_history(child, route, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
 fn reject_content(value: &Value, depth: usize) -> anyhow::Result<()> {
     ensure!(depth <= 32);
     match value {
