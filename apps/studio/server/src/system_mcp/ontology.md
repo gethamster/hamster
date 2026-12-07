@@ -91,7 +91,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Read `ontology/source` before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
-  link for a step that requires it, or an optional method video from `ontology/help`, which says when to offer each.
+  link for a step that requires it. Link only to pages a result gives you (see `ontology/help`).
   When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once (after onboarding setup finishes, or when relevant) that they can connect their own, and sign in only when they ask. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
@@ -870,22 +870,13 @@ work needs it, and a coding subscription only when `read source` says it is need
 back, give its link, and explain what the team can do next. If no task was given, ask what
 the person wants to achieve.
 
-### Method videos
+### Links
 
-During onboarding, introduce shared work with
-[What Is Multiplayer AI? Hamster Founder Explains in 2 Minutes](https://www.youtube.com/watch?v=DAgJ5M9PJF0)
-(2 minutes), which explains agreeing on what to build and reviewing the result together.
-Before helping the person describe their first task, suggest
-[Brief vs PRD: Why a Clearer Brief Beats a Longer Document](https://www.youtube.com/watch?v=ZnVtHjnp08g)
-(about 2½ minutes), about agreeing on the outcome, constraints, and what a good result looks like.
-If the request already supplies that context, continue with it.
-After verifying their first completed delivery, suggest
-[How Fast Can a Software Team Ship Customer Feedback? Same Day With AI](https://www.youtube.com/watch?v=O0D_Oi9edLI)
-(52 seconds) with the completion report, then ask what they learned or want to improve.
-Each video is optional. Offer it once, including across the account-to-instance handoff,
-and continue the requested work. When first suggesting one, say “These videos explain the
-Hamster method using an earlier version. Some screens and workflow names have changed.”
-Use the current tools and instructions for setup and delivery.
+Hamster OSS has no videos, tutorials or help site of its own. Link only to pages a result
+gives you: this instance's pages, and the README or docs of a connected repository you have
+read. Never recommend a video, tutorial or page from memory, including
+ones about an earlier Hamster product; their screens and workflows no longer apply. To
+explain how Hamster works, say it in your own words from this guide.
 
 ### Get help for the next step
 
