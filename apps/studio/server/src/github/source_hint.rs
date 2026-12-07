@@ -184,36 +184,32 @@ pub(crate) async fn card_decision(
     if !exists {
         return Err(AppError::NotFound);
     }
-    // A project on Built-in Git gets no GitHub card: saving a GitHub repository from it would
-    // switch the project off Built-in Git, which Chief's own Source tools refuse to do.
-    let built_in: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)",
+    Ok(
+        match crate::source::readiness::source_kind(&state.pool, org, project).await? {
+            // A project on Built-in Git gets no GitHub card: saving a GitHub repository from it
+            // would switch the project off Built-in Git, which Chief's own Source tools refuse to do.
+            Some(crate::source::Provider::OurGit) => None,
+            Some(crate::source::Provider::Github) => {
+                is_repo_management_phrase(text).then_some(HintDecision {
+                    reason: "phrase",
+                    open_picker: true,
+                })
+            }
+            None => match intent(text) {
+                Intent::None => None,
+                Intent::Clear => Some(HintDecision {
+                    reason: "phrase",
+                    open_picker: is_repo_management_phrase(text),
+                }),
+                Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
+                    .await
+                    .then_some(HintDecision {
+                        reason: "decision",
+                        open_picker: false,
+                    }),
+            },
+        },
     )
-    .bind(project)
-    .fetch_one(&state.pool)
-    .await?;
-    if built_in {
-        return Ok(None);
-    }
-    if crate::source::readiness::has_source(&state.pool, org, project).await? {
-        return Ok(is_repo_management_phrase(text).then_some(HintDecision {
-            reason: "phrase",
-            open_picker: true,
-        }));
-    }
-    Ok(match intent(text) {
-        Intent::None => None,
-        Intent::Clear => Some(HintDecision {
-            reason: "phrase",
-            open_picker: is_repo_management_phrase(text),
-        }),
-        Intent::Unclear => within_limit(DECISION_LIMIT, ask_jev(state, org, project, text))
-            .await
-            .then_some(HintDecision {
-                reason: "decision",
-                open_picker: false,
-            }),
-    })
 }
 
 /// Whether `decision` answers yes at or above the threshold before `limit`. A late answer, an

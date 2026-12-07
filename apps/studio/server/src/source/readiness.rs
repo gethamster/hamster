@@ -120,21 +120,33 @@ pub(crate) async fn delivery(
     }))
 }
 
-/// Whether the project already has code to work on, from the database alone: selected Built-in
-/// Git repositories, or GitHub repositories whose installation is still connected. [`delivery`]
-/// reads the same rows; this skips the GitHub App lookup, which asks sandbox access over the
-/// network, so Web Chief's early GitHub card (`github::source_hint`) answers at once.
-pub(crate) async fn has_source(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> AppResult<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)
-             OR EXISTS(SELECT 1 FROM project_repositories r
+/// Where the project already keeps code to work on, from the database alone: Built-in Git when a
+/// Built-in Git repository is selected, else GitHub when it has GitHub repositories whose
+/// installation is still connected, else none. [`delivery`] reads the same rows; this skips the
+/// GitHub App lookup, which asks sandbox access over the network, so Web Chief's early GitHub
+/// card (`github::source_hint`) answers at once.
+pub(crate) async fn source_kind(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Option<super::Provider>> {
+    let (our_git, github): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected),
+                EXISTS(SELECT 1 FROM project_repositories r
                  JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
                  WHERE r.project_id=$1 AND r.org_id=$2)",
     )
     .bind(project)
     .bind(org)
     .fetch_one(pool)
-    .await?)
+    .await?;
+    Ok(if our_git {
+        Some(super::Provider::OurGit)
+    } else if github {
+        Some(super::Provider::Github)
+    } else {
+        None
+    })
 }
 
 /// Report the member's coding subscription for the coding session stage.
