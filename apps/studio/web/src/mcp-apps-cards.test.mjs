@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
-  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, isHostRefusal, toolCancelled, withStructuredContent,
+  cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
@@ -992,11 +992,4 @@ test("elapsed time reads as seconds, then minutes", () => {
   assert.equal(elapsed(start, Date.parse(start) + 45_000), "45s");
   assert.equal(elapsed(start, Date.parse(start) + 185_000), "3m 05s");
   assert.equal(elapsed("", 0), "");
-});
-
-test("only a host refusal counts as one; a failure Studio reported does not", () => {
-  assert.equal(isHostRefusal(cardModel("threads", hostRefused())), true);
-  assert.equal(isHostRefusal(cardModel("threads", { isError: true, structuredContent: { error: { code: "unavailable", message: "Studio is down." } } })), false);
-  assert.equal(isHostRefusal(cardModel("threads", { isError: true, content: [{ type: "text", text: "network error" }] })), false);
-  assert.equal(isHostRefusal(null), false);
 });

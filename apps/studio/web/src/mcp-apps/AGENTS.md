@@ -53,7 +53,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   (`../mcp-apps-cards.mjs` `isChatGPTHost`), never by `window.openai` alone. A write the view makes
   needs a recent click in the card, and a read is documented to run without one
   ([Grok Bot's MCP page](https://docs.grok.com/grok-bot/mcp), MCP Apps); the fullscreen decisions page's own
-  `show_thread` read was still observed refused there.
+  `show_thread` read was observed refused there while it still drew that page inline. It no longer does
+  (`isFullLayout`), and the page keeps its Threads section on every host, showing a refusal as an error.
   Grok Bot also hears MCP Events ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why

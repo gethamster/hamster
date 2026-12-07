@@ -984,11 +984,6 @@ export function hostRefused() {
   return { isError: true, structuredContent: { error: { code: HOST_REFUSED } } };
 }
 
-/** Whether a card is the error a host refusal (`hostRefused`) becomes, as opposed to a failure Studio reported. */
-export function isHostRefusal(card) {
-  return card?.kind === "error" && card.code === HOST_REFUSED;
-}
-
 /** The code of a tool call the host or the person cancelled before it returned. */
 const CANCELLED = "cancelled";
 

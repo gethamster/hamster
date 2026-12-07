@@ -185,7 +185,6 @@ export function answerPath(card: CaptureCard, requestId: string, optionId: strin
 export type ActionOutcome = { done: boolean; message: string; retry: boolean; refresh: boolean; studioUrl?: string; calm?: boolean; host?: boolean };
 export function answerOutcome(result: ToolResultLike): ActionOutcome;
 export function hostRefused(): ToolResultLike;
-export function isHostRefusal(card: Card | null): boolean;
 export function toolCancelled(studioUrl?: string): ToolResultLike;
 export function decisionLabel(document: { status: string; standing: string }): string;
 /** A list row's meta line: its text, what a screen reader says for it, and the person it names (for their avatar). */
