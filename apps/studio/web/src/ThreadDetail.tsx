@@ -8,11 +8,12 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { exchangeMessages, helpWaiting, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
+import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
 import { PickupNotes } from "./components/PickupNotes";
 import { foldedNodes } from "./TimelineFold";
 import { AboutPill, ClampedText } from "./components/MessageAbout";
-import { HelpLabel, HelpWaiting } from "./components/HelpLabel";
+import { HelpLabel } from "./components/HelpLabel";
+import { ThreadStanding } from "./components/HoldBadge";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { previewPlacements } from "./preview-line.mjs";
@@ -738,7 +739,6 @@ export function Detail({
             }
             actions={
               <>
-                {conversation.id === thread.id && <HelpWaiting count={helpWaiting(thread)} />}
                 {thread.signalIncidentId && thread.projectId && (
                   <Button variant="outline" size="sm" nativeButton={false}
                     render={<a href={`#${signalsHash("incidents", thread.signalIncidentId, { project: thread.projectId })}`} />}>
@@ -763,6 +763,7 @@ export function Detail({
               </>
             }
           />
+          {conversation.id === thread.id && <ThreadStanding help={helpWaiting(thread)} holds={activeHolds(thread)} />}
           {conversation.id === thread.id && <FollowsFrom from={thread.followsFrom} />}
           {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>

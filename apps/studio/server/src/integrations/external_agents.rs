@@ -476,6 +476,9 @@ async fn execute_observed(
         operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
             Box::pin(crate::thread_conversation::operations::execute(state, grant, operation, args)).await
         }
+        "threads.holds" | "threads.holds.place" | "threads.holds.renew" | "threads.holds.lift" => {
+            crate::managed_releases::thread_holds::execute(state, grant, operation, args).await
+        }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" | "notifications.get"
         | "notifications.save" => {

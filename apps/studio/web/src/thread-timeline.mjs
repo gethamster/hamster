@@ -272,6 +272,7 @@ export function entryVisibility(entry) {
     case 'proposal':
     case 'decision':
     case 'overlap':
+    case 'hold':
       return 'primary';
     case 'outcome':
       return PRIMARY_OUTCOME_STATES.has(entry.data?.state) ? 'primary' : 'hidden';
@@ -335,6 +336,9 @@ function conversation(thread) {
       // An overlap names the other thread; the line opens it when its id was given.
       case 'overlap':
         return [{ ...base, href: /^[0-9a-f-]{36}$/i.test(entry.data?.threadId ?? '') ? `#thread=${entry.data.threadId}` : null }];
+      // A hold placed, renewed, lifted or ended: its line already says who, what and why.
+      case 'hold':
+        return [base];
       default:
         return [{ ...base, quote: entry.body ?? null }];
     }
@@ -423,6 +427,16 @@ export function exchangeMessages(thread) {
       ...(entry.help?.state ? { help: entry.help } : {}),
     };
   });
+}
+
+/**
+ * The holds placed from this thread that are in force, as the thread read gives them
+ * (`holds`, from `thread_holds.rs`). Empty on a thread that holds nothing.
+ */
+export function activeHolds(thread) {
+  return (Array.isArray(thread?.holds) ? thread.holds : [])
+    .filter(hold => hold?.hold_id && hold.state === 'in_force')
+    .map(hold => ({ holdId: hold.hold_id, holds: hold.holds ?? 'a release', expiresAt: hold.expires_at, by: hold.holder?.name ?? null }));
 }
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */

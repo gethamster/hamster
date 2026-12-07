@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { activeHolds, entryVisibility, exchangeMessages, helpWaiting, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -431,4 +431,21 @@ test('help entries carry their state and the thread counts what still waits', ()
   assert.equal(helpWaiting(thread), 1);
   assert.equal(helpWaiting({ conversation: [thread.conversation[2]] }), 0);
   assert.equal(helpWaiting(null), 0);
+});
+
+// Bob holds general release and a standalone rollout from Max's thread; the thread read lists
+// the holds in force, and their lines sit on the timeline. A thread holding nothing shows none.
+test('a thread shows the holds in force that its read lists', () => {
+  const at = '2026-12-07T08:00:00Z';
+  const thread = {
+    holds: [
+      { hold_id: 'h1', holds: 'general-release', state: 'in_force', expires_at: '2026-12-07T18:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+      { hold_id: 'h2', holds: 'build 1a2b3c4d', state: 'lifted', expires_at: '2026-12-07T12:00:00Z', holder: { member_id: 'bob', name: 'Bob' } },
+    ],
+    conversation: ['placed', 'renewed', 'lifted'].map((action, n) => ({ entryId: `e${n}`, kind: 'hold', visibility: 'primary', at, by: { memberId: 'bob', name: 'Bob' }, summary: 's', data: { holdId: 'h1', action } })),
+  };
+  assert.deepEqual(activeHolds(thread), [{ holdId: 'h1', holds: 'general-release', expiresAt: '2026-12-07T18:00:00Z', by: 'Bob' }]);
+  assert.deepEqual(activeHolds({ conversation: thread.conversation }), []);
+  assert.deepEqual(activeHolds(null), []);
+  assert.equal(timelineEvents(thread).filter(e => e.entry === 'hold').length, 3);
 });

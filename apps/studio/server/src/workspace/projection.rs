@@ -172,6 +172,11 @@ pub(super) async fn thread_fast_stamp(
                     WHERE thread_id = r.id
                 ), ''),
                 COALESCE((
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(GREATEST(placed_at, renewed_at, ended_at, expires_at)))::text, '')
+                    FROM release_holds
+                    WHERE thread_id = r.id AND (ended_at IS NULL OR ended_at > now() - interval '1 day')
+                ), ''),
+                COALESCE((
                     SELECT subscribed::text || ':' || reason || ':' || extract(epoch FROM updated_at)::text
                     FROM thread_subscriptions
                     WHERE thread_id = r.id AND member_id = $2
@@ -650,6 +655,11 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
     result["conversation"] = json!(conversation_entries);
     result["following"] = following;
+    // Holds placed from it that are in force (`thread_holds`); absent when it holds nothing.
+    let holds = crate::managed_releases::thread_holds::in_force_on_thread(state, id).await?;
+    if !holds.is_empty() {
+        result["holds"] = json!(holds);
+    }
     if thread_data["backend"].is_object() {
         result["backend"] = thread_data["backend"].clone();
     }

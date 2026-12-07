@@ -53,3 +53,10 @@ export function shownMessages<M extends { id?: string }>(thread: (Pick<ThreadDet
 
 /** How many help entries on the thread wait for the owner's answer; 0 on a thread nobody helped. */
 export function helpWaiting(thread: { conversation?: ConversationEntry[] } | null | undefined): number;
+
+/** A hold placed from the thread and in force now: what it holds, its backstop expiry and who placed it. */
+export type ActiveHold = { holdId: string; holds: string; expiresAt: string; by: string | null };
+/** One hold in force on the thread read (`thread_holds.rs`, contracts/v1/release-hold.schema.json plus its state). */
+export type ThreadHold = { hold_id: string; holds?: string; state: string; expires_at: string; holder?: { member_id: string; name?: string | null } };
+/** The holds placed from this thread that are in force, from the thread read's `holds`. */
+export function activeHolds(thread: { holds?: ThreadHold[] } | null | undefined): ActiveHold[];
