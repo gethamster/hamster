@@ -34,8 +34,9 @@ impl Fixture {
         let random = ring::rand::SystemRandom::new();
         let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &random)
             .map_err(|_| anyhow::anyhow!("fixture key"))?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, der.as_ref(), &random)
-            .map_err(|_| anyhow::anyhow!("fixture key"))?;
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, der.as_ref(), &random)
+                .map_err(|_| anyhow::anyhow!("fixture key"))?;
         let point = pair.public_key().as_ref();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let issuer = format!("http://{}", listener.local_addr()?);
