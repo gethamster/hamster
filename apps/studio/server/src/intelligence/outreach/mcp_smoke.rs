@@ -131,6 +131,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
             organization_id: org,
             conversation_id: conversation,
             actor_id: alice,
+            turn_id: None,
             session_id: session.into(),
             external_grant_id: None,
             root_session_id: None,

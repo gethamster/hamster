@@ -45,6 +45,7 @@ pub(crate) async fn scoped(
         organization_id: org,
         conversation_id: conversation,
         actor_id: actor,
+        turn_id: None,
         session_id: text(scope, "sessionId", 256)?.into(),
         external_grant_id: external,
         root_session_id: scope["rootSessionId"].as_str().map(str::to_owned),

@@ -335,9 +335,17 @@ pub(crate) async fn native(
         && valid_model(model)
     {
         let window = super::catalog::advertised_window(provider, model).await;
-        return Ok(json!({"selection":null,"contextWindowTokens":window}));
+        let mut response = json!({"selection":null,"contextWindowTokens":window});
+        if args["webSearchCapable"] == true {
+            response["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
+        }
+        return Ok(response);
     }
-    Ok(json!({"selection":selection}))
+    let mut response = json!({"selection":selection});
+    if args["webSearchCapable"] == true {
+        response["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
+    }
+    Ok(response)
 }
 fn compatible_provider(provider: &str) -> bool {
     matches!(
