@@ -341,14 +341,17 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   const [data, setData] = useState<GitHubOrganizationData | null>(() => cachedSettings<GitHubOrganizationData>(dataKey));
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [unfinished, setUnfinished] = useState(false);
   const [disconnecting, setDisconnecting] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<ReadError>(null);
   const { busy, notice, setNotice, formError, setFormError, act, mounted, pending } = useAction();
   const loading = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   const lastLoadedAt = useRef(0);
+  const latestData = useRef<GitHubOrganizationData | null>(data);
   const loaded = useRef(data !== null);
-  useEffect(() => { rememberSettings(dataKey, data); }, [dataKey, data]);
+  useEffect(() => { setUnfinished(false); }, [orgId]);
+  useEffect(() => { latestData.current = data; rememberSettings(dataKey, data); }, [dataKey, data]);
   /** Reads only the installations or repository choices owned by this scope. */
   const refresh = async (report?: (failure: unknown) => void) => {
     loading.current?.abort();
@@ -357,7 +360,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
     inFlight.current = true;
     const signal = controller.signal;
     try {
-      const ok = await settleRead({ load: projectId ? loadGitHubProject(orgId, projectId, signal) : loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: setData, setError: setLoadError, report });
+      const ok = await settleRead({ load: projectId ? loadGitHubProject(orgId, projectId, signal) : loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: next => { latestData.current = next; setData(next); }, setError: setLoadError, report });
       if (ok && !signal.aborted) lastLoadedAt.current = Date.now();
       return ok;
     } finally {
@@ -411,26 +414,72 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
   const waiting = !!data?.githubWaitingAuthorizations?.some(item => item.organizationId === orgId && isWaitingForGitHub(item.githubNextStep, now));
   const expiresAt = nextGitHubExpiry([...(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []), ...(data?.projectRepositories.map(item => item.nextStep) ?? [])], now);
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
+  function connectGitHub() {
+    if (pending.current) return;
+    sendOnboardingEvent('github_setup_started', { orgId, projectId });
+    const prevCount = data?.installations.length ?? 0;
+    const prevRepos = data?.repositories.length ?? 0;
+    const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(r => r.connectUrl ?? r.redirectUrl), result => {
+      if (result?.type === 'error') {
+        const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
+        if (mounted.current) setFormError(message);
+        toast.error(message, { id: 'github:connect-error' });
+        void refresh();
+        return;
+      }
+      void refresh().then(ok => {
+        if (!ok || !mounted.current) return;
+        const next = latestData.current;
+        if (!next) return;
+        if (next.installations.length > prevCount || next.repositories.length > prevRepos) {
+          setUnfinished(false);
+          setAdding(false);
+        } else {
+          setUnfinished(true);
+        }
+      });
+    });
+    void act(async () => { await flow; }, 'github-installations:connect');
+  }
   function connectInstallations() {
     if (pending.current) return;
     sendOnboardingEvent('github_setup_started', { orgId, projectId });
+    const prevCount = data?.installations.length ?? 0;
+    const prevRepos = data?.repositories.length ?? 0;
     const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), result => {
       if (result?.type === 'error') {
         const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
         if (mounted.current) setFormError(message);
         toast.error(message, { id: 'github:connect-error' });
+        void refresh();
+        return;
       }
-      void refresh();
+      void refresh().then(ok => {
+        if (!ok || !mounted.current) return;
+        const next = latestData.current;
+        if (next && (next.installations.length > prevCount || next.repositories.length > prevRepos)) {
+          setUnfinished(false);
+          setAdding(false);
+        }
+      });
     });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
-  const installActions = data && <div className="flex flex-wrap gap-2">
+  const installActions = data && (canConnect ? <div className="grid gap-1.5">
+    <div className="flex flex-wrap items-center gap-2">
+      {!waiting && <Button size="sm" disabled={busy} onClick={connectGitHub}>Connect GitHub</Button>}
+      {!waiting && unfinished && <Button size="sm" variant="secondary" disabled={busy} onClick={connectInstallations}>Installed the app? Finish connecting</Button>}
+    </div>
+    {!waiting && !unfinished && <p className="m-0 text-xs text-muted-foreground">
+      Already installed?{' '}
+      <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={connectInstallations}>Reconnect</Button>
+    </p>}
+  </div> : <div className="flex flex-wrap items-center gap-2">
     {data.installUrl && <Button size="sm" variant="outline" role="link" nativeButton={false} disabled={busy}
       onClick={() => sendOnboardingEvent('github_setup_started', { orgId, projectId })}
       render={<a href={data.installUrl} target="_blank" rel="noopener noreferrer" />}>{projectId ? 'Install on GitHub' : 'Install GitHub app'}</Button>}
-    {!waiting && canConnect && <Button size="sm" disabled={busy} onClick={connectInstallations}>{projectId ? 'Connect installations' : 'Connect installed app'}</Button>}
-    {!canConnect && <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>}
-  </div>;
+    <p className="text-sm text-muted-foreground">An organization admin connects GitHub installations.</p>
+  </div>);
   const repositoriesUnavailable = data?.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>;
   const project = data?.projects.find(item => item.id === projectId);
   const canOpen = !!project && !data?.repositoriesUnavailable && choices(project.id).length > 0;
@@ -484,7 +533,7 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true, initialR
       {projectId && <>
       {!project && <SettingsStatus label="Project unavailable" />}
       {(data.installations.length === 0 || data.projectRepositories.some(r => r.projectId === projectId && (r.waiting === 'installation_not_connected' || r.waiting === 'installation_gone'))) && <div className="grid gap-2">
-        {!waiting && <p className="text-sm text-muted-foreground">Install the GitHub app on the account that owns your code{canConnect ? ', then connect it' : ''}.</p>}
+        {!waiting && <p className="text-sm text-muted-foreground">{canConnect ? 'Connect GitHub on the account that owns your code.' : 'Install the GitHub app on the account that owns your code.'}</p>}
         {installActions}
       </div>}
       {repositoriesUnavailable}

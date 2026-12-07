@@ -138,7 +138,11 @@ with its host label. The platform dashboard (`oss-dashboard`,
 `cmd/dashboard/src/github_callback.rs`) answers that callback: it forwards only a
 `state` of `<tenant label>.<64 lowercase hex>` to
 `https://<label>.<domain>/api/v1/github/callback` with the query unchanged, and
-answers anything else with 404 after the member has already consented on GitHub.
+answers anything else with 404 after the member has already consented on GitHub
+(or a friendly "finish in Studio" page when `state` is absent and an install
+callback arrives). The shared App may enable "Request user authorization (OAuth)
+during installation" so install and connect finish in one round trip, provided
+the shared callback is the App's first callback URL.
 A Studio whose address is not exactly `https://<label>.<domain>` (no port) cannot
 be reached that way: it still starts, logs the mismatch as an error, and its
 settings and readiness say GitHub cannot be connected. Never enable wildcard callback
