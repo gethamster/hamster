@@ -394,6 +394,34 @@ struct NativePickUp {
     outcome: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    /// The intelligence relay adds the verified binding to every `team.*` call from a thread's
+    /// delivery sandbox (and strips any the model sent); the thread comes from the conversation.
+    #[serde(default, rename = "_minionBinding")]
+    _minion_binding: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod native_pickup_tests {
+    use super::*;
+
+    /// A delivery sandbox's pickup arrives with the binding the relay adds to `team.*` calls;
+    /// before this it was refused, so no delivery could mark or answer a comment.
+    #[test]
+    fn a_delivery_sandbox_pickup_with_its_binding_parses() {
+        let input: NativePickUp = parse(&json!({
+            "entryId": Uuid::new_v4(),
+            "operationId": "pickup-help-1",
+            "outcome": "declined",
+            "note": "Out of scope for this thread.",
+            "_minionBinding": Uuid::new_v4(),
+        }))
+        .unwrap();
+        assert_eq!(input.outcome.as_deref(), Some("declined"));
+        assert!(parse::<NativePickUp>(&json!({
+            "entryId": Uuid::new_v4(), "operationId": "o", "minionBinding": Uuid::new_v4()
+        }))
+        .is_err());
+    }
 }
 
 /// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as

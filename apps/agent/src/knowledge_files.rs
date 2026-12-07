@@ -1465,6 +1465,22 @@ pub struct CommentPickup {
     /// The comment's or message's entryId from the thread's conversation.
     pub entry_id: String,
     pub operation_id: String,
+    /// Only for a help entry: what came of it, `used`, `handed-on` or `declined`. A plain
+    /// comment takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<HelpOutcome>,
+    /// With `handed-on` or `declined`: one line naming the member or thread it went to, or why
+    /// it is declined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+/// What came of a help entry, as the agent answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HelpOutcome {
+    Used,
+    HandedOn,
+    Declined,
 }
 /// Stop existing delivery through its owning lifecycle, preserving its history.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1779,6 +1795,40 @@ pub struct DecisionOverview {
 pub struct FeatureContext {
     /// Stable ID of the feature or scope document.
     pub id: String,
+}
+
+#[cfg(test)]
+mod pickup_tests {
+    use super::{CommentPickup, HelpOutcome};
+    use serde_json::json;
+
+    /// What Studio's `team.pickup` reads (studio-agent-api level 31): a plain mark sends no
+    /// outcome or note; an answer to a help entry sends both, in Studio's words.
+    #[test]
+    fn a_help_answer_sends_its_outcome_and_note_and_a_plain_mark_neither() {
+        let plain: CommentPickup =
+            serde_json::from_value(json!({"entryId": "e1", "operationId": "o1"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({"entryId": "e1", "operationId": "o1"})
+        );
+        let declined: CommentPickup = serde_json::from_value(json!({
+            "entryId": "e2", "operationId": "o2", "outcome": "handed-on",
+            "note": "Went to the releases thread"
+        }))
+        .unwrap();
+        assert_eq!(declined.outcome, Some(HelpOutcome::HandedOn));
+        assert_eq!(
+            serde_json::to_value(&declined).unwrap()["outcome"],
+            "handed-on"
+        );
+        assert!(
+            serde_json::from_value::<CommentPickup>(
+                json!({"entryId": "e3", "operationId": "o3", "outcome": "blocked"})
+            )
+            .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
