@@ -111,8 +111,10 @@ export function AskQuestionsFlow({
       if (!current) return;
       if (isTextOnlyQuestion(current)) {
         textOnlyRef.current?.focus({ preventScroll: true });
+      } else if (allowsOtherOption(current) && state.activeIndex === (current.options?.length ?? 0)) {
+        otherInputRef.current?.focus({ preventScroll: true });
       } else {
-        const clamped = Math.min(state.activeIndex, Math.max(0, (current.options?.length ?? 1) - 1));
+        const clamped = Math.min(Math.max(0, state.activeIndex), Math.max(0, (current.options?.length ?? 1) - 1));
         const target = optionRefs.current[clamped] || groupRef.current;
         target?.focus({ preventScroll: true });
       }
@@ -148,9 +150,12 @@ export function AskQuestionsFlow({
   const isLastStep = safeStep >= total - 1;
   const currentIdentity = `native-input:${conversationId}:${current.inputRequestId}`;
   const currentCached = pendingOperation<{ inputRequestId: string; value: { optionId?: string; text?: string } }>(currentIdentity);
-  const hasPendingRetry = Boolean(currentCached);
+  const hasCurrentPendingRetry = Boolean(currentCached);
+  const hasPendingRetry = inputs.some((q) =>
+    Boolean(pendingOperation(`native-input:${conversationId}:${q.inputRequestId}`)),
+  );
   const optionRetryId = currentCached?.value.value.optionId;
-  const textRetryPending = hasPendingRetry && currentCached?.value.value.text !== undefined;
+  const textRetryPending = hasCurrentPendingRetry && currentCached?.value.value.text !== undefined;
   const showSubmitButton = total > 1 ? isLastStep : rich || choice?.kind === "other" || textOnly || hasPendingRetry;
   const rowCount = options.length + (allowsOther ? 1 : 0);
   const safeActiveIndex = rowCount > 0 ? Math.min(Math.max(0, state.activeIndex), rowCount - 1) : 0;
@@ -271,7 +276,7 @@ export function AskQuestionsFlow({
       if (
         !textOnly &&
         !submitting &&
-        !hasPendingRetry &&
+        !hasCurrentPendingRetry &&
         event.key === "ArrowUp" &&
         target instanceof HTMLTextAreaElement &&
         target.selectionStart === 0 &&
@@ -290,7 +295,7 @@ export function AskQuestionsFlow({
 
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (submitting || hasPendingRetry) return;
+      if (submitting || hasCurrentPendingRetry) return;
       const delta = event.key === "ArrowDown" ? 1 : -1;
       const nextState = reduceFlowState(effectiveState, { type: "move", delta, question: current });
       dispatch({ type: "move", delta, question: current });
@@ -319,6 +324,9 @@ export function AskQuestionsFlow({
     }
 
     if (event.key === "Enter" && !event.shiftKey) {
+      const onRadioOrGroup =
+        target?.getAttribute("role") === "radio" || target === groupRef.current;
+      if (!onRadioOrGroup) return;
       // Never submit on bare Enter at mount for a single question (unless retrying a pending op).
       if (total === 1 && !effectiveState.interacted && !hasPendingRetry) return;
       event.preventDefault();
@@ -495,11 +503,6 @@ export function AskQuestionsFlow({
 
           {allowsOther && (
             <div
-              role="radio"
-              aria-checked={choice?.kind === "other"}
-              aria-label="Something else"
-              aria-keyshortcuts={options.length < 9 ? String(options.length + 1) : undefined}
-              tabIndex={-1}
               onClick={() => {
                 if (optionRetryId) return;
                 dispatch({ type: "selectOther", question: current, index: options.length });
@@ -512,9 +515,26 @@ export function AskQuestionsFlow({
                   : "border-border bg-background hover:border-stroke-hover",
               )}
             >
-              <Kbd aria-hidden="true" className="mt-0.5 shrink-0">
-                {options.length + 1}
-              </Kbd>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={choice?.kind === "other"}
+                aria-label="Choose something else"
+                aria-keyshortcuts={options.length < 9 ? String(options.length + 1) : undefined}
+                tabIndex={-1}
+                disabled={submitting || Boolean(optionRetryId)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (optionRetryId) return;
+                  dispatch({ type: "selectOther", question: current, index: options.length });
+                  otherInputRef.current?.focus();
+                }}
+                className="mt-0.5 shrink-0 outline-none"
+              >
+                <Kbd aria-hidden="true">
+                  {options.length + 1}
+                </Kbd>
+              </button>
               <textarea
                 ref={otherInputRef}
                 rows={1}

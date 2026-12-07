@@ -199,6 +199,63 @@ try {
   assert.equal(await page.getByPlaceholder('Your answer…').count(), 2, 'Multiple freeform questions fall back to inline composers');
   assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).count(), 1, 'Bottom composer stays Message Chief when multiple freeform questions are open');
 
+  // 6. Multi-question AskQuestionsFlow: Enter on Back / Close activates the button instead of advancing/submitting,
+  //    and returning via Back to an "other" step focuses the Something else textarea.
+  const beforeNavSubmissions = submittedInputs.length;
+  pendingInputs = [
+    {
+      id: 'nav-2',
+      inputEventId: 'evt-nav',
+      inputRequestId: 'req-nav-2',
+      kind: 'question',
+      prompt: 'Which rollout stage?',
+      question: 'Which rollout stage?',
+      options: [
+        { id: 'canary', label: 'Canary first' },
+        { id: 'all', label: 'All tenants' },
+      ],
+      allowFreeform: true,
+      state: 'pending',
+      canReply: true,
+    },
+    {
+      id: 'nav-1',
+      inputEventId: 'evt-nav',
+      inputRequestId: 'req-nav-1',
+      kind: 'question',
+      prompt: 'Which region?',
+      question: 'Which region?',
+      options: [
+        { id: 'us', label: 'US' },
+        { id: 'eu', label: 'EU' },
+      ],
+      allowFreeform: true,
+      state: 'pending',
+      canReply: true,
+    },
+  ];
+  emit({ type: 'input.requested', meta: { id: 'e13', at: now }, data: { sequence: 3, turnId: 'turn_3', requests: [{ requestId: 'req-nav-1' }, { requestId: 'req-nav-2' }] } });
+  await page.getByText('Which region?', { exact: true }).waitFor();
+  const navOtherBox = page.getByRole('textbox', { name: 'Something else', exact: true });
+  await navOtherBox.fill('APAC');
+  await navOtherBox.press('Enter');
+  await page.getByText('Which rollout stage?', { exact: true }).waitFor();
+  assert.equal(await page.getByText('2 of 2', { exact: true }).count(), 1, 'Advanced to step 2 of 2');
+
+  const backButton = page.getByRole('button', { name: 'Back', exact: true });
+  await backButton.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('Which region?', { exact: true }).waitFor();
+  assert.equal(submittedInputs.length, beforeNavSubmissions, 'Enter on Back did not submit answers');
+  await waitFor(async () => await navOtherBox.evaluate(el => document.activeElement === el));
+
+  const closeButton = page.getByRole('button', { name: 'Close question dialog', exact: true });
+  await closeButton.focus();
+  await page.keyboard.press('Enter');
+  await waitFor(async () => (await page.locator('[data-slot="ask-questions-flow"]').count()) === 0);
+  await page.getByRole('textbox', { name: 'Message Chief', exact: true }).waitFor();
+  assert.equal(submittedInputs.length, beforeNavSubmissions, 'Enter on Close dismissed dialog without submitting');
+
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');
 } finally {

@@ -2,11 +2,11 @@
 // recommended-first option sorting, rich-question detection, and stepper state.
 
 /**
- * A held input has already been frozen on the server (`operationId` set) while waiting
+ * A held input has already been frozen on the server (`held: true`) while waiting
  * for sibling questions in the same `inputEventId` batch.
  */
 export function isHeldInput(input) {
-  return Boolean(input && input.state === "pending" && input.operationId);
+  return Boolean(input?.held);
 }
 
 /** Whether a native input is an open question this viewer can still answer. */
@@ -69,7 +69,7 @@ export function isTextOnlyQuestion(question) {
  *
  * The server projects `inputs` newest-first (`ORDER BY created_at DESC`), so we iterate
  * in reverse to restore oldest-set-first and question-order-within-set. An input without
- * `inputEventId` forms its own set. Held inputs (`state === "pending" && operationId`)
+ * `inputEventId` forms its own set. Held inputs (`held: true`)
  * in the same `inputEventId` are counted in `heldCount` and included in `allIds` so they
  * are not duplicated in the inbox, while excluded from `questions` (Back cannot edit a
  * stored answer).

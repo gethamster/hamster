@@ -10,7 +10,7 @@ export type NativeInput = {
   id:string;inputEventId?:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
   /** The question's one line, optional details and the links Chief gave. */
   question?:string;details?:string;links?:{label:string;url:string}[];
-  options?:NativeInputOption[];state:string;operationId?:string|null;canReply:boolean;unavailableReason?:string;
+  options?:NativeInputOption[];state:string;operationId?:string|null;held?:boolean;canReply:boolean;unavailableReason?:string;
   action?:{toolName?:string;input?:unknown;kind?:string};targetId?:string;targetVersion?:number;respondentId?:string;
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};
 };

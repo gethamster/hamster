@@ -54,8 +54,8 @@ test("questionSets groups by inputEventId oldest-first and isolates inputs witho
 });
 
 test("questionSets counts held inputs and excludes them from answerable steps", () => {
-  const q2 = makeQuestion({ inputRequestId: "q-2", inputEventId: "evt-1", operationId: null });
-  const q1Held = makeQuestion({ inputRequestId: "q-1", inputEventId: "evt-1", operationId: "op-1" });
+  const q2 = makeQuestion({ inputRequestId: "q-2", inputEventId: "evt-1", operationId: null, held: false });
+  const q1Held = makeQuestion({ inputRequestId: "q-1", inputEventId: "evt-1", operationId: "op-1", held: true });
 
   assert.equal(isHeldInput(q1Held), true);
   assert.equal(isHeldInput(q2), false);
@@ -65,6 +65,41 @@ test("questionSets counts held inputs and excludes them from answerable steps", 
   assert.equal(sets[0].heldCount, 1);
   assert.deepEqual(sets[0].questions.map((q) => q.inputRequestId), ["q-2"]);
   assert.deepEqual(sets[0].allIds, ["q-1", "q-2"]);
+});
+
+test("isHeldInput does not hide retryable post-dispatch failures with held: false", () => {
+  const failedSingleQuestion = makeQuestion({
+    inputRequestId: "q-failed",
+    inputEventId: "evt-single",
+    state: "pending",
+    operationId: "op-1",
+    held: false,
+  });
+  const failedApproval = {
+    id: "ap-failed",
+    inputRequestId: "ap-failed",
+    kind: "tool-approval",
+    state: "pending",
+    operationId: "op-1",
+    held: false,
+    canReply: true,
+  };
+  const heldSibling = makeQuestion({
+    inputRequestId: "q-held",
+    inputEventId: "evt-batch",
+    state: "pending",
+    operationId: "op-1",
+    held: true,
+  });
+
+  assert.equal(isHeldInput(failedSingleQuestion), false);
+  assert.equal(isHeldInput(failedApproval), false);
+  assert.equal(isHeldInput(heldSibling), true);
+
+  const sets = questionSets([failedSingleQuestion]);
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0].heldCount, 0);
+  assert.deepEqual(sets[0].questions.map((q) => q.inputRequestId), ["q-failed"]);
 });
 
 test("shouldUseQuestionFlow keeps single text-only questions on ChiefAnswerComposer", () => {
