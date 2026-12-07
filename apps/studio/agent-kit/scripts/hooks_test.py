@@ -106,6 +106,31 @@ class SwitchOnTest(Base):
         self.assertIsNone(self.run_hook("stop"))
         self.assertFalse((self.repo / ".hamster-oss").exists())
 
+    def test_clean_install_with_empty_repositories_nudges_until_populated(self):
+        self.connect_claude()
+        hooks._write_json(
+            hooks.instances_path(self.home),
+            {URL: {"name": "foundry", "kit": {"installed": "dev+1"}}},
+        )
+        sh(self.repo, "git", "remote", "add", "origin", "git@github.com:someone/else.git")
+        # Clean install with no saved repositories breaks the deadlock via a one-line nudge.
+        text = self.context()
+        self.assertIn("read source", text)
+        self.assertIn(f"repos --url {URL}", text)
+        # Edit gate and stop hook stay silent until the repo is confirmed as a project repo.
+        self.assertIsNone(self.run_hook("pre", tool_name="Edit", tool_input={"file_path": "a.rs"}))
+        self.assertIsNone(self.run_hook("stop"))
+        # Explicit opt-out still silences start_context.
+        self.write(".hamster-oss/off", "")
+        self.assertIsNone(self.run_hook("start"))
+        (self.repo / ".hamster-oss" / "off").unlink()
+        # Once repositories are populated, unrelated git repos are completely silent again.
+        hooks.save_repositories(URL, SOURCE, self.home, NOW)
+        self.assertIsNone(self.run_hook("start"))
+        # Saving an empty list with refreshedAt also stays silent (no infinite nudge loop).
+        hooks.save_repositories(URL, {"provider": "our_git", "repositories": []}, self.home, NOW)
+        self.assertIsNone(self.run_hook("start"))
+
     def test_project_repository_switches_on(self):
         self.connect_claude()
         self.link_project()
@@ -1565,6 +1590,60 @@ class KitTest(Base):
             capture_output=True, cwd=self.tmp.name,
         )
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_claude_detection_handles_long_plugin_and_marketplace_output(self):
+        version, kit_dir = self.build()
+        fake_bin = Path(self.tmp.name) / "fake-bin"
+        fake_bin.mkdir()
+        log_path = Path(self.tmp.name) / "claude-calls.log"
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            f"with open({str(log_path)!r}, 'a') as f:\n"
+            "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "args = sys.argv[1:]\n"
+            "padding = '\\n'.join(f'other-entry-{{i:03d}} ' + 'x' * 50 for i in range(30))\n"
+            "if args == ['plugin', 'marketplace', 'list']:\n"
+            "    print('hamster-oss (local)\\n' + padding)\n"
+            "elif args == ['plugin', 'list']:\n"
+            "    print('hamster-oss@hamster-oss (enabled)\\n' + padding)\n"
+            "else:\n"
+            "    print('ok ' + 'y' * 1200)\n"
+        )
+        fake_claude.chmod(0o755)
+        env = {**os.environ, "HOME": str(self.home), "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "install", "--client", "claude"],
+            capture_output=True, text=True, cwd=self.repo, env=env, check=True)
+        result = json.loads(done.stdout)
+        self.assertTrue(result["ok"], result)
+        calls = log_path.read_text().splitlines()
+        self.assertIn("plugin marketplace update hamster-oss", calls)
+        self.assertNotIn(f"plugin marketplace add {hooks.kit_home(self.home) / 'current' / 'claude'}", calls)
+        self.assertIn("plugin update hamster-oss@hamster-oss", calls)
+        self.assertNotIn("plugin install hamster-oss@hamster-oss", calls)
+        for step in result["steps"]:
+            self.assertLessEqual(len(step["output"]), 800)
+
+        doc = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), "doctor", "--client", "claude"],
+            capture_output=True, text=True, cwd=self.repo, env=env, check=True)
+        report = json.loads(doc.stdout)
+        self.assertTrue(report["client_setup"]["plugin"], report)
+        self.assertTrue(report["ok"], report)
+
+    def test_register_seeds_repositories_when_instance_json_provides_them(self):
+        version, kit_dir = self.build()
+        inst_path = kit_dir / "instance.json"
+        own = json.loads(inst_path.read_text())
+        own["provider"] = "our_git"
+        own["repositories"] = [{"fullName": "gethamster/oss-system", "cloneUrl": OUR_GIT}]
+        inst_path.write_text(json.dumps(own, indent=2) + "\n")
+        self.kit_command(kit_dir, "install", "--client", "codex")
+        entry = hooks.load_instances(self.home)[URL]
+        self.assertEqual([r["fullName"] for r in entry["repositories"]], ["gethamster/oss-system"])
+        self.assertTrue(entry.get("refreshedAt"))
 
 
 
