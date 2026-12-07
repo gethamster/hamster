@@ -716,9 +716,10 @@ pub(crate) async fn observed_threads(
     Ok(started)
 }
 
-/// The latest inline card a completed turn's tool calls produced (currently `kind == "github"`),
-/// mirroring the web app's `inlineCardOf` projection so chat providers like Slack can render
-/// matching action buttons. Carries only non-secret state fields (never OAuth URLs or tokens).
+/// The latest inline card a completed turn's tool calls produced, mirroring the web app's
+/// `inlineCardOf` projection so chat providers like Slack can render matching action buttons
+/// or a safe link fallback. Carries only non-secret state fields (never OAuth URLs, tokens, or
+/// widget-only `_meta` keys).
 fn inline_card(turn: &[Value]) -> Option<Value> {
     let mut latest: Option<Value> = None;
     for result in turn
@@ -732,47 +733,64 @@ fn inline_card(turn: &[Value]) -> Option<Value> {
         }
         let declared = &output["card"];
         let tool_name = result["toolName"].as_str().unwrap_or_default();
-        let kind = declared["kind"].as_str().or(match tool_name {
+        let raw_kind = declared["kind"].as_str().or(match tool_name {
             "source_readiness"
             | "source_repositories_list"
             | "source_repositories_select"
             | "source_repositories_new" => Some("github"),
             _ => None,
         });
-        if kind != Some("github") {
+        let Some(parsed_kind) = raw_kind.and_then(crate::cards::CardKind::parse) else {
             continue;
-        }
-        let mut card = serde_json::Map::new();
-        card.insert("kind".into(), json!("github"));
-        if let Some(project_id) = declared["projectId"]
-            .as_str()
-            .or_else(|| output["projectId"].as_str())
-            .filter(|id| Uuid::parse_str(id).is_ok())
-        {
-            card.insert("projectId".into(), json!(project_id));
-        }
-        if let Some(provider) = output["provider"].as_str().filter(|s| !s.trim().is_empty()) {
-            card.insert("provider".into(), json!(provider));
-        }
-        for key in [
-            "sourceReady",
-            "githubConnected",
-            "mustConnectGitHub",
-            "appConfigured",
-            "canConfigure",
-            "ourGitCreationAvailable",
-        ] {
-            if let Some(val) = output[key].as_bool() {
-                card.insert(key.into(), json!(val));
+        };
+        if parsed_kind == crate::cards::CardKind::Source {
+            let mut card = serde_json::Map::new();
+            card.insert("kind".into(), json!(raw_kind.unwrap_or("github")));
+            if let Some(project_id) = declared["projectId"]
+                .as_str()
+                .or_else(|| output["projectId"].as_str())
+                .filter(|id| Uuid::parse_str(id).is_ok())
+            {
+                card.insert("projectId".into(), json!(project_id));
             }
+            if let Some(provider) = output["provider"].as_str().filter(|s| !s.trim().is_empty()) {
+                card.insert("provider".into(), json!(provider));
+            }
+            for key in [
+                "sourceReady",
+                "githubConnected",
+                "mustConnectGitHub",
+                "appConfigured",
+                "canConfigure",
+                "ourGitCreationAvailable",
+            ] {
+                if let Some(val) = output[key].as_bool() {
+                    card.insert(key.into(), json!(val));
+                }
+            }
+            if let Some(open_picker) = declared["openPicker"].as_bool() {
+                card.insert("openPicker".into(), json!(open_picker));
+            }
+            if declared["newRepository"].is_object() {
+                card.insert("newRepository".into(), json!(true));
+            }
+            latest = Some(Value::Object(card));
+        } else if let Some(link) = crate::cards::Descriptor::fallback_link_from_json(declared) {
+            let mut card = serde_json::Map::new();
+            card.insert("kind".into(), json!(parsed_kind.name()));
+            if let Some(title) = declared["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                card.insert("title".into(), json!(title));
+            }
+            if let Some(summary) = declared["summary"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                card.insert("summary".into(), json!(summary));
+            }
+            card.insert("link".into(), json!({"url": link.url, "label": link.label}));
+            latest = Some(Value::Object(card));
         }
-        if let Some(open_picker) = declared["openPicker"].as_bool() {
-            card.insert("openPicker".into(), json!(open_picker));
-        }
-        if declared["newRepository"].is_object() {
-            card.insert("newRepository".into(), json!(true));
-        }
-        latest = Some(Value::Object(card));
     }
     latest
 }
@@ -1805,6 +1823,29 @@ mod tests {
         assert!(inline_card(&[failed]).is_none());
         assert!(inline_card(&[other]).is_none());
         assert!(inline_card(&[json!({"type": "message.received"})]).is_none());
+
+        // Generic link-only card kind projects only non-secret title/summary/safe link.
+        let decision = json!({
+            "type": "action.result",
+            "data": {
+                "result": {
+                    "toolName": "knowledge_files",
+                    "output": {
+                        "card": {
+                            "kind": "decision",
+                            "title": "Card parity",
+                            "summary": "Proposal waiting for a decision.",
+                            "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"},
+                            "supabuild/approval": {"token": "secret"}
+                        }
+                    }
+                }
+            }
+        });
+        let projected = inline_card(&[decision]).expect("generic decision card");
+        assert_eq!(projected["kind"], "decision");
+        assert_eq!(projected["link"]["url"], "https://foundry.tryhamster.dev/knowledge/doc-1");
+        assert!(projected.get("supabuild/approval").is_none());
     }
 
     /// A `knowledge_files` publication receipt changing the given documents.

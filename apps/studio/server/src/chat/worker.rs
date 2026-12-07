@@ -2315,17 +2315,23 @@ fn status_line(progress: &Value) -> String {
     adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
-/// Builds a safe primary URL button when Chief's completed turn produced a GitHub source card
-/// (`card.kind == "github"`). Points only to the project's `#settings/projects/<projectId>/source`
-/// URL in Hamster — never any user-specific OAuth state or secret — so it is safe in both DMs and
-/// shared channels.
+/// Builds a safe primary URL button when Chief's completed turn produced a card:
+/// - For `source` (or its alias `github`), points to the project's `#settings/projects/<projectId>/source`
+///   URL in Hamster — never any user-specific OAuth state or secret — so it is safe in both DMs and
+///   shared channels.
+/// - For any other registered [`crate::cards::CardKind`], falls back to the card's safe `link`
+///   (`{ url, label }`) via [`super::card_render::fallback_action_from_json`].
 fn github_source_action(
     result: &Value,
     default_project_id: Uuid,
     origin: &str,
 ) -> Option<super::slack::AskActionButton> {
     let card = result.get("card")?;
-    if card["kind"].as_str() != Some("github") || card["provider"].as_str() == Some("our_git") {
+    let kind = card["kind"].as_str().and_then(crate::cards::CardKind::parse)?;
+    if kind != crate::cards::CardKind::Source {
+        return super::card_render::fallback_action_from_json(card);
+    }
+    if card["provider"].as_str() == Some("our_git") {
         return None;
     }
     let origin = origin.trim().trim_end_matches('/');
@@ -3873,6 +3879,44 @@ pub(in crate::chat) mod tests {
                 &json!({"card": {"kind": "github", "projectId": card_project, "sourceReady": false}}),
                 default_project,
                 "javascript:alert(1)",
+            )
+            .is_none()
+        );
+
+        // Canonical `"source"` alias behaves identically to `"github"`.
+        let source_alias = super::github_source_action(
+            &json!({"card": {"kind": "source", "projectId": card_project, "githubConnected": false}}),
+            default_project,
+            origin,
+        )
+        .expect("source alias button");
+        assert_eq!(source_alias.action_id, "open_link");
+        assert_eq!(source_alias.label, format!("Connect GitHub in {PRODUCT_NAME}"));
+
+        // Any other registered card kind with a safe `link` falls back to an `open_link` button.
+        let generic_decision = super::github_source_action(
+            &json!({
+                "card": {
+                    "kind": "decision",
+                    "title": "Unified card descriptor",
+                    "summary": "Proposal waiting for a decision.",
+                    "link": {"url": "https://foundry.tryhamster.dev/knowledge/doc-1", "label": "Review in Hamster"}
+                }
+            }),
+            default_project,
+            origin,
+        )
+        .expect("generic fallback button");
+        assert_eq!(generic_decision.action_id, "open_link");
+        assert_eq!(generic_decision.label, "Review in Hamster");
+        assert_eq!(generic_decision.url, "https://foundry.tryhamster.dev/knowledge/doc-1");
+
+        // Generic fallback still rejects unsafe URLs.
+        assert!(
+            super::github_source_action(
+                &json!({"card": {"kind": "decision", "link": {"url": "javascript:alert(1)", "label": "Bad"}}}),
+                default_project,
+                origin,
             )
             .is_none()
         );

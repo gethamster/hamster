@@ -1,0 +1,100 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { inlineCardOf, inlineCardView } from "./agent-events.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const parityPath = path.resolve(here, "../../server/src/cards/parity.json");
+const inlineCardSourcePath = path.resolve(here, "./chief/InlineCard.tsx");
+
+test("Studio Web Chief InlineCard registry and inlineCardOf match cards/parity.json", () => {
+  const parity = JSON.parse(fs.readFileSync(parityPath, "utf8"));
+  const inlineCardSource = fs.readFileSync(inlineCardSourcePath, "utf8");
+
+  assert.equal(parity.version, 1);
+  const kinds = Object.entries(parity.kinds);
+  assert.ok(kinds.length > 0, "parity.json must list card kinds");
+
+  for (const [kind, row] of kinds) {
+    if (row.studioWebChief === "native" && row.webSurface === "inline") {
+      // Every native inline kind (and its aliases) must be registered in InlineCard.tsx CARDS.
+      assert.match(
+        inlineCardSource,
+        new RegExp(`\\b${kind}\\s*:`),
+        `InlineCard.tsx CARDS is missing native inline kind "${kind}"`,
+      );
+      for (const alias of row.aliases ?? []) {
+        assert.match(
+          inlineCardSource,
+          new RegExp(`\\b${alias}\\s*:`),
+          `InlineCard.tsx CARDS is missing alias "${alias}" for "${kind}"`,
+        );
+      }
+      const projected = inlineCardOf({
+        toolName: "source_readiness",
+        output: { projectId: "proj-1", provider: "github", card: { kind, projectId: "proj-1" } },
+      });
+      assert.equal(projected?.kind, kind);
+      assert.equal(projected?.projectId, "proj-1");
+    } else {
+      // Every non-inline / link-only kind must project cleanly with summary + safe link fallback.
+      const projected = inlineCardOf({
+        toolName: "chief_card",
+        output: {
+          card: {
+            kind,
+            title: `Title for ${kind}`,
+            summary: `Summary for ${kind}`,
+            link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+          },
+        },
+      });
+      assert.deepEqual(projected, {
+        kind,
+        title: `Title for ${kind}`,
+        summary: `Summary for ${kind}`,
+        link: { url: `https://foundry.tryhamster.dev/${kind}/1`, label: "Open in Hamster" },
+      });
+    }
+  }
+
+  // Generic LinkCard fallback must exist in InlineCard.tsx.
+  assert.match(inlineCardSource, /export function LinkCard\b/);
+  assert.match(inlineCardSource, /<LinkCard\s+card=\{props\.card\}\s*\/>/);
+
+  // Unsafe URLs (including protocol-relative //, /\ and ASCII control-char bypasses) are stripped so unsafe links never render as hrefs.
+  for (const badUrl of ["javascript:alert(1)", "//evil.example/phish", "/\\evil.example/phish", "/\t/evil.example/phish", "/\n/evil.example/phish"]) {
+    const unsafe = inlineCardOf({
+      toolName: "chief_card",
+      output: {
+        card: {
+          kind: "decision",
+          link: { url: badUrl, label: "Bad" },
+        },
+      },
+    });
+    assert.equal(unsafe, null, `expected unsafe URL to be rejected: ${badUrl}`);
+  }
+
+  // inlineCardView preserves title/summary/link when an early card transitions to a newer link-only placed card.
+  const view = inlineCardView(
+    { kind: "github", projectId: "proj-1", baseRevision: 0, baseReplies: 0 },
+    {
+      kind: "decision",
+      title: "Card parity",
+      summary: "Proposal waiting for a decision.",
+      link: { url: "https://foundry.tryhamster.dev/knowledge/doc-1", label: "Review in Hamster" },
+      precedingId: null,
+      revision: 1,
+    },
+  );
+  assert.equal(view?.card.kind, "decision");
+  assert.equal(view?.card.title, "Card parity");
+  assert.equal(view?.card.summary, "Proposal waiting for a decision.");
+  assert.deepEqual(view?.card.link, {
+    url: "https://foundry.tryhamster.dev/knowledge/doc-1",
+    label: "Review in Hamster",
+  });
+});

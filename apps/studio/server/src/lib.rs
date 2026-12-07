@@ -6,6 +6,7 @@ pub use studio_identity::{
 };
 pub mod agent_kit;
 pub mod alerts;
+pub mod cards;
 pub mod chat;
 #[cfg(test)]
 mod column_encryption_tests;

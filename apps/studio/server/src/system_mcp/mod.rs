@@ -45,7 +45,7 @@ pub mod events;
 pub(crate) mod feedback;
 pub(crate) mod hosted_feedback;
 pub(crate) mod links;
-mod mcp_apps;
+pub(crate) mod mcp_apps;
 mod media;
 mod media_reads;
 mod models;
