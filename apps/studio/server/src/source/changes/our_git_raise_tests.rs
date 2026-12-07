@@ -1975,5 +1975,130 @@ async fn checked_build(pool: sqlx::PgPool) -> anyhow::Result<()> {
     }
     // Every follower hears a check, the member who merged the change included.
     assert!(crate::thread_conversation::OUTCOMES.contains(&"checked"));
+
+    // A pass that finds nothing new does no work: it records nothing and touches no row,
+    // however often it runs.
+    let rows = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM thread_activity")
+                .fetch_one(&pool)
+                .await
+        }
+    };
+    let before = rows().await?;
+    for _ in 0..3 {
+        assert_eq!(
+            tell(result("passed", None, 2)).await?,
+            0,
+            "nothing new to record"
+        );
+    }
+    assert_eq!(rows().await?, before);
+
+    // Two builds hold different verdicts that are not a pass: a second build of the same
+    // merge is held. It is told once, and after that neither build is chosen again: the
+    // earlier build is past, whatever it holds.
+    let second = "c".repeat(64);
+    let two = |first: Value, later: Value| {
+        let (state, build, second, commit) =
+            (state.clone(), build.clone(), second.clone(), commit.clone());
+        async move {
+            crate::telemetry::tell_checks_for_test(
+                &state,
+                &[(&build, &commit, first), (&second, &commit, later)],
+            )
+            .await
+        }
+    };
+    let held = |runs: u64| json!([{"deployment_target": target, "status": "held", "step": "waits for a host", "runs": runs}]);
+    assert_eq!(
+        two(
+            result("failed", Some("native install: first start"), 3),
+            held(1)
+        )
+        .await?,
+        4,
+        "the first build's third run and the second build's hold, on both threads"
+    );
+    let before = rows().await?;
+    for _ in 0..3 {
+        assert_eq!(
+            two(
+                result("failed", Some("native install: first start"), 3),
+                held(1)
+            )
+            .await?,
+            0,
+            "differing verdicts on two builds are not chosen again"
+        );
+    }
+    // A later rerun on the earlier build tells nothing: the threads were told a newer build.
+    assert_eq!(two(result("passed", None, 4), held(1)).await?, 0);
+    assert_eq!(rows().await?, before);
+
+    // A slow deploy still gets its check. The changes merged eight hours ago and went live
+    // just now: they are watched for six hours from going live, not from the merge.
+    sqlx::query("UPDATE source_merged_revisions SET merged_at=merged_at-interval '8 hours' WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    {
+        let mut conn = pool.acquire().await?;
+        for id in &merged {
+            crate::thread_conversation::record_change_with(
+                &mut conn,
+                *id,
+                "deployed",
+                None,
+                json!({"environment": "production", "commit": commit, "buildId": second}),
+            )
+            .await?;
+        }
+    }
+    assert_eq!(
+        two(result("passed", None, 4), held(2)).await?,
+        2,
+        "the check that ran after the slow deploy is told on both threads"
+    );
+    // Seven hours after going live the watch is over: a later result tells nothing.
+    sqlx::query("UPDATE thread_activity SET created_at=created_at-interval '7 hours' WHERE kind='change' AND data->>'state'='deployed'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(two(result("passed", None, 4), held(3)).await?, 0);
+
+    // A pass reads only recent merges, however long the project's history is. Five thousand
+    // changes that merged and went live a month ago are not looked at: the pass watches the
+    // same changes as before, in about the same time.
+    let (watched, _) = crate::telemetry::watched_changes_for_test(&state).await?;
+    sqlx::query(
+        "WITH old AS (SELECT gen_random_uuid() AS id,md5(n::text)||md5((n+1)::text) AS sha FROM generate_series(1,5000) n), \
+         s AS (INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,approved_by,approved_at,merge_sha,created_at,updated_at) \
+           SELECT id,$1,$2,$3,'a',left(sha,40),left(sha,40),'merged',$4,$4,now()-interval '30 days',left(sha,40),now()-interval '30 days',now()-interval '30 days' FROM old RETURNING id,merge_sha,tree_sha), \
+         r AS (INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) \
+           SELECT $1,'our_git',$3::text,'refs/heads/main',merge_sha,tree_sha,'our_git:'||id::text,now()-interval '30 days' FROM s RETURNING 1) \
+         INSERT INTO thread_activity(org_id,project_id,thread_id,kind,subject_kind,subject_id,data,operation_id,created_at) \
+           SELECT $5,$1,$2,'change','change','submission:'||id::text,'{\"state\":\"deployed\"}'::jsonb,'old-live:'||id::text,now()-interval '30 days' FROM s",
+    )
+    .bind(project)
+    .bind(keys)
+    .bind(repository)
+    .bind(actor)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query("ANALYZE").execute(&pool).await?;
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let (after, took) = crate::telemetry::watched_changes_for_test(&state).await?;
+        assert_eq!(after, watched, "old merged changes are not watched");
+        times.push(took.as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "a release watcher pass reads its {watched} watched changes in {:.1} ms (median of 5) beside 5,000 changes merged and live a month ago",
+        times[2]
+    );
+    assert!(times[2] < 250.0, "the read took {:.1} ms", times[2]);
     Ok(())
 }
