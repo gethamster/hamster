@@ -1730,7 +1730,7 @@ async fn finish(
         &number.to_string(),
         merged_at,
         Some(actor),
-        title,
+        Some(title),
         head,
     )
     .await?;

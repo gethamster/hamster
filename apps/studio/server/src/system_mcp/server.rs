@@ -1624,6 +1624,20 @@ impl SystemMcp {
             )
             .await?;
             let changed = receipt["changeId"].as_str().unwrap_or_default().to_owned();
+            // A change raised for an item of the thread's remaining work names it. The raise
+            // stands either way (`thread_conversation::remaining::name`).
+            if let Some(item) = call.arguments["item"].as_i64()
+                && !changed.is_empty()
+            {
+                receipt["item"] = crate::thread_conversation::remaining::name(
+                    &self.state.pool,
+                    grant.org_id,
+                    thread_id,
+                    &changed,
+                    item,
+                )
+                .await;
+            }
             linked(&mut receipt, &changed);
             return Ok(receipt);
         }

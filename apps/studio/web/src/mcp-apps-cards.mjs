@@ -225,6 +225,8 @@ export const CARD_WORDS = {
   appliesTo: "Applies to",
   /** The fullscreen list's way back from a decision it opened. */
   allDecisions: "All decisions",
+  /** The inline decisions list's Studio link on a host without fullscreen, when it shows only some. */
+  openAll: total => `Open all ${total} in Hamster`,
   why: "Why",
   relations: "Links",
   activity: "Activity",
@@ -843,6 +845,13 @@ const TOOL_KINDS = { open_decisions: "decisions", show_decision: "decision", cap
 /** Which card to draw: the kind the result declares, else the tool the host names. Either may be absent. */
 export function cardKind(result, tool) {
   return cardMeta(result).kind || TOOL_KINDS[tool] || "";
+}
+
+/** Whether the view runs in ChatGPT, told by ChatGPT's own `window.openai.setOpenInAppUrl`. Grok Bot also puts a
+ * `window.openai` in its frames for Apps SDK views, with only the calls MCP Apps shares, and offers no fullscreen: it is
+ * no ChatGPT side panel, so its cards keep the inline layout. */
+export function isChatGPTHost(openai) {
+  return typeof object(openai).setOpenInAppUrl === "function";
 }
 
 /** Whether to lay the card out as a page: fullscreen, an entrypoint open, or (in ChatGPT) an inline panel that

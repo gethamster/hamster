@@ -183,7 +183,8 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   2. `python3 <this skill>/scripts/media.py text .hamster-oss/media/out.txt --caption "<the command>"`
      writes `.hamster-oss/media/out.txt.html`, a page that shows the text as printed, and
      prints its `file` and `query`.
-  3. `create media?key=<key>&<query>&target=change:<changeId>` with a one-line caption as
+  3. `create media?key=<key>&type=<type>&size=<size>&sha256=<sha256>&target=change:<changeId>`,
+     with the values the printed `query` gives, and a one-line caption as
      body, then `curl --fail --upload-file .hamster-oss/media/out.txt.html '<uploadUrl>'`. Before the change is
      raised, use `target=thread:<threadId>` and pass the item's id with the raise
      (`&media=<mediaId>`).
