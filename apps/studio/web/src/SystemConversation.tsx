@@ -1,11 +1,11 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
 import { createPortal } from "react-dom";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
-import { InlineCard } from "./chief/InlineCard";
+import { InlineCard, InlineCardReceipt } from "./chief/InlineCard";
 import { loadChiefSourceHint } from "./github";
 import { EmptyList } from "./components/EmptyList";
 import { useMissingChiefModel } from "./useFirstModelChoice";
@@ -56,7 +56,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [questionsRevision,setQuestionsRevision]=useState(0);
   const endedQuestions=useEndedQuestions(conversationId,active,questionsRevision);
   const [projection,setProjection]=useState(()=>projectAgentConversation([]));
-  const {messages,threadAnchors,orphanThreadAnchors,inlineCard}=projection;
+  const {messages,threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards}=projection;
   // The card the hint at Send shows before Chief's turn; the latest placed card, read when the hint answers.
   const [earlyCard,setEarlyCard]=useState<EarlyCard|null>(null);
   const latestCard=useRef<PlacedCard|null>(null);
@@ -64,15 +64,32 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // anchor where it shows adopts the element. Its anchor moves (after the message, into Chief's
   // reply when its text lands, the early slot), but the card never remounts, so its state stays.
   // Moving the element drops focus, so the field the person was in is focused again in the new anchor.
-  const [cardHost]=useState(()=>document.createElement("div"));
+  const [cardHost]=useState(()=>{
+    const host=document.createElement("div");
+    host.tabIndex=-1;
+    host.className="focus:outline-none";
+    return host;
+  });
   const cardFocus=useRef<HTMLElement|null>(null);
+  const pendingCardJump=useRef(0);
+  const focusCard=useCallback(()=>{
+    const reduced=window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    cardHost.scrollIntoView({behavior:reduced?"auto":"smooth",block:"nearest"});
+    cardHost.focus({preventScroll:true});
+  },[cardHost]);
   const adoptCard=useCallback((anchor:HTMLDivElement|null)=>{
     // React detaches the old anchor's ref before it removes the anchor, while focus is still inside.
     if(!anchor){if(document.activeElement instanceof HTMLElement&&cardHost.contains(document.activeElement))cardFocus.current=document.activeElement;return;}
     anchor.appendChild(cardHost);
+    if(pendingCardJump.current>0){
+      pendingCardJump.current=0;
+      cardFocus.current=null;
+      window.requestAnimationFrame(()=>{if(cardHost.isConnected)focusCard();});
+      return;
+    }
     const focused=cardFocus.current;cardFocus.current=null;
     if(focused&&cardHost.contains(focused)&&(!document.activeElement||document.activeElement===document.body))focused.focus({preventScroll:true});
-  },[cardHost]);
+  },[cardHost,focusCard]);
   const hasThreadReferences=threadAnchors.size>0||orphanThreadAnchors.size>0;
   const [draft,setDraft,clearDraft,copyDraftTo]=useLocalDraft([orgId,"chief",conversationId||"new","composer"]);
   const [pending,setPending]=useState(false);
@@ -345,7 +362,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       if(stream.current===controller){updateOwnContact({down:true});stream.current=null;controller.abort();}
     }
   }
-  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;ownResponse.current=observeChiefResponse([]);updateOwnContact({down:true,receivedAt:null,accessStatus:null});onThreadReferencesChange(false);setPending(false);setResponding(false);setOutbox(null);setAdmissions([]);awaitingDelivery.current=undefined;followLatest.current=true;pendingCardJump.current=0;setProjection(projectAgentConversation([]));latestCard.current=null;setEarlyCard(null);events.current=[];streamCursor.current=null;setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");setSessionEnded(false);conversationIdRef.current=id;setConversationId(id);setCatalogRevision(value=>value+1);}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -488,14 +505,66 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   // One inline card at most: Chief's latest card result, or the early card's single slot.
   const cardView=inlineCardView(earlyCard,inlineCard);
+  const movedCards=movedInlineCards(earlyCard,inlineCard,previousInlineCards);
   // The early card answers the message on its own until Chief replies: no progress line, and no
   // line saying Chief's workspace is still starting, under it. Other errors still show.
   const cardQuiet=earlyCardQuiet(earlyCard,messages);
+  const cardTargetIndex=cardView?.slot==="placed"
+    ?(cardView.card.assistantId!==undefined
+      ?messages.findIndex(message=>message.id===cardView.card.assistantId)
+      :cardView.card.precedingId!==null
+        ?messages.findIndex(message=>message.id===cardView.card.precedingId)
+        :-1)
+    :-1;
+  const scrollToCard=useCallback(()=>{
+    if(cardHost.isConnected){
+      pendingCardJump.current=0;
+      focusCard();
+      return;
+    }
+    const el=container.current;
+    if(!el)return;
+    pendingCardJump.current=8;
+    const list=messageListRef.current;
+    if(list&&cardTargetIndex>=0&&messages.length>0&&cardTargetIndex<messages.length-1){
+      const ratio=cardTargetIndex/messages.length;
+      const estimated=list.offsetTop+ratio*list.scrollHeight-el.clientHeight/2;
+      el.scrollTop=Math.max(0,Math.min(el.scrollHeight,estimated));
+    }else{
+      el.scrollTop=el.scrollHeight;
+    }
+  },[cardHost,cardTargetIndex,focusCard,messages.length]);
+  useEffect(()=>{
+    if(pendingCardJump.current<=0)return;
+    if(!cardView){pendingCardJump.current=0;return;}
+    if(cardHost.isConnected){
+      pendingCardJump.current=0;
+      focusCard();
+      return;
+    }
+    const el=container.current;
+    if(!el||!messageWindow.virtualized||cardTargetIndex<0){pendingCardJump.current=0;return;}
+    pendingCardJump.current--;
+    const prevTop=el.scrollTop;
+    if(cardTargetIndex>=messageWindow.end){
+      el.scrollTop=cardTargetIndex>=messages.length-1
+        ?el.scrollHeight
+        :Math.min(el.scrollHeight,el.scrollTop+Math.max(el.clientHeight,(cardTargetIndex-messageWindow.end+1)*120));
+    }else if(cardTargetIndex<messageWindow.start){
+      el.scrollTop=cardTargetIndex===0
+        ?0
+        :Math.max(0,el.scrollTop-Math.max(el.clientHeight,(messageWindow.start-cardTargetIndex)*120));
+    }
+    if(el.scrollTop===prevTop)pendingCardJump.current=0;
+  },[cardHost,cardTargetIndex,cardView,focusCard,messageWindow.end,messageWindow.start,messageWindow.virtualized,messages.length]);
   function placedCard(place:"reply"|"after",id:string|null){
-    if(cardView?.slot!=="placed")return null;
-    const card=cardView.card;
-    if(place==="reply"?card.assistantId!==id:card.assistantId!==undefined||card.precedingId!==id)return null;
-    return <div ref={adoptCard}/>;
+    if(cardView?.slot==="placed"){
+      const card=cardView.card;
+      if(place==="reply"?card.assistantId===id:card.assistantId===undefined&&card.precedingId===id)return <div ref={adoptCard}/>;
+    }
+    const receipts=movedCards.filter(receipt=>place==="reply"?receipt.assistantId===id:receipt.assistantId===undefined&&receipt.precedingId===id);
+    if(!receipts.length)return null;
+    return <>{receipts.map(receipt=><InlineCardReceipt key={receipt.kind} kind={receipt.kind} provider={receipt.provider} onJump={scrollToCard}/>)}</>;
   }
   const empty=messages.length===0&&!hasThreadReferences&&!cardView&&!outbox&&!admissions.length;
   // A new chat with nothing to report: the centred start, with the composer in it.

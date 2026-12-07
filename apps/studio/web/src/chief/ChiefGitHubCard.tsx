@@ -73,7 +73,8 @@ export function ChiefGitHubCard({
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picking, setPicking] = useState(false);
-  const [adding, setAdding] = useState(false);
+  // `null`: follow the default (open automatically when the picker has no unselected repos left on the project's account).
+  const [adding, setAdding] = useState<boolean | null>(null);
   const [creatingOurGit, setCreatingOurGit] = useState(false);
   const [repoName, setRepoName] = useNamedRepository(named?.name);
   const [baseBranch, setBaseBranch] = useState("main");
@@ -269,11 +270,16 @@ export function ChiefGitHubCard({
   const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
   // Another account's install and connect, offered from the picker while no other GitHub step is on screen.
   const canAdd = !needsInstallation && !approvals.length;
+  // Project already has connected repos on a GitHub account, and 0 other unselected repos remain on that same account.
+  const noMoreOnAccount = current.length > 0 && !choices.some(
+    r => !current.some(item => item.id === r.id) && current.some(item => item.installationId === r.installationId),
+  );
+  const showAddAccount = adding ?? (picker && canPick && canAdd && noMoreOnAccount);
   const accounts = data.installations.filter((item, index, all) => item.newRepositoryUrl && all.findIndex(other => other.account === item.account) === index);
   // The account the person named, when it is connected; otherwise every connected account.
   const owned = accounts.filter(item => item.account.toLowerCase() === named?.owner?.toLowerCase());
   const newRepositoryAccounts = owned.length ? owned : accounts;
-  const offerNew = !adding && !fresh && newRepositoryAccounts.length > 0
+  const offerNew = (adding !== true || !!named) && !fresh && newRepositoryAccounts.length > 0
     && (named ? !needsInstallation : picker || (!ready && !needsInstallation && !data.linkToListRepositories));
 
   async function save(chosen: PickedRepository[]) {
@@ -285,7 +291,7 @@ export function ChiefGitHubCard({
     });
     const saved = await selectProjectRepositories(orgId, projectId, repositories);
     await refresh();
-    if (mounted.current) { setPicking(false); setAdding(false); }
+    if (mounted.current) { setPicking(false); setAdding(null); }
     return saved.repositories.length ? `Saved ${saved.repositories.join(", ")}.` : "No repositories selected.";
   }
 
@@ -331,11 +337,11 @@ export function ChiefGitHubCard({
         compatible={(chosen, next) => owner(chosen) === owner(next)}
         notes={<p className="m-0 text-xs text-muted-foreground">Repositories for one project come from one GitHub account. Don’t see a repository?{" "}
           <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={linkAccount}>Reconnect GitHub</Button>
-          {canAdd && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" aria-expanded={adding} disabled={busy} onClick={() => setAdding(!adding)}>share more repositories or add an account</Button></>}.</p>}
+          {canAdd && <>, or{" "}<Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" aria-expanded={showAddAccount} disabled={busy} onClick={() => setAdding(!showAddAccount)}>share more repositories or add an account</Button></>}.</p>}
         onSave={chosen => void act(() => save(chosen), "chief-github:select")}
-        onCancel={() => { setPicking(false); setAdding(false); setError(""); }} />
+        onCancel={() => { setPicking(false); setAdding(null); setError(""); }} />
     </Section>}
-    {picker && canPick && adding && canAdd && addAccount}
+    {picker && canPick && showAddAccount && canAdd && addAccount}
     {offerNew && <Section className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <span>{named ? "New repository:" : "Starting fresh?"}</span>
       {newRepositoryAccounts.map(item => <Button key={item.id} type="button" size="sm" variant="outline" nativeButton={false} role="link"

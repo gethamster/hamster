@@ -225,19 +225,37 @@ export function inlineCardView(early:EarlyCard|null,placed:PlacedCard|null):Inli
   if(placed&&placed.revision>early.baseRevision)return {slot:"early",card:{kind:placed.kind,projectId:placed.projectId??early.projectId,provider:placed.provider,sourceReady:placed.sourceReady,ourGitCreationAvailable:placed.ourGitCreationAvailable,...(placed.newRepository?{newRepository:placed.newRepository}:{})},revision:placed.revision};
   return {slot:"early",card:{kind:early.kind,projectId:early.projectId,ourGitCreationAvailable:early.ourGitCreationAvailable},revision:early.baseRevision};
 }
+/** An earlier turn whose inline card has moved to a later turn or the early slot. */
+export type CardReceipt={kind:InlineCardKind;provider?:string;assistantId?:string;precedingId:string|null};
+function cardReceiptKey(receipt:CardReceipt):string {
+  return `${receipt.kind}\0${receipt.assistantId??""}\0${receipt.precedingId??""}`;
+}
+function dedupeCardReceipts(receipts:CardReceipt[]):CardReceipt[] {
+  const byKey=new Map<string,CardReceipt>();
+  for(const receipt of receipts)byKey.set(cardReceiptKey(receipt),receipt);
+  return [...byKey.values()];
+}
+/** Earlier turns whose inline card moved to a later turn (or to the early slot at Send). */
+export function movedInlineCards(early:EarlyCard|null,placed:PlacedCard|null,previous:CardReceipt[]):CardReceipt[] {
+  if(!placed)return [];
+  if(early&&placed.revision<=early.baseRevision){
+    return dedupeCardReceipts([...previous,{kind:placed.kind,...(placed.provider?{provider:placed.provider}:{}),assistantId:placed.assistantId,precedingId:placed.precedingId}]);
+  }
+  return dedupeCardReceipts(previous);
+}
 /** Whether an early card that answers now still shows: no card result arrived since the Send
  * (`baseRevision`); otherwise Chief's own card is already up. */
 export function earlyCardFits(baseRevision:number,placed:PlacedCard|null):boolean {
   return (placed?.revision??0)===baseRevision;
 }
-export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;inlineCard:PlacedCard|null}{
+export function projectAgentConversation(events:any[]):{messages:AgentMessage[];threadAnchors:Map<string,string[]>;orphanThreadAnchors:Map<string|null,string[]>;inlineCard:PlacedCard|null;previousInlineCards:CardReceipt[]}{
   const messages=new Map<string,AgentMessage>();
   const models=new Map<string,AgentModel>();
   const seen=new Set<string>();
   type Turn={assistantId?:string;threadIds:Set<string>;precedingId:string|null};
   const sessions=new Map<string,Map<string,Turn>>();
   const createdTurns:Turn[]=[];
-  let placed:{turn:Turn;precedingId:string|null;card:InlineCard}|undefined;
+  const cardTurns:Array<{turn:Turn;precedingId:string|null;card:InlineCard}>=[];
   let cardResults=0;
   let precedingId:string|null=null;
   let session="";let generation=0;
@@ -263,7 +281,14 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     const card=event.type==="action.result"?inlineCardOf(data.result):null;
     if(card){
       cardResults++;
-      placed={turn:turn??{threadIds:new Set<string>(),precedingId},precedingId,card};
+      const owner=turn??{threadIds:new Set<string>(),precedingId};
+      const existing=turn?cardTurns.findIndex(entry=>entry.turn===turn):-1;
+      if(existing>=0){
+        const prior=cardTurns.splice(existing,1)[0];
+        cardTurns.push({turn:owner,precedingId:prior.precedingId,card});
+      }else{
+        cardTurns.push({turn:owner,precedingId,card});
+      }
     }
     const assistantId=`${session}:${data.turnId}:assistant:${data.stepIndex??0}`;
     if(event.type==="step.started"){
@@ -297,8 +322,13 @@ export function projectAgentConversation(events:any[]):{messages:AgentMessage[];
     if(turn.assistantId)threadAnchors.set(turn.assistantId,threadIds);
     else orphanThreadAnchors.set(turn.precedingId,threadIds);
   }
-  const inlineCard=placed?{...placed.card,assistantId:placed.turn.assistantId,precedingId:placed.precedingId,revision:cardResults}:null;
-  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,inlineCard};
+  const latest=cardTurns.at(-1);
+  const inlineCard=latest?{...latest.card,assistantId:latest.turn.assistantId,precedingId:latest.precedingId,revision:cardResults}:null;
+  const latestKey=inlineCard?cardReceiptKey(inlineCard):null;
+  const previousInlineCards:CardReceipt[]=dedupeCardReceipts(
+    cardTurns.slice(0,-1).map(entry=>({kind:entry.card.kind,...(entry.card.provider?{provider:entry.card.provider}:{}),assistantId:entry.turn.assistantId,precedingId:entry.precedingId})),
+  ).filter(receipt=>cardReceiptKey(receipt)!==latestKey);
+  return {messages:[...messages.values()],threadAnchors,orphanThreadAnchors,inlineCard,previousInlineCards};
 }
 export function agentMessages(events:any[]):AgentMessage[]{
   return projectAgentConversation(events).messages;
