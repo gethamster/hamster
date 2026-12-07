@@ -112,6 +112,38 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
         );
         assert_eq!(result["more"], 2, "the other matches remain a quiet count");
     }
+    // Studio's server is itself a whole app. The live chat/integrations neighbours must
+    // not link to workspace merely because they all live below server/src.
+    sqlx::query("UPDATE source_submissions SET file_stats=$1 WHERE project_id=$2")
+        .bind(json!({"files":[{"path":"apps/studio/server/src/chat/prompts.rs"}]}))
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE source_submissions SET file_stats=$1 WHERE id=$2")
+        .bind(json!({"files":[{"path":"apps/studio/server/src/workspace/scope.rs"}]}))
+        .bind(raised)
+        .execute(&pool)
+        .await?;
+    let studio = scope::on_raise(&state, owner, org, project, mine, raised)
+        .await
+        .unwrap();
+    println!(
+        "Separate Studio modules: {}",
+        serde_json::to_string(&studio)?
+    );
+    assert!(
+        studio["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| link["linked"] == false)
+    );
+    let entries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='overlap'")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(entries, 0, "different Studio modules stay quiet");
+
     // The same seven threads now have real overlap below the app root. Only three notify;
     // two more are described quietly and the final two remain in the quiet count.
     sqlx::query("UPDATE source_submissions SET file_stats=$1 WHERE project_id=$2")
@@ -174,11 +206,13 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "merged or stale work must not create more entries"
         );
     }
+    // An existing pair remains visible even after its notification budget is used.
+    let already_linked: Uuid = narrow["links"][0]["threadId"].as_str().unwrap().parse()?;
     // One recent open change qualifies again; older changes on the same thread do not.
     sqlx::query(
         "UPDATE source_submissions SET updated_at=now()-interval '2 days' WHERE thread_id=$1",
     )
-    .bind(others[0])
+    .bind(already_linked)
     .execute(&pool)
     .await?;
     let recent = scope::on_raise(&state, owner, org, project, mine, raised)
@@ -193,7 +227,111 @@ async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .count(),
         1
     );
-    assert_eq!(recent["links"][0]["threadId"], json!(others[0]));
+    assert_eq!(recent["links"][0]["threadId"], json!(already_linked));
+
+    // A newer neighbour cannot make a second raise exceed the raising thread's daily cap.
+    let new_neighbour: Uuid = narrow["links"][3]["threadId"].as_str().unwrap().parse()?;
+    sqlx::query("UPDATE source_submissions SET updated_at=now() WHERE thread_id=$1")
+        .bind(new_neighbour)
+        .execute(&pool)
+        .await?;
+    let repeated = scope::on_raise(&state, owner, org, project, mine, raised)
+        .await
+        .unwrap();
+    let blocked = repeated["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["threadId"] == json!(new_neighbour))
+        .unwrap();
+    assert_eq!(blocked["linked"], false);
+    assert_eq!(overlap_entries(&pool, mine).await?.len(), 3);
+
+    // Seven independent raises race to notify one target, each in a distinct module.
+    // This checks the incoming budget and that its check/write is atomic.
+    let mut tx = pool.begin().await?;
+    let target = thread(&state, &mut tx, (org, project, owner), "Busy target", false).await?;
+    let mut callers = Vec::new();
+    for n in 0..7 {
+        callers.push(
+            thread(
+                &state,
+                &mut tx,
+                (org, project, owner),
+                &format!("New caller {n}"),
+                false,
+            )
+            .await?,
+        );
+    }
+    tx.commit().await?;
+    let paths: Vec<String> = (0..7)
+        .map(|n| format!("cmd/dashboard/budget{n}/file.go"))
+        .collect();
+    change(
+        &pool,
+        (project, target, repository, owner),
+        "pending",
+        &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await?;
+    let mut submissions = Vec::new();
+    for (caller, path) in callers.iter().zip(&paths) {
+        submissions.push(
+            change(
+                &pool,
+                (project, *caller, repository, owner),
+                "pending",
+                &[path],
+            )
+            .await?,
+        );
+    }
+    let raised = futures::future::join_all(callers.iter().zip(&submissions).map(
+        |(caller, submission)| scope::on_raise(&state, owner, org, project, *caller, *submission),
+    ))
+    .await;
+    assert!(raised.iter().all(Option::is_some));
+    let received = overlap_entries(&pool, target).await?;
+    println!(
+        "Seven concurrent incoming raises: {} target links (limit 3)",
+        received.len()
+    );
+    assert_eq!(received.len(), 3);
+    for caller in &callers {
+        assert!(overlap_entries(&pool, *caller).await?.len() <= 1);
+    }
+    let unlinked = raised
+        .iter()
+        .position(|result| {
+            result.as_ref().unwrap()["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|link| link["threadId"] == json!(target) && link["linked"] == false)
+        })
+        .expect("incoming overflow is described quietly");
+    // After the window passes, one new pair can link; existing pairs never notify twice.
+    sqlx::query("UPDATE thread_activity SET created_at=now()-interval '25 hours' WHERE kind='overlap' AND (thread_id=$1 OR thread_id=ANY($2))")
+        .bind(target).bind(&callers).execute(&pool).await?;
+    let later = scope::on_raise(
+        &state,
+        owner,
+        org,
+        project,
+        callers[unlinked],
+        submissions[unlinked],
+    )
+    .await
+    .unwrap();
+    assert!(
+        later["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["threadId"] == json!(target) && link["firstLinked"] == true)
+    );
+    assert_eq!(overlap_entries(&pool, target).await?.len(), 4);
     Ok(())
 }
 
@@ -352,7 +490,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (project, keys, system, max),
         "pending",
         &[
-            "apps/studio/server/src/keys.rs",
+            "apps/studio/server/src/workspace/keys.rs",
             "contracts/interfaces.json",
             "Cargo.lock",
         ],
@@ -443,7 +581,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &pool,
         (project, private, system, max),
         "pending",
-        &["apps/studio/server/src/signing.rs"],
+        &["apps/studio/server/src/workspace/signing.rs"],
     )
     .await?;
     change(
@@ -460,7 +598,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (project, checks, system, edwin),
         "pending",
         &[
-            "apps/studio/server/src/check.rs",
+            "apps/studio/server/src/workspace/check.rs",
             "docs/release-check.md",
             "Cargo.lock",
         ],
@@ -476,12 +614,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(link["threadId"], json!(keys), "the linked thread is first");
     assert_eq!(link["title"], "Migrate key types");
     assert_eq!(link["owner"]["name"], "Max Tuzzolino");
-    assert_eq!(link["where"], "oss-system: apps/studio/server");
+    assert_eq!(
+        link["where"],
+        "oss-system: apps/studio/server/src/workspace"
+    );
     assert_eq!(
         link["shared"],
         json!([
             {"repository": "gethamster/oss-system", "path": "Cargo.lock", "links": false},
-            {"repository": "gethamster/oss-system", "path": "apps/studio/server", "links": true},
+            {"repository": "gethamster/oss-system", "path": "apps/studio/server/src/workspace", "links": true},
         ])
     );
     assert_eq!(link["linked"], true);
@@ -541,7 +682,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(data["matchedBy"], "scope");
         assert_eq!(
             data["why"],
-            "Both threads work in oss-system: apps/studio/server."
+            "Both threads work in oss-system: apps/studio/server/src/workspace."
         );
         let mut addressed = addressed.clone();
         addressed.sort_unstable();
@@ -564,7 +705,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     drop(conn);
     assert_eq!(
         line,
-        "This thread and “Release check for installs” work in the same code (oss-system: apps/studio/server): the people on both threads were told, so each can see the other's progress"
+        "This thread and “Release check for installs” work in the same code (oss-system: apps/studio/server/src/workspace): the people on both threads were told, so each can see the other's progress"
     );
 
     // A second change in the same scope carries the context again and tells nobody again.
@@ -572,7 +713,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &pool,
         (project, checks, system, edwin),
         "pending",
-        &["apps/studio/server/src/retry.rs"],
+        &["apps/studio/server/src/workspace/retry.rs"],
     )
     .await?;
     let scope = scope::on_raise(&state, edwin, org, project, checks, again)
@@ -601,7 +742,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &pool,
         (project, signals, system, max),
         "pending",
-        &["apps/studio/server/src/browse.rs"],
+        &["apps/studio/server/src/workspace/browse.rs"],
     )
     .await?;
     let scope = scope::on_raise(&state, max, org, project, signals, own).await;
@@ -679,7 +820,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         &pool,
         (project, late, system, edwin),
         "pending",
-        &["apps/studio/server/src/turn.rs"],
+        &["apps/studio/server/src/workspace/turn.rs"],
     )
     .await?;
     let scope = scope::on_raise(&state, edwin, org, project, late, raised)
@@ -691,14 +832,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{scope}"
     );
     assert!(
-        scope["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|link| link["linked"] == true && link["firstLinked"] == true),
-        "{scope}"
+        scope["links"].as_array().unwrap().iter().all(|link| {
+            let allowed = link["threadId"] != json!(signals);
+            link["linked"] == allowed && link["firstLinked"] == allowed
+        }),
+        "the target already linked three times stays quiet: {scope}"
     );
-    assert_eq!(overlap_entries(&pool, late).await?.len(), 3);
+    assert_eq!(overlap_entries(&pool, late).await?.len(), 2);
 
     // A member who joined from two repositories works in both: the later join does not hide
     // the earlier one, and neither does a join that names no repository.
@@ -721,6 +861,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "apps/studio/server/src/lib.rs",
         "apps/studio/web/package-lock.json",
         "apps/agent/Cargo.lock",
+        "apps/agent/src/main.rs",
+        "apps/agent/src/sandbox_owner/workspace/mod.rs",
+        "cmd/dashboard/internal/pkg/billing/prices.go",
         "apps/README.md",
         "packages/identity/src/lib.rs",
         "packages/sdk/dist/sdk.js",

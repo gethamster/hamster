@@ -5,7 +5,9 @@
 //! repository its changes touch (every change not rejected), plus every repository a session
 //! joined it from. A linking area is at least two directories deep, or three under a folder
 //! that groups apps/crates ([`GROUPING`]): `cmd/dashboard/billing`, not `cmd/dashboard`.
-//! Shallower roots are quiet context. A session says only its
+//! Container folders such as `server` and `src` are also too broad: use the module below
+//! them. Shallower roots are quiet
+//! context. A session says only its
 //! repository, so it counts as that whole repository until the thread has a change there; after
 //! that the thread's changes say where in the repository it works.
 //!
@@ -39,7 +41,7 @@ const PROGRESS_MAX: usize = 600;
 /// The most threads whose state is read for one raise or join: the nearest matches, a shared
 /// area first, then the most recently changed.
 const NEAREST: usize = 12;
-/// At most three pairs are linked by one raise or join; further matches stay quiet.
+/// At most three pairs per raise/join and per thread in 24 hours; further matches stay quiet.
 pub(super) const MAX_LINKS: usize = 3;
 /// An open change must have moved within a week to justify notifying its thread.
 const LINK_DAYS: i32 = 7;
@@ -50,6 +52,8 @@ const SESSION_THREADS: i64 = 300;
 pub(crate) const GROUPING: [&str; 8] = [
     "apps", "crates", "packages", "cmd", "services", "libs", "modules", "plugins",
 ];
+/// These directories still contain a whole application or source tree, not a submodule.
+const CONTAINERS: [&str; 6] = ["src", "internal", "pkg", "server", "web", "lib"];
 /// A lockfile, by its lower-case path. Many changes rewrite one; it says nothing of the work.
 const LOCKFILE: &str =
     r"(^|/)([^/]*\.lock|go\.sum|bun\.lockb|npm-shrinkwrap\.json|[^/]*-lock\.(json|yaml|yml))$";
@@ -61,13 +65,17 @@ const GENERATED: &str = r"(^|/)(dist|build|target|node_modules|vendor|generated|
 /// Git's paths have no empty or `.` segment, so none is looked for here.
 const FILES: &str = "SELECT s.thread_id,lower(COALESCE(g.full_name,s.repository_id::text)) AS repository,s.updated_at AS at, \
        o.open,x.path,cardinality(d.parts)>d.depth AS deep, \
+       array_to_string(p.parts[1:greatest(1,least(cardinality(p.parts)-1,p.base-1))],'/') AS root, \
        array_to_string(d.parts[1:greatest(1,least(cardinality(d.parts)-1,d.depth))],'/') AS area \
      FROM source_submissions s LEFT JOIN our_git_repositories g ON g.id=s.repository_id \
      CROSS JOIN LATERAL (SELECT {open} AS open OFFSET 0) o \
      CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.file_stats->'files')='array' THEN s.file_stats->'files' ELSE '[]'::jsonb END) f \
      CROSS JOIN LATERAL (SELECT f->>'path' AS path) x \
      CROSS JOIN LATERAL (SELECT string_to_array(x.path,'/') AS parts, \
-       CASE WHEN split_part(x.path,'/',1)=ANY($1) THEN 3 ELSE 2 END AS depth) d \
+       CASE WHEN split_part(x.path,'/',1)=ANY($1) THEN 3 ELSE 2 END AS base OFFSET 0) p \
+     CROSS JOIN LATERAL (SELECT p.parts,CASE WHEN NOT(COALESCE(p.parts[p.base],'')=ANY('{containers}'::text[])) \
+       THEN p.base ELSE COALESCE((SELECT i FROM generate_subscripts(p.parts,1) n(i) \
+       WHERE i>=p.base AND NOT(p.parts[i]=ANY('{containers}'::text[])) ORDER BY i LIMIT 1),cardinality(p.parts)+1) END AS depth OFFSET 0) d \
      WHERE s.state<>'rejected' AND x.path IS NOT NULL AND x.path<>'' AND {filter}";
 
 /// One row per thread, repository and area of `{files}`: whether any file there can link
@@ -81,9 +89,7 @@ const AREAS: &str = "SELECT p.thread_id,p.repository,p.area,bool_or(p.open AND p
 /// where this side can link (`$8`) first, then those with a change still waiting, then the most
 /// recently changed, at most `$9`. The pattern that says which files never link is matched for
 /// those threads alone, so a raise or join reads past the rest of the project's files without it.
-const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE \
-       (CASE WHEN split_part(p.area,'/',1)=ANY($1) AND split_part(p.area,'/',2)<>'' \
-         THEN split_part(p.area,'/',1)||'/'||split_part(p.area,'/',2) ELSE split_part(p.area,'/',1) END)=ANY($3)), \
+const NEAR: &str = "WITH k AS MATERIALIZED (SELECT * FROM ({files}) p WHERE p.root=ANY($3)), \
      t AS (SELECT k.thread_id FROM k GROUP BY 1 \
        ORDER BY bool_or(k.open AND k.deep AND k.area=ANY($8)) DESC,bool_or(k.open) DESC,max(k.at) DESC,1 LIMIT $9) \
      SELECT k.thread_id,k.repository,k.area,bool_or(k.open AND k.deep AND lower(k.path) !~ $2) AS links, \
@@ -187,7 +193,13 @@ pub(crate) fn area(path: &str) -> Option<(String, bool)> {
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     let first = parts.first()?;
-    let depth = if GROUPING.contains(first) { 3 } else { 2 };
+    let mut depth = if GROUPING.contains(first) { 3 } else { 2 };
+    while parts
+        .get(depth - 1)
+        .is_some_and(|part| CONTAINERS.contains(part))
+    {
+        depth += 1;
+    }
     let area = parts[..parts.len().saturating_sub(1).min(depth).max(1)].join("/");
     let low = path.to_lowercase();
     let links = parts.len() > depth && !QUIET.is_match(&low);
@@ -353,6 +365,7 @@ enum Filter<'a> {
 async fn areas(pool: &sqlx::PgPool, filter: Filter<'_>) -> AppResult<Areas> {
     let files = |filter: &str| {
         FILES
+            .replace("{containers}", &format!("{{{}}}", CONTAINERS.join(",")))
             .replace("{filter}", filter)
             .replace("{open_thread}", &open_thread())
             .replace(
@@ -783,9 +796,19 @@ async fn link(
             }),
         })
         .collect();
-    let mut first = overlap::record_links(state, org, project, thread, &to_link)
-        .await?
-        .into_iter();
+    let recorded = overlap::record_links(state, org, project, thread, &to_link).await?;
+    for ((_, shared), recorded) in inside
+        .iter_mut()
+        .filter(|(_, shared)| links(shared))
+        .zip(&recorded)
+    {
+        if recorded.is_none() {
+            for place in shared {
+                place.links = false;
+            }
+        }
+    }
+    let mut first = recorded.into_iter().flatten();
     // The people were told above. From here a failed read costs the details, never the links.
     let ids: Vec<Uuid> = inside.iter().map(|(other, _)| other.thread).collect();
     let details = details(state, org, &ids).await;
@@ -834,7 +857,7 @@ fn notice(lead: &str, inside: &[(Candidate, Vec<Shared>)], more: usize) -> Strin
         (0, _) => " These matches are shown here quietly; nobody on them was told.",
         (_, 0) => " The people on both threads were told once, when the threads were first linked.",
         _ => {
-            " Where an area is shared (linked true), the people on both threads were told once, when the threads were first linked; the other threads are shown here and nobody on them was told."
+            " Where linked is true, the people on both threads were told once, when the threads were first linked; the other threads are shown here and nobody on them was told."
         }
     };
     let rest = match more {
@@ -1021,7 +1044,7 @@ mod tests {
         let area = |path| area(path).map(|(area, _)| area);
         assert_eq!(
             area("apps/studio/server/src/lib.rs").as_deref(),
-            Some("apps/studio/server")
+            Some("apps/studio/server/src")
         );
         assert_eq!(
             area("apps/agent/src/main.rs").as_deref(),
@@ -1059,7 +1082,12 @@ mod tests {
         );
         assert!(!links(&met));
         let same_server = touched(SYSTEM, &["apps/studio/server/src/other.rs"]);
-        assert!(links(&shared(&studio, &same_server)));
+        assert!(!links(&shared(&studio, &same_server)));
+        let chat = touched(SYSTEM, &["apps/studio/server/src/chat/prompts.rs"]);
+        let other_chat = touched(SYSTEM, &["apps/studio/server/src/chat/slack.rs"]);
+        let workspace = touched(SYSTEM, &["apps/studio/server/src/workspace/scope.rs"]);
+        assert!(links(&shared(&chat, &other_chat)));
+        assert!(!links(&shared(&chat, &workspace)));
     }
 
     /// Failed on the first cut, where any shared first segment linked: two threads that both
@@ -1097,12 +1125,37 @@ mod tests {
                 SYSTEM,
                 &[
                     "apps/studio/web/package-lock.json",
-                    "apps/studio/web/src/a.ts",
+                    "apps/studio/web/src/billing/a.ts",
                 ],
             ),
-            &touched(SYSTEM, &["apps/studio/web/src/b.ts"]),
+            &touched(SYSTEM, &["apps/studio/web/src/billing/b.ts"]),
         );
         assert!(links(&met), "{met:?}");
+    }
+
+    #[test]
+    fn container_roots_require_a_shared_submodule() {
+        for root in [
+            "apps/studio/server/src",
+            "apps/studio/web/src",
+            "apps/agent/src",
+            "packages/identity/src",
+            "cmd/dashboard/internal/pkg",
+            "crates/parser/lib",
+        ] {
+            let a = format!("{root}/a.rs");
+            let b = format!("{root}/b.rs");
+            assert!(
+                !links(&shared(&touched(SYSTEM, &[&a]), &touched(SYSTEM, &[&b]))),
+                "{root}"
+            );
+            let a = format!("{root}/tokens/a.rs");
+            let b = format!("{root}/tokens/b.rs");
+            assert!(
+                links(&shared(&touched(SYSTEM, &[&a]), &touched(SYSTEM, &[&b]))),
+                "{root}"
+            );
+        }
     }
 
     #[test]
@@ -1126,12 +1179,14 @@ mod tests {
             "docs/guide.md",
             "contracts/interfaces.json",
             "cmd/dashboard/onboarding.go",
+            "apps/studio/server/src/lib.rs",
+            "apps/studio/web/src/locking.ts",
         ] {
             assert_eq!(links(path), Some(false), "{path}");
         }
         for path in [
-            "apps/studio/server/src/lib.rs",
-            "apps/studio/web/src/locking.ts",
+            "apps/studio/server/src/workspace/scope.rs",
+            "apps/studio/web/src/billing/prices.ts",
             "apps/studio/server/src/builder/mod.rs",
         ] {
             assert_eq!(links(path), Some(true), "{path}");
@@ -1145,7 +1200,7 @@ mod tests {
         assert_eq!(
             got.keys().cloned().collect::<Vec<_>>(),
             [
-                place(SYSTEM, Some("apps/studio/server")),
+                place(SYSTEM, Some("apps/studio/server/src")),
                 place("oss-sre", None)
             ]
         );
@@ -1153,12 +1208,18 @@ mod tests {
 
     #[test]
     fn two_changes_share_only_the_areas_both_touch() {
-        let mine = touched(SYSTEM, &["apps/studio/server/a.rs", "docs/a.md"]);
-        let theirs = touched(SYSTEM, &["apps/studio/server/b.rs", "contracts/c.json"]);
+        let mine = touched(
+            SYSTEM,
+            &["apps/studio/server/src/workspace/a.rs", "docs/a.md"],
+        );
+        let theirs = touched(
+            SYSTEM,
+            &["apps/studio/server/src/workspace/b.rs", "contracts/c.json"],
+        );
         assert_eq!(
             shared(&mine, &theirs),
             [Shared {
-                place: place(SYSTEM, Some("apps/studio/server")),
+                place: place(SYSTEM, Some("apps/studio/server/src/workspace")),
                 links: true
             }]
         );
@@ -1174,7 +1235,10 @@ mod tests {
         assert_eq!(
             shared(
                 &mine,
-                &touched("gethamster/oss-sre", &["apps/studio/server/a.rs"])
+                &touched(
+                    "gethamster/oss-sre",
+                    &["apps/studio/server/src/workspace/a.rs"]
+                )
             ),
             []
         );
