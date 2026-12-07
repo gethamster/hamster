@@ -1465,6 +1465,19 @@ pub fn summary(entry: &Value) -> String {
         "nudge" => format!("{by} nudged {}", names(&entry["to"])),
         "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
         "hold" => hold_summary(by, data, entry["body"].as_str()),
+        // Linked by what the two threads' changes and sessions touch (`workspace/scope.rs`).
+        "overlap" if data["matchedBy"] == "scope" => match data["title"].as_str() {
+            Some(title) => format!(
+                "This thread and “{title}” work in the same code ({}): the people on both threads were told, so each can see the other's progress",
+                data["why"]
+                    .as_str()
+                    .and_then(|why| why.strip_prefix("Both threads work in "))
+                    .map(|place| place.trim_end_matches('.'))
+                    .unwrap_or("the same repository")
+            ),
+            None => "This thread and a private thread work in the same code: the people on both threads were told"
+                .to_owned(),
+        },
         "overlap" => match data["title"].as_str() {
             Some(title) => format!(
                 "This thread overlaps “{title}”: the people on both threads were told, so they can work together or drop one"

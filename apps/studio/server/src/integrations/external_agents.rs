@@ -651,6 +651,19 @@ async fn execute_observed(
                 thread,
             ))
             .await;
+            // A session that joins inside another active thread's scope links the two threads
+            // and reads the other's progress, help and holds (`workspace/scope.rs`).
+            if let Some(scope) = workspace::scope::on_join(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                thread,
+                args["repository"].as_str(),
+            )
+            .await
+            {
+                joined["scope"] = scope;
+            }
             Ok(joined)
         }
         // The overlap check on demand, before a thread is opened or joined.
