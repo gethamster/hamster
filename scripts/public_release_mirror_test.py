@@ -818,6 +818,17 @@ esac
         self.assertIn("-a OrbStack", (self.root / "open").read_text())
         self.assertIn("[3/3] Installing System", result.stdout)
 
+    def test_an_interrupt_while_waiting_for_docker_stops_the_installer(self):
+        apps = self.root / "apps"
+        (apps / "OrbStack.app").mkdir(parents=True)
+        self.command("open", "#!/bin/sh\nkill -INT $PPID\n")
+        self.command("docker", "#!/bin/sh\nexit 1\n")
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(apps),
+                                  SYSTEM_DOCKER_POLL_SECONDS="1", SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertNotIn("Waiting for Docker", result.stdout)
+        self.assertEqual(list(self.root.glob("system-install.*")), [])
+
     def test_missing_docker_without_a_terminal_exits_with_one_instruction(self):
         # No docker, no app, and no controlling terminal (run_install starts a new session).
         result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(self.root / "none"),

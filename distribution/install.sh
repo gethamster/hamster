@@ -115,7 +115,10 @@ STEPS=3
 say "[1/$STEPS] Installing the system CLI…"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/system-install.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT HUP INT TERM
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'
 -----BEGIN PUBLIC KEY-----
