@@ -40,7 +40,7 @@ const scenarios = [
   // The card shown at Send, then the reply's text, then Chief's Source result.
   { name: 'card at Send, then the reply', hint: true, turn: [...opening, [2500, text], [1200, source('source', 'source_readiness')], ...closing] },
 ];
-let scenario = scenarios[0], githubReads = 0, currentGithub = github, streamHandler = null, memberAccount = null, canManageOrg = true, linkAccountCalls = 0;
+let scenario = scenarios[0], githubReads = 0, currentGithub = github, freshGithub = null, streamHandler = null, memberAccount = null, canManageOrg = true, linkAccountCalls = 0;
 const send = (res, body, status = 200) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
 const api = (req, res, next) => {
   const url = new URL(req.url, 'http://studio.test');
@@ -53,6 +53,8 @@ const api = (req, res, next) => {
   if (path.endsWith('/projects/project/github')) {
     githubReads++;
     if (memberAccount) return send(res, { error: { code: 'forbidden', message: 'Forbidden' } }, 403);
+    // Like the server's GitHub cache: a repository created since the last read shows only on a forced refresh.
+    if (freshGithub && url.searchParams.get('refresh') === '1') currentGithub = freshGithub;
     return send(res, currentGithub);
   }
   if (path === '/api/v1/github/account') return send(res, memberAccount || { configured: true, account: null });
@@ -692,8 +694,12 @@ try {
     await newRepoLink.evaluate(a => { a.addEventListener('click', e => e.preventDefault(), { once: true }); });
     await newRepoLink.click();
     assert.equal(await log.getByRole('checkbox', { name: 'chowed/noodler' }).count(), 0, 'picker is still closed before focus return.');
+    freshGithub = { ...currentGithub, repositories: [...currentGithub.repositories, { installationId: 1, id: 13, fullName: 'chowed/web', defaultBranch: 'main' }] };
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await log.getByRole('checkbox', { name: 'chowed/noodler' }).waitFor();
+    // The repository just created on GitHub is listed on return, past the server's cache.
+    await log.getByRole('checkbox', { name: 'chowed/web' }).waitFor();
+    freshGithub = null;
     assert.deepEqual(errors, []);
     await page.close();
   }

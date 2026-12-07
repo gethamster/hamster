@@ -102,14 +102,14 @@ export function ChiefGitHubCard({
     if (returnedError) setError(returnedError);
   }, []);
 
-  async function refresh(): Promise<View | undefined> {
+  async function refresh(fresh = false): Promise<View | undefined> {
     loading.current?.abort();
     const controller = new AbortController();
     loading.current = controller;
     const { signal } = controller;
     if (mounted.current) setRefreshing(true);
     try {
-      const next: View = await loadGitHubProject(orgId, projectId, signal).then(
+      const next: View = await loadGitHubProject(orgId, projectId, signal, { refresh: fresh }).then(
         data => ({ kind: "project" as const, data }),
         async failure => {
           if (!isAccessRefusal(failure)) throw failure;
@@ -141,11 +141,12 @@ export function ChiefGitHubCard({
     void refresh();
     const onFocus = () => {
       if (document.visibilityState === "visible" && !pending.current) {
-        if (pendingNewRepo.current) {
+        const created = pendingNewRepo.current;
+        if (created) {
           pendingNewRepo.current = false;
           setPicking(true);
         }
-        void refresh();
+        void refresh(created);
       }
     };
     window.addEventListener("focus", onFocus);
