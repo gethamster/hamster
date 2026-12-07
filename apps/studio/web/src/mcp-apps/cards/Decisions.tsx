@@ -19,8 +19,9 @@ function groups(decisions: DecisionRow[]) {
 }
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
-  if (!rows.length) return <EmptyList message="No decisions yet. Ask to capture one from this chat." />;
+  if (!rows.length) return <EmptyList message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
   const row = (decision: DecisionRow, grouped = false) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} grouped={grouped} onOpen={onOpen} />;
+  if (card.mode === "find") return <Rows>{rows.map(decision => row(decision))}</Rows>;
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(decision => row(decision, true))}</Rows></Section>)}</>;
 }
 
@@ -75,11 +76,13 @@ function Remainder({ shown, total }: { shown: number; total: number }) {
 }
 
 export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }) {
-  const { limit, inPlace, action } = useRowLimit(card.decisions.length, true);
-  if (full) return <DecisionsHome card={card} />;
-  return <CardFrame full={false} studioUrl={card.studioUrl}>
-    <List card={card} rows={card.decisions.slice(0, limit)} />
+  const find = card.mode === "find";
+  const { limit, inPlace, action } = useRowLimit(card.decisions.length, !find);
+  if (full && !find) return <DecisionsHome card={card} />;
+  return <CardFrame full={full} studioUrl={card.studioUrl}>
+    {find && <h2 className="mcp-apps-title" dir="auto">Decisions about "{card.query}"</h2>}
+    <List card={card} rows={full ? card.decisions : card.decisions.slice(0, limit)} />
     {inPlace && <Remainder shown={card.decisions.length} total={card.total} />}
-    <Actions actions={[studioAction(card.studioUrl), action]} />
+    {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }
