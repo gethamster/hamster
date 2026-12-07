@@ -686,6 +686,45 @@ async fn issue_session_in_tx(
     )?;
     Ok(result)
 }
+/// Validates a configured account site origin (HTTPS or loopback HTTP, no path/query/fragment)
+/// and returns its canonical ASCII origin serialization.
+fn safe_account_site_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || identity::validate_origin(trimmed, false).is_err() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.path() != "/" {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+/// Whether the current session signs in through a hosted account site (rather than a local
+/// installation or local recovery account) and, when configured with a safe origin, the
+/// account site's profile settings URL (`<origin>/settings/profile`).
+pub(crate) fn hosted_account_profile_url(
+    federation: &federation::config::FederationConfig,
+    hosted_identity: bool,
+    login_kind: &str,
+    env_dashboard_origin: Option<&str>,
+) -> (bool, Option<String>) {
+    let hosted_instance = hosted_identity || federation.mode == federation::config::Mode::Tenant;
+    if !hosted_instance || login_kind == "recovery" {
+        return (false, None);
+    }
+    let origin = federation
+        .dashboard_origin
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(env_dashboard_origin)
+        .and_then(safe_account_site_origin);
+    (
+        true,
+        origin.map(|origin| format!("{origin}/settings/profile")),
+    )
+}
+
 pub(super) async fn session_with_auth(
     state: &AppState,
     auth: &AuthenticatedSession,
@@ -703,7 +742,24 @@ pub(super) async fn session_with_auth(
             project["maintenanceFeedback"] = json!(true);
         }
     }
+    let hosted_identity = identity::IdentityConfig::from_env()
+        .ok()
+        .flatten()
+        .is_some_and(|config| config.hosted);
+    let env_dashboard_origin = studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok();
+    let (hosted_account, account_site_profile_url) = hosted_account_profile_url(
+        &state.config.federation,
+        hosted_identity,
+        &auth.login_kind,
+        env_dashboard_origin.as_deref(),
+    );
     let mut value = json!({"user":{"id":auth.user.user_id,"name":auth.name,"email":auth.email},"csrfToken":auth.csrf_token,"organizations":organizations,"projects":projects,"canManageInstance":auth.is_installation_admin,"federationMode":state.config.federation.mode});
+    if hosted_account {
+        value["hostedAccount"] = json!(true);
+        if let Some(url) = account_site_profile_url {
+            value["accountSiteProfileUrl"] = json!(url);
+        }
+    }
     if let Some(binding) = desktop::pending(state, headers).await? {
         value["desktopAuthorization"] = json!(binding);
     }
