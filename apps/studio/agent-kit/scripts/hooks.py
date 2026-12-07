@@ -995,12 +995,34 @@ def relay_nudge(root, path, body, reply_text):
     )
 
 
+def _unpopulated_instance_nudge(client, root, home):
+    """When a connected instance in instances.json has no saved repositories yet,
+    emit a concise one-line nudge so the agent can break the bootstrap deadlock."""
+    for url, entry in load_instances(home).items():
+        if entry.get("repositories") or entry.get("refreshedAt"):
+            continue
+        found = find_instance(client, root, home, url)
+        if not found:
+            continue
+        name, found_url = found
+        norm = normal_url(found_url)
+        return (
+            f"Hamster instance '{instance_name(norm)}' (MCP server '{name}') has no "
+            "saved repository list on this machine yet: read source and save it by "
+            "passing that result as JSON on stdin to "
+            f"`python3 {Path(__file__).resolve()} repos --url {norm}`."
+        )
+    return None
+
+
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
     """The session-start context, or None where the hooks stay silent."""
     ignore_work_dir(root)
     on, want, why = switched_on(root, home, project_hook)
     if not on:
-        return None
+        if why == "off" or project_hook:
+            return None
+        return _unpopulated_instance_nudge(client, root, home)
     if project_hook and client in installed_clients(home):
         return None  # the user-level kit speaks here; do not say it twice
     found = find_instance(client, root, home, want)
