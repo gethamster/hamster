@@ -3,14 +3,14 @@ import { ArrowDown, FolderGit2 } from "lucide-react";
 import type { InlineCard as Descriptor, InlineCardKind } from "../agent-events";
 import { ChiefGitHubCard } from "./ChiefGitHubCard";
 
-type Props = { orgId: string; projectId: string; card: Descriptor; revision: number };
+type Props = { orgId: string; projectId: string; card: Descriptor; revision: number; onSaved?: (savedRepos: string[]) => void };
 
 /** One component per inline card kind. A new card adds its kind to `InlineCardKind` and its
  * component here, and shows in the same slot under Chief's reply. */
 const CARDS: { [Kind in InlineCardKind]: (props: Props) => ReactNode } = {
-  github: ({ orgId, projectId, card, revision }) =>
+  github: ({ orgId, projectId, card, revision, onSaved }) =>
     <ChiefGitHubCard orgId={orgId} projectId={card.projectId || projectId} provider={card.provider}
-      sourceReady={card.sourceReady} ourGitCreationAvailable={card.ourGitCreationAvailable} newRepository={card.newRepository} revision={revision} />,
+      sourceReady={card.sourceReady} ourGitCreationAvailable={card.ourGitCreationAvailable} openPicker={card.openPicker} newRepository={card.newRepository} revision={revision} onSaved={onSaved} />,
 };
 
 export function inlineCardReceiptLabel(kind: InlineCardKind, provider?: string): string {

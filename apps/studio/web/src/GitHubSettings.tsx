@@ -18,7 +18,7 @@ import { RepositoryPicker, type PickedRepository } from './components/Repository
 import { Field, FormSection, formValue, reloadWarning } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
-  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
+  connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage, gitHubConnectionErrorMessage,
   linkGitHubAccount, loadGitHubAccount, loadGitHubApp, loadGitHubOrganization, loadGitHubProject, returnToHamsterGitHubApp, saveOwnGitHubApp,
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
@@ -112,7 +112,8 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
   };
   useMountEffect(() => {
     // Read once to remove the callback from the address bar; the account row shows the result.
-    takeGitHubCallbackResult();
+    const result = takeGitHubCallbackResult();
+    if (result?.connectionError) toast.error(gitHubConnectionErrorMessage(result.connectionError, result.organization), { id: 'github:account-error' });
     const load = () => { if (document.visibilityState === 'visible' && !pending.current) void refresh(); };
     load();
     window.addEventListener('focus', load);
@@ -140,7 +141,10 @@ export function GitHubAccount({ embedded = false }: { embedded?: boolean } = {})
           meta={data.account ? `Connected ${new Date(data.account.linkedAt).toLocaleString()}` : undefined}
           actions={!disconnecting && <>
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
-              const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+              const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {
+                if (result?.type === 'error') toast.error(gitHubConnectionErrorMessage(result.code, result.scope === 'organization'), { id: 'github:account-error' });
+                void refresh();
+              });
               void act(async () => { await flow; }, 'github:connect');
             }}>{data.account ? 'Reconnect' : 'Connect'}</Button>
             {data.account && <Button variant="secondary" size="sm" disabled={busy} onClick={() => setDisconnecting(true)}>Disconnect</Button>}
@@ -351,7 +355,8 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
   };
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
-    if (result?.connected && result.organization) setNotice(result.startedHere ? 'GitHub installations connected.' : 'GitHub installations connected. Return to the chat where you started setup and say connected.');
+    if (result?.connectionError) toast.error(gitHubConnectionErrorMessage(result.connectionError, result.organization), { id: 'github:connect-error' });
+    else if (result?.connected && result.organization) setNotice(result.startedHere ? 'GitHub installations connected.' : 'GitHub installations connected. Return to the chat where you started setup and say connected.');
     else if (result?.connected) toast.success('Your GitHub account is connected.', { id: 'github:connected' });
     const load = () => { if (document.visibilityState === 'visible' && !pending.current) void refresh(); };
     load();
@@ -393,7 +398,14 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
   function connectInstallations() {
     if (pending.current) return;
     sendOnboardingEvent('github_setup_started', { orgId, projectId });
-    const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+    const flow = authorizeInPopup(connectGitHubInstallations(orgId).then(({ redirectUrl }) => redirectUrl), result => {
+      if (result?.type === 'error') {
+        const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
+        if (mounted.current) setFormError(message);
+        toast.error(message, { id: 'github:connect-error' });
+      }
+      void refresh();
+    });
     void act(async () => { await flow; }, 'github-installations:connect');
   }
   const installActions = data && <div className="flex flex-wrap gap-2">
@@ -408,7 +420,14 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
   const canOpen = !!project && !data?.repositoriesUnavailable && choices(project.id).length > 0;
   /** Links the member's own GitHub account in the authorization popup, then reads again: the same flow as Settings → Personal → Source and Chief's GitHub card. */
   function linkAccount(toastId: string) {
-    const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
+    const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), result => {
+      if (result?.type === 'error') {
+        const message = gitHubConnectionErrorMessage(result.code, result.scope === 'organization');
+        if (mounted.current) setFormError(message);
+        toast.error(message, { id: 'github:account-error' });
+      }
+      void refresh();
+    });
     void act(async () => { await flow; }, toastId);
   }
   const reconnect = data && !data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => linkAccount('github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>;

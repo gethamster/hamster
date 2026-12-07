@@ -89,7 +89,11 @@ pub async fn execute(
     let mut result = for_chief(&source);
     // The web app's inline card slot draws the GitHub card for this project.
     result["projectId"] = json!(member.project_id);
-    result["card"] = json!({"kind": "github", "projectId": member.project_id});
+    let mut card = json!({"kind": "github", "projectId": member.project_id});
+    if capability == "source.repositories.list" {
+        card["openPicker"] = json!(true);
+    }
+    result["card"] = card;
     Ok(result)
 }
 
@@ -286,7 +290,11 @@ fn next_step(source: &Value) -> String {
     } else if source["mustConnectGitHub"] == true {
         "GitHub is already connected for this organization. Only this person's own GitHub account is not linked yet: they link it once, so that the repositories they can push to show. Do not say GitHub itself needs connecting."
     } else if source["sourceReady"] == true {
-        "GitHub is connected and the repositories are chosen. The card lets the person change them. For a new repository, call source_repositories_new."
+        if source["canConfigure"] == true {
+            "GitHub is connected and the repositories are chosen. The card lets the person change or add repositories. When they name existing repositories to add or change, list them with source_repositories_list and save the full set (keeping existing ones) with source_repositories_select. For a new repository, call source_repositories_new."
+        } else {
+            "GitHub is connected and the repositories are chosen. A member who manages this project's repositories can change them."
+        }
     } else if source["canConfigure"] == true {
         "GitHub is connected; no GitHub step is missing. The person chooses repositories, or starts a new one: for a new repository, call source_repositories_new with the name they gave. When they name existing repositories, list them with source_repositories_list and save exactly those, plus any to keep, with source_repositories_select."
     } else {
@@ -397,6 +405,28 @@ mod tests {
         }));
         assert!(step.starts_with("GitHub is connected") && step.contains("source_repositories_new"), "{step}");
         assert!(!step.contains("connects their own") && !step.contains("installs the GitHub app"), "{step}");
+    }
+
+    #[test]
+    fn source_ready_with_can_configure_tells_chief_how_to_add_or_change_repos() {
+        let configurable = next_step(&json!({
+            "provider": "github", "sourceReady": true, "appConfigured": true,
+            "githubConnected": true, "canConfigure": true,
+        }));
+        assert!(
+            configurable.contains("source_repositories_list")
+                && configurable.contains("source_repositories_select")
+                && configurable.contains("source_repositories_new"),
+            "{configurable}"
+        );
+        let readonly = next_step(&json!({
+            "provider": "github", "sourceReady": true, "appConfigured": true,
+            "githubConnected": true, "canConfigure": false,
+        }));
+        assert!(
+            !readonly.contains("source_repositories_select"),
+            "{readonly}"
+        );
     }
 
     #[test]
