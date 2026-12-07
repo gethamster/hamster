@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BackButton } from "@/components/BackButton";
 import { STANDING_GROUPS } from "../../knowledge.mjs";
-import { CARD_WORDS, cardModel, decisionContext, isHostRefusal, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { CARD_WORDS, cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { EmptyList } from "@/components/EmptyList";
@@ -60,12 +60,12 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
     <Remainder shown={card.decisions.length} total={card.total} />
-    {!isHostRefusal(threads) && <Section label="Threads">
+    <Section label="Threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
         : threads.kind === "threads" && threads.threads.length ? <ThreadRows card={threads} limit={THREAD_ROWS} />
         : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
-    </Section>}
+    </Section>
   </CardFrame>;
 }
 
