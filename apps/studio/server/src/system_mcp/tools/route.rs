@@ -953,8 +953,11 @@ pub(super) static ROUTES: [Route; 151] = [
             "chief.update",
         )
     },
+    // Cancels a running ask. `?key=` is optional: a cancel without one is safe to repeat as it
+    // is, since a cancelled or finished ask comes back unchanged.
     Route {
         verb: Verb::Update,
+        query: &[Query::Text("key", "operationId")],
         ..base(
             &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("cancellation")],
             "chief.cancel",
@@ -1252,6 +1255,7 @@ pub(super) static ROUTES: [Route; 151] = [
             Query::Text("title", "title"),
             Query::Text("number", "changeNumber"),
             Query::List("media", "mediaIds"),
+            Query::Int("item", "item"),
         ],
         body: Body::Optional("body"),
         ..base(

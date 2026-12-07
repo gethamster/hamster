@@ -274,6 +274,22 @@ fn collaboration_guidance_is_present_in_the_tool_descriptions() {
     assert!(help.contains("Account, payment or provisioning"));
 }
 
+/// Onboarding once sent people to videos of an earlier product. The ontology links to no
+/// outside page, and it tells agents to link only to pages a result gives them.
+#[test]
+fn ontology_links_to_no_outside_page_or_video() {
+    let ontology = include_str!("../ontology.md").to_lowercase();
+    for outside in [
+        "http://", "https://", "youtube", "youtu.be", "vimeo", "loom.com",
+    ] {
+        assert!(!ontology.contains(outside), "the ontology names {outside}");
+    }
+    let help = entity_section("help").unwrap();
+    assert!(help.contains("Hamster OSS has no videos, tutorials or help site of its own."));
+    assert!(help.contains("Never recommend a video, tutorial or page from memory"));
+    assert!(INDEX.contains("Link only to pages a result gives you"));
+}
+
 #[test]
 fn search_takes_a_path_not_a_query_object() {
     for arguments in [
@@ -1590,6 +1606,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "chief.cancel",
             json!({"invocationId":I}),
+        ),
+        (
+            Verb::Update,
+            format!("discovery/{I}/cancellation?key=stop-ask-1"),
+            None,
+            "chief.cancel",
+            json!({"invocationId":I,"operationId":"stop-ask-1"}),
         ),
         (
             Verb::Update,

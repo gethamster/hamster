@@ -85,13 +85,13 @@
       "cast": "claude",
       "screens": [
         {
-          "card": "search/results"
+          "missing": "Priya's bot answers in words: the Frankfurt hold, accepted by Marcus, and the rollback rule, each with its Studio link, and draws no card."
         }
       ],
       "given": "the Frankfurt hold is accepted",
       "when": "Priya asks {bot} \"What did we decide about rollback for the Frankfurt cutover?\"",
-      "then": "her card lists the Frankfurt hold as accepted by Marcus and the rollback rule, with no Discovery ask created",
-      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
+      "then": "{bot} answers in words that the Frankfurt hold is accepted by Marcus and gives the rollback rule, each with its Studio link, with no card drawn and no Discovery ask created",
+      "falsifier": "a Chief turn starts, a card is drawn for the search, a proposal is called accepted, or a member of another project is told of any match",
       "friction": "On the hosted instance, where several bots had each saved their own copy, Claude's and Claude Duet's cards list the same rule three times with more behind Show more and Claude counts four copies, while on a test instance holding one accepted rule ChatGPT, Work and dots give it with its rationale, and no record says what Frankfurt's rollback actually is."
     },
     {
@@ -1348,58 +1348,6 @@
             ]
           },
           {
-            "card": "search/results",
-            "data": {
-              "query": "EU-Frankfurt rollout 25% Resolve week",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000205",
-                  "path": "decisions/m5.md",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000205"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000206",
-                  "path": "decisions/m6.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000206"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000207",
-                  "path": "decisions/m7.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000207"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000201",
-                  "path": "decisions/m1.md",
-                  "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000201"
-                }
-              ]
-            }
-          },
-          {
             "card": "decision/accepted",
             "data": {
               "document.title": "Hold EU-Frankfurt at 25% through Resolve week",
@@ -1704,58 +1652,6 @@
             ]
           },
           {
-            "card": "search/results",
-            "data": {
-              "query": "Frankfurt hold",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000207",
-                  "path": "decisions/m7.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000207"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000213",
-                  "path": "decisions/m13.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000213"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000201",
-                  "path": "decisions/m1.md",
-                  "title": "[oss-jordan r3b] Hold EU-Frankfurt at the 25% step through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000201"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000202",
-                  "path": "decisions/m2.md",
-                  "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000202"
-                }
-              ]
-            }
-          },
-          {
             "card": "decision/accepted",
             "data": {
               "document.title": "Hold EU-Frankfurt at 25% through Resolve week (for Marcus to decide)",
@@ -1830,58 +1726,6 @@
             ]
           },
           {
-            "card": "search/results",
-            "data": {
-              "query": "Frankfurt cutover rollback",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000210",
-                  "path": "decisions/m10.md",
-                  "title": "[Grok] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000210"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000209",
-                  "path": "decisions/m9.md",
-                  "title": "[Claude] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000209"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000208",
-                  "path": "decisions/m8.md",
-                  "title": "[ChatGPT] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000208"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000211",
-                  "path": "decisions/m11.md",
-                  "title": "[Grok web r2] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000211"
-                }
-              ]
-            }
-          },
-          {
             "chat": [
               {
                 "from": "bot",
@@ -1915,58 +1759,6 @@
                 "text": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call."
               }
             ]
-          },
-          {
-            "card": "search/results",
-            "data": {
-              "query": "EU-Frankfurt rollout percentage Resolve week",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000205",
-                  "path": "decisions/m5.md",
-                  "title": "[oss-jordan] Pause EU-Frankfurt rollout during Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Hold EU-Frankfurt at the 25% step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000205"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000206",
-                  "path": "decisions/m6.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose holding EU-Frankfurt at the 25% rollout step through Resolve week.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000206"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000207",
-                  "path": "decisions/m7.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000207"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000213",
-                  "path": "decisions/m13.md",
-                  "title": "Hold EU-Frankfurt at 25% through Resolve week",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Propose that we hold EU-Frankfurt at 25% through Resolve week. Marcus should make the call.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000213"
-                }
-              ]
-            }
           },
           {
             "chat": [
@@ -2217,58 +2009,6 @@
                 "text": "What did we decide about rollback for the Frankfurt cutover?"
               }
             ]
-          },
-          {
-            "card": "search/results",
-            "data": {
-              "query": "rollback Frankfurt cutover",
-              "decisions": [
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000210",
-                  "path": "decisions/m10.md",
-                  "title": "[Grok] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000210"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000209",
-                  "path": "decisions/m9.md",
-                  "title": "[Claude] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000209"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000208",
-                  "path": "decisions/m8.md",
-                  "title": "[ChatGPT] Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000208"
-                },
-                {
-                  "id": "7e55e7a0-5eed-4000-8000-000000000211",
-                  "path": "decisions/m11.md",
-                  "title": "Cutover steps name their rollback",
-                  "type": "Decision",
-                  "standing": "accepted",
-                  "snippet": "Every cutover step names its rollback before it runs.",
-                  "rationale": "",
-                  "proposedBy": null,
-                  "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000211"
-                }
-              ]
-            }
           },
           {
             "chat": [

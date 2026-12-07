@@ -34,6 +34,8 @@ pub mod private_tls;
 /// without a harness session; the agent limits its out-of-turn clients to them. Adding
 /// one widens what a binding key can call without a session.
 pub const RUNTIME_CAPABILITIES: &[&str] = &[
+    "web.search",
+    "web.fetch",
     "team.preview",
     "team.code_checkpoint",
     "team.suspend",

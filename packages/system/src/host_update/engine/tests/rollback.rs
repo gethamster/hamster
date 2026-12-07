@@ -499,11 +499,19 @@ fn failed_migration_keeps_new_key_format_and_recovery_journal() {
     );
     let installed = fixture.host.catalog.borrow().clone();
     assert!(engine.state.path("journal.json").unwrap().exists());
+    fixture.host.fail.set(true);
     let error = engine
         .rollback()
         .expect_err("pending recovery cannot undo migrated keys");
-    assert!(error.to_string().contains("sandbox key migration forbids"));
-    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    assert!(error.to_string().contains("journal retained"), "{error:#}");
+    assert_eq!(fixture.host.calls.borrow().len(), 2, "one forward retry");
     assert_eq!(*fixture.host.catalog.borrow(), installed);
     assert!(engine.state.path("journal.json").unwrap().exists());
+    let recovered = engine.rollback().expect("forward recovery");
+    assert_eq!(recovered["status"], "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 3);
+    assert_eq!(*fixture.host.catalog.borrow(), installed);
+    let selection = engine.state.selection().unwrap();
+    assert_eq!(selection.current.unwrap().release_id, "r2");
+    assert!(!engine.state.path("journal.json").unwrap().exists());
 }

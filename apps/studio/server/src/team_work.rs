@@ -1872,6 +1872,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
         matches!(
             c.as_str(),
             "knowledge.read"
+                | "web.search"
+                | "web.fetch"
                 | "knowledge.publish"
                 | "knowledge.accepted"
                 | "team.progress"
