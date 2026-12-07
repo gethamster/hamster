@@ -1,19 +1,122 @@
-//! Scope links against real Pg (decision "Agents help each other's threads", phase 2, items 9
-//! and 10, and its acceptance check): a change raised on one thread that touches an area
-//! another active thread's changes touched links the two threads once, both owners hear once,
-//! and the raise result carries the other thread's progress, help, holds and "more coming"
-//! line. Nothing is refused, a thread the member cannot read or in another project is never
-//! shown, and a thread alone in its scope gets nothing new.
+//! Scope context against real Pg: nearby work carries progress, help and holds without
+//! creating overlap entries or notifying people. Access checks and solo results stay unchanged.
 use super::overlap_smoke::{overlap_entries, thread};
 use super::scope;
 use crate::{agent_access::Grant, integrations::external_agents};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// The December 7 notice storm: one app-level match reached many unrelated threads.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; verifies scope matches have no notification effects"]
+async fn postgres_scope_matches_are_quiet_on_raise_and_join() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("quiet_scope", 8).await?;
+    let pool = scratch.pool();
+    let result = quiet_matches(pool.clone()).await;
+    scratch.drop().await?;
+    result
+}
+
+async fn quiet_matches(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::migrate(&pool).await?;
+    let state = super::join_smoke::state(pool.clone()).await?;
+    let owner = Uuid::new_v4();
+    let repository = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Scope owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    let project = project_with(
+        &mut tx,
+        (org, owner),
+        "quiet",
+        &[(repository, "gethamster/oss-dashboard")],
+    )
+    .await?;
+    let mine = thread(&state, &mut tx, (org, project, owner), "Onboarding", false).await?;
+    let mut others = Vec::new();
+    for n in 0..7 {
+        others.push(
+            thread(
+                &state,
+                &mut tx,
+                (org, project, owner),
+                &format!("Other work {n}"),
+                false,
+            )
+            .await?,
+        );
+    }
+    tx.commit().await?;
+    let raised = change(
+        &pool,
+        (project, mine, repository, owner),
+        "pending",
+        &["cmd/dashboard/onboarding.go"],
+    )
+    .await?;
+    assert_eq!(
+        scope::on_raise(&state, owner, org, project, mine, raised).await,
+        None,
+        "solo stays unchanged"
+    );
+    for (n, other) in others.iter().enumerate() {
+        change(
+            &pool,
+            (project, *other, repository, owner),
+            "pending",
+            &[&format!("cmd/dashboard/feature_{n}.go")],
+        )
+        .await?;
+    }
+    for (action, result) in [
+        (
+            "raise",
+            scope::on_raise(&state, owner, org, project, mine, raised).await,
+        ),
+        (
+            "join",
+            scope::on_join(&state, owner, org, mine, Some("oss-dashboard")).await,
+        ),
+    ] {
+        let result = result.expect("the caller still sees the other work");
+        println!(
+            "{action} result: {}",
+            serde_json::to_string_pretty(&result)?
+        );
+        let entries: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE kind='overlap'")
+                .fetch_one(&pool)
+                .await?;
+        println!("{action}: {entries} overlap entries");
+        assert_eq!(
+            entries, 0,
+            "scope matches must not record or notify either thread"
+        );
+        assert!(
+            result["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|link| link["linked"] == false && link["firstLinked"] == false)
+        );
+        assert!(
+            result["notice"]
+                .as_str()
+                .unwrap()
+                .contains("nobody on them was told")
+        );
+        assert_eq!(result["more"], 2, "the other matches remain a quiet count");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real policy and projections"]
-async fn postgres_a_change_inside_another_threads_scope_links_both_once_and_carries_its_progress()
--> anyhow::Result<()> {
+async fn postgres_scope_matches_carry_context_without_notifying_threads() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("thread_scope", 8).await?;
     let pool = scratch.pool();
     let result =
@@ -298,8 +401,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             {"repository": "gethamster/oss-system", "path": "apps/studio", "links": true},
         ])
     );
-    assert_eq!(link["linked"], true);
-    assert_eq!(link["firstLinked"], true);
+    assert_eq!(link["linked"], false);
+    assert_eq!(link["firstLinked"], false);
     assert_eq!(
         link["studioUrl"],
         format!("http://localhost/threads/{keys}")
@@ -342,41 +445,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(!text.contains(hidden), "{hidden} must not be shown: {text}");
     }
 
-    // Both linked threads record the link once, with the overlap entry, for both owners.
-    for (on, other, title) in [
-        (checks, keys, "Migrate key types"),
-        (keys, checks, "Release check for installs"),
-    ] {
-        let entries = overlap_entries(&pool, on).await?;
-        assert_eq!(entries.len(), 1, "{on}: {entries:?}");
-        let (data, addressed) = &entries[0];
-        assert_eq!(data["threadId"], json!(other));
-        assert_eq!(data["title"], title);
-        assert_eq!(data["matchedBy"], "scope");
-        assert_eq!(data["why"], "Both threads work in oss-system: apps/studio.");
-        let mut addressed = addressed.clone();
-        addressed.sort_unstable();
-        let mut both = vec![max, edwin];
-        both.sort_unstable();
-        assert_eq!(addressed, both, "both owners hear");
-    }
-    // Nothing is recorded on any thread that was only described or never shown.
-    for quiet in [agent, signals, finished, private, foreign] {
+    // Scope context is read-only: even shared areas create no overlap entries.
+    for quiet in [checks, keys, agent, signals, finished, private, foreign] {
         assert!(overlap_entries(&pool, quiet).await?.is_empty(), "{quiet}");
     }
-    let mut conn = pool.acquire().await?;
-    let told = crate::thread_conversation::thread_entries(&mut conn, keys, None, 50).await?;
-    let line = told
-        .iter()
-        .find(|entry| entry["kind"] == "overlap")
-        .and_then(|entry| entry["summary"].as_str())
-        .unwrap_or_default()
-        .to_owned();
-    drop(conn);
-    assert_eq!(
-        line,
-        "This thread and “Release check for installs” work in the same code (oss-system: apps/studio): the people on both threads were told, so each can see the other's progress"
-    );
 
     // A second change in the same scope carries the context again and tells nobody again.
     let again = change(
@@ -390,10 +462,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .expect("still inside the scope");
     assert_eq!(scope["links"][0]["threadId"], json!(keys));
-    assert_eq!(scope["links"][0]["linked"], true);
+    assert_eq!(scope["links"][0]["linked"], false);
     assert_eq!(scope["links"][0]["firstLinked"], false);
     for on in [checks, keys] {
-        assert_eq!(overlap_entries(&pool, on).await?.len(), 1, "{on}");
+        assert_eq!(overlap_entries(&pool, on).await?.len(), 0, "{on}");
     }
     // The raise changed nothing about either change: nothing is refused or held.
     let states: Vec<String> =
@@ -406,7 +478,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "nothing is held: {states:?}"
     );
 
-    // Max can read his private thread: the same change, raised by him, is linked with it.
+    // Max can read his private thread: the same change, raised by him, describes it.
     // So what hid it from Edwin was the read check, not the paths.
     let own = change(
         &pool,
@@ -484,8 +556,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(overlap_entries(&pool, signals).await?.len(), before);
     assert_eq!(overlap_entries(&pool, agent).await?.len(), 0);
 
-    // Once that thread raises a change in Studio, the area is shared: now the threads are
-    // linked and their people told, once.
+    // A change in Studio shares the area and reads its context without telling anyone.
     let raised = change(
         &pool,
         (project, late, system, edwin),
@@ -506,10 +577,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .all(|link| link["linked"] == true && link["firstLinked"] == true),
+            .all(|link| link["linked"] == false && link["firstLinked"] == false),
         "{scope}"
     );
-    assert_eq!(overlap_entries(&pool, late).await?.len(), 3);
+    assert_eq!(overlap_entries(&pool, late).await?.len(), 0);
 
     // A member who joined from two repositories works in both: the later join does not hide
     // the earlier one, and neither does a join that names no repository.
@@ -609,7 +680,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let first = &scope.unwrap()["links"][0];
     assert_eq!(first["threadId"], json!(steady));
-    assert_eq!(first["linked"], true);
+    assert_eq!(first["linked"], false);
     assert_eq!(first["moreComing"], "The help text follows.");
     Ok(())
 }

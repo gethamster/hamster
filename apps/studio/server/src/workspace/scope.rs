@@ -13,13 +13,9 @@
 //! help waiting on it, its holds in force and its "more coming" line. Nothing is refused and
 //! nothing waits.
 //!
-//! Where the two threads' changes meet in an area, on files that say something about the work,
-//! the threads are also linked with the overlap check's own `overlap` entry
-//! ([`super::overlap::record_links`]): once per pair, whichever check found the pair first, and
-//! both threads' people hear once. Everything wider is described in the result and nobody is
-//! told: a whole repository (one side is a session with no change yet), a lockfile, generated
-//! output, or a file at the repository's root. Those meet on nearly every pair of threads, so
-//! alerting on them would alert everyone.
+//! Scope matches are quiet context only: they create no overlap entries or notifications.
+//! App-level areas are too broad to alert on safely. The separate idea-overlap check still
+//! records its matches; this module only reads the work near a raise or join.
 //!
 //! Only threads the member can read, in the same project, active lately and not finished, are
 //! described or linked ([`super::overlap::candidates`] decides the last two, and leaves out the
@@ -488,7 +484,7 @@ async fn session_repositories(
 }
 
 /// What a raise adds to its result when the change is inside other active threads' scopes:
-/// links them (first time per pair) and returns their context. `None` when nothing matches, so
+/// returns their context without notifying them. `None` when nothing matches, so
 /// a thread alone in its scope reads as before. Never fails the raise: an error is logged.
 pub(crate) async fn on_raise(
     state: &AppState,
@@ -700,8 +696,7 @@ async fn nearest(
         .collect())
 }
 
-/// Describes the active threads whose scope `mine` is inside, and links those that share an
-/// area that links.
+/// Describes the active threads whose scope `mine` is inside without writing or notifying.
 async fn link(
     state: &AppState,
     (actor, org, project, thread): (Uuid, Uuid, Uuid, Uuid),
@@ -740,22 +735,7 @@ async fn link(
     }
     let more = inside.len().saturating_sub(overlap::SCOPE_LINKS);
     inside.truncate(overlap::SCOPE_LINKS);
-    let to_link: Vec<overlap::Link<'_>> = inside
-        .iter()
-        .filter(|(_, shared)| links(shared))
-        .map(|(other, shared)| overlap::Link {
-            other,
-            data: json!({
-                "matchedBy": "scope",
-                "why": format!("Both threads work in {}.", words(shared)),
-                "shared": shared.iter().filter(|shared| shared.links).map(Shared::json).collect::<Vec<_>>(),
-            }),
-        })
-        .collect();
-    let mut first = overlap::record_links(state, org, project, thread, &to_link)
-        .await?
-        .into_iter();
-    // The people were told above. From here a failed read costs the details, never the links.
+    // Scope matches must stay read-only until areas are narrow enough to alert on safely.
     let ids: Vec<Uuid> = inside.iter().map(|(other, _)| other.thread).collect();
     let details = details(state, org, &ids).await;
     if let Err(error) = &details {
@@ -765,9 +745,8 @@ async fn link(
     let described: Vec<Value> = inside
         .iter()
         .map(|(other, shared)| {
-            let first = links(shared).then(|| first.next().unwrap_or(false));
             described(
-                link_json(&origin, other, shared, first),
+                link_json(&origin, other, shared, None),
                 details.as_ref().ok().and_then(|all| all.get(&other.thread)),
             )
         })
@@ -798,16 +777,7 @@ fn notice(lead: &str, inside: &[(Candidate, Vec<Shared>)], more: usize) -> Strin
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let linked = inside.iter().filter(|(_, shared)| links(shared)).count();
-    let told = match (linked, inside.len() - linked) {
-        (0, _) => {
-            " These threads share only a repository or files that many changes touch, so they are shown here and nobody on them was told."
-        }
-        (_, 0) => " The people on both threads were told once, when the threads were first linked.",
-        _ => {
-            " Where an area is shared (linked true), the people on both threads were told once, when the threads were first linked; the other threads are shown here and nobody on them was told."
-        }
-    };
+    let told = " These threads are shown here quietly; nobody on them was told.";
     let rest = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
