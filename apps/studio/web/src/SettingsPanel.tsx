@@ -33,6 +33,7 @@ import { AgentProviderSettings } from "./IntegrationsSettings";
 import { SourceSettings } from "./SourceSettings";
 import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
+import { ProfileSettings } from "./ProfileSettings";
 
 import { Alerts } from "./Alerts";
 import { TelemetrySettings } from "./TelemetrySettings";
@@ -44,6 +45,7 @@ import { useAuth } from "./auth/AuthBoundary";
 
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
+  { id: "profile", label: "Profile", icon: UserRound },
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
@@ -217,6 +219,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "secrets" && <AppSecretKeys />}
             {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
+            {open && page === "profile" && <ProfileSettings />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
             {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}

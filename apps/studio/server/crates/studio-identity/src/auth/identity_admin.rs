@@ -1,7 +1,8 @@
 //! Identity administration guarded by the same organization policy as Studio resources.
-use super::identity::{ZitadelClient, member_profile, segment};
+use super::identity::{IdentityConfig, ZitadelClient, member_profile, segment};
 use super::*;
 use axum::extract::Path;
+use axum::routing::patch;
 use reqwest::Method as HttpMethod;
 use std::collections::HashMap;
 
@@ -34,6 +35,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/identity/me/password-policy", get(password_policy))
         .route("/api/v1/identity/me/account", get(own_account))
+        .route("/api/v1/identity/me/profile", patch(update_profile))
         .route(
             "/api/v1/identity/me/totp",
             get(totp_status).post(register_totp),
@@ -934,6 +936,112 @@ async fn totp_status(State(s): State<AppState>, u: CurrentUser) -> AppResult<Jso
 async fn own_account(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (_, sub) = own_subject_read(&s, &u).await?;
     Ok(Json(json!({ "accountId": sub })))
+}
+const MAX_DISPLAY_NAME_CHARS: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateProfile {
+    name: String,
+}
+
+pub(crate) fn validate_display_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Invalid("Enter a display name.".into()));
+    }
+    if trimmed.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(AppError::Invalid(
+            "Display name must be 200 characters or fewer.".into(),
+        ));
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c == '<' || c == '>')
+    {
+        return Err(AppError::Invalid(
+            "Display name cannot include control characters or angle brackets (< or >).".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Builds the ZITADEL v2 `SetHumanProfile` payload for a display name update.
+/// Preserves existing non-placeholder `givenName`/`familyName` when present; otherwise
+/// falls back to `member_profile(name)`.
+pub(crate) fn zitadel_profile_for_update(existing_user: &Value, name: &str) -> Value {
+    let profile = existing_user.pointer("/user/human/profile");
+    let given = profile
+        .and_then(|p| p.get("givenName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let family = profile
+        .and_then(|p| p.get("familyName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (given, family) {
+        (Some(given), Some(family)) if family != "Member" => {
+            json!({"givenName": given, "familyName": family, "displayName": name})
+        }
+        _ => member_profile(name),
+    }
+}
+
+/// Self-service display name update for the signed-in member.
+/// Works for both ZITADEL-backed and local/dev sessions with no re-authentication required.
+/// When ZITADEL is configured and the member has a linked `external_identities` row for the
+/// configured issuer, ZITADEL is updated first so a provider failure leaves Postgres and ZITADEL
+/// consistent.
+async fn update_profile(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(i): Json<UpdateProfile>,
+) -> AppResult<Json<Value>> {
+    let name = validate_display_name(&i.name)?;
+    if let Some(config) = IdentityConfig::from_env()? {
+        let z = ZitadelClient::new(config)?;
+        let sub: Option<String> = sqlx::query_scalar(
+            "SELECT subject FROM external_identities WHERE user_id = $1 AND issuer = $2 LIMIT 1",
+        )
+        .bind(u.user_id)
+        .bind(&z.config.issuer)
+        .fetch_optional(&s.pool)
+        .await?;
+        if let Some(sub) = sub {
+            let existing = z
+                .request(
+                    HttpMethod::GET,
+                    &format!("/v2/users/{}", segment(&sub)?),
+                    None,
+                )
+                .await?;
+            let profile = zitadel_profile_for_update(&existing, &name);
+            z.request(
+                HttpMethod::PUT,
+                &format!("/v2/users/human/{}", segment(&sub)?),
+                Some(json!({ "profile": profile })),
+            )
+            .await?;
+        }
+    }
+    let updated = sqlx::query("UPDATE users SET name = $2 WHERE id = $1 AND active")
+        .bind(u.user_id)
+        .bind(&name)
+        .execute(&s.pool)
+        .await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Unauthorized);
+    }
+    super::identity::audit_identity(
+        &s,
+        u.user_id,
+        "identity.profile.update",
+        json!({ "outcome": "success" }),
+    )
+    .await?;
+    Ok(Json(json!({ "name": name })))
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;

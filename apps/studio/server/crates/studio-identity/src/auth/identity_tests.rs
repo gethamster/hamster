@@ -811,3 +811,195 @@ async fn postgres_a_refused_session_check_clears_the_shortcut() -> anyhow::Resul
         Ok(())
     }).await
 }
+
+#[test]
+fn display_name_validation_trims_and_rejects_unsafe_input() {
+    use identity_admin::{validate_display_name, zitadel_profile_for_update};
+
+    assert_eq!(validate_display_name("  Edwin Chow  ").unwrap(), "Edwin Chow");
+    let exact_max = "é".repeat(200);
+    assert_eq!(validate_display_name(&exact_max).unwrap(), exact_max);
+
+    for bad in [
+        "",
+        "   ",
+        &"a".repeat(201),
+        "Edwin\nChow",
+        "Edwin\rChow",
+        "Edwin\tChow",
+        "Edwin\0Chow",
+        "\nEdwin",
+        "Edwin <edwin@example.com>",
+        "Edwin > Chow",
+    ] {
+        assert!(
+            matches!(validate_display_name(bad), Err(AppError::Invalid(_))),
+            "expected AppError::Invalid for {bad:?}"
+        );
+    }
+
+    // Preserves non-placeholder givenName/familyName from ZITADEL.
+    let existing = json!({
+        "user": {
+            "human": {
+                "profile": {
+                    "givenName": "Edwin",
+                    "familyName": "Chow",
+                    "displayName": "Old Name"
+                }
+            }
+        }
+    });
+    assert_eq!(
+        zitadel_profile_for_update(&existing, "Ed Chow"),
+        json!({"givenName": "Edwin", "familyName": "Chow", "displayName": "Ed Chow"})
+    );
+
+    // Replaces synthetic placeholder ("Member") with member_profile(name).
+    let synthetic = json!({
+        "user": {
+            "human": {
+                "profile": {
+                    "givenName": "Old Name",
+                    "familyName": "Member",
+                    "displayName": "Old Name"
+                }
+            }
+        }
+    });
+    assert_eq!(
+        zitadel_profile_for_update(&synthetic, "Ed Chow"),
+        json!({"givenName": "Ed Chow", "familyName": "Member", "displayName": "Ed Chow"})
+    );
+
+    // Falls back to member_profile when existing profile is missing.
+    assert_eq!(
+        zitadel_profile_for_update(&json!({}), "Ed Chow"),
+        json!({"givenName": "Ed Chow", "familyName": "Member", "displayName": "Ed Chow"})
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_self_service_profile_update_updates_user_and_audits() -> anyhow::Result<()> {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    studio_db::test_util::isolated("identity_profile_update", |pool| async move {
+        let mut s = state(pool.clone()).await?;
+        let mut cfg = (*s.config).clone();
+        cfg.smoke_token = Some("profile-test-smoke".into());
+        s.config = Arc::new(cfg);
+
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name,email,active) VALUES($1,'Original Name','member@example.test',true)")
+            .bind(user)
+            .execute(&pool)
+            .await?;
+        let org = s.authz.bootstrap_org(user).await?;
+
+        let raw_token = random()?;
+        let csrf = random()?;
+        sqlx::query(
+            "INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) \
+             VALUES($1,$2,$3,$4,'smoke',now()+interval '1 hour')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(hash(&raw_token))
+        .bind(&csrf)
+        .execute(&pool)
+        .await?;
+
+        let app = super::router().with_state(s.clone());
+        let session_cookie = format!("{}={raw_token}", cookie_name(&s, "session"));
+
+        // 1. Unauthenticated request returns 401.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/identity/me/profile")
+                    .header("content-type", "application/json")
+                    .header("origin", &s.config.public_origin)
+                    .body(Body::from(r#"{"name":"New Name"}"#))?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Invalid names return 400 and leave users.name unchanged.
+        for bad_json in [
+            r#"{"name":""}"#,
+            r#"{"name":"   "}"#,
+            &format!(r#"{{"name":"{}"}}"#, "x".repeat(201)),
+            r#"{"name":"Bad\nName"}"#,
+            r#"{"name":"Bad <tag>"}"#,
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/v1/identity/me/profile")
+                        .header("content-type", "application/json")
+                        .header("origin", &s.config.public_origin)
+                        .header("cookie", &session_cookie)
+                        .header("x-studio-csrf", &csrf)
+                        .body(Body::from(bad_json.to_owned()))?,
+                )
+                .await?;
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "input: {bad_json}");
+        }
+
+        // 3. Valid name trims, updates public.users.name, records audit event, and returns 200.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/identity/me/profile")
+                    .header("content-type", "application/json")
+                    .header("origin", &s.config.public_origin)
+                    .header("cookie", &session_cookie)
+                    .header("x-studio-csrf", csrf)
+                    .body(Body::from(r#"{"name":"  Updated Name  "}"#))?,
+            )
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&to_bytes(res.into_body(), 4096).await?)?;
+        assert_eq!(body, json!({ "name": "Updated Name" }));
+
+        let stored: String = sqlx::query_scalar("SELECT name FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, "Updated Name");
+
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND actor_id = $2 AND action = 'identity.profile.update'",
+        )
+        .bind(org)
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 1);
+
+        // 4. GET /auth/session immediately reflects the updated name.
+        let session_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/auth/session")
+                    .header("cookie", &session_cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(session_res.status(), StatusCode::OK);
+        let session_body: Value =
+            serde_json::from_slice(&to_bytes(session_res.into_body(), 65536).await?)?;
+        assert_eq!(session_body["user"]["name"], "Updated Name");
+        Ok(())
+    }).await
+}

@@ -151,7 +151,7 @@ try {
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   // One Project section, whatever the project count: its switcher picks the project, its pages appear once.
   assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project', 'Organization']);
-  assert.deepEqual(await page.getByRole('region', { name: 'Personal', exact: true }).getByRole('button').allTextContents(), ['Appearance', 'Security', 'Agents', 'Inference', 'Source']);
+  assert.deepEqual(await page.getByRole('region', { name: 'Personal', exact: true }).getByRole('button').allTextContents(), ['Profile', 'Appearance', 'Security', 'Agents', 'Inference', 'Source']);
   assert.deepEqual(await instance.getByRole('button').allTextContents(), ['Alerts', 'Inference']);
   assert.deepEqual(await project.getByRole('button').allTextContents(), ['Variables and secrets', 'Source', 'Delivery', 'Build', 'Dependencies', 'Telemetry', 'Access']);
   assert.deepEqual((await organization.getByRole('button').allTextContents()).slice(0, 3), ['Agents', 'Source', 'People']);
