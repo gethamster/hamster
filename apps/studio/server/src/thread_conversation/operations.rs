@@ -167,8 +167,11 @@ struct CommentThread {
     body: String,
     media_ids: Option<Vec<Uuid>>,
     recipient_ids: Option<Vec<Uuid>>,
-    /// `help` for a help entry (`super::help`).
+    /// `help` for a help entry (`super::help`), `claim` for a claim on an item of the thread's
+    /// remaining work (`super::remaining`).
     kind: Option<String>,
+    /// The item a claim names: its number on the thread's list.
+    item: Option<i64>,
 }
 
 /// A person's comment on a thread, as Studio's comment box posts it: words and media for the
@@ -182,7 +185,43 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "threadId",
     )
     .await?;
-    let help = super::help::requested(input.kind.as_deref())?;
+    let claim = input.kind.as_deref().map(str::trim) == Some(super::remaining::KIND);
+    if input.item.is_some() && !claim {
+        return Err(AppError::Invalid(
+            "item goes only with kind=claim. Nothing was posted. Leave item out, or claim the item with kind=claim&item=<n>.".into(),
+        ));
+    }
+    // A claim names an item of the thread's list. The first claim on an item is the claim:
+    // a later one records nothing and says who has it.
+    let claimed = match claim {
+        true => {
+            let Some(n) = input.item else {
+                return Err(AppError::Invalid(
+                    "Name the item you claim: kind=claim&item=<n>, its number on the thread's list of remaining work. Nothing was posted.".into(),
+                ));
+            };
+            let mut conn = state.pool.acquire().await?;
+            let item = super::remaining::item(&mut conn, grant.org_id, thread, n).await?;
+            if let Some(held) = &item.claim {
+                let yours = held.member == grant.actor_id;
+                return Ok(json!({
+                    "threadId": thread,
+                    "claimed": yours,
+                    "item": item.json(),
+                    "guidance": match yours {
+                        true => "You already claimed this item, and the thread shows it. Nothing new was recorded. Raise the change for it with &item=<n>, so the change names the item.".to_owned(),
+                        false => format!(
+                            "{} already claimed this item, so nothing was recorded. Pick another item, or add a help entry on the thread if you can help with this one.",
+                            held.name.as_deref().unwrap_or("Someone")
+                        ),
+                    },
+                }));
+            }
+            Some(item)
+        }
+        false => None,
+    };
+    let help = !claim && super::help::requested(input.kind.as_deref())?;
     let mut payload = json!({
         "text": input.body,
         "mediaIds": input.media_ids.unwrap_or_default(),
@@ -190,6 +229,10 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
     });
     if help {
         payload["kind"] = json!(super::help::KIND);
+    }
+    if let Some(item) = &claimed {
+        payload["kind"] = json!(super::remaining::KIND);
+        payload["item"] = json!({"n": item.n, "text": item.text});
     }
     Box::pin(crate::workspace::execute_command(
         state,
@@ -221,7 +264,13 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         },
     )
     .await?;
-    if help {
+    if let Some(item) = &claimed {
+        read["claimed"] = json!(true);
+        read["item"] = json!({"item": item.n, "text": item.text});
+        read["guidance"] = json!(
+            "Your claim is on the thread: everyone who reads it sees who is on this item, and its followers hear of it. It blocks nothing. When you raise the change for it, add &item=<n> to the raise, so the change names the item."
+        );
+    } else if help {
         let steered = steer_help(state, grant, thread, id, &input.body).await;
         read["delivery"] = json!(if steered { "steered" } else { "none" });
         read["guidance"] = json!(help_guidance(steered));

@@ -582,6 +582,222 @@ mod postgres {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_owner_lists_what_is_left_and_another_member_claims_an_item()
+    -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("thread_remaining", remaining).await
+    }
+
+    /// Ana lists three items that are still coming on her thread; Bob claims one (decision
+    /// "Agents help each other's threads", item 12 and its acceptance check). The claim shows
+    /// on the thread and on the item, Ana hears of it, a second claim on the item records
+    /// nothing, and a thread with no list reads exactly as before.
+    async fn remaining(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let cho = roleplay_eval::teammate(&state, &ana, "Cho").await?;
+        let start = |operation: &'static str, idea: &'static str| {
+            let (state, ana) = (state.clone(), ana.clone());
+            async move {
+                anyhow::Ok(
+                    crate::workspace::create_thread_as(
+                        &state,
+                        ana.actor_id,
+                        crate::workspace::CreateThread {
+                            org_id: ana.org_id,
+                            project_id: Some(ana.project_id),
+                            idea: idea.into(),
+                            operation_id: operation.into(),
+                            attachment_ids: Vec::new(),
+                        },
+                    )
+                    .await?["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+            }
+        };
+        let thread = start("start", "Make the stronger key type mandatory").await?;
+        let plain = start("start-plain", "Tidy the docs").await?;
+        let ana_hears = hook(&state, &ana).await?;
+        let claim = |who: &Grant, thread: &str, key: &str, item: Value, body: &str| {
+            let args = json!({"threadId": thread, "operationId": key, "kind": "claim", "item": item, "body": body});
+            let (state, who) = (state.clone(), who.clone());
+            async move { external_agents::execute(&state, &who, "threads.comment", &args).await }
+        };
+
+        // A thread with a plain "more coming" line, or none, has no list: nothing to claim,
+        // and its read carries nothing new.
+        run(&state, &ana, "threads.finish", json!({"threadId": plain, "operationId": "plain-more", "reason": "The mobile check is left to the team."})).await;
+        for thread in [&thread, &plain] {
+            let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+            assert!(read.get("moreComing").is_none(), "{read}");
+            let refused = claim(&bob, thread, "early", json!(1), "I'll take it.").await;
+            assert!(refused.is_err(), "no list to claim from: {refused:?}");
+        }
+
+        // Ana lists three items that are still coming.
+        run(&state, &ana, "threads.finish", json!({"threadId": thread, "operationId": "more", "reason": "- Hosted tenants move to the new key type\n- Rotate the old keys\n- Remove the fallback"})).await;
+        let read = run(&state, &bob, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items.len(), 3, "{read}");
+        assert_eq!(items[1]["item"], 2);
+        assert_eq!(items[1]["text"], "Rotate the old keys");
+        assert!(
+            items.iter().all(|item| item["claimedBy"].is_null()),
+            "{read}"
+        );
+
+        // A claim names its item, and item is only for a claim.
+        assert!(
+            claim(&bob, &thread, "no-item", Value::Null, "Mine.")
+                .await
+                .is_err()
+        );
+        assert!(
+            claim(&bob, &thread, "far", json!(4), "Mine.")
+                .await
+                .is_err()
+        );
+        let stray = external_agents::execute(
+            &state,
+            &bob,
+            "threads.comment",
+            &json!({"threadId": thread, "operationId": "stray", "item": 2, "body": "A comment."}),
+        )
+        .await;
+        assert!(stray.is_err(), "{stray:?}");
+
+        // Bob claims the second item: it shows on the thread and on the item.
+        let claimed = claim(
+            &bob,
+            &thread,
+            "bob-2",
+            json!(2),
+            "I'll rotate the old keys this week.",
+        )
+        .await?;
+        assert_eq!(claimed["claimed"], true, "{claimed}");
+        assert_eq!(
+            claimed["item"],
+            json!({"item": 2, "text": "Rotate the old keys"})
+        );
+        assert_eq!(
+            claimed["summary"],
+            "Bob claimed “Rotate the old keys” from what is still coming"
+        );
+        assert_eq!(claimed["body"], "I'll rotate the old keys this week.");
+        assert!(
+            claimed.get("help").is_none(),
+            "a claim is not help: {claimed}"
+        );
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items[1]["claimedBy"]["name"], "Bob", "{read}");
+        assert_eq!(items[1]["claimEntryId"], claimed["entryId"]);
+        assert!(
+            items[0]["claimedBy"].is_null() && items[2]["claimedBy"].is_null(),
+            "{read}"
+        );
+        let told = run(
+            &state,
+            &ana,
+            "threads.conversation",
+            json!({"threadId": thread}),
+        )
+        .await;
+        assert!(
+            told["conversation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["summary"]
+                    == "Bob claimed “Rotate the old keys” from what is still coming"),
+            "{told}"
+        );
+        // Ana, who follows her thread, hears of it.
+        tests::sweep_and_settle(&state).await?;
+        assert!(
+            heard(&ana_hears)
+                .iter()
+                .any(|(_, summary)| summary.contains("Bob claimed")),
+            "{:?}",
+            heard(&ana_hears)
+        );
+
+        // The first claim is the claim: Cho's claim on the same item records nothing and
+        // says who has it; Bob claiming again changes nothing; Cho takes another item.
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity")
+            .fetch_one(&pool)
+            .await?;
+        let late = claim(&cho, &thread, "cho-2", json!(2), "I can do this one.").await?;
+        assert_eq!(late["claimed"], false, "{late}");
+        assert_eq!(late["item"]["claimedBy"]["name"], "Bob", "{late}");
+        assert!(
+            late["guidance"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bob already claimed this item"),
+            "{late}"
+        );
+        let again = claim(&bob, &thread, "bob-2-again", json!(2), "Still mine.").await?;
+        assert_eq!(again["claimed"], true, "{again}");
+        let after: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(after, before, "neither recorded anything");
+        let other = claim(
+            &cho,
+            &thread,
+            "cho-3",
+            json!(3),
+            "I'll remove the fallback.",
+        )
+        .await?;
+        assert_eq!(other["claimed"], true, "{other}");
+
+        // A claim blocks nothing and is not help: nothing waits for the owner.
+        let mut conn = pool.acquire().await?;
+        let thread_id: uuid::Uuid = thread.parse()?;
+        let (waiting, _) =
+            crate::thread_conversation::help::waiting(&mut conn, ana.org_id, thread_id, None)
+                .await?;
+        assert_eq!(waiting, 0);
+        drop(conn);
+
+        // Ana rewrites the list: a claim holds while its item's words are on it.
+        run(&state, &ana, "threads.finish", json!({"threadId": thread, "operationId": "more-2", "reason": "- Rotate the old keys\n- Write the runbook"})).await;
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        let items = read["moreComing"]["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(items.len(), 2, "{read}");
+        assert_eq!(items[0]["claimedBy"]["name"], "Bob", "{read}");
+        assert!(items[1]["claimedBy"].is_null(), "{read}");
+        // Cleared, the list is gone and the read is as it was before any list.
+        run(
+            &state,
+            &ana,
+            "threads.finish",
+            json!({"threadId": thread, "operationId": "done"}),
+        )
+        .await;
+        let read = run(&state, &ana, "team.get", json!({"threadId": thread})).await;
+        assert!(read.get("moreComing").is_none(), "{read}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_help_reaches_the_owner_is_answered_once_and_the_helper_hears()
     -> anyhow::Result<()> {
         with_secret();

@@ -852,7 +852,7 @@ async fn details(state: &AppState, org: Uuid, threads: &[Uuid]) -> AppResult<Has
         "SELECT DISTINCT ON (a.thread_id) a.thread_id,a.body,a.created_at,u.name FROM thread_activity a \
          LEFT JOIN users u ON u.id=a.actor_id \
          WHERE a.org_id=$1 AND a.thread_id=ANY($2) AND a.kind='comment' AND a.subject_kind IS NULL \
-         AND a.data->>'kind' IS DISTINCT FROM 'help' AND a.body IS NOT NULL \
+         AND a.data->>'kind' IS NULL AND a.body IS NOT NULL \
          ORDER BY a.thread_id,a.created_at DESC,a.id DESC",
     )
     .bind(org)

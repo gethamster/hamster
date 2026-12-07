@@ -1074,6 +1074,12 @@ fn comment_data(media: &[Uuid], p: &Value) -> Value {
     if p["kind"] == crate::thread_conversation::help::KIND {
         data["kind"] = json!(crate::thread_conversation::help::KIND);
     }
+    // A claim on an item of the thread's remaining work (`thread_conversation::remaining`):
+    // the caller read the item from the thread's own list.
+    if p["kind"] == crate::thread_conversation::remaining::KIND && p["item"].is_object() {
+        data["kind"] = json!(crate::thread_conversation::remaining::KIND);
+        data["item"] = p["item"].clone();
+    }
     data
 }
 
