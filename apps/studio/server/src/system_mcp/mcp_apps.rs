@@ -1364,7 +1364,8 @@ impl Card {
 
 impl Translated {
     /// The path call's successful structured result as the card's result, with the card's
-    /// kind and title in widget-only `_meta` when it draws one. `origin` is Studio's, without a
+    /// kind and title in widget-only `_meta` when its shape has a card kind (`Shape::kind`), which
+    /// `show_message` keeps for hosts on the old tool list. `origin` is Studio's, without a
     /// trailing slash. A decision card, and a decision list for its proposal rows, also says
     /// whether the person may decide on the card.
     pub fn card(
