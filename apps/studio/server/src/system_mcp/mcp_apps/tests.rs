@@ -1581,7 +1581,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         [&json!(decision)],
         "only decisions, though goals match better: {found}"
     );
-    assert!(found["_meta"][CARD_META].is_null(), "no card: {found}");
+    assert!(found.get("_meta").is_none(), "no card: {found}");
 
     let shown = call(&owner, "show_decision", json!({"document_id":decision})).await?;
     ok("show_decision", &shown);

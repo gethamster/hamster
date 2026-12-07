@@ -47,6 +47,20 @@ test("decisions keep the server's order", () => {
   assert.equal(card.studioUrl, KNOWLEDGE);
 });
 
+test("a host on the tool list from before find_decisions drew no card still draws its matches as a decisions list", () => {
+  const found = ok({ revision: "r1", query: "checkout", decisions: [summary(DOC, "Retry once", "accepted")], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const card = cardModel(cardKind(found, "find_decisions"), found);
+  assert.equal(card.kind, "decisions", "not the error card");
+  assert.equal(card.mode, "find");
+  assert.equal(card.query, "checkout");
+  assert.deepEqual(card.decisions.map(item => item.title), ["Retry once"]);
+  const none = ok({ revision: "r1", query: "kubernetes autoscaling", decisions: [], studioUrl: KNOWLEDGE, untrusted: ["decisions"] });
+  const empty = cardModel(cardKind(none, "find_decisions"), none);
+  assert.equal(empty.kind, "decisions", "an empty search is a search, not an empty open");
+  assert.deepEqual([empty.mode, empty.query, empty.decisions.length], ["find", "kubernetes autoscaling", 0]);
+  assert.equal(cardModel("decisions", ok({ decisions: [] })).mode, "open");
+});
+
 test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
   const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Thread" } } });
   assert.equal(cardKind(declared("threads"), ""), "threads");
@@ -54,7 +68,6 @@ test("without toolInfo, the card comes from the result's declared kind, and an e
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
-  assert.equal(cardKind(ok({}), "find_decisions"), "", "find_decisions draws no card");
   assert.equal(cardKind(ok({}), ""), "");
   assert.equal(cardKind(null, ""), "");
   assert.equal(cardModel("", null).kind, "loading");

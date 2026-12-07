@@ -161,8 +161,12 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
   the route for its case ("to look something up, use search or read"). Card
   descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`
   and `show_message` draw none (`Card::draws`), so their descriptions say to answer in words: open a match with
-  `show_decision`, and answer a message with `update messages/<messageId>` (no body acknowledges it). Listed titles are
-  short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
+  `show_decision`, and answer a message with `update messages/<messageId>` (no body acknowledges it).
+  A retired card's view code stays while hosts can hold the old tool list: ChatGPT and Claude keep a connector's
+  tools until someone refreshes them, so `find_decisions` and `show_message` keep their `TOOL_KINDS` entries and still
+  draw a list and a message card there. Remove such an entry with the next bump of `web/chatgpt-view-version`: the
+  server then serves only the new view, which no cached tool list names.
+  Listed titles are short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
   `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.
