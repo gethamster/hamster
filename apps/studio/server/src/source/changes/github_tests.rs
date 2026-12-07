@@ -726,7 +726,9 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 struct AdoptFixture {
     head: String,
+    base_sha: String,
     base_ref: String,
+    base_repo_id: i64,
     head_ref: String,
     head_repo_id: i64,
     number: u64,
@@ -740,13 +742,16 @@ struct AdoptFixture {
     pr_calls: usize,
     merges: usize,
     extra_open_pulls: Vec<Value>,
+    last_pulls_query: Option<String>,
 }
 
 impl AdoptFixture {
     fn open(head: &str, branch: &str) -> Self {
         Self {
             head: head.to_owned(),
+            base_sha: "b".repeat(40),
             base_ref: "main".into(),
+            base_repo_id: 9,
             head_ref: branch.to_owned(),
             head_repo_id: 9,
             number: 7,
@@ -766,6 +771,7 @@ impl AdoptFixture {
             pr_calls: 0,
             merges: 0,
             extra_open_pulls: Vec::new(),
+            last_pulls_query: None,
         }
     }
 
@@ -782,7 +788,7 @@ impl AdoptFixture {
             "html_url": format!("https://github.com/owner/repo/pull/{}", self.number),
             "user": {"login": "edwin"},
             "head": {"sha": self.head, "ref": self.head_ref, "repo": {"id": self.head_repo_id}},
-            "base": {"sha": "b".repeat(40), "ref": self.base_ref, "repo": {"id": 9}},
+            "base": {"sha": self.base_sha, "ref": self.base_ref, "repo": {"id": self.base_repo_id}},
             "state": state,
             "merged": self.merged,
             "merged_at": if self.merged { json!("2026-12-07T00:00:00Z") } else { Value::Null },
@@ -796,6 +802,7 @@ impl AdoptFixture {
 async fn respond_adopt(
     State(fixture): State<Arc<Mutex<AdoptFixture>>>,
     Path(path): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
     method: axum::http::Method,
     body: Bytes,
 ) -> Response {
@@ -878,6 +885,7 @@ async fn respond_adopt(
     }
     if path.ends_with("/pulls") {
         state.pr_calls += 1;
+        state.last_pulls_query = query;
         let mut rows = Vec::new();
         if !state.merged && !state.closed {
             rows.push(state.pr_json());
@@ -1180,7 +1188,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             "{blind_err:?}"
         );
 
-        // 4. Strict guards at adopt: fork, wrong base, closed, stale head, unselected repo, another project's repo, another tenant's thread.
+        // 4. Strict guards at adopt: fork, cross-repo base, self-target, closed, stale head, unselected repo, another project's repo, another tenant's thread.
         fixture.lock().unwrap().number = 12;
         fixture.lock().unwrap().head_repo_id = 999; // fork
         assert!(matches!(
@@ -1188,7 +1196,13 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             Err(AppError::ConflictWithRecovery { .. })
         ));
         fixture.lock().unwrap().head_repo_id = 9;
-        fixture.lock().unwrap().base_ref = "develop".into(); // wrong base
+        fixture.lock().unwrap().base_repo_id = 999; // cross-repo base
+        assert!(matches!(
+            super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
+            Err(AppError::ConflictWithRecovery { .. })
+        ));
+        fixture.lock().unwrap().base_repo_id = 9;
+        fixture.lock().unwrap().base_ref = "edwin/topic".into(); // self-targeting (base.ref == head.ref)
         assert!(matches!(
             super::super::raise_as_member(&state, &grant, thread2, "9".into(), "edwin/topic".into(), head2.clone(), None, Some("12".into()), None, Vec::new(), Uuid::new_v4()).await,
             Err(AppError::ConflictWithRecovery { .. })
@@ -1651,7 +1665,8 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
             "linked external PR merge must not stop delivery work"
         );
 
-        // 12. Unavailable with reason: change base branch -> stub with reason; deselect repo -> stub with reason.
+        // 12. Base branch change keeps an adopted same-repo PR readable (with its actual baseBranch);
+        // turning it into a fork or deselecting the repo returns an unavailable stub with a reason.
         fixture.lock().unwrap().number = 7;
         sqlx::query("UPDATE project_repositories SET base_branch='release' WHERE project_id=$1 AND repository_id=9")
             .bind(project)
@@ -1660,15 +1675,22 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
         let (tc, _) =
             super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
         let tc = tc?;
+        assert_eq!(tc[0].summary["state"], "merged");
+        assert_eq!(tc[0].summary["baseBranch"], "main");
+        fixture.lock().unwrap().head_repo_id = 999;
+        let (tc, _) =
+            super::super::thread_changes(&state, admin, org, project, local_thread, &[]).await?;
+        let tc = tc?;
         assert_eq!(tc[0].summary["state"], "unavailable");
         assert!(
             tc[0].summary["reason"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("release"),
+                .contains("no longer between branches"),
             "{}",
             tc[0].summary
         );
+        fixture.lock().unwrap().head_repo_id = 9;
         sqlx::query("DELETE FROM project_repositories WHERE project_id=$1 AND repository_id=9")
             .bind(project)
             .execute(&pool)
@@ -1684,6 +1706,228 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
                 .contains("no longer one of this project's repositories"),
             "{}",
             tc[0].summary
+        );
+
+        server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_adopt_external_pr_stacked_workflow() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("adopt_ext_stacked", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+
+        let writer = add_member(&pool, org, "Stacked Writer", &["read", "git_read", "git_write"]).await?;
+        let merger = add_member(&pool, org, "Stacked Merger", &["read", "git_read", "git_merge"]).await?;
+        let head1 = "a".repeat(40);
+        let base1 = "b".repeat(40);
+        let head2 = "d".repeat(40);
+        let retargeted_base = "e".repeat(40);
+
+        let mut f = AdoptFixture::open(&head1, "feat/part-2");
+        f.number = 21;
+        f.base_ref = "feat/part-1".into();
+        f.base_sha = base1.clone();
+        f.title = "Part 2 stacked on part 1".into();
+        let fixture = Arc::new(Mutex::new(f));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+
+        let thread = setup_adopt_thread(&state, &pool, org, project, admin, "Stacked PR Thread", false).await?;
+        record_join(&pool, org, project, thread, writer).await?;
+        super::super::cache::set_reach(writer, 9, crate::github::repositories::Reach::Write);
+        super::super::cache::set_reach(merger, 9, crate::github::repositories::Reach::Write);
+        super::super::cache::set_reach(admin, 9, crate::github::repositories::Reach::Write);
+
+        let writer_grant = test_grant(writer, org, project);
+        let merger_grant = test_grant(merger, org, project);
+
+        // Non-adopted stacked PR is NOT readable via change_as_member (non-adopted requires base==main).
+        assert!(matches!(
+            super::super::change_as_member(&state, &merger_grant, "github:9:21").await,
+            Err(AppError::NotFound)
+        ));
+
+        // 1. Multiple open PRs for the same head branch without `number` refuses and asks for `number=<n>`.
+        {
+            let mut st = fixture.lock().unwrap();
+            let mut second = st.pr_json();
+            second["number"] = json!(22);
+            second["base"]["ref"] = json!("main");
+            st.extra_open_pulls = vec![second];
+        }
+        let multi_err = super::super::raise_as_member(
+            &state,
+            &writer_grant,
+            thread,
+            "9".into(),
+            "feat/part-2".into(),
+            head1.clone(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&multi_err, Err(AppError::ConflictWithRecovery { message, recovery }) if message.contains("more than one open pull request") && recovery.contains("number=<n>")),
+            "{multi_err:?}"
+        );
+        // Verify the lookup query omitted `base=`.
+        let query = fixture
+            .lock()
+            .unwrap()
+            .last_pulls_query
+            .clone()
+            .unwrap_or_default();
+        assert!(
+            query.contains("head=owner%3Afeat%2Fpart-2") && !query.contains("base="),
+            "lookup without number must not restrict base=: {query}"
+        );
+        fixture.lock().unwrap().extra_open_pulls.clear();
+
+        // 2. Adopt stacked PR WITHOUT `number` succeeds and reports actual `baseBranch`.
+        let adopted_no_num = super::super::raise_as_member(
+            &state,
+            &writer_grant,
+            thread,
+            "9".into(),
+            "feat/part-2".into(),
+            head1.clone(),
+            None,
+            None,
+            Some("Stacked on feat/part-1.".into()),
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(adopted_no_num["changeId"], "github:9:21");
+        assert_eq!(adopted_no_num["baseBranch"], "feat/part-1");
+        assert_eq!(adopted_no_num["branch"], "feat/part-2");
+
+        // 3. Re-raise WITH `number` also succeeds.
+        let adopted_with_num = super::super::raise_as_member(
+            &state,
+            &writer_grant,
+            thread,
+            "9".into(),
+            "feat/part-2".into(),
+            head1.clone(),
+            None,
+            Some("21".into()),
+            None,
+            Vec::new(),
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(adopted_with_num["changeId"], "github:9:21");
+        assert_eq!(adopted_with_num["baseBranch"], "feat/part-1");
+
+        // 4. Reading on thread, detail, and project list surfaces actual `baseBranch` ("feat/part-1", not "main").
+        let detail = super::super::change_as_member(&state, &merger_grant, "github:9:21").await?;
+        assert_eq!(detail["id"], "github:9:21");
+        assert_eq!(detail["baseBranch"], "feat/part-1");
+        assert_eq!(detail["branch"], "feat/part-2");
+        assert_eq!(detail["baseSha"], base1);
+        assert_eq!(detail["canApprove"], true);
+
+        let (tc, _) =
+            super::super::thread_changes(&state, merger, org, project, thread, &[]).await?;
+        let tc = tc?;
+        assert_eq!(tc.len(), 1);
+        assert_eq!(tc[0].summary["id"], "github:9:21");
+        assert_eq!(tc[0].summary["baseBranch"], "feat/part-1");
+
+        let (listed, errors) = super::list(&state, org, project, None).await?;
+        assert!(errors.is_empty(), "{errors:?}");
+        let listed_stacked = listed.iter().find(|c| c.id == "github:9:21");
+        assert_eq!(
+            listed_stacked.map(|c| c.base_branch.as_str()),
+            Some("feat/part-1"),
+            "open adopted stacked PR should appear in project list with its actual baseBranch"
+        );
+
+        // 5. Retargeting base after review refuses merge (base.sha pinned).
+        {
+            let mut st = fixture.lock().unwrap();
+            st.base_ref = "main".into();
+            st.base_sha = retargeted_base.clone();
+        }
+        let retarget_err = super::super::approve_as_member(
+            &state,
+            &merger_grant,
+            "github:9:21",
+            head1.clone(),
+            Some(base1.clone()),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(retarget_err, Err(AppError::Conflict(_))),
+            "retargeted base must refuse merge: {retarget_err:?}"
+        );
+        assert_eq!(fixture.lock().unwrap().merges, 0);
+
+        // Restore original base, then push new head after review -> refuses merge (head.sha pinned).
+        {
+            let mut st = fixture.lock().unwrap();
+            st.base_ref = "feat/part-1".into();
+            st.base_sha = base1.clone();
+            st.head = head2.clone();
+        }
+        let pushed_err = super::super::approve_as_member(
+            &state,
+            &merger_grant,
+            "github:9:21",
+            head1.clone(),
+            Some(base1.clone()),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(pushed_err, Err(AppError::Conflict(_))),
+            "pushed head after review must refuse merge: {pushed_err:?}"
+        );
+        assert_eq!(fixture.lock().unwrap().merges, 0);
+
+        // 6. Approving with matching head.sha and base.sha merges cleanly into `feat/part-1`.
+        let merged = super::super::approve_as_member(
+            &state,
+            &merger_grant,
+            "github:9:21",
+            head2.clone(),
+            Some(base1.clone()),
+            None,
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(merged["state"], "merged");
+        assert_eq!(fixture.lock().unwrap().merges, 1);
+        let merged_detail =
+            super::super::change_as_member(&state, &merger_grant, "github:9:21").await?;
+        assert_eq!(merged_detail["state"], "merged");
+        assert_eq!(merged_detail["baseBranch"], "feat/part-1");
+
+        let recorded_branch_ref: String = sqlx::query_scalar(
+            "SELECT branch_ref FROM source_merged_revisions WHERE project_id=$1 AND approval_reference='github:21'",
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            recorded_branch_ref, "refs/heads/feat/part-1",
+            "merged revision must record the stacked base branch, not main"
         );
 
         server.abort();
