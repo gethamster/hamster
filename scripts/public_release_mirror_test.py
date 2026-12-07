@@ -674,7 +674,7 @@ class InstallScriptTests(unittest.TestCase):
         self.command("uname", """#!/bin/sh
 if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; elif [ "$1" = -r ]; then echo "${SUPABUILD_TEST_UNAME_R:-$SUPABUILD_TEST_UNAME_M}"; else echo "$SUPABUILD_TEST_UNAME_M"; fi
 """)
-        self.command("openssl", "#!/bin/sh\nif [ \"$1\" = pkey ]; then echo 'ASN1 OID: prime256v1'; fi\nexit 0\n")
+        self.command("openssl", "#!/bin/sh\nif [ \"$1\" = pkey ]; then echo 'ASN1 OID: secp384r1'; fi\nexit 0\n")
         self.command("xcode-select", "#!/bin/sh\nexit 0\n")
         self.command("curl", """#!/bin/sh
 while [ "$#" -gt 0 ]; do
