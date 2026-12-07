@@ -276,20 +276,7 @@ pub(crate) async fn save_with(
                     .cloned()
                     .collect(),
             };
-            match &bind.branch {
-                Some(branch) if *branch != bind.repository.default_branch => {
-                    if !app.branch_exists(&one, &bind.repository, branch).await? {
-                        return Err(AppError::Invalid(
-                            "That source base branch does not exist in the selected repository."
-                                .into(),
-                        ));
-                    }
-                }
-                // A repository created empty on GitHub gets its first commit here.
-                _ => {
-                    app.ensure_first_commit(&one, &bind.repository).await?;
-                }
-            }
+            ensure_selected_branch(app, &one, &bind.repository, bind.branch.as_deref()).await?;
         }
     }
     let mut tx = state.pool.begin().await?;
@@ -488,6 +475,42 @@ where
 const NOT_REACHED: &str =
     "That repository isn't in your last recorded GitHub push-access snapshot.";
 
+/// Confirm a selected repository's base branch, seeding an empty repository on its default branch.
+///
+/// GitHub's Contents API only seeds an empty repository on its default branch, so a custom
+/// non-default branch on an empty repository is refused with an actionable message.
+async fn ensure_selected_branch(
+    app: &GitHubApp,
+    grant: &Grant,
+    repository: &Repository,
+    branch: Option<&str>,
+) -> AppResult<()> {
+    match branch {
+        Some(branch) if branch != repository.default_branch => {
+            if app.branch_exists(grant, repository, branch).await? {
+                return Ok(());
+            }
+            if !app
+                .branch_exists(grant, repository, &repository.default_branch)
+                .await?
+            {
+                return Err(AppError::Invalid(format!(
+                    "{} is empty. Save it with its default branch ({}) first so its initial commit can be added.",
+                    repository.full_name, repository.default_branch
+                )));
+            }
+            Err(AppError::Invalid(
+                "That source base branch does not exist in the selected repository.".into(),
+            ))
+        }
+        // A repository created empty on GitHub gets its first commit here.
+        _ => {
+            app.ensure_first_commit(grant, repository).await?;
+            Ok(())
+        }
+    }
+}
+
 /// A selected repository as GitHub named it when it was chosen.
 fn existing(row: &Current) -> Repository {
     Repository {
@@ -555,6 +578,173 @@ mod branch_tests {
         let selection: Selected =
             serde_json::from_value(json!({"installationId":1,"repositoryId":2})).unwrap();
         assert!(selection.base_branch.is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_repo_custom_base_branch_returns_actionable_error_and_default_seeds() {
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            response::{IntoResponse, Response},
+            routing::{delete, get, post, put},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::RwLock;
+
+        #[derive(Default)]
+        struct FakeRepo {
+            branches: RwLock<Vec<String>>,
+            readme_puts: AtomicUsize,
+        }
+
+        async fn access_token() -> Response {
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "token": "fixture-token",
+                    "expires_at": "2099-01-01T00:00:00Z",
+                    "repositories": [{
+                        "id": 42,
+                        "full_name": "acme/empty-app",
+                        "default_branch": "main",
+                        "private": true
+                    }]
+                })),
+            )
+                .into_response()
+        }
+
+        async fn get_installation() -> Response {
+            Json(json!({
+                "id": 1,
+                "app_id": 1,
+                "account": { "login": "acme", "type": "Organization" },
+                "permissions": { "contents": "write", "metadata": "read", "pull_requests": "write", "checks": "read" }
+            }))
+            .into_response()
+        }
+
+        async fn installation_repositories() -> Response {
+            Json(json!({
+                "total_count": 1,
+                "repositories": [{
+                    "id": 42,
+                    "full_name": "acme/empty-app",
+                    "default_branch": "main",
+                    "private": true
+                }]
+            }))
+            .into_response()
+        }
+
+        async fn revoke_token() -> Response {
+            StatusCode::NO_CONTENT.into_response()
+        }
+
+        async fn user_by_id() -> Response {
+            Json(json!({ "id": 7, "login": "writer" })).into_response()
+        }
+
+        async fn collaborator_permission() -> Response {
+            Json(json!({ "permission": "write", "user": { "id": 7, "login": "writer" } }))
+                .into_response()
+        }
+
+        async fn get_branch(
+            State(repo): State<Arc<FakeRepo>>,
+            Path((_owner, _name, branch)): Path<(String, String, String)>,
+        ) -> Response {
+            if repo.branches.read().await.iter().any(|b| b == &branch) {
+                Json(json!({ "name": branch })).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
+
+        async fn put_readme(State(repo): State<Arc<FakeRepo>>) -> Response {
+            repo.readme_puts.fetch_add(1, Ordering::SeqCst);
+            let mut branches = repo.branches.write().await;
+            if !branches.iter().any(|b| b == "main") {
+                branches.push("main".into());
+            }
+            (StatusCode::CREATED, Json(json!({ "content": { "name": "README.md" } })))
+                .into_response()
+        }
+
+        let fake = Arc::new(FakeRepo::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/app/installations/{id}", get(get_installation))
+            .route("/app/installations/{id}/access_tokens", post(access_token))
+            .route("/installation/token", delete(revoke_token))
+            .route("/installation/repositories", get(installation_repositories))
+            .route("/user/{id}", get(user_by_id))
+            .route(
+                "/repos/{owner}/{name}/collaborators/{login}/permission",
+                get(collaborator_permission),
+            )
+            .route("/repos/{owner}/{name}/branches/{branch}", get(get_branch))
+            .route("/repos/{owner}/{name}/contents/README.md", put(put_readme))
+            .with_state(fake.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let app = GitHubApp::fixture(&api);
+        let grant = Grant {
+            installation: 1,
+            binders: vec![Binding {
+                repository_id: 42,
+                member: Uuid::new_v4(),
+                account: GitHubAccount {
+                    github_user_id: 7,
+                    login: "writer".into(),
+                },
+            }],
+        };
+        let repository = Repository {
+            id: 42,
+            full_name: "acme/empty-app".into(),
+            default_branch: "main".into(),
+            private: true,
+        };
+
+        // 1. Empty repository + custom non-default branch -> actionable error naming default branch, no README put.
+        let err = ensure_selected_branch(&app, &grant, &repository, Some("develop"))
+            .await
+            .expect_err("empty repo with custom branch should be refused");
+        assert!(
+            matches!(&err, AppError::Invalid(msg) if msg.contains("acme/empty-app is empty") && msg.contains("default branch (main)")),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(fake.readme_puts.load(Ordering::SeqCst), 0);
+
+        // 2. Empty repository + default branch -> seeds initial commit via README.md.
+        ensure_selected_branch(&app, &grant, &repository, Some("main"))
+            .await
+            .expect("default branch should seed empty repo");
+        assert_eq!(fake.readme_puts.load(Ordering::SeqCst), 1);
+
+        // 3. Non-empty repository (main now exists) + missing custom branch -> standard missing-branch error.
+        let missing = ensure_selected_branch(&app, &grant, &repository, Some("develop"))
+            .await
+            .expect_err("missing branch on non-empty repo should fail");
+        assert!(
+            matches!(&missing, AppError::Invalid(msg) if msg == "That source base branch does not exist in the selected repository."),
+            "unexpected error: {missing:?}"
+        );
+
+        // 4. Non-empty repository + existing custom branch -> succeeds without seeding.
+        fake.branches.write().await.push("develop".into());
+        ensure_selected_branch(&app, &grant, &repository, Some("develop"))
+            .await
+            .expect("existing custom branch should succeed");
+        assert_eq!(fake.readme_puts.load(Ordering::SeqCst), 1);
+
+        server.abort();
     }
 
     #[tokio::test]

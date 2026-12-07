@@ -335,7 +335,7 @@ export function ChiefGitHubCard({
   const owner = (key: string) => choices.find(r => String(r.id) === key)?.installationId;
   const approvals = data.githubWaitingAuthorizations?.filter(item => item.organizationId === orgId && waitingForGitHub(item.githubNextStep, now)) ?? [];
   const needsInstallation = data.installations.length === 0 || current.some(r => r.waiting === "installation_not_connected" || r.waiting === "installation_gone");
-  const canPick = !data.repositoriesUnavailable && choices.length > 0;
+  const canPick = choices.length > 0;
   // A chosen repository that gets no GitHub access is not connected: the person sees why and can choose again.
   const ready = !needsInstallation && !data.linkToListRepositories && current.length > 0 && !current.some(r => r.waiting);
   // The repository the person named to Chief, once GitHub shares it with the app: chosen in the picker, ready to save.
@@ -345,10 +345,7 @@ export function ChiefGitHubCard({
     && r.fullName.toLowerCase() === `${named.owner ?? r.fullName.split("/")[0]}/${named.name}`.toLowerCase()) : undefined;
   const openPickerActive = picking ?? Boolean(openPicker);
   const picker = (openPickerActive && canPick) || !!fresh || (!ready && !needsInstallation && !data.linkToListRepositories && canPick);
-  const warnings = [
-    ...(data.repositoriesUnavailable ? ["Some installations’ repositories couldn’t be loaded from GitHub."] : []),
-    ...current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []),
-  ];
+  const waitingWarnings = current.filter(r => !waitingForGitHub(r.nextStep, now)).flatMap(r => waitingLine(r) ?? []);
   // Nothing shared yet: GitHub's install page also shares more repositories with an installed app.
   const noneShared = !needsInstallation && !data.linkToListRepositories && !data.repositoriesUnavailable && !choices.length;
   // Another account's install and connect, offered from the picker while no other GitHub step is on screen.
@@ -413,10 +410,16 @@ export function ChiefGitHubCard({
     </ol>
   </Section>;
 
-  return <Card busy={busy} title={title} description={description} status={status}>
+  return <Card busy={busy || refreshing} title={title} description={description} status={status}>
     {approvals.map(item => <Section key={item.organizationId}><p role="status" className="m-0 text-xs">{item.githubNextStepAdvice}</p></Section>)}
     {(needsInstallation || noneShared) && !approvals.length && installActions}
-    {warnings.length > 0 && <Section>{warnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}</Section>}
+    {(data.repositoriesUnavailable || waitingWarnings.length > 0) && <Section className="grid gap-1.5">
+      {data.repositoriesUnavailable && <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="alert" className="m-0 text-xs text-destructive">Some installations’ repositories couldn’t be loaded from GitHub.</p>
+        <Button type="button" size="sm" variant="secondary" disabled={busy || refreshing} onClick={() => void refresh()}>Try again</Button>
+      </div>}
+      {waitingWarnings.map(line => <p key={line} role="alert" className="m-0 text-xs text-destructive">{line}</p>)}
+    </Section>}
     {picker && canPick && <Section>
       <RepositoryPicker key={fresh ? fresh.id : "current"} legend="GitHub repositories for this project" busy={busy}
         repositories={choices.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
