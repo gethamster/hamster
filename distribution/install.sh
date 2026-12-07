@@ -306,7 +306,11 @@ case ":$PATH:" in
       if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
         printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
       fi
-      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      if [ "$PROFILE" = "$HOME/.profile" ]; then
+        say "      Added $PREFIX/bin to your PATH in $PROFILE; new terminals get it after you sign in again. Until then, run \`. $PROFILE\` in the terminal you are using, or run $PREFIX/bin/system now."
+      else
+        say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`, or run $PREFIX/bin/system now)."
+      fi
     else
       say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal, or run $PREFIX/bin/system now."
     fi
